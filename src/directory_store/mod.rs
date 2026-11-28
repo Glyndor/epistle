@@ -24,6 +24,7 @@ mod names;
 pub(crate) use names::validate_name;
 use names::with_safe_names;
 mod account_views;
+pub use account_views::HeldAccounts;
 mod app_passwords_api;
 mod masked_api;
 mod reload_api;
@@ -39,6 +40,7 @@ pub mod ldap;
 pub use ldap::{LdapAccount, LdapAuthenticator, LdapBusy, load_ldap_accounts};
 
 mod account;
+mod address_edit;
 mod build;
 mod builders;
 pub use account::DynamicAccount;
@@ -48,10 +50,13 @@ mod handle;
 pub use handle::DirectoryHandle;
 mod hosted;
 pub use hosted::HostedDomains;
+mod rebuild;
 mod store_debug;
 
 mod forward_catch_all_mutators;
 mod mutators;
+mod on_disk;
+pub use on_disk::dynamic_addresses_on_disk;
 pub mod scram_upgrade;
 
 mod password_policy_settings;
@@ -182,6 +187,19 @@ pub struct AccountStore {
 	/// `src/directory_store/set_totp/mod.rs`).
 	crypto: crate::storage::MessageCrypto,
 	handle: DirectoryHandle,
+	/// The lock that serializes the directory rebuilds. It is held from
+	/// the build to the swap, so a directory built before another one can
+	/// never replace it: the directory in memory is always the one built
+	/// last. See [`AccountStore::rebuild_directory`].
+	directory_lock: std::sync::Mutex<()>,
+	/// The pause a test puts between the build and the swap, so it can
+	/// hold a rebuild there while another thread writes.
+	#[cfg(test)]
+	build_pause: std::sync::Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+	/// The permit a test waits for when a rebuild had to wait for the
+	/// directory lock.
+	#[cfg(test)]
+	directory_events: Arc<tokio::sync::Semaphore>,
 }
 
 impl AccountStore {
@@ -272,6 +290,22 @@ impl AccountStore {
 				}
 			}
 			self.admit_addresses(&account.name, &account.addresses, account.addresses.len())?;
+			// The tenant's cap on accounts is counted here, under the lock,
+			// over the accounts the file holds now: the count and the
+			// insert are one step, so two writers cannot both take the last
+			// place.
+			self.admit_tenant_accounts(
+				&account.addresses,
+				self.static_accounts
+					.iter()
+					.map(|fixed| fixed.addresses.as_slice())
+					.chain(
+						state
+							.accounts
+							.iter()
+							.map(|dynamic| dynamic.addresses.as_slice()),
+					),
+			)?;
 			state.accounts.push(account);
 			Ok(())
 		})?;
@@ -294,30 +328,30 @@ impl AccountStore {
 		replacement: DynamicAccount,
 		new_password: Option<NewPassword>,
 	) -> Result<(), StoreError> {
-		self.replace_account_if(name, replacement, new_password, |_| true)
+		self.replace_account_if(name, new_password, |_| Some(replacement))?;
+		Ok(())
 	}
 
-	/// [`replace_account`](Self::replace_account) for a caller whose reach
-	/// over the account was decided before the replacement was built:
-	/// `authorize` is asked about the stored account under the store's lock,
-	/// and a refusal answers like an account that does not exist.
+	/// [`replace_account`](Self::replace_account) for a replacement made from
+	/// the account as it is: `replace` is given the stored account under the
+	/// store's lock, so what it keeps cannot be older than the write. `None`
+	/// refuses, and answers like an account that does not exist. Returns the
+	/// account as it was just before the write.
 	pub fn replace_account_if(
 		&self,
 		name: &str,
-		replacement: DynamicAccount,
 		new_password: Option<NewPassword>,
-		authorize: impl FnOnce(&DynamicAccount) -> bool,
-	) -> Result<(), StoreError> {
+		replace: impl FnOnce(&DynamicAccount) -> Option<DynamicAccount>,
+	) -> Result<DynamicAccount, StoreError> {
+		let mut previous = None;
 		self.mutate_store_hosted(|state| {
 			let slot = state
 				.accounts
 				.iter()
 				.position(|existing| existing.name == name)
 				.ok_or_else(|| StoreError::NotFound(name.to_string()))?;
-			if !authorize(&state.accounts[slot]) {
-				return Err(StoreError::NotFound(name.to_string()));
-			}
-			let mut fresh = replacement;
+			let mut fresh = replace(&state.accounts[slot])
+				.ok_or_else(|| StoreError::NotFound(name.to_string()))?;
 			fresh.name = name.to_string();
 			credential_reset::carry(&state.accounts[slot], &mut fresh, new_password);
 			normalize::account(&mut fresh);
@@ -345,10 +379,26 @@ impl AccountStore {
 			if !claimed.addresses.is_empty() {
 				self.admit_addresses(name, &claimed.addresses, fresh.addresses.len())?;
 			}
-			state.accounts[slot] = fresh;
+			// A tenant the account does not already count against takes a
+			// place there, so the tenant's cap on accounts is counted here,
+			// under the lock, over the accounts the file holds now.
+			self.admit_tenant_account_move(
+				&state.accounts[slot].addresses,
+				&fresh.addresses,
+				self.static_accounts
+					.iter()
+					.map(|fixed| fixed.addresses.as_slice())
+					.chain(
+						state
+							.accounts
+							.iter()
+							.map(|dynamic| dynamic.addresses.as_slice()),
+					),
+			)?;
+			previous = Some(std::mem::replace(&mut state.accounts[slot], fresh));
 			Ok(())
 		})?;
-		Ok(())
+		Ok(previous.expect("closure ran"))
 	}
 
 	fn build_directory(&self) -> Directory {

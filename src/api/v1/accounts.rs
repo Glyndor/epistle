@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::api::Principal;
 use crate::api::api_keys::Scope;
 use crate::api::audit::{self, AuditEvent};
+use crate::api::authorization::suspension::REMOVING;
 use crate::api::error::ApiError;
 use crate::api::state::{AccountView, ApiState, ClientIp, MatchedAuth};
 use crate::directory_store::removal::{QueuePolicy, Removed};
@@ -174,26 +175,31 @@ pub async fn remove(
 	let principal = Principal::for_token(&state, &auth);
 	require_in_scope(&state, &principal, &name)?;
 	let queue = parse_queue_policy(query.queue.as_deref())?;
-	let data_dir = state.data_dir().to_path_buf();
-	// The key is read again at the write that reserves the account, before
-	// anything of it is destroyed.
-	let counts = crate::directory_store::removal::remove_account_if(
-		state.store(),
-		state.spool(),
-		&data_dir,
+	// Removing a suspended account would be a way round the suspension, and
+	// then its name and addresses are free to be taken again.
+	if !principal.admits_suspended(state.store().is_disabled(&name)) {
+		return Err(ApiError::forbidden(REMOVING));
+	}
+	// The removal runs on a task of its own: a client that goes away must not
+	// leave the account half removed and unrecorded. The task reads the key
+	// again at the write that reserves the account, before anything of it is
+	// destroyed.
+	let removal_state = state.clone();
+	let counts = crate::api::account_removal::remove(
+		&state,
 		&name,
 		queue,
-		state.bayes_store(),
-		|account| {
-			let now = Principal::for_token(&state, &auth);
+		crate::api::account_removal::Via::Rest,
+		client_ip.0,
+		move |account| {
+			let now = Principal::for_token(&removal_state, &auth);
 			now.admits_scope(Scope::ManageWrite)
 				&& now.admits_account(&account.name, &account.addresses)
+				&& now.admits_suspended(account.disabled)
 		},
 	)
 	.await
 	.map_err(store_error)?;
-	crate::api::jmap::push_subscription::forget_account(&state, &name);
-	audit::log_account_removal(&name, client_ip.0, &counts);
 	Ok(Json(RemovedResponse {
 		removed: name,
 		counts,
@@ -332,6 +338,9 @@ pub(super) fn store_error(error: StoreError) -> ApiError {
 		StoreError::Duplicate(what) => ApiError::invalid_input(&format!("{what} already exists.")),
 		StoreError::NotFound(_) => ApiError::not_found("no such dynamic account"),
 		StoreError::Capped(reached) => ApiError::limit_reached(&reached),
+		// The tenant's cap on accounts: the same `409` the early check
+		// answers, so a request refused by either one looks alike.
+		StoreError::TenantCapped(message) => ApiError::conflict(message),
 		StoreError::LimitReached { .. } => ApiError::internal(),
 		StoreError::Io(_) => ApiError::internal(),
 		StoreError::BayesPurge { .. } => ApiError::internal(),

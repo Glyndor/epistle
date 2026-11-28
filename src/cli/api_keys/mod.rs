@@ -1,15 +1,39 @@
 //! `epistle api-key`: list, create, revoke and rotate management API keys.
 
-pub(super) mod expiry;
+mod accounts;
+pub(crate) mod expiry;
 mod scope_args;
 
+use accounts::open_accounts;
+
 pub(super) use scope_args::parse_scope;
-use scope_args::{bound_refusal, legacy_warning, set_scopes, shown};
+use scope_args::{legacy_warning, set_scopes, shown};
 
 use std::process::ExitCode;
 
+use crate::api::api_keys::issue;
 use crate::api::{ApiKey, ApiKeyStore};
 use crate::config::Config;
+
+/// The operator at a terminal as the rules see them: they reach every domain.
+struct Operator {
+	/// Whether the account the key is bound to exists.
+	known: bool,
+}
+
+impl issue::World for Operator {
+	fn account_known(&self, _name: &str) -> bool {
+		self.known
+	}
+
+	fn account_addresses(&self, _name: &str) -> Vec<String> {
+		Vec::new()
+	}
+
+	fn hosts(&self, _domain: &str) -> bool {
+		true
+	}
+}
 
 /// What `api-key create` (and the flat `api-key-create`) asks for.
 #[derive(Debug, Default)]
@@ -60,41 +84,35 @@ pub(super) fn create(
 		auto_submitted,
 	} = key;
 	let (label, account) = (label.as_str(), account.as_deref());
-	if let Some(problem) = crate::util::label_rule::problem(label) {
-		return super::exit::refused(problem);
-	}
-	if scopes.is_empty() {
-		return super::exit::refused(
-			"--scope is required (repeat to grant more than one: manage:read, manage:write, mail:read, mail:write, send, scim, alias, ban, health)",
-		);
-	}
+	// Opened only for a bound key, and kept to hold the account while the key
+	// is written.
+	let accounts = match account.map(|_| open_accounts(config)).transpose() {
+		Ok(accounts) => accounts,
+		Err(code) => return code,
+	};
+	let known = account
+		.zip(accounts.as_ref())
+		.is_some_and(|(name, accounts)| accounts.account_known(name));
 	// Checked before the class is bound or the store is touched, so a bad
-	// network leaves nothing behind.
-	if let Some(spec) = &ip_cidr
-		&& crate::cidr::Cidr::parse(spec).is_none()
-	{
-		return super::exit::refused(crate::cidr::Cidr::refusal(spec));
-	}
-	if let Some(name) = account {
-		match account_known(config, name) {
-			Ok(true) => {}
-			Ok(false) => {
-				return super::exit::refused(format_args!("--account {name}: no such account"));
+	// request leaves nothing behind.
+	let request = issue::Request {
+		label: label.to_string(),
+		expires_at,
+		ip_cidr: ip_cidr.clone(),
+		scopes: scopes.clone(),
+		domains: domains.clone(),
+		account: account.map(str::to_string),
+		// The command takes as many domains as it is asked for: the cap
+		// belongs to the API, which the command did not have before.
+		max_domains: None,
+	};
+	if let Err(refusal) = issue::check(&request, None, &Operator { known }) {
+		return match refusal {
+			issue::Refusal::Policy(text) => super::exit::policy(text),
+			issue::Refusal::Invalid(text) | issue::Refusal::Escalation(text) => {
+				super::exit::refused(text)
 			}
-			Err(code) => return code,
-		}
-		if let Some(refusal) = bound_refusal(&scopes) {
-			return super::exit::policy(refusal);
-		}
-	}
-	if !domains.is_empty()
-		&& scopes
-			.iter()
-			.any(|scope| scope == "ban" || scope == "health")
-	{
-		return super::exit::policy(
-			"the ban and health scopes cover the whole server and cannot be confined with --domain",
-		);
+		};
 	}
 	let secret = match super::generate_secret() {
 		Some(secret) => secret,
@@ -156,7 +174,11 @@ pub(super) fn create(
 		},
 		None => None,
 	};
-	match store.add_within(key, gate.as_ref()) {
+	let added = match &accounts {
+		Some(accounts) => store.add_bound(key, gate.as_ref(), None, accounts),
+		None => store.add_within(key, gate.as_ref()),
+	};
+	match added {
 		Ok(()) => {
 			// The advisory travels with the result: stderr for a human, and
 			// the `warnings` array of the JSON result for a script. The exit
@@ -185,24 +207,6 @@ pub(super) fn create(
 			code
 		}
 	}
-}
-
-/// Whether `name` is an account on this server, static or dynamic. The
-/// API resolves an account-bound key to that account through the same
-/// directory delivery and IMAP use, so either kind can hold one. A store
-/// that cannot be opened is an operation failure, not an unknown name.
-fn account_known(config: &Config, name: &str) -> Result<bool, ExitCode> {
-	crate::directory_store::AccountStore::open(
-		&config.data_dir,
-		config.domains.clone(),
-		config.domain_aliases.clone(),
-		config.accounts.clone(),
-	)
-	.map(|store| store.account_known(name))
-	.map_err(|error| {
-		super::style::error(format_args!("opening account store: {error}"));
-		ExitCode::FAILURE
-	})
 }
 
 /// Replace the secret of an API key, keeping its scopes, domains, expiry,
@@ -510,24 +514,7 @@ pub(super) fn list(
 		}
 	}
 	if json {
-		let rows = store
-			.list()
-			.into_iter()
-			.map(|row| {
-				let mut object = serde_json::json!({
-					"label": row.label,
-					"expires_at": row.expires_at,
-					"ip_cidr": row.ip_cidr,
-					"scopes": shown(&row.scopes, &row.grants),
-					"domains": row.domains,
-					"account": row.account,
-				});
-				if row.auto_submitted {
-					object["auto_submitted"] = true.into();
-				}
-				object
-			})
-			.collect();
+		let rows = store.list().into_iter().map(|row| row.json()).collect();
 		return super::json_out::print(out, &serde_json::Value::Array(rows));
 	}
 	let now = expiry::now_secs();

@@ -198,12 +198,12 @@ without a restart.
 
 | Flag | Effect |
 |---|---|
-| `--scope manage:read\|manage:write\|mail:read\|mail:write\|send\|scim\|alias\|ban\|health` | Required, repeatable. Scopes are independent: `manage:write` does not include `manage:read`, and a management scope never opens JMAP or the other way round. `read` and `write`, the names before 0.15.0, are still taken and open both the management and the mail scope of their kind, with a warning |
+| `--scope manage:read\|manage:write\|mail:read\|mail:write\|send\|scim\|alias\|ban\|health\|key` | Required, repeatable. Scopes are independent: `manage:write` does not include `manage:read`, and a management scope never opens JMAP or the other way round. `read` and `write`, the names before 0.15.0, are still taken and open both the management and the mail scope of their kind, with a warning |
 | `--expires-at WHEN` | Unix seconds, a date (`2027-01-31`, midnight UTC), an RFC 3339 instant (`2027-01-31T12:00:00+02:00`) or a duration from now (`90d`). A date or instant already in the past is refused, and a bare number is read as an epoch only between 2001-09-09 and 9999-12-31, so `2027`, `20270131` and a count of milliseconds are refused. After the expiry the key is refused with `401`, like an unknown one |
 | `--expires-in DURATION` | A number and a unit from now: `s`, `m`, `h`, `d` or `w`, for example `90d`. `m` is minutes, not months: count months in days. Not combined with `--expires-at` |
 | `--ip-cidr CIDR` | One network the client must come from. A request from elsewhere is `401` |
 | `--domain NAME` | Confine the key to a domain (repeat for more). Without it the key reaches every domain |
-| `--account NAME` | Bind the key to one account. It then reaches only JMAP, `POST /api/v1/send`, `GET /api/v1/deliveries` and that account's suppression list, acting as that account, and cannot hold `manage:read`, `manage:write`, `scim`, `alias`, `ban`, `health` or `--domain` (`read` and `write` mean `mail:read` and `mail:write` for it) |
+| `--account NAME` | Bind the key to one account. It then reaches only JMAP, `POST /api/v1/send`, `GET /api/v1/deliveries` and that account's suppression list, acting as that account, and cannot hold `manage:read`, `manage:write`, `scim`, `alias`, `ban`, `health`, `key` or `--domain` (`read` and `write` mean `mail:read` and `mail:write` for it) |
 | `--class CLASS` | The mail class `POST /api/v1/send` gives mail sent with the key when the request names none (see [Class and evidence](#class-and-evidence)) |
 | `--auto-submitted` | Add `Auto-Submitted: auto-generated` to mail sent with this key through `POST /api/v1/send` when the request omits the header. Off by default. A value in the request always wins. Other send paths and server-generated mail, including bounces, are not changed |
 
@@ -304,6 +304,7 @@ What each scope reaches:
 | `alias` | Everything under `/api/v1/aliases`, reads included. `manage:read`, `manage:write` and the old `read` and `write` do not open it, and the key made before scopes existed (it holds every scope) does |
 | `health` | `GET /api/v1/health` and `/api/v1/health/{area}`. No management or mail scope opens them. See [Health](#health) |
 | `ban` | Everything under `/api/v1/bans`, reads included. No management or mail scope opens it. See [Bans](#bans) |
+| `key` | Everything under `/api/v1/keys`, reads included. No management or mail scope opens it, and a key bound to an account never holds it. See [API keys](#api-keys) |
 
 A key made before 0.15.0 keeps what it reached: `read` holds `manage:read` and
 `mail:read`, `write` holds `manage:write` and `mail:write`, and a key with no
@@ -460,7 +461,7 @@ The codes the API itself sends:
 | `invalid_input` | 400 | The message says which field |
 | `conflict` | 409 | A limit that waiting will not lift: the tenant is at `max_accounts`, the account at its masked-address cap, a queue entry with evidence still to write |
 | `already_sent` | 409 | `DELETE /api/v1/send/{id}` for a message the send delay already handed on. Nothing can take it back |
-| `limit_reached` | 409 | A configured cap stopped the request (addresses per account at `POST /api/v1/accounts`). The message says which limit, its value, the scope that set it and how to make room |
+| `limit_reached` | 409 | A configured cap stopped the request (addresses per account at `POST /api/v1/accounts` and `POST /api/v1/accounts/{name}/addresses`). The message says which limit, its value, the scope that set it and how to make room |
 | `message_too_large` | 413 | The built message is over the size limit of the server, or of the sending account (`[[limit_scope]] max_message_size`) |
 | `scan_too_large` | 413 | Too large for the content scan, and the server lets nothing pass unscanned. Retrying cannot help |
 | `virus_detected`, `attachment_refused`, `too_many_header_fields`, `marketing_refused` | 422 | Refused for its content; sending it again unchanged is refused again. Nothing was sent |
@@ -733,7 +734,20 @@ domains sees no records, because they carry an account and not a domain.
 from `next_cursor`), `DELETE /api/v1/queue/{id}` removes an entry and records
 each pending recipient as `canceled` in the delivery log, then posts a
 `canceled` webhook event when the delivery log is enabled and a webhook is
-configured.
+configured. The removal writes one `queue.removed` on `epistle::api::audit`,
+with the id of the message, the account that sent it when the envelope knows
+it (the pseudonym the logs use, never the name), the label of the key that
+asked and the client address. The recipients and the subject of the message
+are not in it, and the key itself never is.
+
+The cursor of a page is opaque: carry it back as it is. It is the id of an
+entry the key reaches, or, when the page ended on an entry of another tenant,
+a sealed marker that names no entry at all, so a key confined to some domains
+never learns the id of an entry it cannot see. A plain entry id, the form
+0.15.0 issued, is still accepted: it only says after which entry the listing
+resumes, and the page shows nothing the key does not reach. Anything else that
+is not a marker of the running server is refused with `400`; after a restart,
+a listing that held a marker starts again.
 
 One entry in detail, and its schedule. `GET /api/v1/queue/{id}` prints what
 `epistle queue show --json` prints: the envelope and its retry state
@@ -741,7 +755,7 @@ One entry in detail, and its schedule. `GET /api/v1/queue/{id}` prints what
 `?headers=true` it also returns the header fields of the message, in order,
 folding undone, up to 200 of them with a value cut at 1000 characters
 (`headers_truncated` says when something was left out); the body is never
-read past the blank line. `POST /api/v1/queue/{id}/retry`, `/hold` and
+returned. `POST /api/v1/queue/{id}/retry`, `/hold` and
 `/release` do what `epistle queue retry`, `hold` and `release` do to one
 entry, with the `manage:write` scope, and answer `{"changed", "id", "held"}`:
 `changed` is false when the entry already was as asked, and then no audit line
@@ -769,6 +783,14 @@ destinations the queue holds off and the receiver groups at their warm-up cap,
 as `epistle queue destinations --json` does (at most 1000 rows, `truncated`
 says more); the holds are shared by every tenant, so a confined key is
 refused with `403`.
+
+The listing and `DELETE` work from the envelope of an entry and never read its
+message. What one request reads of the queue is bounded: a page of the listing
+reads at most 1000 entries and 16 MiB of envelopes, so it can come back short,
+or empty, with a `next_cursor`; carry on until there is none. The destinations
+read at most 10000 entries and 16 MiB of envelopes, oldest first: in a larger
+queue `truncated` is true and the rows count only what was read. Either way the
+entry that reaches the limit is read whole.
 
 `GET /api/v1/suppression` lists suppressed recipients,
 `POST /api/v1/suppression` adds one and `DELETE /api/v1/suppression/{address}`
@@ -884,14 +906,18 @@ curl -s -X DELETE -H "Authorization: Bearer $KEY" "$API/api/v1/accounts/ana?queu
 | `GET`, `POST /api/v1/aliases` | List the address aliases (paged, filtered by `domain` and `account`), make one; scope `alias`; create answers `201`. See [Address aliases](#address-aliases) |
 | `DELETE /api/v1/aliases/{alias}` | Remove an address alias; scope `alias` |
 | `GET`, `POST /api/v1/bans`, `DELETE /api/v1/bans/{subject}`, `GET`, `POST /api/v1/bans/allow`, `DELETE /api/v1/bans/allow/{cidr}` | The bans in force, banning, lifting, and the allow list; scope `ban`. See [Bans](#bans) |
+| `GET`, `POST /api/v1/keys`, `DELETE /api/v1/keys/{label}` | List, make and revoke API keys, never reaching further than the key that asks; scope `key`. See [API keys](#api-keys) |
 | `GET`, `POST /api/v1/accounts` | List (not paged), create. A duplicate name or address is `400 invalid_input` |
-| `DELETE /api/v1/accounts/{name}` | Removes the account and its data. Only accounts made through the API; one declared in the configuration file is `404 no such dynamic account` |
-| `PUT /api/v1/accounts/{name}/password` | New password |
+| `DELETE /api/v1/accounts/{name}` | Removes the account and its data. Only accounts made through the API; one declared in the configuration file is `404 no such dynamic account`. A suspended account is removed only by a key that is not confined (see [Suspending an account](#suspending-an-account)). The removal runs to its end even if the client goes away. A removal that finishes writes `account.removed` on `epistle::api::audit`. One that stops after it began to clear the account, because a step failed or the server dropped the task, writes `account.removal_incomplete` instead: the account may still exist, and running the removal again takes it over. |
+| `PUT /api/v1/accounts/{name}/password` | New password. The change writes `account.password_reset` on `epistle::api::audit`, with the account and the client address; the password and its hash are never in it |
 | `PUT /api/v1/accounts/{name}/display_name` | `{"display_name": "..."}`; empty clears it |
+| `PUT`, `DELETE /api/v1/accounts/{name}/quota` | Set the storage quota (`{"quota":"10G"}`; `none` for the default) or clear it, as `epistle account quota` does; `manage:write`, and only for a key confined to no account and no domain. See [Account quota](#account-quota) |
+| `POST /api/v1/accounts/{name}/disable`, `POST .../enable` | Suspend an account, or resume it, as `epistle account disable` and `enable` do; `manage:write`. Resuming is for a key that is not confined. See [Suspending an account](#suspending-an-account) |
 | `POST`, `DELETE /api/v1/accounts/{name}/totp` | Enrol a fresh secret (returned once, effective at once) or turn two-factor off |
 | `GET /api/v1/accounts/{name}/mailboxes` | Mailbox names and a tree |
 | `GET`, `POST /api/v1/accounts/{name}/masked` | Masked addresses; create answers `201` |
 | `PATCH`, `DELETE /api/v1/accounts/{name}/masked/{address}` | Enable or disable, remove |
+| `POST /api/v1/accounts/{name}/addresses`, `DELETE .../addresses/{address}` | Give an account another address (`201`) or take one off, as `epistle account address` does; `manage:write`. See [Account addresses](#account-addresses) |
 | `GET /api/v1/accounts/{name}/archive`, `POST .../archive/{id}/restore` | Expunged messages kept by `deleted_retention_days`, and put one back |
 | `POST /api/v1/auth/verify` | Check a login and password; `{"valid": bool, "admin": bool}`. Scope `write` |
 
@@ -1081,6 +1107,192 @@ made and written in one step by the store (one transaction under a lock), so
 requests that arrive together at the edge take no more than the room left. A refusal and a request that changed nothing write none. A database
 that fails is a plain `500`: the answer never carries its message.
 
+### API keys
+
+`/api/v1/keys` is `epistle api-key` over HTTP, through the same rules: a key
+that makes keys is the way to every other, so what it makes never reaches
+further than it does. The scope is `key`; `read` and `write` do not open it, and
+a key bound to an account never holds it (`403`).
+
+| Route | What it does |
+| --- | --- |
+| `GET /api/v1/keys` | The keys the caller could have made (all of them for the configured token), as `epistle api-key list --json` prints them, ordered by label and paged: `limit` (50 by default, 200 at most) and `cursor`. Neither the secret nor its digest is ever listed |
+| `POST /api/v1/keys` | `{"label":"ci","scopes":["manage:read"],"domains":["example.org"],"expires_in":"90d"}`. The scopes are those of the command; `read` and `write` are still taken and open both the management and the mail scope of their kind (only the mail one for a key bound to an account). `account`, `expires_at` (or `expires_in`, not both), `ip_cidr` and `auto_submitted` are the options of the command. Answers `201` with the key as listed plus `key`, its secret, once; the answer is `Cache-Control: no-store` and only a digest is kept |
+| `DELETE /api/v1/keys/{label}` | Revokes a key; the running server stops accepting it at once. Answers `{"revoked":"<label>"}` |
+
+A key makes only a key that is inside its own reach (`403` otherwise):
+
+- every scope the new key holds, the caller holds, and the scopes that act on
+  the whole server (`ban`, `health`) go only to a key with no domains and no
+  account;
+- every domain it names is one the caller is confined to (a caller with no
+  domains may name any hosted domain, and a domain the server does not host is
+  `400` whoever asks), and one with no domains reaches every domain only if the
+  caller does;
+- an `account` has to be one whose addresses are all inside the caller's domains;
+- a key names `account` or `domains`, not both (`400`), as `epistle api-key
+  create` takes `--account` or `--domain`;
+- `ip_cidr` is inside the caller's, and a key pinned to a network makes only
+  pinned keys;
+- `expires_at` is no later than the caller's own, and a key that expires makes
+  only keys that expire.
+
+When a key makes a key, what the request was checked against is read again as
+the new one is written, under the lock of `api_keys.toml`: an account that has
+moved outside the caller's domains makes nothing (`403`), and neither does an
+account that is gone or a domain the server no longer hosts (`400`). A key bound
+to an `account` is written while `accounts.toml` is held, so the account cannot
+be moved or removed between that read and the write. An account that is gone by
+then is `400` for the configured token too, and for `epistle api-key create`.
+An account that is being removed takes no new key, whoever asks (`409`), also
+when the removal stopped half way and waits to be run again. Over HTTP
+a key is confined to at most 32 domains (`400`); `epistle api-key create` has
+no such cap.
+
+If the file is written and the running server cannot read it back, the answer is
+a plain `500`, so it never says a change is in force that is not. A revoked key
+stops being accepted all the same. A key made that way stays in the file, but
+its secret was never given out: revoke it and make another.
+
+The same reach limits what a key lists and revokes: the keys it could have
+made. A key it cannot reach and one that does not exist are the same `404`, so
+a tenant does not learn which labels the others use. A key may revoke itself.
+
+A key may leave at most 500 keys in the file (`409`); the configured token has
+no cap. The label is unique (`409`). The key that asks is read again under the
+lock of the file when a key is made or revoked, with what it reaches at that
+moment, so one revoked or narrowed a moment ago does no more than it may now,
+and requests that arrive together for one label make one key. A body is at most
+4 KiB and carries only the fields above.
+
+Every change writes one audit line (`key.created`, `key.revoked`) with the
+label of the key that asked, the label and the scopes of the key it touched and
+the client address, and never a secret or a digest. The change and its line are
+made together on a thread a client that goes away does not stop.
+
+### Account addresses
+
+`POST /api/v1/accounts/{name}/addresses` with `{"address":"new@example.org"}` and
+`DELETE /api/v1/accounts/{name}/addresses/{address}` (percent-encoded) are
+`epistle account address add` and `remove` over HTTP, through the same store
+writes, so the rules are the command's: a well formed address in a domain the
+server hosts, kept in lower case; not one another account, an alias or a masked
+address holds, nor a `+tag` form of one (`409`, the same answer whoever holds
+it, naming no one); at most `max_addresses_per_account` per account (`409
+limit_reached`); an address in the domains of a tenant that does not count the
+account yet takes one of the tenant's `max_accounts` places, so a tenant at its
+cap refuses it (`409`); an account never loses its last address, and an address
+it does not hold is not removed (`400`). Both caps are counted under the lock of
+the account file, over the file as it is read there, so requests at once, or the
+command running beside the server, cannot take the last place together. Taking
+an address off never needs a place. The answer is the object `--json` prints:
+`result`, `action`, `account` and `address`. Only an account made through the API
+is changed; any other name is `404`.
+
+The scope is `manage:write`. What narrows it:
+
+- a key confined to domains changes the accounts that live entirely inside them,
+  and an account outside is the same `404` as one that does not exist;
+- it gives them addresses inside its domains only. An address outside is `403`
+  with one answer whether the domain is hosted here or not, so a tenant cannot
+  find out which domains the others use;
+- it changes no address of a suspended account (`403`): one taken off would be
+  free to give to an account that is not suspended, and one added would change an
+  account the operator closed;
+- a key bound to an account changes no account, its own included (`403`);
+- a body is at most 4 KiB and carries only `address`, of at most 320 characters.
+
+The key is read again under the lock of the account file, and asked about the
+account as the file holds it there. One that was revoked, replaced, expired,
+narrowed, stripped of the scope or limited to a network the client is not in
+while the request waited writes nothing, and so does a request whose account
+gained an address outside the key's domains, or was suspended before a confined
+key could change an address. The answer is `404`, whatever the address.
+
+Every change writes one audit line (`account.address_added`,
+`account.address_removed`) with the label of the key, the account and the address
+as the pseudonym the logs use, the domain and the client address; a request that
+changed nothing writes none. The change and its line are made together on a
+thread a client that goes away does not stop.
+
+### Account quota
+
+`PUT /api/v1/accounts/{name}/quota` with `{"quota":"10G"}` and
+`DELETE /api/v1/accounts/{name}/quota` are `epistle account quota` over HTTP,
+through the same size parser (`500M`, `10G`, `1T`, any case, or `none` for the
+server default) and the same store call, so the answer is the object `--json`
+prints: `result`, `action`, `account` and `quota_bytes`. A quota of zero is
+refused (`400`): it would refuse all mail, which the command lets an operator do
+and a request may not. So is a size above 8191 petabytes (`9000000T`): the account
+file keeps a quota as a TOML integer, and a number it cannot hold would leave a
+file nothing can read, in which the check that a domain is still in use would find
+no accounts. That check now refuses to remove a domain when it cannot read the
+file. The command takes the same limit, since it shares the parser.
+
+The scope is `manage:write`, with one more condition: a quota is room on the
+server's disk, so only a key that is not confined to domains and not bound to an
+account sets or clears one. A tenant's key could otherwise give its accounts any
+amount, or put them back on a default larger than what they have. Any other key
+is `403` whatever the account, so it learns nothing of which accounts exist.
+Setting a quota takes no place of a tenant's `max_accounts`, and an account that
+is disabled still counts there, so no cap depends on this route. A body is at
+most 4 KiB and carries only `quota`, a string of at most 32 characters. Only an
+account made through the API has a quota to change; any other name is `404`.
+
+The key is read again under the lock of the account file, where the quota is
+written. One that was revoked, expired, confined, stripped of the scope or
+limited to a network the client is not in while the request waited writes
+nothing, and the answer is that same `404`.
+
+Every write adds one audit line (`account.quota_set`, or
+`account.quota_cleared` when the quota is cleared or set to `none`) with the
+label of the key, the account as the pseudonym the logs use, the quota in bytes
+(`0` for the default) and the client address; a refusal writes none. The change
+and its line are made together on a thread a client that goes away does not stop.
+
+### Suspending an account
+
+`POST /api/v1/accounts/{name}/disable` and `POST /api/v1/accounts/{name}/enable`
+are `epistle account disable` and `enable` over HTTP, through the same store
+write. Neither takes a body. A suspended account stops authenticating, with the
+answer an unknown login gets, and keeps its mail and its settings. The answer is
+the object `--json` prints, without `reload`:
+
+```json
+{"result": "saved", "action": "disable", "account": "ana", "disabled": true}
+```
+
+A request that finds the account in the state it asks for answers `result:
+"unchanged"` and writes no audit line. A change writes `account.disabled` or
+`account.enabled` on `epistle::api::audit`, with the account, the label of the
+key that asked and the client address. As for the other account routes, only
+accounts made through the API are changed (`404 no such dynamic account`
+otherwise).
+
+The scope is `manage:write`. What narrows it:
+
+- a key confined to domains suspends the accounts that live entirely inside its
+  domains, and an account outside is the same `404` as one that does not exist;
+- resuming is for a key that is not confined to domains: an account the operator
+  suspended, for abuse say, is not for a tenant's key to bring back. A confined
+  key is `403` whatever the account, so it learns nothing of which exist;
+- a key bound to an account changes no account, its own included (`403`);
+- `DELETE /api/v1/accounts/{name}` of a suspended account is likewise for a key
+  that is not confined (`403`).
+
+The key and the account are asked again under the lock of the write: a key
+revoked, narrowed, expired or moved off its network in between writes nothing,
+and the answer is `404`. A removal asks when it begins, before it clears
+anything; suspending an account whose removal is already under way does not stop
+it.
+
+These rules are those of the two routes above and of `DELETE
+/api/v1/accounts/{name}`. A key confined to domains also changes no address of a
+suspended account ([Account addresses](#account-addresses)), and [SCIM](#scim)
+holds such a key to the same rules through its `active` and `emails` attributes
+and its `DELETE`. Such a key can still set the password or the display name of a
+suspended account in them.
+
 ### Address aliases
 
 An address alias fans one address (`team@example.org`) out to several local
@@ -1213,6 +1425,9 @@ key does not cover answers a `forbidden` method error inside a `200`.
   `PushSubscription/get`, `set`; `VacationResponse/get`, `set`;
   `SieveScript/get`, `query`, `set`, `validate`. Anything else is
   `unknownMethod`.
+- `EmailSubmission/set` checks and charges the sending rate limit of every
+  tenant that owns the envelope `mailFrom`, the `From` address or an address in
+  a `Sender` field, as `POST /api/v1/send` does for its three addresses.
 - `EmailSubmission/set` accepts `epistle:class`, with the same rule as the
   REST `class`. A created submission says `undoStatus`: `pending` with `sendAt`
   (when the send delay will release it) while `[queue.undo_send]` holds it,
@@ -1264,6 +1479,27 @@ what SCIM models (`active`, `emails`, `displayName`, `password` when sent) and
 leaves the quota, forwards, catch-all and the other account settings as they
 were. A SCIM key
 cannot be bound to an account.
+
+A key confined to domains does not resume a suspended account (one that is not
+`active`), change its addresses or remove it. A `PUT` or `PATCH` that would
+leave it `active`, a `PUT` that names other addresses or the same ones in
+another order, and a `DELETE` answer `403`, and nothing of the request is
+written. The account and the key are asked again in the write, so an account
+suspended, or a key confined, while the request is under way answers `404`. A
+request that keeps the account suspended with the addresses it holds is taken,
+a new `password` or `displayName` included.
+
+A credential change leaves the same trace as the management route that makes
+it: a password SCIM sets writes `account.password_reset` on
+`epistle::api::audit`, with the account, the label of the key that asked and
+the client address, and an account it suspends or enables again writes
+`account.disabled` or `account.enabled`, with the same fields. A `DELETE`
+writes the lines of the management route's removal, with the client address.
+The lines are written by the task that made the change, so a client that drops
+the connection after the write still leaves them. A request that changed
+nothing — a `PATCH` that asks for the `active` flag the account
+already has — writes no line, and neither the password nor its hash is ever
+written.
 
 ## OAuth
 

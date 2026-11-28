@@ -10,6 +10,20 @@
 //! reject them): the account name is the directory's primary key, and
 //! renaming a primary key would orphan every dependent record (mailbox,
 //! quota, scram credentials).
+//!
+//! A credential change leaves the same trace as the management route that
+//! makes it: a password SCIM sets writes `account.password_reset` and an
+//! account it suspends or enables again writes `account.disabled` or
+//! `account.enabled` (see [`audit`]). A request that changed nothing writes
+//! no line, and neither the password nor its hash is ever written.
+//!
+//! `PUT` and `PATCH` read the account once to refuse early what the key may
+//! not do. What a write keeps, and whether it changed the state of the
+//! account, comes from the account the write found under the store's lock.
+//!
+//! A suspended account is not resumed, removed or readdressed by a key
+//! confined to domains, as [`crate::api::authorization::suspension`] says. The
+//! write asks that again, of the account and the key as they are then.
 
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -18,13 +32,20 @@ use axum::{Extension, Json};
 use serde::Deserialize;
 
 use super::error::{CONTENT_TYPE, ScimError};
-use super::types::{Email, ListResponse, Name, PatchOperation, PatchRequest, USER_SCHEMA, User};
+use super::types::{Email, ListResponse, Name, USER_SCHEMA, User};
 use crate::api::Principal;
 use crate::api::api_keys::Scope;
-use crate::api::audit::{self, AuditEvent};
-use crate::api::state::{ApiState, MatchedAuth};
+use crate::api::authorization::suspension::REMOVING;
+use crate::api::state::{ApiState, ClientIp, MatchedAuth};
 use crate::directory_store::removal::QueuePolicy;
-use crate::directory_store::{AccountChanges, DynamicAccount, NewPassword, StoreError};
+use crate::directory_store::{DynamicAccount, StoreError};
+
+mod audit;
+mod patch;
+mod put;
+use audit::Changes;
+pub use patch::patch_user;
+pub use put::put_user;
 
 /// Build a SCIM `User` JSON from a `DynamicAccount` (RFC 7643 §4.1). The
 /// `id` is the account name; `active` mirrors `disabled`; `emails` carries
@@ -143,6 +164,8 @@ fn store_to_scim(error: StoreError) -> ScimError {
 		StoreError::Invalid(what) => ScimError::invalid(what),
 		// A cap that waiting will not lift: the same 409 a duplicate gets.
 		StoreError::Capped(reached) => ScimError::conflict(reached.to_string()),
+		// The tenant's cap on accounts: the same 409 the early check answers.
+		StoreError::TenantCapped(message) => ScimError::conflict(message),
 		StoreError::LimitReached { .. } => ScimError::internal(),
 		StoreError::Io(_) => ScimError::internal(),
 		StoreError::BayesPurge { .. } => ScimError::internal(),
@@ -324,6 +347,7 @@ pub async fn list_users(
 pub async fn create_user(
 	State(state): State<ApiState>,
 	Extension(auth): Extension<MatchedAuth>,
+	Extension(client_ip): Extension<ClientIp>,
 	Json(body): Json<User>,
 ) -> Result<impl IntoResponse, ScimError> {
 	let name = crate::directory_store::account_name(&body.user_name);
@@ -375,6 +399,17 @@ pub async fn create_user(
 			Principal::still_reaches_addresses(&state, &auth, Scope::Scim, &addresses)
 		})
 		.map_err(store_to_scim)?;
+	// The account is on disk: the password it was born with and the state it
+	// was born in are on the audit line, exactly as the management route
+	// writes them.
+	let mut changes = Changes::new(&name, principal.key_label(), client_ip.0);
+	if body.password.is_some() {
+		changes.password();
+	}
+	if !active {
+		changes.active(false);
+	}
+	changes.write();
 	let stored = lookup(&state, &name)?;
 	Ok(scim_resource(StatusCode::CREATED, render_user(&stored)))
 }
@@ -399,235 +434,35 @@ pub async fn get_user(
 pub async fn delete_user(
 	State(state): State<ApiState>,
 	Extension(auth): Extension<MatchedAuth>,
+	Extension(client_ip): Extension<ClientIp>,
 	Path(id): Path<String>,
 ) -> Result<impl IntoResponse, ScimError> {
 	let principal = Principal::for_token(&state, &auth);
-	lookup_in_scope(&state, &principal, &id)?;
-	let data_dir = state.data_dir().to_path_buf();
-	// The key is read again at the write that reserves the account, before
-	// anything of it is destroyed.
-	let counts = crate::directory_store::removal::remove_account_if(
-		state.store(),
-		state.spool(),
-		&data_dir,
+	let account = lookup_in_scope(&state, &principal, &id)?;
+	if !principal.admits_suspended(account.disabled) {
+		return Err(ScimError::forbidden(REMOVING));
+	}
+	// The removal runs on a task of its own: a client that goes away must not
+	// leave the account half removed and unrecorded. The task reads the key
+	// again at the write that reserves the account, before anything of it is
+	// destroyed.
+	let removal_state = state.clone();
+	crate::api::account_removal::remove(
+		&state,
 		&id,
 		QueuePolicy::Drain,
-		state.bayes_store(),
-		|account| {
-			let now = Principal::for_token(&state, &auth);
-			now.admits_scope(Scope::Scim) && now.admits_account(&account.name, &account.addresses)
+		crate::api::account_removal::Via::Scim,
+		client_ip.0,
+		move |account| {
+			let now = Principal::for_token(&removal_state, &auth);
+			now.admits_scope(Scope::Scim)
+				&& now.admits_account(&account.name, &account.addresses)
+				&& now.admits_suspended(account.disabled)
 		},
 	)
 	.await
 	.map_err(store_to_scim)?;
-	crate::api::jmap::push_subscription::forget_account(&state, &id);
-	audit::log_privilege_change(AuditEvent::AccountRemoved, &id, None);
-	audit::log_account_removal(&id, None, &counts);
 	Ok(StatusCode::NO_CONTENT)
-}
-
-/// `PUT /Users/{id}` — replace the account. We refuse to change `userName`
-/// (renames are not supported; see the module doc). Otherwise we honour
-/// `active`, `emails`, and the optional `password` extension. Returns 200
-/// with the rendered resource.
-pub async fn put_user(
-	State(state): State<ApiState>,
-	Extension(auth): Extension<MatchedAuth>,
-	Path(id): Path<String>,
-	Json(body): Json<User>,
-) -> Result<impl IntoResponse, ScimError> {
-	let principal = Principal::for_token(&state, &auth);
-	let existing = lookup_in_scope(&state, &principal, &id)?;
-	if crate::directory_store::account_name(&body.user_name) != id {
-		return Err(ScimError::invalid(
-			"userName cannot be changed via PUT; use DELETE then POST",
-		));
-	}
-
-	// The new addresses are checked before anything is written, so a refused
-	// replace leaves the password as it was.
-	let addresses = resolve_addresses(&body.emails, &existing.addresses)?;
-	require_addresses_in_scope(&principal, &addresses)?;
-	state
-		.tenant_limits()
-		.check_account_move(state.store(), &existing.addresses, &addresses)
-		.map_err(ScimError::conflict)?;
-	// The replacement starts from the stored account, so what SCIM does not
-	// model (quota, forwards, catch-all, the `Sent` copy, the send and receive
-	// switches) stays as it was. The stored credentials are kept under the
-	// store's lock, so a password set since `existing` was read is not undone;
-	// a new password goes in the same write.
-	let replacement = DynamicAccount {
-		addresses,
-		disabled: !body.active,
-		display_name: body.display_name.clone(),
-		..existing
-	};
-	let new_password = match body.password.as_deref() {
-		Some(plain) => {
-			check_password(plain)?;
-			Some(crate::directory_store::NewPassword {
-				hash: hash_password(plain, state.store())?,
-				scram: derive_scram(plain, state.store())?,
-			})
-		}
-		None => None,
-	};
-	// The key is read again at the write, and asked about the account as it
-	// is and as it would become.
-	let proposed = replacement.addresses.clone();
-	state
-		.store()
-		.replace_account_if(&id, replacement, new_password, |account| {
-			let reaches = |addresses: &[String]| {
-				Principal::still_reaches_account(
-					&state,
-					&auth,
-					Scope::Scim,
-					&account.name,
-					addresses,
-				)
-			};
-			reaches(&account.addresses) && reaches(&proposed)
-		})
-		.map_err(store_to_scim)?;
-	let stored = lookup(&state, &id)?;
-	Ok(scim_resource(StatusCode::OK, render_user(&stored)))
-}
-
-/// The most operations one `PATCH` may carry. The narrow set this API honours
-/// needs a handful; the rest of a large request is a request to loop.
-const MAX_PATCH_OPERATIONS: usize = 20;
-
-/// The most password changes one `PATCH` may carry: each is an Argon2 hash and
-/// a 600000 round SCRAM derivation.
-const MAX_PATCH_PASSWORDS: usize = 3;
-
-/// `PATCH /Users/{id}` — apply a sequence of narrow operations. We
-/// accept `replace` (and the equivalent `add` for single-value
-/// attributes) on `active` and `password` only. Everything else is 400.
-///
-/// The SCIM RFC names `remove` and `add` of multi-value attributes as
-/// legitimate operations; we do not honour them — the directory has no
-/// notion of multi-valued user attributes besides `emails`, and adding
-/// individual emails without the IdP first re-issuing the full set
-/// invites drift. If an IdP needs to change addresses, the right move is
-/// `PUT` with the new full list.
-pub async fn patch_user(
-	State(state): State<ApiState>,
-	Extension(auth): Extension<MatchedAuth>,
-	Path(id): Path<String>,
-	Json(body): Json<PatchRequest>,
-) -> Result<impl IntoResponse, ScimError> {
-	let principal = Principal::for_token(&state, &auth);
-	lookup_in_scope(&state, &principal, &id)?;
-	if body.operations.len() > MAX_PATCH_OPERATIONS {
-		return Err(ScimError::invalid(format!(
-			"a PATCH takes at most {MAX_PATCH_OPERATIONS} operations"
-		)));
-	}
-	// A password costs two key derivations, so the cap on them is lower than
-	// the cap on operations.
-	let passwords = body
-		.operations
-		.iter()
-		.filter(|op| op.path.as_deref() == Some("password"))
-		.count();
-	if passwords > MAX_PATCH_PASSWORDS {
-		return Err(ScimError::invalid(format!(
-			"a PATCH takes at most {MAX_PATCH_PASSWORDS} password changes"
-		)));
-	}
-	// RFC 7644 section 3.5.2: when one operation is not valid the whole request
-	// fails, so every operation is checked, and the passwords hashed, before
-	// the first one is written.
-	let mut plan = Vec::new();
-	for op in &body.operations {
-		plan.push(plan_operation(&state, op)?);
-	}
-	// The plan is written in one go. The key is read again and asked about the
-	// account as it is under the store's lock: both were last checked before
-	// the passwords were hashed.
-	if !plan.is_empty() {
-		state
-			.store()
-			.change_account_if(&id, gather(plan), |account| {
-				Principal::still_reaches_account(
-					&state,
-					&auth,
-					Scope::Scim,
-					&account.name,
-					&account.addresses,
-				)
-			})
-			.map_err(store_to_scim)?;
-	}
-	let stored = lookup_in_scope(&state, &principal, &id)?;
-	Ok(scim_resource(StatusCode::OK, render_user(&stored)))
-}
-
-/// One checked operation, ready to be written.
-enum Step {
-	Active(bool),
-	Password {
-		hash: String,
-		scram: Option<crate::smtp::scram::ScramStored>,
-	},
-	DisplayName(String),
-}
-
-fn plan_operation(state: &ApiState, op: &PatchOperation) -> Result<Step, ScimError> {
-	match (op.op.as_str(), op.path.as_deref()) {
-		("remove", _) => Err(ScimError::invalid("`remove` operations are not supported")),
-		("replace", Some("active")) | ("add", Some("active")) => op
-			.value
-			.as_bool()
-			.map(Step::Active)
-			.ok_or_else(|| ScimError::invalid("active must be a boolean")),
-		("replace", Some("password")) | ("add", Some("password")) => {
-			let plain = op
-				.value
-				.as_str()
-				.ok_or_else(|| ScimError::invalid("password must be a string"))?;
-			check_password(plain)?;
-			let hash = hash_password(plain, state.store())?;
-			let scram = derive_scram(plain, state.store())?;
-			Ok(Step::Password { hash, scram })
-		}
-		// Checked here, operation by operation: a later one on the same field
-		// replaces its value, which must not spare it the check.
-		("replace", Some("displayName")) | ("add", Some("displayName")) => {
-			let raw = op.value.as_str().unwrap_or_default();
-			crate::directory_store::display_name::validate(raw).map_err(ScimError::invalid)?;
-			Ok(Step::DisplayName(raw.to_string()))
-		}
-		("replace", Some(path)) | ("add", Some(path)) => Err(ScimError::invalid(format!(
-			"`{path}` cannot be modified via PATCH; only `active`, `password` and \
-			 `displayName` are accepted"
-		))),
-		("replace", None) | ("add", None) => {
-			Err(ScimError::invalid("a `path` is required for replace/add"))
-		}
-		(other, _) => Err(ScimError::invalid(format!(
-			"unsupported PATCH op \"{other}\""
-		))),
-	}
-}
-
-/// The changes of `plan`, in order: a later operation on a field replaces an
-/// earlier one.
-fn gather(plan: Vec<Step>) -> AccountChanges {
-	let mut changes = AccountChanges::default();
-	for step in plan {
-		match step {
-			Step::Active(active) => changes.disabled = Some(!active),
-			Step::Password { hash, scram } => {
-				changes.password = Some(NewPassword { hash, scram });
-			}
-			Step::DisplayName(name) => changes.display_name = Some(name),
-		}
-	}
-	changes
 }
 
 #[cfg(test)]

@@ -1,5 +1,6 @@
 //! `/api/v1` routes. Each route module mirrors its path.
 
+mod account_edit;
 mod accounts;
 mod aliases;
 mod archive;
@@ -8,6 +9,7 @@ mod bans;
 mod deliveries;
 mod display_name;
 mod dns;
+mod keys;
 #[cfg(test)]
 pub(crate) use dns::parity as dns_parity;
 mod domains;
@@ -42,6 +44,13 @@ pub fn router(max_message_size: usize) -> Router<ApiState> {
 		.route("/status", get(status::get))
 		.route("/openapi.json", get(crate::api::openapi::get))
 		.route("/auth/verify", post(auth::verify))
+		.route(
+			"/keys",
+			get(keys::list)
+				.post(keys::create)
+				.layer(DefaultBodyLimit::max(keys::MAX_BODY)),
+		)
+		.route("/keys/{label}", axum::routing::delete(keys::revoke))
 		.route("/dns/records", get(dns::records))
 		.route("/dns/verify", get(dns::verify))
 		.route("/health", get(health::all))
@@ -91,6 +100,20 @@ pub fn router(max_message_size: usize) -> Router<ApiState> {
 			axum::routing::put(accounts::set_password),
 		)
 		.route(
+			"/accounts/{name}/addresses",
+			post(account_edit::add_address).layer(DefaultBodyLimit::max(account_edit::MAX_BODY)),
+		)
+		.route(
+			"/accounts/{name}/addresses/{address}",
+			axum::routing::delete(account_edit::remove_address),
+		)
+		.route(
+			"/accounts/{name}/quota",
+			axum::routing::put(account_edit::set_quota)
+				.delete(account_edit::clear_quota)
+				.layer(DefaultBodyLimit::max(account_edit::MAX_BODY)),
+		)
+		.route(
 			"/accounts/{name}/display_name",
 			axum::routing::put(display_name::set),
 		)
@@ -98,6 +121,8 @@ pub fn router(max_message_size: usize) -> Router<ApiState> {
 			"/accounts/{name}/totp",
 			axum::routing::post(accounts::enroll_totp).delete(accounts::disable_totp),
 		)
+		.route("/accounts/{name}/disable", post(account_edit::disable))
+		.route("/accounts/{name}/enable", post(account_edit::enable))
 		.route("/accounts/{name}/mailboxes", get(mailboxes::list))
 		.route(
 			"/accounts/{name}/masked",

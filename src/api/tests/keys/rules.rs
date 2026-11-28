@@ -19,6 +19,11 @@ pub(super) enum Domain {
 	/// The `{name}` account of the path must be covered, or the answer is the
 	/// same `404` as for an account that does not exist.
 	AccountParam,
+	/// The `{name}` account of the path must be covered, and when it is
+	/// suspended the key must not be confined to an account or to some
+	/// domains: a suspended account is not for a tenant's key to remove or to
+	/// readdress.
+	Suspended,
 	/// The `{domain}` of the path must be one of the key's domains, or the
 	/// answer is the same `404` as for a domain the server does not host.
 	HostedParam,
@@ -167,6 +172,18 @@ pub(super) const RULES: &[Rule] = &[
 		"a_confined_or_bound_key_is_refused_on_every_route",
 	),
 	rule(
+		"/api/v1/keys",
+		"key",
+		Domain::Filtered,
+		"a_key_lists_and_revokes_only_the_keys_it_could_have_made",
+	),
+	rule(
+		"/api/v1/keys/{label}",
+		"key",
+		Domain::Filtered,
+		"a_key_lists_and_revokes_only_the_keys_it_could_have_made",
+	),
+	rule(
 		"/api/v1/domains",
 		"manage:read/manage:write",
 		Domain::Filtered,
@@ -232,11 +249,21 @@ pub(super) const RULES: &[Rule] = &[
 		Domain::Filtered,
 		"a_scoped_key_lists_only_its_own_accounts",
 	),
+	// The account of the path must be covered, and a suspended one is only
+	// for a key that is not confined: `a_confined_key_does_not_remove_a_
+	// suspended_account` fixes the second half, and
+	// `a_scoped_key_cannot_delete_another_tenants_account` the first.
 	rule(
 		"/api/v1/accounts/{name}",
 		"manage:write",
-		Domain::AccountParam,
-		"a_scoped_key_cannot_delete_another_tenants_account",
+		Domain::Suspended,
+		"a_confined_key_does_not_remove_a_suspended_account",
+	),
+	rule(
+		"/api/v1/accounts/{name}/quota",
+		"manage:write",
+		Domain::Unconfined,
+		"a_confined_key_does_not_set_a_quota_and_learns_nothing_of_the_account",
 	),
 	rule(
 		"/api/v1/accounts/{name}/password",
@@ -255,6 +282,34 @@ pub(super) const RULES: &[Rule] = &[
 		"manage:write",
 		Domain::AccountParam,
 		"two_factor_and_display_name_of_another_tenants_account_are_out_of_reach",
+	),
+	// `a_confined_key_adds_addresses_in_its_own_domains_only` fixes the domains; the test named here fixes
+	// the suspended account.
+	rule(
+		"/api/v1/accounts/{name}/addresses",
+		"manage:write",
+		Domain::Suspended,
+		"a_confined_key_takes_no_address_off_a_suspended_account",
+	),
+	// `a_confined_key_removes_addresses_of_its_own_accounts_only` fixes the domains; the test named here fixes
+	// the suspended account.
+	rule(
+		"/api/v1/accounts/{name}/addresses/{address}",
+		"manage:write",
+		Domain::Suspended,
+		"a_confined_key_takes_no_address_off_a_suspended_account",
+	),
+	rule(
+		"/api/v1/accounts/{name}/disable",
+		"manage:write",
+		Domain::AccountParam,
+		"a_confined_key_suspends_the_accounts_of_its_own_domains_only",
+	),
+	rule(
+		"/api/v1/accounts/{name}/enable",
+		"manage:write",
+		Domain::Unconfined,
+		"a_confined_key_does_not_resume_an_account",
 	),
 	rule(
 		"/api/v1/accounts/{name}/mailboxes",

@@ -31,7 +31,7 @@ info:
     client asks for; inside they are `mail:read`, `mail:write` and `send`). These
     tokens never authenticate `/api/v1` or SCIM.
     A key carries scopes (`manage:read`, `manage:write`, `mail:read`, `mail:write`,
-    `send`, `scim`, `alias`, `ban`, `health`). A key made before 0.15.0 with `read` or `write` holds
+    `send`, `scim`, `alias`, `ban`, `health`, `key`). A key made before 0.15.0 with `read` or `write` holds
     both halves of it, management and mail, until it is changed; a request the
     scopes do not cover is answered `403 forbidden` and does not count as a
     failed authentication; an unknown token is `401 unauthenticated`.
@@ -77,6 +77,8 @@ tags:
     description: The checks `epistle status` and `epistle check` make, through the same code.
   - name: Bans
     description: The bans in force, banning and lifting, and the allow list, through the same code as `epistle ban`.
+  - name: Keys
+    description: API keys, made and revoked by the rules `epistle api-key` follows, never reaching further than the key that makes them.
   - name: Aliases
     description: Address aliases, written through the same rules as `epistle alias`.
   - name: Queue
@@ -391,6 +393,144 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ApiError"
+        "500":
+          $ref: "#/components/responses/Internal"
+  /api/v1/keys:
+    get:
+      operationId: listApiKeys
+      tags: [Keys]
+      summary: List the API keys
+      description: |-
+        Needs the `key` scope, and only that. The configured token sees every
+        key; a key sees the ones it could have made, so a key outside its
+        domains is not in the listing. Ordered by label and keyset-paged by it,
+        50 to a page by default and 200 at most. The rows are those
+        `epistle api-key list --json` prints; neither the secret nor its digest
+        is ever in them. A key bound to an account is refused with `403`.
+      x-epistle-scope: [key]
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          description: Page size. Above 200 it is cut to 200; 0 is refused.
+          schema:
+            type: integer
+        - name: cursor
+          in: query
+          required: false
+          description: The `next_cursor` of the page before.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: A page of keys.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiKeyList"
+        "400":
+          $ref: "#/components/responses/InvalidInput"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/KeyForbidden"
+        "429":
+          $ref: "#/components/responses/AuthRateLimited"
+        "500":
+          $ref: "#/components/responses/Internal"
+    post:
+      operationId: createApiKey
+      tags: [Keys]
+      summary: Make an API key
+      description: |-
+        The key `epistle api-key create` makes, by the same rules, and never one
+        that reaches further than the key that asks: no scope it does not hold,
+        no domain outside its own (and every domain it names must be hosted
+        here), no wider network, no later expiry, no account outside its
+        domains. Asking for more is `403`. A key is bound to an `account` or
+        confined to `domains`, not both (`400`). The secret is in the answer,
+        once, and the answer is `Cache-Control: no-store`; only its digest is
+        kept. A key made by a key counts against a cap of 500 keys in the file
+        (the configured token has none). The label is unique, `409` otherwise.
+        The key that asks, the account and the domains are read again when the
+        new key is written, so a key revoked a moment ago makes nothing. The
+        account of a bound key cannot be moved or removed between that read and
+        the write.
+        Audited as `key.created`, with the label and the scopes and never the
+        secret.
+      x-epistle-scope: [key]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ApiKeyCreate"
+      responses:
+        "201":
+          description: The key and its secret, shown once.
+          headers:
+            Cache-Control:
+              description: Always `no-store`.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiKeyCreated"
+        "400":
+          $ref: "#/components/responses/InvalidInput"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/KeyForbidden"
+        "409":
+          description: |-
+            `conflict`: the label is in use, the file holds as many keys as a
+            key may leave in it, or the account is being removed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "413":
+          description: |-
+            The body is over 4 KiB.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "429":
+          $ref: "#/components/responses/AuthRateLimited"
+        "500":
+          $ref: "#/components/responses/Internal"
+  /api/v1/keys/{label}:
+    delete:
+      operationId: revokeApiKey
+      tags: [Keys]
+      summary: Revoke an API key
+      description: |-
+        The revoke `epistle api-key revoke` makes. The running server stops
+        accepting the key at once. A key revokes only a key it could have made; a
+        key it cannot reach, and one that does not exist, are the same `404`, so
+        a tenant cannot learn which labels the others use. A key may revoke
+        itself. Audited as `key.revoked`.
+      x-epistle-scope: [key]
+      parameters:
+        - $ref: "#/components/parameters/KeyLabel"
+      responses:
+        "200":
+          description: The label that was revoked.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiKeyRevoked"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/KeyForbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/AuthRateLimited"
         "500":
           $ref: "#/components/responses/Internal"
   /api/v1/bans:
@@ -1250,7 +1390,8 @@ paths:
         suppression entries, correspondents and Bayesian rows. `queue` is
         required so a client never drops queued mail by omission. Accounts
         declared in the configuration file are not API-managed and answer
-        `404 no such dynamic account`.
+        `404 no such dynamic account`. A suspended account is removed only by a
+        key that is not confined to domains.
       x-epistle-scope: [manage:write]
       parameters:
         - $ref: "#/components/parameters/AccountName"
@@ -1273,7 +1414,13 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthenticated"
         "403":
-          $ref: "#/components/responses/AccountBoundKey"
+          description: |-
+            `forbidden`: the key is bound to one account, or the account is
+            suspended and the key is confined to some domains.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
         "404":
           $ref: "#/components/responses/NotFound"
         "429":
@@ -1327,6 +1474,146 @@ paths:
           $ref: "#/components/responses/AuthRateLimited"
         "500":
           $ref: "#/components/responses/Internal"
+  /api/v1/accounts/{name}/addresses:
+    post:
+      operationId: addAccountAddress
+      tags: [Accounts]
+      summary: Give an API-managed account another address
+      description: |-
+        What `epistle account address add` does, through the same store write:
+        the address has to be well formed, in a domain this server hosts, and not
+        taken by another account, an alias, a masked address or the base of a
+        `+tag` form (`409`, the same answer whoever holds it). An account holds
+        at most `max_addresses_per_account`, and an address in the domains of a
+        tenant that does not count the account yet takes one of that tenant's
+        `max_accounts` places (`409` for either, counted under the lock of the
+        account file). The address is kept in lower case. A key confined to
+        domains gives an account addresses inside those domains only (`403`, with
+        one answer whether the domain is hosted here or not), and an account
+        outside its domains is the same `404` as one that does not exist. It gives
+        no address to a suspended account either (`403`). A key bound to an
+        account changes nothing here. The key is read again where the
+        address is written: one revoked, expired, narrowed or limited to another
+        network while the request waited writes nothing and gets the `404`.
+        Audited as `account.address_added`. The body is at most 4 KiB.
+      x-epistle-scope: [manage:write]
+      parameters:
+        - $ref: "#/components/parameters/AccountName"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [address]
+              additionalProperties: false
+              properties:
+                address:
+                  type: string
+                  minLength: 1
+                  maxLength: 320
+      responses:
+        "201":
+          description: What was done, as `epistle account address add --json` prints it.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountAddressChange"
+        "400":
+          $ref: "#/components/responses/InvalidInput"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          description: |-
+            `forbidden`: the key is bound to one account, or is confined to some
+            domains and the address is outside them.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: |-
+            `conflict`: the address is taken, the address is in a tenant that has
+            reached its `max_accounts` and does not count the account yet, or the
+            account is being removed. `limit_reached`: the account already holds
+            as many addresses as it may.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "413":
+          description: The body is over 4 KiB.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          $ref: "#/components/responses/UnprocessableBody"
+        "429":
+          $ref: "#/components/responses/AuthRateLimited"
+        "500":
+          $ref: "#/components/responses/Internal"
+  /api/v1/accounts/{name}/addresses/{address}:
+    delete:
+      operationId: removeAccountAddress
+      tags: [Accounts]
+      summary: Take an address off an API-managed account
+      description: |-
+        What `epistle account address remove` does. The address is percent-encoded
+        and matched in lower case. An address the account does not hold is `400`,
+        and so is its last address: an account always keeps one. A key confined to
+        domains removes addresses of its own accounts only; an account outside its
+        domains is the same `404` as one that does not exist, and it changes no
+        address of a suspended account (`403`). The key and the account are read
+        again where the address is taken off, and a refusal there is the `404`.
+        Audited as `account.address_removed`.
+      x-epistle-scope: [manage:write]
+      parameters:
+        - $ref: "#/components/parameters/AccountName"
+        - name: address
+          in: path
+          required: true
+          description: The address to take off, percent-encoded.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 320
+      responses:
+        "200":
+          description: What was done, as `epistle account address remove --json` prints it.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountAddressChange"
+        "400":
+          $ref: "#/components/responses/InvalidInput"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          description: |-
+            `forbidden`: the key is bound to one account, or is confined to some
+            domains and the account is suspended.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: |-
+            `conflict`: the account is being removed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "429":
+          $ref: "#/components/responses/AuthRateLimited"
+        "500":
+          $ref: "#/components/responses/Internal"
   /api/v1/accounts/{name}/display_name:
     put:
       operationId: setAccountDisplayName
@@ -1374,6 +1661,106 @@ paths:
           $ref: "#/components/responses/UnsupportedMediaType"
         "422":
           $ref: "#/components/responses/UnprocessableBody"
+        "429":
+          $ref: "#/components/responses/AuthRateLimited"
+        "500":
+          $ref: "#/components/responses/Internal"
+  /api/v1/accounts/{name}/quota:
+    put:
+      operationId: setAccountQuota
+      tags: [Accounts]
+      summary: Set the storage quota of an API-managed account
+      description: |-
+        What `epistle account quota` does, with the same size parser and the
+        same store call: `500M`, `10G`, `1T` (K, M, G and T, any case), or `none`
+        to use the server default. A quota of zero is refused, because it would
+        refuse all mail. A quota is room on the server's disk, so only a key that
+        is not confined to domains or bound to an account sets one: any other key
+        is `403`, whatever the account, so it learns nothing of which accounts
+        exist. The key is read again where the quota is written: one revoked,
+        expired, confined or limited to another network while the request waited
+        writes nothing and gets the `404`. Audited as `account.quota_set` (or
+        `account.quota_cleared` for `none`). The body is at most 4 KiB.
+      x-epistle-scope: [manage:write]
+      parameters:
+        - $ref: "#/components/parameters/AccountName"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [quota]
+              additionalProperties: false
+              properties:
+                quota:
+                  type: string
+                  maxLength: 32
+                  examples: ["500M", "10G", "none"]
+      responses:
+        "200":
+          description: What was done, as `epistle account quota --json` prints it.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountQuotaChange"
+        "400":
+          $ref: "#/components/responses/InvalidInput"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          description: |-
+            `forbidden`: the key is confined to some domains or bound to an
+            account.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "413":
+          description: The body is over 4 KiB.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          $ref: "#/components/responses/UnprocessableBody"
+        "429":
+          $ref: "#/components/responses/AuthRateLimited"
+        "500":
+          $ref: "#/components/responses/Internal"
+    delete:
+      operationId: clearAccountQuota
+      tags: [Accounts]
+      summary: Put an API-managed account back on the server default quota
+      description: |-
+        The same as `PUT` with `none`, under the same rules. Audited as
+        `account.quota_cleared`.
+      x-epistle-scope: [manage:write]
+      parameters:
+        - $ref: "#/components/parameters/AccountName"
+      responses:
+        "200":
+          description: What was done.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountQuotaChange"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          description: |-
+            `forbidden`: the key is confined to some domains or bound to an
+            account.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "429":
           $ref: "#/components/responses/AuthRateLimited"
         "500":
@@ -1431,6 +1818,78 @@ paths:
           $ref: "#/components/responses/Unauthenticated"
         "403":
           $ref: "#/components/responses/AccountBoundKey"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/AuthRateLimited"
+        "500":
+          $ref: "#/components/responses/Internal"
+  /api/v1/accounts/{name}/disable:
+    post:
+      operationId: disableAccount
+      tags: [Accounts]
+      summary: Suspend an API-managed account
+      description: |-
+        What `epistle account disable` does: the account stops authenticating and
+        keeps its mail. A key confined to domains suspends the accounts that live
+        entirely inside them; an account outside is the same `404` as one that does
+        not exist. An account already suspended is left alone, answers `unchanged`
+        and writes no audit line. Audited as `account.disabled`.
+      x-epistle-scope: [manage:write]
+      parameters:
+        - $ref: "#/components/parameters/AccountName"
+      responses:
+        "200":
+          description: What was done.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountStateChange"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          description: |-
+            `forbidden`: the key lacks the scope or is bound to one account.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/AuthRateLimited"
+        "500":
+          $ref: "#/components/responses/Internal"
+  /api/v1/accounts/{name}/enable:
+    post:
+      operationId: enableAccount
+      tags: [Accounts]
+      summary: Resume a suspended API-managed account
+      description: |-
+        What `epistle account enable` does. For a key that is not confined to
+        domains or bound to an account; any other is `403` whatever the account. An
+        account already active is left alone, answers `unchanged` and writes no
+        audit line. Audited as `account.enabled`.
+      x-epistle-scope: [manage:write]
+      parameters:
+        - $ref: "#/components/parameters/AccountName"
+      responses:
+        "200":
+          description: What was done.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountStateChange"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          description: |-
+            `forbidden`: the key lacks the scope, or is confined to some domains or to
+            one account.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
         "404":
           $ref: "#/components/responses/NotFound"
         "429":
@@ -1786,9 +2245,11 @@ paths:
         Oldest first, keyset-paged by the queue id (a UUIDv7, so ids sort by
         time). A key confined to some domains sees only entries whose sender
         lies in them; to find a page of its own the server reads at most
-        1000 entries per request, so a page can come back short with a
-        `next_cursor` and the next call carries on. Bounces (empty sender)
-        are shown only to unconfined keys.
+        1000 entries and 16 MiB of envelopes per request, so a page can come
+        back short with a `next_cursor` and the next call carries on. Bounces
+        (empty sender) are shown only to unconfined keys. The cursor is opaque:
+        it is the id of an entry the key reaches, or, when the page ended on an
+        entry of another tenant, a sealed marker that names no entry at all.
       x-epistle-scope: [manage:read]
       parameters:
         - name: limit
@@ -1802,10 +2263,9 @@ paths:
         - name: cursor
           in: query
           required: false
-          description: The `next_cursor` of the previous page.
+          description: The `next_cursor` of the previous page, carried back as it is. A plain entry id, as 0.15.0 issued, is still accepted.
           schema:
             type: string
-            format: uuid
       responses:
         "200":
           description: A page of queue entries.
@@ -1834,8 +2294,7 @@ paths:
                           description: The envelope recipients still pending, Bcc included.
                   next_cursor:
                     type: string
-                    format: uuid
-                    description: Present when more entries remain; absent on the last page.
+                    description: "Present when more entries remain; absent on the last page. It is opaque: carry it back as the `cursor` of the next page."
         "400":
           $ref: "#/components/responses/InvalidInput"
         "401":
@@ -1854,9 +2313,11 @@ paths:
       description: |-
         The rows `epistle queue destinations --json` prints: each recipient domain
         or exchanger on hold (with `until`, `deferrals` and the remote `reason`),
-        then each receiver group at its warm-up cap. At most 1000 rows; `truncated`
-        says there were more. The holds are shared by every tenant, so a key
-        confined to some domains is refused with `403`.
+        then each receiver group at its warm-up cap. At most 1000 rows, read from at
+        most 10000 entries and 16 MiB of envelopes, oldest first; `truncated`
+        says there was more, and then the rows count only what was read. The
+        holds are shared by every tenant, so a key confined to some domains is
+        refused with `403`.
       x-epistle-scope: [manage:read]
       responses:
         "200":
@@ -1883,7 +2344,7 @@ paths:
         (`attempts`, `next_attempt`, `held`, `last_error`), never the message. With
         `headers=true` the header fields of the message are returned too, up to 200
         of them with a value cut at 1000 characters (`headers_truncated` says when
-        something was left out); the body is never read past the blank line. An
+        something was left out); the body is never returned. An
         entry of another tenant answers like one that is not there. An entry
         belongs to the domain the server decided when it queued it, not to the
         sender the message names; one with no owner is for a key with no
@@ -3024,6 +3485,8 @@ paths:
           $ref: "#/components/responses/ScimBadRequest"
         "401":
           $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/ScimForbidden"
         "404":
           $ref: "#/components/responses/ScimNotFound"
         "409":
@@ -3068,6 +3531,8 @@ paths:
           $ref: "#/components/responses/ScimBadRequest"
         "401":
           $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/ScimForbidden"
         "404":
           $ref: "#/components/responses/ScimNotFound"
         "415":
@@ -3091,6 +3556,8 @@ paths:
           description: The account was deleted.
         "401":
           $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/ScimForbidden"
         "404":
           $ref: "#/components/responses/ScimNotFound"
         "429":
@@ -3606,6 +4073,13 @@ components:
         address, `cidr:<network>`, `pair:<login>|<client>` or `account:<login>`.
       schema:
         type: string
+    KeyLabel:
+      name: label
+      in: path
+      required: true
+      description: The label of the key, as `GET /api/v1/keys` lists it.
+      schema:
+        type: string
     BanCidr:
       name: cidr
       in: path
@@ -3691,6 +4165,14 @@ components:
         `forbidden`: the key does not hold the `ban` scope, is confined to some
         domains (the bans belong to the whole server), or is bound to one
         account.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ApiError"
+    KeyForbidden:
+      description: |-
+        `forbidden`: the key does not hold the `key` scope, is bound to one
+        account, or asked for a key that reaches further than itself.
       content:
         application/json:
           schema:
@@ -3782,6 +4264,12 @@ components:
             $ref: "#/components/schemas/ScimError"
     ScimConflict:
       description: A SCIM error with status 409, the user name or an address is taken, or the tenant is at its account cap.
+      content:
+        application/scim+json:
+          schema:
+            $ref: "#/components/schemas/ScimError"
+    ScimForbidden:
+      description: A SCIM error with status "403". A key confined to domains does not resume a suspended account, change its addresses or remove it.
       content:
         application/scim+json:
           schema:
@@ -4286,6 +4774,119 @@ components:
         until:
           type: integer
           description: Unix seconds the ban ends.
+    ApiKey:
+      type: object
+      required: [label, expires_at, ip_cidr, scopes, domains, account]
+      properties:
+        label:
+          type: string
+        expires_at:
+          type: integer
+          nullable: true
+          description: Epoch seconds, or null for a key that does not expire.
+        ip_cidr:
+          type: string
+          nullable: true
+        scopes:
+          type: array
+          items:
+            type: string
+        domains:
+          type: array
+          items:
+            type: string
+        account:
+          type: string
+          nullable: true
+        auto_submitted:
+          type: boolean
+          description: Present, and true, only for a key whose mail is marked automatic.
+    ApiKeyList:
+      type: object
+      required: [keys]
+      properties:
+        keys:
+          type: array
+          items:
+            $ref: "#/components/schemas/ApiKey"
+        next_cursor:
+          type: string
+    ApiKeyCreate:
+      type: object
+      required: [label, scopes]
+      additionalProperties: false
+      properties:
+        label:
+          type: string
+          description: One to 64 plain characters, no space at either end.
+        scopes:
+          type: array
+          items:
+            type: string
+            enum: [manage:read, manage:write, mail:read, mail:write, send, scim, alias, ban, health, key, read, write]
+          description: The scopes of `api-key create`. `read` and `write` are still taken and open both the management and the mail scope of their kind (the mail one only for a key bound to an account).
+        domains:
+          type: array
+          items:
+            type: string
+          description: At most 32 hosted domains. Empty reaches every domain the key that makes it does.
+        account:
+          type: string
+        expires_at:
+          type: string
+          description: Epoch seconds, a date, an RFC 3339 instant or a duration, as the command takes it. Not with `expires_in`.
+        expires_in:
+          type: string
+          description: A duration from now such as `90d`. Not with `expires_at`.
+        ip_cidr:
+          type: string
+        auto_submitted:
+          type: boolean
+    ApiKeyCreated:
+      allOf:
+        - $ref: "#/components/schemas/ApiKey"
+        - type: object
+          required: [key]
+          properties:
+            key:
+              type: string
+              description: The secret, shown once and never again.
+    ApiKeyRevoked:
+      type: object
+      required: [revoked]
+      properties:
+        revoked:
+          type: string
+    AccountQuotaChange:
+      type: object
+      required: [result, action, account, quota_bytes]
+      properties:
+        result:
+          type: string
+          enum: [saved]
+        action:
+          type: string
+          enum: [quota]
+        account:
+          type: string
+        quota_bytes:
+          type: [integer, "null"]
+          description: The quota in bytes, or null for the server default.
+    AccountAddressChange:
+      type: object
+      required: [result, action, account, address]
+      properties:
+        result:
+          type: string
+          enum: [saved]
+        action:
+          type: string
+          enum: ["address add", "address remove"]
+        account:
+          type: string
+        address:
+          type: string
+          description: The address as it is kept, in lower case.
     BanLifted:
       type: object
       required: [changed, target, bans, failures]
@@ -4439,6 +5040,20 @@ components:
           type: string
           maxLength: 128
           description: The person's name, trimmed; no control characters.
+    AccountStateChange:
+      type: object
+      required: [result, action, account, disabled]
+      properties:
+        result:
+          type: string
+          enum: [saved, unchanged]
+        action:
+          type: string
+          enum: [disable, enable]
+        account:
+          type: string
+        disabled:
+          type: boolean
     AccountRemoved:
       type: object
       required: [removed, mailbox_files, masked_addresses, app_passwords, suppressed_addresses, correspondent_addresses, queued_messages_discarded, queued_messages_left, bayes_tokens_removed]

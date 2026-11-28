@@ -2,13 +2,21 @@
 //! every privilege change made through the management API.
 //!
 //! The shape is stable: target `epistle::api::audit`, fields `event`,
-//! `account`, `client_ip`, plus the message. Operators correlate these
-//! from the JSON log output (or via OpenTelemetry). The four privileged
-//! handlers (`create`, `remove`, `set_password`, `enroll_totp`,
-//! `disable_totp`) call [`log_privilege_change`] after a successful
-//! state change so an operator with the bearer token cannot reset the
-//! 2FA of any account, receive the new secret in the response, and leave
-//! no trace.
+//! `account`, `client_ip`, plus the message. The events that name the key
+//! that made the change carry a `key` field with its label (never the
+//! key). Operators correlate these from the JSON log output (or via
+//! OpenTelemetry). The four privileged handlers (`create`, `remove`,
+//! `set_password`, `enroll_totp`, `disable_totp`) call
+//! [`log_privilege_change`] after a successful state change so an operator
+//! with the bearer token cannot reset the 2FA of any account, receive the
+//! new secret in the response, and leave no trace.
+//!
+//! SCIM writes the same events for the same changes: a password it sets
+//! is an `account.password_reset`, and an account it suspends or enables
+//! again is an `account.disabled` or an `account.enabled`, the events the
+//! management route writes; the reset SCIM makes also names the key that
+//! asked. An identity provider that provisions accounts therefore leaves the
+//! same trace as an operator at a terminal.
 //!
 //! What is never logged: the TOTP secret, the password hash, the SCRAM
 //! credentials, the plaintext password, and the bearer token. Those stay
@@ -19,16 +27,23 @@ use std::net::IpAddr;
 
 use crate::config::Protocol;
 
+mod account_edit;
 mod alias;
 mod ban;
 mod carried;
 mod domain;
+mod keys;
 mod queue;
+pub use account_edit::{
+	AddressEvent, QuotaEvent, SuspensionEvent, log_address_change, log_privilege_change_by_key,
+	log_quota_change, log_suspension_change,
+};
 pub use alias::{AliasEvent, log_alias_change};
 pub use ban::{BanEvent, log_ban_change};
 pub use carried::Carried;
 pub use domain::{DomainEvent, log_domain_change};
-pub use queue::{QueueEvent, log_queue_change};
+pub use keys::{KeyEvent, log_key_change};
+pub use queue::{QueueEvent, log_queue_change, log_queue_removed};
 
 /// A privileged action taken against an account through the management API.
 ///
@@ -38,6 +53,10 @@ pub use queue::{QueueEvent, log_queue_change};
 pub enum AuditEvent {
 	/// A dynamic account was removed.
 	AccountRemoved,
+	/// The removal of a dynamic account stopped after part of its footprint
+	/// was cleared: the account may still exist and the removal can be run
+	/// again.
+	AccountRemovalIncomplete,
 	/// A dynamic account's password (argon2id hash + SCRAM) was replaced.
 	PasswordReset,
 	/// A fresh TOTP secret was generated and stored for a dynamic account.
@@ -75,6 +94,7 @@ impl AuditEvent {
 	fn as_str(self) -> &'static str {
 		match self {
 			AuditEvent::AccountRemoved => "account.removed",
+			AuditEvent::AccountRemovalIncomplete => "account.removal_incomplete",
 			AuditEvent::PasswordReset => "account.password_reset",
 			AuditEvent::TotpEnrolled => "account.totp_enrolled",
 			AuditEvent::TotpDisabled => "account.totp_disabled",
@@ -165,6 +185,22 @@ pub fn log_account_removal(
 	);
 }
 
+/// Emit the line of a removal that failed after it had begun to clear the
+/// account's footprint. It is not `account.removed`: the account may still be
+/// there, with part of what it held gone, and the removal is to be repeated.
+pub fn log_account_removal_incomplete(account: &str, client_ip: Option<IpAddr>) {
+	let client_ip = client_ip
+		.map(|ip| ip.to_string())
+		.unwrap_or_else(|| "unknown".to_string());
+	tracing::warn!(
+		target: "epistle::api::audit",
+		event = AuditEvent::AccountRemovalIncomplete.as_str(),
+		account = %crate::log_id::account(account),
+		client_ip = %client_ip,
+		"account removal stopped after part of its footprint was cleared"
+	);
+}
+
 /// Emit a structured audit event for a password-based authentication attempt
 /// (PLAIN / LOGIN / IMAP LOGIN / WebDAV Basic / ManageSieve PLAIN / API
 /// credential-verification). `login` is whatever the client presented as
@@ -220,4 +256,4 @@ pub fn log_auth_busy(login: &str, client_ip: Option<IpAddr>, protocol: Protocol,
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

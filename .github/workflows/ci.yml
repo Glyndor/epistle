@@ -269,6 +269,9 @@ jobs:
       - name: Every required check is reachable from a merge queue
         run: python3 .github/scripts/check_merge_group_triggers.py
 
+      - name: The pin watcher passes its own tests
+        run: bash .github/scripts/checks/pin-watch-tools.test.sh
+
   # The tests of the credential scan, on a runner of their own: they execute files
   # of the change, which the job `no credential-shaped line is added` (dco.yml) never
   # does. They run on every pull request and queue entry (the run is seconds) and
@@ -325,6 +328,20 @@ jobs:
   # happened and fails on a job that was cancelled, so the run is red.
   cancel-first-failure:
     needs: [plan, line-limit, folder-limit, python-tests, secret-scan-tests, audit, sbom-and-licenses]
+    if: ${{ failure() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
+    permissions:
+      contents: read
+      actions: write
+    uses: ./.github/workflows/reusable-cancel-others.yml
+    with:
+      cancel-own: true
+
+  # The package build takes a few minutes and the long suite about forty, so the
+  # failure of the package gets a job of its own: it ends this run and the other
+  # runs of the commit without waiting for the long suite, and it does not hold
+  # back the quick cuts that are already there.
+  cancel-on-package-failure:
+    needs: [debian]
     if: ${{ failure() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
     permissions:
       contents: read

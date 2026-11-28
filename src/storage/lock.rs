@@ -80,6 +80,9 @@ pub(crate) fn open_lock_file(path: &Path) -> std::io::Result<File> {
 #[derive(Debug)]
 pub struct FileLock {
 	file: File,
+	/// Its place in the order of the locks, which tests check.
+	#[cfg(test)]
+	_ranked: super::lock_order::Ranked,
 }
 
 impl FileLock {
@@ -108,7 +111,11 @@ impl FileLock {
 			.open(data_dir.join(".store.lock"))?;
 		loop {
 			if unsafe { libc::flock(file.as_raw_fd(), mode | libc::LOCK_NB) } == 0 {
-				return Ok(Self { file });
+				return Ok(Self {
+					file,
+					#[cfg(test)]
+					_ranked: Default::default(),
+				});
 			}
 			let error = std::io::Error::last_os_error();
 			match error.kind() {
@@ -128,8 +135,16 @@ impl FileLock {
 	/// Blocks until the kernel grants the lock.
 	pub fn acquire(path: &Path) -> std::io::Result<Self> {
 		let file = open_lock_file(path)?;
+		#[cfg(test)]
+		let ranked = super::lock_order::taking(path);
+		#[cfg(test)]
+		reached::note(path);
 		flock_exclusive_blocking(file.as_raw_fd())?;
-		Ok(FileLock { file })
+		Ok(FileLock {
+			file,
+			#[cfg(test)]
+			_ranked: ranked,
+		})
 	}
 
 	/// Try to acquire an exclusive lock on `path` without blocking.
@@ -138,7 +153,11 @@ impl FileLock {
 	pub fn try_acquire(path: &Path) -> std::io::Result<Option<Self>> {
 		let file = open_lock_file(path)?;
 		match flock_exclusive_nonblocking(file.as_raw_fd()) {
-			Ok(()) => Ok(Some(FileLock { file })),
+			Ok(()) => Ok(Some(FileLock {
+				file,
+				#[cfg(test)]
+				_ranked: Default::default(),
+			})),
 			Err(error) if error.raw_os_error() == Some(libc::EWOULDBLOCK) => Ok(None),
 			Err(error) => Err(error),
 		}
@@ -152,5 +171,34 @@ impl Drop for FileLock {
 		// races a kernel teardown has no caller to surface it to, and
 		// re-trying would not yield a different answer.
 		let _ = unsafe { libc::flock(self.file.as_raw_fd(), libc::LOCK_UN) };
+	}
+}
+
+/// Tests that need to know a thread has got as far as waiting for a lock
+/// (to drop a request while its commit waits) register the lock file and
+/// are told when [`FileLock::acquire`] is about to wait for it.
+#[cfg(test)]
+pub(crate) mod reached {
+	use std::path::{Path, PathBuf};
+	use std::sync::{Arc, Mutex};
+
+	static WATCHED: Mutex<Vec<(PathBuf, Arc<tokio::sync::Semaphore>)>> = Mutex::new(Vec::new());
+
+	/// A counter of the acquires of the lock file `path` that have begun.
+	pub(crate) fn watch(path: &Path) -> Arc<tokio::sync::Semaphore> {
+		let counter = Arc::new(tokio::sync::Semaphore::new(0));
+		WATCHED
+			.lock()
+			.expect("watched")
+			.push((path.to_path_buf(), Arc::clone(&counter)));
+		counter
+	}
+
+	pub(super) fn note(path: &Path) {
+		for (watched, counter) in WATCHED.lock().expect("watched").iter() {
+			if watched == path {
+				counter.add_permits(1);
+			}
+		}
 	}
 }

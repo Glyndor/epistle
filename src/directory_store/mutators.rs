@@ -7,7 +7,6 @@
 //! apply are inherited for free.
 
 use crate::util::address::normalize;
-use crate::util::address_reason;
 
 use super::{AccountChanges, AccountStore, DynamicAccount, NewPassword, StoreError};
 
@@ -30,14 +29,36 @@ impl AccountStore {
 	/// `GETQUOTAROOT` and the next delivery quota check see the new
 	/// value. Returns the previous value so the CLI can report the
 	/// prior value and the new value without re-reading the file.
-	/// `NotFound` for static and unknown accounts.
+	/// `NotFound` for static and unknown accounts, `Invalid` for a quota larger
+	/// than the account file can hold.
 	pub fn set_quota_bytes(
 		&self,
 		name: &str,
 		bytes: Option<u64>,
 	) -> Result<Option<u64>, StoreError> {
+		self.set_quota_bytes_if(name, bytes, || true)
+	}
+
+	/// [`set_quota_bytes`](Self::set_quota_bytes) for a caller whose authority
+	/// was decided before the write waited for the store's lock: `authorize` is
+	/// asked under that lock, and a refusal answers like an account that does
+	/// not exist.
+	pub fn set_quota_bytes_if(
+		&self,
+		name: &str,
+		bytes: Option<u64>,
+		authorize: impl FnOnce() -> bool,
+	) -> Result<Option<u64>, StoreError> {
 		let mut previous = None;
+		if bytes.is_some_and(|bytes| bytes > crate::util::quota_size::MAX_QUOTA_BYTES) {
+			return Err(StoreError::Invalid(
+				"a quota cannot be larger than 8191P".to_string(),
+			));
+		}
 		self.mutate_store(|state| {
+			if !authorize() {
+				return Err(StoreError::NotFound(name.to_string()));
+			}
 			let target = state
 				.accounts
 				.iter_mut()
@@ -158,79 +179,6 @@ impl AccountStore {
 		used_by_account || used_by_directory || used_by_alias || used_by_masked
 	}
 
-	/// Add an address to a dynamic account. Runs the same domain check
-	/// and conflict check `add` runs on a fresh dynamic account: a
-	/// malformed address, an address outside the configured domains, or
-	/// an address already routed elsewhere (another account, a static
-	/// alias or a masked address) is rejected. The account must already
-	/// exist; `NotFound` is the answer for static and unknown names.
-	/// Rebuilds the directory so the next delivery attempt resolves the
-	/// new address.
-	pub fn add_address(&self, name: &str, raw: &str) -> Result<(), StoreError> {
-		let raw = normalize(raw);
-		let raw = raw.as_str();
-		let address = address_reason::parse(raw).map_err(StoreError::Invalid)?;
-		self.mutate_store_hosted(|state| {
-			if !self.hosts_on_disk(address.domain())? {
-				return Err(StoreError::Invalid(address_reason::not_handled(
-					address.domain(),
-				)));
-			}
-			let existing_on_self = state
-				.accounts
-				.iter()
-				.find(|account| account.name == name)
-				.ok_or_else(|| StoreError::NotFound(name.to_string()))?
-				.addresses
-				.iter()
-				.any(|existing| normalize(existing) == raw);
-			if existing_on_self || self.address_taken(&state.accounts, Some(name), raw) {
-				return Err(StoreError::Duplicate(raw.to_string()));
-			}
-			let target = state
-				.accounts
-				.iter_mut()
-				.find(|account| account.name == name)
-				.ok_or_else(|| StoreError::NotFound(name.to_string()))?;
-			self.admit_addresses(name, &[raw.to_string()], target.addresses.len() + 1)?;
-			target.addresses.push(raw.to_string());
-			Ok(())
-		})?;
-		Ok(())
-	}
-
-	/// Remove an address from a dynamic account. Refuses to remove the
-	/// last remaining address (the directory requires at least one
-	/// delivery target per account). The account must already exist;
-	/// `NotFound` is the answer for static and unknown names. Rebuilds
-	/// the directory so the next delivery attempt rejects the removed
-	/// address identically to an unknown user.
-	pub fn remove_address(&self, name: &str, raw: &str) -> Result<(), StoreError> {
-		let wanted = normalize(raw);
-		self.mutate_store(|state| {
-			let target = state
-				.accounts
-				.iter_mut()
-				.find(|account| account.name == name)
-				.ok_or_else(|| StoreError::NotFound(name.to_string()))?;
-			let is_target = |existing: &String| normalize(existing) == wanted;
-			if !target.addresses.iter().any(is_target) {
-				return Err(StoreError::Invalid(format!(
-					"address {raw} is not assigned to {name}"
-				)));
-			}
-			// An account always keeps at least one delivery address.
-			if target.addresses.iter().all(is_target) {
-				return Err(StoreError::Invalid(
-					"cannot remove the account's last address".to_string(),
-				));
-			}
-			target.addresses.retain(|existing| !is_target(existing));
-			Ok(())
-		})?;
-		Ok(())
-	}
-
 	// === Account lifecycle =================================================
 	//
 	// The mutators below are simple lookup-and-overwrite calls that the
@@ -300,17 +248,19 @@ impl AccountStore {
 	/// prepared: `authorize` is asked about the account as it is under the
 	/// store's lock. Either every change is written or none is: a value the
 	/// store refuses, a refusal or an unknown account leaves it as it was.
+	/// Returns the account as it was just before the write.
 	pub fn change_account_if(
 		&self,
 		name: &str,
 		changes: AccountChanges,
 		authorize: impl FnOnce(&DynamicAccount) -> bool,
-	) -> Result<(), StoreError> {
+	) -> Result<DynamicAccount, StoreError> {
 		let display_name = changes
 			.display_name
 			.as_deref()
 			.map(|raw| super::display_name::validate(raw).map_err(StoreError::Invalid))
 			.transpose()?;
+		let mut previous = None;
 		self.mutate_store(|state| {
 			let target = state
 				.accounts
@@ -320,6 +270,7 @@ impl AccountStore {
 			if !authorize(target) {
 				return Err(StoreError::NotFound(name.to_string()));
 			}
+			previous = Some(target.clone());
 			if let Some(disabled) = changes.disabled {
 				target.disabled = disabled;
 			}
@@ -334,12 +285,26 @@ impl AccountStore {
 			}
 			Ok(())
 		})?;
-		Ok(())
+		Ok(previous.expect("closure ran"))
 	}
 
 	/// Enable or disable a dynamic account (the SCIM `active` flag).
 	/// Returns the previous state so callers can detect a no-op.
 	pub fn set_disabled(&self, name: &str, disabled: bool) -> Result<bool, StoreError> {
+		self.set_disabled_if(name, disabled, |_| true)
+	}
+
+	/// [`set_disabled`](Self::set_disabled) for a caller whose reach over the
+	/// account was decided before the write: `authorize` is asked about the
+	/// account as it is under the store's lock, just before it is changed, and
+	/// a refusal answers like an account that does not exist. The returned
+	/// previous state is the one read under that same lock.
+	pub fn set_disabled_if(
+		&self,
+		name: &str,
+		disabled: bool,
+		authorize: impl FnOnce(&DynamicAccount) -> bool,
+	) -> Result<bool, StoreError> {
 		let mut previous = None;
 		self.mutate_store(|state| {
 			let target = state
@@ -347,6 +312,9 @@ impl AccountStore {
 				.iter_mut()
 				.find(|account| account.name == name)
 				.ok_or_else(|| StoreError::NotFound(name.to_string()))?;
+			if !authorize(target) {
+				return Err(StoreError::NotFound(name.to_string()));
+			}
 			previous = Some(target.disabled);
 			target.disabled = disabled;
 			Ok(())
