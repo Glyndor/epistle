@@ -22,6 +22,18 @@ struct Fake {
 	superuser: bool,
 	/// What the update asked `prepare_keys` for, as to the panel.
 	panel_asked: Option<bool>,
+	/// The services `up -d` recreates.
+	recreated: Vec<&'static str>,
+	/// The services whose `restart` leaves them with the same start.
+	stuck: Vec<&'static str>,
+	/// The services with no container until `up -d` creates them.
+	absent: Vec<&'static str>,
+	/// How many times each service has started since the update began.
+	starts: std::collections::BTreeMap<String, i64>,
+	/// The version the services report; `None` is the installed one.
+	version: Option<&'static str>,
+	/// How many of the next start-time reads fail.
+	unreadable: usize,
 }
 
 impl Fake {
@@ -72,7 +84,41 @@ impl UpdateHost for Fake {
 		self.call("write", String::new())
 	}
 	fn podup(&mut self, step: &[String]) -> Result<(), String> {
-		self.call("podup", format!(" {}", step.join(" ")))
+		self.call("podup", format!(" {}", step.join(" ")))?;
+		let words: Vec<&str> = step.iter().map(String::as_str).collect();
+		if self.fail == Some("restart") && words.first() == Some(&"restart") {
+			return Err("restart failed".to_string());
+		}
+		match words.as_slice() {
+			["up", "-d"] => {
+				self.absent.clear();
+				for service in &self.recreated {
+					*self.starts.entry(service.to_string()).or_default() += 1;
+				}
+			}
+			["restart", service] if !self.stuck.contains(service) => {
+				*self.starts.entry(service.to_string()).or_default() += 1;
+			}
+			_ => {}
+		}
+		Ok(())
+	}
+	fn started_at(&mut self, service: &str) -> Result<Option<i64>, String> {
+		if self.unreadable > 0 {
+			self.unreadable -= 1;
+			return Err("podup ps failed".to_string());
+		}
+		if self.absent.contains(&service) {
+			return Ok(None);
+		}
+		Ok(Some(100 + self.starts.get(service).copied().unwrap_or(0)))
+	}
+	fn running_version(&mut self, service: &str) -> Result<String, String> {
+		self.call("version", format!(" {service}"))?;
+		Ok(self
+			.version
+			.unwrap_or(env!("CARGO_PKG_VERSION"))
+			.to_string())
 	}
 	fn wait_healthy(&mut self, service: &str) -> Result<(), String> {
 		self.call("healthy", format!(" {service}"))
@@ -102,10 +148,8 @@ fn plan(rewrite: bool) -> UpdatePlan {
 		rewrite: rewrite.then(|| "{}".to_string()),
 		diff: Vec::new(),
 		notes: Vec::new(),
-		steps: vec![
-			Step(vec!["up".into(), "-d".into()]),
-			Step(vec!["restart".into(), "mail".into()]),
-		],
+		steps: vec![Step(vec!["up".into(), "-d".into()])],
+		host_binary: vec!["mail"],
 		config_path: PathBuf::from("/etc/epistle/mail.toml"),
 		panel: false,
 		images: Change {
@@ -117,4 +161,5 @@ fn plan(rewrite: bool) -> UpdatePlan {
 
 mod dumps;
 mod images;
+mod restarts;
 mod steps;

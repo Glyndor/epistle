@@ -6,10 +6,11 @@
 //! digest or a hardening option reaches installs that ran `epistle init`
 //! with an older release. The difference is shown, the file is replaced
 //! atomically, and `podup up -d` recreates only the services whose
-//! definition changed. The default `mail` service runs the host's
-//! `/usr/bin/epistle`, which the package just replaced, so it is restarted
-//! when `up` did not already recreate it. A custom `mail` image is the
-//! operator's: it is pulled before `up`.
+//! definition changed. The default `mail` and `certs` services run the host's
+//! `/usr/bin/epistle`, which the package just replaced, so each is restarted
+//! when `up` did not already recreate it, and the update fails unless every
+//! one of them the stack has runs the installed version. A custom `mail`
+//! image is the operator's: it is pulled before `up`.
 //!
 //! The legacy `rewrite_default_image` helper lived here; the logic it
 //! carried (rewriting a managed image to the build-time CLI version) no
@@ -39,6 +40,9 @@ pub(super) struct UpdatePlan {
 	pub(super) notes: Vec<String>,
 	/// The podup steps, in order.
 	pub(super) steps: Vec<Step>,
+	/// The services that run the host's epistle binary, which has to be
+	/// restarted when `up` did not recreate them.
+	pub(super) host_binary: Vec<&'static str>,
 	/// The config path the `mail` service serves, which `status` reads.
 	pub(super) config_path: std::path::PathBuf,
 	/// Whether the new stack runs the panel, which needs its secrets in place
@@ -92,12 +96,18 @@ pub(super) fn plan_update_in(
 		.get("x-epistle-managed-image")
 		.and_then(Value::as_bool)
 		.unwrap_or(false);
-	let steps = if !managed {
-		vec![step(&["pull"]), step(&["up", "-d"])]
-	} else if old["services"]["mail"] == new["services"]["mail"] {
-		vec![step(&["up", "-d"]), step(&["restart", "mail"])]
-	} else {
+	let steps = if managed {
 		vec![step(&["up", "-d"])]
+	} else {
+		vec![step(&["pull"]), step(&["up", "-d"])]
+	};
+	let host_binary = if managed {
+		["mail", "certs"]
+			.into_iter()
+			.filter(|service| new["services"].get(*service).is_some())
+			.collect()
+	} else {
+		Vec::new()
 	};
 	let changed = regenerated.text != existing;
 	Ok(UpdatePlan {
@@ -109,6 +119,7 @@ pub(super) fn plan_update_in(
 		rewrite: changed.then_some(regenerated.text),
 		notes: regenerated.notes,
 		steps,
+		host_binary,
 		config_path: regenerated.config_path,
 		panel: regenerated.panel,
 		images: super::images::change(&old, &new),
@@ -336,6 +347,14 @@ impl execute::UpdateHost for Live<'_> {
 
 	fn wait_healthy(&mut self, service: &str) -> Result<(), String> {
 		super::health::wait_healthy(self.podup, self.compose, service, HEALTH_TIMEOUT)
+	}
+
+	fn started_at(&mut self, service: &str) -> Result<Option<i64>, String> {
+		super::started::service_started_at(self.podup, self.compose, service)
+	}
+
+	fn running_version(&mut self, service: &str) -> Result<String, String> {
+		super::started::service_version(self.podup, self.compose, service)
 	}
 
 	fn runs_certs(&self) -> bool {

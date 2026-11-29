@@ -7,6 +7,8 @@ use std::path::PathBuf;
 use super::UpdatePlan;
 use crate::cli::stack::images::{Change, Outcome};
 
+mod restart;
+
 /// What carrying out an update needs from the host.
 pub(super) trait UpdateHost {
 	/// Whether the stack runs its own PostgreSQL (a `db` service).
@@ -34,6 +36,11 @@ pub(super) trait UpdateHost {
 	fn podup(&mut self, step: &[String]) -> Result<(), String>;
 	/// Wait until `service` reports healthy.
 	fn wait_healthy(&mut self, service: &str) -> Result<(), String>;
+	/// Epoch seconds at which `service` started; `None` when it has no
+	/// container.
+	fn started_at(&mut self, service: &str) -> Result<Option<i64>, String>;
+	/// The version the epistle binary of the running `service` reports.
+	fn running_version(&mut self, service: &str) -> Result<String, String>;
 	/// Whether the compose file runs the certificates container.
 	fn runs_certs(&self) -> bool;
 	/// Wait until `service` is up with the same start, the way `stack certs`
@@ -80,9 +87,11 @@ pub(super) fn execute(host: &mut impl UpdateHost, plan: &UpdatePlan) -> Result<(
 	} else {
 		host.log("compose.yaml is current");
 	}
+	let before = restart::started_before(host, &plan.host_binary);
 	for step in &plan.steps {
 		host.podup(&step.0)?;
 	}
+	restart::restart_unrecreated(host, &before).map_err(|error| format!("{error}. {ROLLBACK}"))?;
 	// Only now is `db` running with the admin secret mounted. Mail's open
 	// sessions keep the renamed role's superuser until it reconnects.
 	if host.has_database()
@@ -91,19 +100,23 @@ pub(super) fn execute(host: &mut impl UpdateHost, plan: &UpdatePlan) -> Result<(
 			.map_err(|error| format!("{error}. {ROLLBACK}"))?
 	{
 		host.log("the epistle role no longer has SUPERUSER; epistle_admin holds it");
-		host.podup(&["restart".to_string(), "mail".to_string()])?;
+		host.podup(&["restart".to_string(), "mail".to_string()])
+			.map_err(|error| format!("{error}. {ROLLBACK}"))?;
 	}
 	host.wait_healthy("mail")
 		.map_err(|error| format!("{error}. {ROLLBACK}"))?;
-	// A split stack renews the certificate in the `certs` container, and the
-	// update just recreated it. The update waits for it to settle the way
-	// `stack certs` does and fails when it does not: an upgrade that
-	// reports success with nothing renewing is not an upgrade.
+	// A split stack renews the certificate in the `certs` container, which
+	// `up` or the restart above has just started. The update waits for it to
+	// settle the way `stack certs` does and fails when it does not: an
+	// upgrade that reports success with nothing renewing is not an upgrade.
 	let runs_certs = host.runs_certs();
 	if runs_certs {
 		host.wait_steady("certs")
 			.map_err(|error| format!("{error}. {ROLLBACK}"))?;
 	}
+	// Before anything the rollback needs is removed.
+	restart::verify(host, &before, env!("CARGO_PKG_VERSION"))
+		.map_err(|error| format!("{error}. {ROLLBACK}"))?;
 	let areas = restart_areas(runs_certs);
 	let failing = host.failing_areas(&areas);
 	if !failing.is_empty() {

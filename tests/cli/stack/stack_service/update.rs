@@ -1,14 +1,23 @@
 use super::helpers::*;
 
 /// A podup shim that logs each call on one line and answers `ps` with a
-/// healthy mail service, so the update's health wait passes at once.
+/// healthy mail service, so the update's health wait passes at once. Each
+/// `restart` gives mail a later start, and `exec` answers with the installed
+/// version.
 fn healthy_shim(log: &std::path::Path) -> String {
+	shim_running(log, env!("CARGO_PKG_VERSION"))
+}
+
+/// [`healthy_shim`] with a mail binary that reports `version`.
+fn shim_running(log: &std::path::Path, version: &str) -> String {
 	format!(
 		"#!/bin/sh\n\
 		 printf '%s\\n' \"$*\" >> {log}\n\
 		 case \"$*\" in\n\
 		 \t--version) printf '\\npodup version v6.0.0\\n\\n' ;;\n\
-		 \t*' ps '*) printf '%s' '[{{\"Service\":\"mail\",\"State\":\"running\",\"Health\":\"healthy\",\"ExitCode\":0,\"Image\":\"x\"}}]' ;;\n\
+		 \t*' restart '*) echo >> {log}.starts ;;\n\
+		 \t*' exec '*) echo 'epistle {version}' ;;\n\
+		 \t*' ps '*) touch {log}.starts; printf '[{{\"Service\":\"mail\",\"State\":\"running\",\"Health\":\"healthy\",\"ExitCode\":0,\"Image\":\"x\",\"StartedAt\":%s}}]' \"$(($(wc -l < {log}.starts)))\" ;;\n\
 		 esac\n\
 		 exit 0\n",
 		log = log.display()
@@ -85,9 +94,11 @@ fn update_renders_the_compose_file_again_then_restarts_mail_on_the_new_binary() 
 		[
 			"--version".to_string(),
 			call("up -d"),
+			call("restart mail"),
+			call("exec -T mail /usr/bin/epistle --version"),
 			call("autostart install --no-start")
 		],
-		"the rewritten file is brought up"
+		"the rewritten file is brought up and mail, not recreated, is restarted"
 	);
 	let stderr = String::from_utf8_lossy(&out.stderr);
 	assert!(
@@ -111,9 +122,68 @@ fn update_renders_the_compose_file_again_then_restarts_mail_on_the_new_binary() 
 			"--version".to_string(),
 			call("up -d"),
 			call("restart mail"),
+			call("exec -T mail /usr/bin/epistle --version"),
 			call("autostart install --no-start")
 		],
-		"a current file leaves mail's definition alone, so mail is restarted for the new binary"
+		"a current file is not recreated either, so mail is restarted"
+	);
+}
+
+#[test]
+fn update_fails_when_mail_still_runs_another_version() {
+	let dir = tempfile::tempdir().unwrap();
+	let shim = dir.path().join("bin");
+	let log = dir.path().join("argv.log");
+	install_podup_shim(&shim, &shim_running(&log, "0.0.1"));
+	let data = data_dir_with_compose(dir.path());
+	let cfg = write_config(&data);
+	std::fs::write(
+		data.join("compose/compose.yaml"),
+		format!(
+			r#"{{"x-epistle-managed-image":true,"services":{{"mail":{{"image":"{image}","command":["serve","--config",{cfg:?}],"volumes":["data:/data"]}}}},"volumes":{{"data":{{}}}}}}"#,
+			image = pinned_image("mail"),
+		),
+	)
+	.unwrap();
+	let out = run_with_podup(
+		&["stack", "--config", cfg.to_str().unwrap(), "update"],
+		&shim,
+	);
+	let stderr = String::from_utf8_lossy(&out.stderr);
+	assert_eq!(out.status.code(), Some(1), "{stderr}");
+	assert!(stderr.contains("mail runs epistle 0.0.1"), "{stderr}");
+}
+
+#[test]
+fn update_shows_why_the_version_could_not_be_asked() {
+	let dir = tempfile::tempdir().unwrap();
+	let shim = dir.path().join("bin");
+	let log = dir.path().join("argv.log");
+	let refusing = healthy_shim(&log).replace(
+		&format!("echo 'epistle {}'", env!("CARGO_PKG_VERSION")),
+		"echo 'the container is not running' >&2; exit 125",
+	);
+	install_podup_shim(&shim, &refusing);
+	let data = data_dir_with_compose(dir.path());
+	let cfg = write_config(&data);
+	std::fs::write(
+		data.join("compose/compose.yaml"),
+		format!(
+			r#"{{"x-epistle-managed-image":true,"services":{{"mail":{{"image":"{image}","command":["serve","--config",{cfg:?}],"volumes":["data:/data"]}}}},"volumes":{{"data":{{}}}}}}"#,
+			image = pinned_image("mail"),
+		),
+	)
+	.unwrap();
+	let out = run_with_podup(
+		&["stack", "--config", cfg.to_str().unwrap(), "update"],
+		&shim,
+	);
+	let stderr = String::from_utf8_lossy(&out.stderr);
+	assert_eq!(out.status.code(), Some(1), "{stderr}");
+	assert!(
+		stderr.contains("the container is not running")
+			&& stderr.contains("podup exec mail exited"),
+		"{stderr}"
 	);
 }
 

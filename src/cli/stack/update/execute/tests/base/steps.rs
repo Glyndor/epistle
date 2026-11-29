@@ -76,12 +76,13 @@ fn an_epistle_superuser_is_taken_apart_and_mail_reconnects() {
 	};
 	execute(&mut host, &plan(true)).unwrap();
 	assert_eq!(
-		host.calls[host.calls.len() - 7..],
+		host.calls[host.calls.len() - 8..],
 		[
 			"podup restart mail",
 			"harden",
 			"podup restart mail",
 			"healthy mail",
+			"version mail",
 			"status",
 			"discard",
 			"images ghcr.io/glyndor/epistle:0.12.5"
