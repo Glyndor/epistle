@@ -258,7 +258,7 @@ impl AccountStore {
 		let display_name = changes
 			.display_name
 			.as_deref()
-			.map(|raw| super::display_name::validate(raw).map_err(StoreError::Invalid))
+			.map(|raw| super::display_name::validate_new(raw).map_err(StoreError::Invalid))
 			.transpose()?;
 		let mut previous = None;
 		self.mutate_store(|state| {

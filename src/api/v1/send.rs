@@ -243,10 +243,13 @@ pub async fn send(
 	let date = crate::clock::rfc5322(std::time::SystemTime::now());
 	let message_id = format!("<{}@{domain}>", uuid::Uuid::now_v7());
 	let display_name = match request.from_name.as_deref() {
-		Some(raw) => crate::directory_store::display_name::validate(raw).map_err(|why| {
+		Some(raw) => crate::directory_store::display_name::validate_new(raw).map_err(|why| {
 			ApiError::value_not_allowed("from_name", &format!("Invalid from_name: {why}."))
 		})?,
-		None => state.store().display_name(&account),
+		None => state
+			.store()
+			.display_name(&account)
+			.and_then(|name| crate::directory_store::display_name::publishable(&name)),
 	};
 	let from = super::send_from::from_header(display_name.as_deref(), &request.from);
 	let data = super::send_message::build(

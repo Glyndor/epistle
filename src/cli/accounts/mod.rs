@@ -105,7 +105,7 @@ pub(super) fn add_with_display_name(
 	json: bool,
 ) -> ExitCode {
 	let name = &crate::cli::account::name::for_new_account(name);
-	let display_name = match display_name.map(crate::directory_store::display_name::validate) {
+	let display_name = match display_name.map(crate::directory_store::display_name::validate_new) {
 		None => None,
 		Some(Ok(stored)) => stored,
 		Some(Err(why)) => return super::exit::refused(format_args!("account {name}: {why}")),

@@ -355,7 +355,11 @@ impl AccountStore {
 			fresh.name = name.to_string();
 			credential_reset::carry(&state.accounts[slot], &mut fresh, new_password);
 			normalize::account(&mut fresh);
-			fresh.display_name = display_name::stored(fresh.display_name.as_deref())?;
+			// A name the account already has stays: refusing it here would
+			// refuse every other change to the account.
+			if fresh.display_name != state.accounts[slot].display_name {
+				fresh.display_name = display_name::stored(fresh.display_name.as_deref())?;
+			}
 			// The same checks `add` runs, except for an address the account
 			// already holds: a replacement that keeps it is not claiming it.
 			let held: Vec<String> = state.accounts[slot]
