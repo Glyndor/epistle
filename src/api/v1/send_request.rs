@@ -42,7 +42,9 @@ fn null_as_false<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bo
 	Option::<bool>::deserialize(deserializer).map(Option::unwrap_or_default)
 }
 
+/// A field it does not have is refused, so a misspelled one is never dropped in silence.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SendRequest {
 	pub(super) from: String,
 	pub(super) to: Vec<Recipient>,
@@ -125,7 +127,9 @@ pub struct SendRequest {
 
 /// An attachment or inline part: base64 `data`, with the type detected
 /// from the bytes and the name when `content_type` is empty.
+/// A field it does not have is refused, so a misspelled one is never dropped in silence.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PartRequest {
 	#[serde(default)]
 	pub(super) name: Option<String>,

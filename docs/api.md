@@ -401,7 +401,7 @@ its answer is **plain text**, with no `error` object:
 |---|---|---|
 | `400` | Malformed JSON, a query or path value of the wrong type, a path id that is not a UUID | `Failed to parse the request body as JSON: ...`, `Invalid URL: ...`, `Failed to deserialize query string: ...` |
 | `415` | A body without `Content-Type: application/json` | The text "Expected request with `Content-Type: application/json`" |
-| `422` | A required field missing or of the wrong type | `Failed to deserialize the JSON body into the target type: ...` naming the field |
+| `422` | A required field missing or of the wrong type, or an unknown field on a route that refuses them | `Failed to deserialize the JSON body into the target type: ...` naming the field |
 | `413` | A request body over the size limit | `Failed to buffer the request body: length limit exceeded` |
 | `404` | A path that is not a route | Empty |
 | `405` | A route with another method | Empty, with an `allow` header |
@@ -555,12 +555,14 @@ given for it is the one written in the header.
 
 A refusal for a limit names the limit: `Too many recipients; the maximum is 100.`, the same for attachments, custom headers, `reply_to`, `list_unsubscribe`, `references` and the `extra` map.
 
-Fields the server does not know are ignored. Every value that ends up on a
+A field the server does not know is refused with the plain text `422`
+described above, which names it, and nothing is sent; this covers the request
+and each entry of `attachments` and `inline`. An unknown key in a recipient
+object is refused too, without being named. Every value that ends up on a
 header line, attachment names and types included, may not hold a control
-character other than a tab and is at most 1000 bytes. Nothing in `headers`
-can replace `From`, `To`, `Date`, `Message-ID`, a signature or the MIME
-structure, and the server removes `X-Epistle-Attachment-Warning` if you send
-it.
+character other than a tab and is at most 1000 bytes. Nothing in `headers` can
+replace `From`, `To`, `Date`, `Message-ID`, a signature or the MIME structure,
+and the server removes `X-Epistle-Attachment-Warning` if you send it.
 
 **Who may be the sender.** The sender has to be an address the acting account
 owns. A key bound to one account acts for that account. Any other key acts
@@ -1567,6 +1569,8 @@ RFC 6749 and 8628. Wrong credentials and a wrong code give the same answer.
 | `403 forbidden_from` | `from` or `sender` is not an address of the account the key acts for |
 | `403 sending_off` | The account's `send` switch is off; turn it on with `epistle account set NAME --send on` |
 | `422` with text/plain and `missing field` | The body lacks a required field (`from`, `to`; for SCIM, `userName`, `active`) |
+| `422` with text/plain and `unknown field` | `POST /api/v1/send` got a field it does not have, such as a misspelled one; correct or remove it |
+| `422` with text/plain and `did not match any variant` | A recipient object in `to`, `cc`, `bcc` or `reply_to` has a key other than `name` and `address`, or lacks one of them |
 | `400` with text/plain | The JSON is malformed, or a UUID in the path is not one |
 | `413` JSON vs plain text | JSON `message_too_large`: the message built from your fields is over the limit. Plain text: the request body itself is |
 | `422 marketing_refused` | A `marketing` message with no https `list_unsubscribe` and `list_unsubscribe_post`, or every recipient is suppressed |
@@ -1610,6 +1614,10 @@ order of keys and of list entries where this guide does not state one, the text
 of the plain-text rejections, and the contents of the descriptions in the
 OpenAPI document. A client should ignore fields it does not know and treat an
 unknown error code by its status.
+
+One change of behaviour was made on purpose within version 1: `POST /api/v1/send`
+refuses a field it does not know with the plain text `422`, where releases up
+to 0.16.0 ignored it. A client that sends an extra field has to remove it.
 
 `/jmap`, `/scim/v2` and `/oauth` follow their RFCs and are as stable as the
 parts of them this server implements; the OpenAPI document lists what it
