@@ -34,6 +34,10 @@ struct Fake {
 	version: Option<&'static str>,
 	/// How many of the next start-time reads fail.
 	unreadable: usize,
+	/// The services whose merged definition does not mount the host binary.
+	unmounted: Vec<&'static str>,
+	/// Where the merged definition binds the host binary, when not on its own path.
+	bound_at: Option<&'static str>,
 }
 
 impl Fake {
@@ -113,8 +117,13 @@ impl UpdateHost for Fake {
 		}
 		Ok(Some(100 + self.starts.get(service).copied().unwrap_or(0)))
 	}
-	fn running_version(&mut self, service: &str) -> Result<String, String> {
-		self.call("version", format!(" {service}"))?;
+	fn running_version(&mut self, service: &str, path: &str) -> Result<String, String> {
+		let detail = if path == "/usr/bin/epistle" {
+			format!(" {service}")
+		} else {
+			format!(" {service} {path}")
+		};
+		self.call("version", detail)?;
 		Ok(self
 			.version
 			.unwrap_or(env!("CARGO_PKG_VERSION"))
@@ -122,6 +131,21 @@ impl UpdateHost for Fake {
 	}
 	fn wait_healthy(&mut self, service: &str) -> Result<(), String> {
 		self.call("healthy", format!(" {service}"))
+	}
+	fn host_binary_services(
+		&mut self,
+		candidates: &[&'static str],
+	) -> Result<Vec<(&'static str, String)>, String> {
+		if self.fail == Some("mounts") {
+			return Err("mounts failed".to_string());
+		}
+		let bound = self.bound_at.unwrap_or("/usr/bin/epistle");
+		Ok(candidates
+			.iter()
+			.copied()
+			.filter(|service| !self.unmounted.contains(service))
+			.map(|service| (service, bound.to_string()))
+			.collect())
 	}
 	fn runs_certs(&self) -> bool {
 		self.certs

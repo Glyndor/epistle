@@ -10,6 +10,9 @@ use serde::Deserialize;
 use super::{build_command, compose_path};
 use crate::cli::status::parse_rfc3339;
 
+mod mounts;
+pub(in crate::cli) use mounts::host_binary_services;
+
 /// What `podup ps` is reported to have done when it ran out of time.
 const TIMED_OUT: &str = "podup ps timed out";
 
@@ -116,25 +119,16 @@ pub(in crate::cli) fn service_started_at(
 	parse_service_started(&ps_json_with(podup, compose, UPDATE_TIMEOUT)?, service)
 }
 
-/// The version the epistle binary mounted in the running `service` reports.
-/// The mount keeps the file the container started with, so a binary replaced
-/// on the host since then does not show here.
+/// The version the epistle binary bound at `path` in the running `service`
+/// reports. The mount keeps the file the container started with, so a binary
+/// replaced on the host since then does not show here.
 pub(in crate::cli) fn service_version(
 	podup: &str,
 	compose: &Path,
 	service: &str,
+	path: &str,
 ) -> Result<String, String> {
-	let mut command = build_command(
-		podup,
-		compose,
-		&[
-			"exec",
-			"-T",
-			service,
-			crate::cli::init::HOST_EPISTLE_PATH,
-			"--version",
-		],
-	);
+	let mut command = build_command(podup, compose, &["exec", "-T", service, path, "--version"]);
 	let (status, bytes) = crate::cli::status::bounded::output_until_showing_stderr(
 		&mut command,
 		Instant::now() + UPDATE_TIMEOUT,

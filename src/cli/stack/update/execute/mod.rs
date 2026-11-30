@@ -39,8 +39,15 @@ pub(super) trait UpdateHost {
 	/// Epoch seconds at which `service` started; `None` when it has no
 	/// container.
 	fn started_at(&mut self, service: &str) -> Result<Option<i64>, String>;
-	/// The version the epistle binary of the running `service` reports.
-	fn running_version(&mut self, service: &str) -> Result<String, String>;
+	/// The version the epistle binary bound at `path` in the running `service`
+	/// reports.
+	fn running_version(&mut self, service: &str, path: &str) -> Result<String, String>;
+	/// Of `candidates`, the services whose definition, with the operator's
+	/// override merged in, mounts the host's epistle binary.
+	fn host_binary_services(
+		&mut self,
+		candidates: &[&'static str],
+	) -> Result<Vec<(&'static str, String)>, String>;
 	/// Whether the compose file runs the certificates container.
 	fn runs_certs(&self) -> bool;
 	/// Wait until `service` is up with the same start, the way `stack certs`
@@ -87,7 +94,8 @@ pub(super) fn execute(host: &mut impl UpdateHost, plan: &UpdatePlan) -> Result<(
 	} else {
 		host.log("compose.yaml is current");
 	}
-	let before = restart::started_before(host, &plan.host_binary);
+	let host_binary = restart::mounting(host, &plan.host_binary);
+	let before = restart::started_before(host, &host_binary);
 	for step in &plan.steps {
 		host.podup(&step.0)?;
 	}
