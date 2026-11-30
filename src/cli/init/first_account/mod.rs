@@ -176,7 +176,7 @@ impl FirstAccount {
 			format!("{local:?} cannot give an account name: {fault}{converted}")
 		})?;
 		if let Some(raw) = &self.display_name {
-			crate::directory_store::display_name::validate(raw)
+			crate::directory_store::display_name::validate_new(raw)
 				.map_err(|why| format!("display_name: {why}"))?;
 		}
 		if let Some(mailbox) = &self.fbl_mailbox {
@@ -303,7 +303,7 @@ pub(super) fn create(
 		let display_name = first
 			.display_name
 			.as_deref()
-			.map(crate::directory_store::display_name::validate)
+			.map(crate::directory_store::display_name::validate_new)
 			.transpose()
 			.map_err(|why| fail(why.to_string()))?
 			.flatten();

@@ -232,19 +232,13 @@ pub(super) fn display_names(
 				.iter()
 				.map(|account| (&account.name, &account.display_name)),
 		)
-		.filter_map(|(name, shown)| Some((name.clone(), publishable(shown.as_deref()?)?)))
+		.filter_map(|(name, shown)| {
+			Some((
+				name.clone(),
+				super::display_name::publishable(shown.as_deref()?)?,
+			))
+		})
 		.collect()
-}
-
-/// `raw` when it may be written into mail on the account's behalf. A name
-/// read from `accounts.toml` was not checked on the way in, and one with a
-/// line break would silence the reply that carries it.
-fn publishable(raw: &str) -> Option<String> {
-	let shown = super::display_name::validate(raw).ok()??;
-	let hidden = shown.chars().any(|c| {
-		crate::util::validation::is_bidi_or_invisible(c) || matches!(c, '\u{2028}' | '\u{2029}')
-	});
-	(!hidden).then_some(shown)
 }
 
 /// Per-account storage quota (bytes) for every dynamic account that

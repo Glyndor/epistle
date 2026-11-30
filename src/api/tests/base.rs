@@ -30,6 +30,15 @@ pub(in crate::api) fn sha256_hash(token: &str) -> String {
 }
 
 pub(in super::super) fn test_state(dir: &std::path::Path, queued: usize) -> ApiState {
+	test_state_named(dir, queued, None)
+}
+
+/// [`test_state`] whose configured account `alice` has a display name.
+pub(in super::super) fn test_state_named(
+	dir: &std::path::Path,
+	queued: usize,
+	display_name: Option<&str>,
+) -> ApiState {
 	let spool = FsSpool::open(dir).expect("open spool");
 	for i in 0..queued {
 		spool
@@ -52,7 +61,7 @@ pub(in super::super) fn test_state(dir: &std::path::Path, queued: usize) -> ApiS
 	let accounts = vec![crate::config::Account {
 		send: None,
 		receive: None,
-		display_name: None,
+		display_name: display_name.map(str::to_string),
 		name: "alice".to_string(),
 		addresses: vec!["alice@example.org".to_string()],
 		password_hash: Some("$argon2id$secret".to_string()),

@@ -74,13 +74,18 @@ pub(super) fn identity_get(
 	if !principal.admits_account(&view.name, &view.addresses) {
 		return json!(["error", { "type": "accountNotFound" }, call_id]);
 	}
+	let shown = view
+		.display_name
+		.as_deref()
+		.and_then(crate::directory_store::display_name::publishable)
+		.unwrap_or_default();
 	let list: Vec<Value> = view
 		.addresses
 		.iter()
 		.map(|address| {
 			json!({
 				"id": address,
-				"name": view.display_name.as_deref().unwrap_or_default(),
+				"name": shown,
 				"email": address,
 				"replyTo": null,
 				"bcc": null,
