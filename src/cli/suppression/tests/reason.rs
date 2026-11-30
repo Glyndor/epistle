@@ -143,7 +143,10 @@ fn a_tenants_list_is_listed_and_cleared_from_the_cli() {
 		json: false,
 	};
 	assert_eq!(tenant(&config, list_it, &mut out), ExitCode::SUCCESS);
-	assert_eq!(String::from_utf8(out).expect("utf8"), "gone@example.net\n");
+	assert_eq!(
+		String::from_utf8(out).expect("utf8"),
+		"gone@example.net\t1970-01-01T00:00:01Z\t550\tuntil 1970-04-01T00:00:01Z\n"
+	);
 	let mut out = Vec::new();
 	let remove = TenantCli::Remove {
 		tenant: "acme".into(),

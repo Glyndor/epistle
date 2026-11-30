@@ -796,8 +796,10 @@ entry that reaches the limit is read whole.
 `POST /api/v1/suppression` adds one and `DELETE /api/v1/suppression/{address}`
 clears one. The POST body is `{"address": "recipient@example.net"}` with an
 optional `reason` (at most 512 characters, no control or invisible formatting
-characters). The reason is stored with the entry; the suppression listing
-returns addresses only. The address is validated by the server, and adding an
+characters). The listing returns `addresses` and, in the same order,
+`entries`, each with its `scope` (`account`, `tenant` or `server`) and, when
+recorded, `since`, `reason` and `until`; an entry with no `until` does not
+expire. The address is validated by the server, and adding an
 address already on the list succeeds without replacing its first reason or
 timestamp.
 `?account=` selects one account name or sending address's list instead of the

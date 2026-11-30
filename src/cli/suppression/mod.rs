@@ -269,7 +269,7 @@ fn tenant(config: &Config, action: TenantCli, out: &mut impl std::io::Write) -> 
 				return super::json_out::print(out, &serde_json::Value::Array(rows));
 			}
 			for entry in &entries {
-				if writeln!(out, "{}", super::term::sanitize(&entry.address)).is_err() {
+				if writeln!(out, "{}", line(entry)).is_err() {
 					return ExitCode::FAILURE;
 				}
 			}
@@ -465,6 +465,23 @@ pub(super) fn run_legacy(
 	list(config, account, false, out)
 }
 
+/// One address per line; when the date and the reason were recorded they
+/// follow, tab separated, and then the end of an entry that has one, so
+/// `cut -f1` still yields the bare addresses.
+fn line(entry: &crate::queue::Suppressed) -> String {
+	let address = super::term::sanitize(&entry.address);
+	let mut line = match (entry.since.map(crate::clock::rfc3339), &entry.reason) {
+		(Some(since), Some(reason)) => {
+			format!("{address}\t{since}\t{}", super::term::sanitize(reason))
+		}
+		_ => address,
+	};
+	if let Some(until) = entry.until {
+		line.push_str(&format!("\tuntil {}", crate::clock::rfc3339(until)));
+	}
+	line
+}
+
 /// Print every suppressed address in `account`'s scope (global when
 /// `account` is `None`), one per line or, with `json`, as an array.
 fn list(
@@ -505,20 +522,8 @@ fn list(
 			.collect();
 		return super::json_out::print(out, &serde_json::Value::Array(rows));
 	}
-	// One address per line; when the date and the reason were recorded they
-	// follow, tab separated, so `cut -f1` still yields the bare addresses.
 	for entry in &entries {
-		let address = super::term::sanitize(&entry.address);
-		let mut line = match (since(entry), &entry.reason) {
-			(Some(since), Some(reason)) => {
-				format!("{address}\t{since}\t{}", super::term::sanitize(reason))
-			}
-			_ => address,
-		};
-		if let Some(until) = entry.until {
-			line.push_str(&format!("\tuntil {}", crate::clock::rfc3339(until)));
-		}
-		if writeln!(out, "{line}").is_err() {
+		if writeln!(out, "{}", line(entry)).is_err() {
 			return ExitCode::FAILURE;
 		}
 	}

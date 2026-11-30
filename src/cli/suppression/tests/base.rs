@@ -281,3 +281,91 @@ async fn delivery_skips_per_account_only_for_that_account() {
 	);
 	assert_eq!(deliver_once(other.path()).await, (1, 1));
 }
+
+#[test]
+fn tenant_list_prints_the_end_of_an_automatic_entry() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let text = format!(
+		"hostname = 'mail.example.org'\ndata_dir = {:?}\ndomains = ['a.example']\n[[tenant]]\nname = 'acme'\ndomains = ['a.example']\n",
+		dir.path()
+	);
+	let parsed = Config::parse_text(&text, std::path::Path::new("mail.toml")).expect("config");
+	let rules = crate::queue::SuppressionRules::from_config(&parsed);
+	let list = SuppressionList::open(dir.path()).expect("open");
+	list.publish_tenants(&rules).expect("publish");
+	list.record_bounce(&rules, "alice@a.example", "gone@example.net", "550", 1)
+		.expect("record");
+
+	let mut out = Vec::new();
+	let listed = TenantCli::List {
+		tenant: "acme".to_string(),
+		json: false,
+	};
+	assert_eq!(
+		tenant(&config(dir.path()), listed, &mut out),
+		ExitCode::SUCCESS
+	);
+	let text = String::from_utf8(out).expect("utf8");
+	assert!(text.contains("gone@example.net"), "{text}");
+	assert!(text.contains("until "), "{text}");
+}
+
+#[test]
+fn show_prints_an_until_line_for_an_expiring_account_entry() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let text = format!(
+		"hostname = 'mail.example.org'\ndata_dir = {:?}\ndomains = ['example.org']\n",
+		dir.path()
+	);
+	let parsed = Config::parse_text(&text, std::path::Path::new("mail.toml")).expect("config");
+	let rules = crate::queue::SuppressionRules::from_config(&parsed);
+	let list = SuppressionList::open(dir.path()).expect("open");
+	let now = std::time::SystemTime::now()
+		.duration_since(std::time::UNIX_EPOCH)
+		.expect("clock")
+		.as_secs();
+	list.record_bounce(&rules, "alice@example.org", "gone@example.net", "550", now)
+		.expect("record");
+
+	let mut out = Vec::new();
+	let code = exchange::show(
+		&config(dir.path()),
+		"gone@example.net",
+		Some("alice@example.org"),
+		false,
+		&mut out,
+	);
+	assert_eq!(code.ok(), Some(ExitCode::SUCCESS));
+	let text = String::from_utf8(out).expect("utf8");
+	assert!(
+		text.lines().any(|line| line.starts_with("until\t")),
+		"{text}"
+	);
+}
+
+#[test]
+fn show_refuses_an_entry_past_its_end() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let text = format!(
+		"hostname = 'mail.example.org'\ndata_dir = {:?}\ndomains = ['example.org']\n",
+		dir.path()
+	);
+	let parsed = Config::parse_text(&text, std::path::Path::new("mail.toml")).expect("config");
+	let rules = crate::queue::SuppressionRules::from_config(&parsed);
+	let list = SuppressionList::open(dir.path()).expect("open");
+	// Recorded at the epoch, so its default lifetime ended long ago.
+	list.record_bounce(&rules, "alice@example.org", "gone@example.net", "550", 1)
+		.expect("record");
+
+	let mut out = Vec::new();
+	let error = exchange::show(
+		&config(dir.path()),
+		"gone@example.net",
+		Some("alice@example.org"),
+		false,
+		&mut out,
+	)
+	.expect_err("an entry past its end is refused");
+	assert!(error.to_string().contains("is not suppressed"), "{error}");
+	assert!(out.is_empty());
+}
