@@ -6,6 +6,7 @@ fn vacation() -> Vacation<'static> {
 		reason: "I am away until Monday.",
 		subject: None,
 		from: None,
+		from_name: None,
 		user_address: "alice@example.org",
 		html_body: None,
 	}
@@ -44,6 +45,7 @@ fn explicit_subject_and_from_override() {
 		reason: "Away.",
 		subject: Some("Out of office"),
 		from: Some("assistant@example.org"),
+		from_name: None,
 		user_address: "alice@example.org",
 		html_body: None,
 	};
@@ -88,6 +90,7 @@ fn html_body_produces_multipart_alternative() {
 		reason: "Away.",
 		subject: None,
 		from: None,
+		from_name: None,
 		user_address: "alice@example.org",
 		html_body: Some("<p>Away.</p>"),
 	};
@@ -173,6 +176,7 @@ fn explicit_subject_with_crlf_is_flattened() {
 		reason: "Away.",
 		subject: Some("Out of office\r\nBcc: attacker@evil.example"),
 		from: None,
+		from_name: None,
 		user_address: "alice@example.org",
 		html_body: None,
 	};
@@ -242,4 +246,46 @@ fn references_keep_the_last_ids_and_drop_junk() {
 	assert_eq!(ids[0], "<20@x>");
 	assert_eq!(ids[MAX_REFERENCES], "<last@x>");
 	assert!(text.contains("In-Reply-To: <last@x>\r\n"), "{text}");
+}
+
+fn from_line(name: &str) -> String {
+	let vacation = Vacation {
+		from_name: Some(name),
+		..vacation()
+	};
+	let reply = build_response(
+		&vacation,
+		"bob@example.net",
+		&Original::default(),
+		UNIX_EPOCH,
+	)
+	.expect("reply");
+	let text = String::from_utf8(reply.data).expect("ascii");
+	text.lines()
+		.find(|line| line.starts_with("From:"))
+		.expect("a From header")
+		.to_string()
+}
+
+#[test]
+fn the_display_name_is_the_phrase_of_from() {
+	assert_eq!(
+		from_line("Alice Doe"),
+		"From: Alice Doe <alice@example.org>"
+	);
+}
+
+#[test]
+fn a_name_with_specials_is_quoted() {
+	assert_eq!(
+		from_line("Doe, Alice"),
+		"From: \"Doe, Alice\" <alice@example.org>"
+	);
+}
+
+#[test]
+fn a_non_ascii_name_is_written_as_encoded_words() {
+	let line = from_line("Alícia");
+	assert!(line.starts_with("From: =?UTF-8?B?"), "{line}");
+	assert!(line.ends_with("<alice@example.org>"), "{line}");
 }

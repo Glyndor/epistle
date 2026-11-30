@@ -439,6 +439,7 @@ impl AccountStore {
 		// so the saver falls back to the default ("on").
 		let save_sent = build::save_sent(&dynamic);
 		let forwards = build::forwards(&self.static_accounts, &dynamic);
+		let display_names = build::display_names(&self.static_accounts, &dynamic);
 		let disabled_lock = self.aliases_disabled.read().expect("aliases lock");
 		let held = self.aliases.read().expect("aliases lock");
 		let aliases = held.iter().map(|alias| {
@@ -465,6 +466,7 @@ impl AccountStore {
 		let hosted = self.hosted.read().expect("hosted lock").clone();
 		let mut dir = Directory::new(hosted.domains, address_accounts)
 			.with_password_hashes(hashes)
+			.with_display_names(display_names)
 			.with_catch_all(catch_all)
 			.with_domain_aliases(hosted.domain_aliases)
 			.with_disabled_domains(hosted.disabled)

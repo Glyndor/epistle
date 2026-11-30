@@ -99,3 +99,58 @@ fn set_display_name_sets_and_clears() {
 		Err(StoreError::Invalid(_))
 	));
 }
+
+#[test]
+fn the_directory_follows_the_display_names() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let store = store(dir.path());
+	store.add(bob(Some("Bob Dynamic"))).expect("add");
+	let shown = |name: &str| {
+		store
+			.handle()
+			.current()
+			.display_name(name)
+			.map(str::to_string)
+	};
+	assert_eq!(shown("bob").as_deref(), Some("Bob Dynamic"));
+	assert_eq!(shown("carol").as_deref(), Some("Carol Static"));
+	store.set_display_name("bob", "Robert").expect("set");
+	assert_eq!(shown("bob").as_deref(), Some("Robert"));
+	store.set_display_name("bob", "").expect("clear");
+	assert_eq!(shown("bob"), None);
+}
+
+#[test]
+fn a_stored_name_that_would_not_pass_is_not_published() {
+	for hostile in [
+		"Eve\r\nBcc: x@example.org",
+		"Eve \u{202e}gnp",
+		"Eve\u{2028}two",
+	] {
+		let dir = tempfile::tempdir().expect("tempdir");
+		let carol = Account {
+			send: None,
+			receive: None,
+			name: "carol".to_string(),
+			addresses: vec!["carol@example.org".to_string()],
+			password_hash: None,
+			catch_all: Vec::new(),
+			quota_bytes: None,
+			forward: Vec::new(),
+			forward_keep_local: true,
+			allowed_protocols: None,
+			display_name: Some(hostile.to_string()),
+		};
+		let store = AccountStore::open(
+			dir.path(),
+			vec!["example.org".to_string()],
+			std::collections::HashMap::new(),
+			vec![carol],
+		)
+		.expect("open");
+		store.add(bob(Some("Bob"))).expect("add");
+		let directory = store.handle().current();
+		assert_eq!(directory.display_name("carol"), None, "{hostile:?}");
+		assert_eq!(directory.display_name("bob"), Some("Bob"), "control");
+	}
+}
