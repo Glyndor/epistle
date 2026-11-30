@@ -194,7 +194,10 @@ and `REACHED` on the last is the state the container is meant to give.
   runs is reported: it may still hold the DNS credential and the account key.
 - `epistle stack update` restarts `certs` when `podup up -d` did not recreate
   it, so it runs the host binary the new `.deb` installed, and fails the update
-  unless it started during the update and reports the installed version.
+  unless it started during the update and reports the installed version. When
+  `compose.override.yaml` takes every mount of the host's `/usr/bin/epistle`
+  out of a service, the update neither restarts it for that nor checks its
+  version, and says so.
 - `epistle stack update` waits for `certs` after it brings the stack up, with
   the same rule, and fails the update (with the rollback command) when the
   container does not settle. On a split stack it also judges the `tls` area of

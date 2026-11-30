@@ -105,9 +105,10 @@ fn a_service_is_asked_for_its_start_and_its_version() {
 	);
 	assert_eq!(service_started_at("sh", &compose, "certs"), Ok(Some(7)));
 	assert_eq!(
-		service_version("sh", &compose, "certs"),
+		service_version("sh", &compose, "certs", "/usr/bin/epistle"),
 		Ok("1.2.3".to_string())
 	);
-	let error = service_version("sh", &compose, "mail").expect_err("the stub refuses it");
+	let error = service_version("sh", &compose, "mail", "/usr/bin/epistle")
+		.expect_err("the stub refuses it");
 	assert!(error.contains("podup exec mail exited"), "{error}");
 }

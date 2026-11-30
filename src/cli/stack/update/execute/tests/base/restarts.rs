@@ -164,3 +164,72 @@ fn a_reconnect_restart_that_fails_offers_the_rollback() {
 	assert!(error.contains("sudo epistle stack rollback"), "{error}");
 	assert_eq!(count(&host, "harden"), 1, "{:?}", host.calls);
 }
+
+#[test]
+fn a_service_without_the_mount_is_neither_restarted_nor_checked() {
+	let mut host = Fake {
+		unmounted: vec!["mail"],
+		version: Some("0.0.1"),
+		..Fake::default()
+	};
+	execute(&mut host, &plan(false)).unwrap();
+	assert_eq!(count(&host, "podup restart mail"), 0, "{:?}", host.calls);
+	assert_eq!(count(&host, "version mail"), 0, "{:?}", host.calls);
+	assert!(
+		host.logged
+			.iter()
+			.any(|line| line.contains("mail does not mount /usr/bin/epistle")),
+		"{:?}",
+		host.logged
+	);
+}
+
+#[test]
+fn only_the_service_without_the_mount_is_left_out() {
+	let mut host = Fake {
+		certs: true,
+		unmounted: vec!["certs"],
+		..Fake::default()
+	};
+	let mut plan = plan(false);
+	plan.host_binary = vec!["mail", "certs"];
+	execute(&mut host, &plan).unwrap();
+	assert_eq!(count(&host, "podup restart mail"), 1, "{:?}", host.calls);
+	assert_eq!(count(&host, "podup restart certs"), 0, "{:?}", host.calls);
+	assert_eq!(count(&host, "version mail"), 1, "{:?}", host.calls);
+	assert_eq!(count(&host, "version certs"), 0, "{:?}", host.calls);
+}
+
+#[test]
+fn a_definition_that_cannot_be_read_checks_every_service() {
+	let mut host = Fake {
+		fail: Some("mounts"),
+		..Fake::default()
+	};
+	execute(&mut host, &plan(false)).unwrap();
+	assert_eq!(count(&host, "podup restart mail"), 1, "{:?}", host.calls);
+	assert_eq!(count(&host, "version mail"), 1, "{:?}", host.calls);
+	assert!(
+		host.logged
+			.iter()
+			.any(|line| line.contains("cannot tell which services mount")),
+		"{:?}",
+		host.logged
+	);
+}
+
+#[test]
+fn a_binary_bound_elsewhere_is_checked_where_it_is_bound() {
+	let mut host = Fake {
+		bound_at: Some("/usr/local/bin/epistle"),
+		..Fake::default()
+	};
+	execute(&mut host, &plan(false)).unwrap();
+	assert_eq!(count(&host, "podup restart mail"), 1, "{:?}", host.calls);
+	assert_eq!(
+		count(&host, "version mail /usr/local/bin/epistle"),
+		1,
+		"{:?}",
+		host.calls
+	);
+}

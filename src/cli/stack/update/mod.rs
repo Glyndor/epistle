@@ -40,8 +40,8 @@ pub(super) struct UpdatePlan {
 	pub(super) notes: Vec<String>,
 	/// The podup steps, in order.
 	pub(super) steps: Vec<Step>,
-	/// The services that run the host's epistle binary, which has to be
-	/// restarted when `up` did not recreate them.
+	/// The services the generated file runs the host's epistle binary in; the
+	/// ones that still mount it after the override are restarted and checked.
 	pub(super) host_binary: Vec<&'static str>,
 	/// The config path the `mail` service serves, which `status` reads.
 	pub(super) config_path: std::path::PathBuf,
@@ -353,8 +353,15 @@ impl execute::UpdateHost for Live<'_> {
 		super::started::service_started_at(self.podup, self.compose, service)
 	}
 
-	fn running_version(&mut self, service: &str) -> Result<String, String> {
-		super::started::service_version(self.podup, self.compose, service)
+	fn running_version(&mut self, service: &str, path: &str) -> Result<String, String> {
+		super::started::service_version(self.podup, self.compose, service, path)
+	}
+
+	fn host_binary_services(
+		&mut self,
+		candidates: &[&'static str],
+	) -> Result<Vec<(&'static str, String)>, String> {
+		super::started::host_binary_services(self.podup, self.compose, candidates)
 	}
 
 	fn runs_certs(&self) -> bool {

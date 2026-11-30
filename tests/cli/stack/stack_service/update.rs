@@ -8,8 +8,18 @@ fn healthy_shim(log: &std::path::Path) -> String {
 	shim_running(log, env!("CARGO_PKG_VERSION"))
 }
 
-/// [`healthy_shim`] with a mail binary that reports `version`.
+/// [`healthy_shim`] with a mail binary that reports `version`, and whose
+/// merged definition mounts the host binary on its own path.
 fn shim_running(log: &std::path::Path, version: &str) -> String {
+	shim_merged(
+		log,
+		version,
+		r#"{"services":{"mail":{"volumes":["/usr/bin/epistle:/usr/bin/epistle:ro"]}}}"#,
+	)
+}
+
+/// [`shim_running`] with `merged` as the output of `config --format json`.
+fn shim_merged(log: &std::path::Path, version: &str, merged: &str) -> String {
 	format!(
 		"#!/bin/sh\n\
 		 printf '%s\\n' \"$*\" >> {log}\n\
@@ -18,9 +28,11 @@ fn shim_running(log: &std::path::Path, version: &str) -> String {
 		 \t*' restart '*) echo >> {log}.starts ;;\n\
 		 \t*' exec '*) echo 'epistle {version}' ;;\n\
 		 \t*' ps '*) touch {log}.starts; printf '[{{\"Service\":\"mail\",\"State\":\"running\",\"Health\":\"healthy\",\"ExitCode\":0,\"Image\":\"x\",\"StartedAt\":%s}}]' \"$(($(wc -l < {log}.starts)))\" ;;\n\
+		 \t*' config '*) printf '%s' '{merged}' ;;\n\
 		 esac\n\
 		 exit 0\n",
-		log = log.display()
+		log = log.display(),
+		merged = merged,
 	)
 }
 
@@ -93,6 +105,7 @@ fn update_renders_the_compose_file_again_then_restarts_mail_on_the_new_binary() 
 		changes(&log),
 		[
 			"--version".to_string(),
+			call("config --format json"),
 			call("up -d"),
 			call("restart mail"),
 			call("exec -T mail /usr/bin/epistle --version"),
@@ -120,6 +133,7 @@ fn update_renders_the_compose_file_again_then_restarts_mail_on_the_new_binary() 
 		changes(&log),
 		[
 			"--version".to_string(),
+			call("config --format json"),
 			call("up -d"),
 			call("restart mail"),
 			call("exec -T mail /usr/bin/epistle --version"),
@@ -412,5 +426,60 @@ fn update_removes_the_images_it_stopped_using_and_only_those() {
 	assert!(
 		!calls.contains("redis"),
 		"an image the stack never named is not looked at: {calls}"
+	);
+}
+
+#[test]
+fn update_leaves_alone_a_service_whose_override_drops_the_binary() {
+	let dir = tempfile::tempdir().unwrap();
+	let shim = dir.path().join("bin");
+	let log = dir.path().join("argv.log");
+	install_podup_shim(
+		&shim,
+		&shim_merged(
+			&log,
+			"0.0.1",
+			r#"{"services":{"mail":{"volumes":["data:/data"]}}}"#,
+		),
+	);
+	let data = data_dir_with_compose(dir.path());
+	let compose = data.join("compose/compose.yaml");
+	let cfg = write_config(&data);
+	std::fs::write(
+		&compose,
+		format!(
+			r#"{{"x-epistle-managed-image":true,"services":{{"mail":{{"image":"{image}","command":["serve","--config",{cfg:?}],"volumes":["data:/data"]}}}},"volumes":{{"data":{{}}}}}}"#,
+			image = pinned_image("mail"),
+		),
+	)
+	.unwrap();
+	let override_path = compose.with_file_name("compose.override.yaml");
+	std::fs::write(&override_path, "services:\n  mail:\n    mem_limit: 1g\n").unwrap();
+	let out = run_with_podup(
+		&["stack", "--config", cfg.to_str().unwrap(), "update"],
+		&shim,
+	);
+	let stderr = String::from_utf8_lossy(&out.stderr);
+	assert_eq!(out.status.code(), Some(0), "{stderr}");
+	let call = |extra: &str| {
+		format!(
+			"-f {} -f {} {extra}",
+			compose.display(),
+			override_path.display()
+		)
+	};
+	assert_eq!(
+		changes(&log),
+		[
+			"--version".to_string(),
+			call("config --format json"),
+			call("up -d"),
+			call("autostart install --no-start")
+		],
+		"mail is neither restarted nor asked its version"
+	);
+	assert!(
+		stderr.contains("mail does not mount /usr/bin/epistle"),
+		"{stderr}"
 	);
 }
