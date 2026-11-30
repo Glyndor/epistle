@@ -6,6 +6,7 @@ use super::base::{TOKEN, request_with_body};
 use super::router;
 use super::send_outbound::{alice_messages, routed_state};
 use super::send_rich::{queued, send};
+use super::send_unknown_fields::{assert_nothing_queued, base, post_json, with};
 use crate::storage::FsSpool;
 use axum::http::StatusCode;
 use mail_parser::MessageParser;
@@ -72,15 +73,11 @@ async fn every_send_gets_its_own_id() {
 #[tokio::test]
 async fn the_request_cannot_choose_the_id() {
 	let dir = tempfile::tempdir().expect("tempdir");
-	let (status, body) = send(
-		dir.path(),
-		json!({"text": "x", "message_id": "<chosen@attacker.example>"}),
-	)
-	.await;
-	assert_eq!(status, StatusCode::OK, "{body}");
-	assert_ne!(body["message_id"], "<chosen@attacker.example>");
-	let (_, raw) = queued(dir.path());
-	assert!(!String::from_utf8_lossy(&raw).contains("attacker.example"));
+	let request = with(base(), "message_id", json!("<chosen@attacker.example>"));
+	let (status, body) = post_json(dir.path(), request).await;
+	assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+	assert!(body.contains("unknown field `message_id`"), "{body}");
+	assert_nothing_queued(dir.path());
 	// A header in `headers` cannot replace it either.
 	let other = tempfile::tempdir().expect("tempdir");
 	let (status, _) = send(
