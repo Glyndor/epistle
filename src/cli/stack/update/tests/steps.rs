@@ -64,7 +64,8 @@ fn a_current_file_is_left_alone_and_mail_restarts_on_the_new_binary() {
 	let (_dir, plan) = plan(&current);
 	let plan = plan.expect("plan");
 	assert!(plan.rewrite.is_none(), "{:?}", plan.diff);
-	assert_eq!(plan.steps, steps(&[&["up", "-d"], &["restart", "mail"]]));
+	assert_eq!(plan.steps, steps(&[&["up", "-d"]]));
+	assert_eq!(plan.host_binary, ["mail"]);
 }
 
 #[test]
@@ -88,20 +89,42 @@ fn an_older_file_is_rewritten_and_the_change_is_shown() {
 		"each changed value once, under the service it belongs to"
 	);
 	assert!(!plan.notes.is_empty());
-	assert_eq!(
-		plan.steps,
-		steps(&[&["up", "-d"], &["restart", "mail"]]),
-		"mail itself did not change, so it is restarted for the new binary"
-	);
+	assert_eq!(plan.steps, steps(&[&["up", "-d"]]));
+	assert_eq!(plan.host_binary, ["mail"]);
 }
 
 #[test]
-fn a_changed_mail_service_is_recreated_by_up_alone() {
+fn a_changed_mail_service_is_still_checked_for_a_restart() {
 	let current = rendered_for_tests(std::path::Path::new("/var/lib/epistle"), None);
 	let old = current.replace("\"interval\": \"30s\"", "\"interval\": \"60s\"");
 	assert_ne!(old, current);
 	let (_dir, plan) = plan(&old);
-	assert_eq!(plan.expect("plan").steps, steps(&[&["up", "-d"]]));
+	let plan = plan.expect("plan");
+	assert_eq!(plan.steps, steps(&[&["up", "-d"]]));
+	assert_eq!(plan.host_binary, ["mail"]);
+}
+
+/// Older releases wrote a secret mode as a number. `up` does not recreate
+/// the container for that, so the restart cannot depend on the definition.
+#[test]
+fn a_mail_service_that_differs_only_in_how_a_mode_is_written_is_checked() {
+	let current = rendered_for_tests(std::path::Path::new("/var/lib/epistle"), None);
+	let old = current.replace("\"mode\": \"0400\"", "\"mode\": 400");
+	assert_ne!(old, current, "the fixture must differ");
+	let (_dir, plan) = plan(&old);
+	let plan = plan.expect("plan");
+	assert!(plan.rewrite.is_some());
+	assert_eq!(plan.steps, steps(&[&["up", "-d"]]));
+	assert_eq!(plan.host_binary, ["mail"]);
+}
+
+#[test]
+fn a_split_stack_checks_the_certs_container_too() {
+	let current = rendered_for_tests(std::path::Path::new("/var/lib/epistle"), None);
+	let mut value: serde_json::Value = serde_json::from_str(&current).unwrap();
+	value["services"]["certs"] = serde_json::json!({});
+	let (_dir, plan) = plan(&value.to_string());
+	assert_eq!(plan.expect("plan").host_binary, ["mail", "certs"]);
 }
 
 #[test]
@@ -114,6 +137,7 @@ fn a_custom_image_is_pulled_before_up() {
 	let plan = plan.expect("plan");
 	assert!(plan.rewrite.is_none());
 	assert_eq!(plan.steps, steps(&[&["pull"], &["up", "-d"]]));
+	assert!(plan.host_binary.is_empty());
 }
 
 #[test]

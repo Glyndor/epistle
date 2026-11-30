@@ -29,6 +29,24 @@ pub(in crate::cli) fn output_until(
 	command: &mut Command,
 	until: Instant,
 ) -> Result<(ExitStatus, Vec<u8>), String> {
+	collect_until(command, until, Stdio::null())
+}
+
+/// [`output_until`] with stderr left on epistle's own, so a program that
+/// fails says why.
+pub(in crate::cli) fn output_until_showing_stderr(
+	command: &mut Command,
+	until: Instant,
+) -> Result<(ExitStatus, Vec<u8>), String> {
+	collect_until(command, until, Stdio::inherit())
+}
+
+/// The shared body of the two collectors above.
+fn collect_until(
+	command: &mut Command,
+	until: Instant,
+	stderr: Stdio,
+) -> Result<(ExitStatus, Vec<u8>), String> {
 	if Instant::now() >= until {
 		return Err(OVER.to_string());
 	}
@@ -39,7 +57,7 @@ pub(in crate::cli) fn output_until(
 		.process_group(0)
 		.stdin(Stdio::null())
 		.stdout(Stdio::piped())
-		.stderr(Stdio::null())
+		.stderr(stderr)
 		.spawn()
 		.map_err(|error| error.to_string())?;
 	#[cfg(test)]
