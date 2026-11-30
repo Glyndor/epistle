@@ -16,6 +16,8 @@ pub struct Vacation<'a> {
 	pub subject: Option<&'a str>,
 	/// An explicit `:from`, else the responding user's address.
 	pub from: Option<&'a str>,
+	/// The responding account's display name, written before the address.
+	pub from_name: Option<&'a str>,
 	/// The responding user's own address.
 	pub user_address: &'a str,
 	/// An HTML alternative, sent as `multipart/alternative` together with
@@ -58,6 +60,11 @@ pub fn build_response(
 ) -> Option<AcceptedMessage> {
 	use crate::compose::{Bodies, Leaf, address_list, structured, unstructured};
 	let from = vacation.from.unwrap_or(vacation.user_address);
+	let address = sanitize_header_value(from);
+	let sender_field = match vacation.from_name {
+		Some(name) => crate::compose::mailbox(Some(name), &address),
+		None => format!("<{address}>"),
+	};
 	// Reflected back from the original message (Subject, Message-ID): a raw
 	// CRLF in any of these values would inject forged headers into the reply.
 	let subject = match vacation.subject {
@@ -68,7 +75,7 @@ pub fn build_response(
 		},
 	};
 	let mut headers = vec![
-		address_list("From", &[format!("<{}>", sanitize_header_value(from))]).ok()?,
+		address_list("From", &[sender_field]).ok()?,
 		address_list(
 			"To",
 			&[format!("<{}>", sanitize_header_value(original_sender))],

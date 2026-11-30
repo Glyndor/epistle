@@ -126,6 +126,7 @@ fn a_vacation_reply_has_the_documented_headers() {
 		reason: "I am away.",
 		subject: None,
 		from: None,
+		from_name: None,
 		user_address: "me@example.org",
 		html_body: None,
 	};

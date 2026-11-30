@@ -80,6 +80,8 @@ pub struct Directory {
 	/// Sub-address separators (RFC 5233 detail): `user+tag@domain` is
 	/// delivered to `user@domain`. Empty disables sub-addressing.
 	subaddress_separators: Vec<char>,
+	/// The display name of each account that has one (account lowercased).
+	display_names: HashMap<String, String>,
 	/// Per-domain catch-all account: mail for an otherwise-unknown local user
 	/// in this domain is delivered here. Absent means unknown users are
 	/// rejected (the secure default).
@@ -219,6 +221,7 @@ impl Directory {
 				.map(|(address, account)| (normalize(&address), account))
 				.collect(),
 			password_hashes: HashMap::new(),
+			display_names: HashMap::new(),
 			// The `+` separator is the de-facto standard, enabled by default.
 			subaddress_separators: DEFAULT_SUBADDRESS_SEPARATORS.to_vec(),
 			catch_all: HashMap::new(),
@@ -421,6 +424,7 @@ pub const DEFAULT_SUBADDRESS_SEPARATORS: [char; 1] = ['+'];
 
 mod access;
 mod builder;
+mod display_names;
 mod switches;
 
 mod limits;
