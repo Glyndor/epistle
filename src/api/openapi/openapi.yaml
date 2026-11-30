@@ -2585,12 +2585,33 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [addresses]
+                required: [addresses, entries]
                 properties:
                   addresses:
                     type: array
                     items:
                       type: string
+                  entries:
+                    type: array
+                    description: The same addresses, in the same order, with what each entry says.
+                    items:
+                      type: object
+                      required: [address, scope]
+                      properties:
+                        address:
+                          type: string
+                        scope:
+                          type: string
+                          enum: [account, tenant, server]
+                        since:
+                          type: string
+                          format: date-time
+                        reason:
+                          type: string
+                        until:
+                          type: string
+                          format: date-time
+                          description: Absent for an entry that does not expire.
                   next_cursor:
                     type: string
                     description: Present when more remain.
@@ -2640,7 +2661,7 @@ paths:
                 reason:
                   type: string
                   maxLength: 512
-                  description: Optional reason kept with the entry. The suppression listing returns addresses only.
+                  description: Optional reason kept with the entry. The suppression listing returns it with the entry.
       responses:
         "200":
           description: The normalized address now on the list.

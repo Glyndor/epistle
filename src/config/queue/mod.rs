@@ -95,8 +95,8 @@ pub struct Queue {
 	#[serde(default = "default_suppression_scopes")]
 	pub suppression_scopes: Vec<SuppressionScope>,
 	/// Days an automatic suppression lasts before the address is tried again,
-	/// and the window in which bounces are counted. Default `0`: for ever.
-	#[serde(default)]
+	/// and the window in which bounces are counted. Default `90`; `0` keeps them for ever.
+	#[serde(default = "default_suppression_days")]
 	pub suppression_days: u64,
 	/// Permanent bounces of mail from one sender to one address before it is
 	/// suppressed. Default `1`: the first one does.
@@ -110,6 +110,10 @@ pub struct Queue {
 
 fn default_suppression_scopes() -> Vec<SuppressionScope> {
 	vec![SuppressionScope::Account, SuppressionScope::Tenant]
+}
+
+const fn default_suppression_days() -> u64 {
+	90
 }
 
 const fn default_suppression_threshold() -> u32 {
@@ -153,7 +157,7 @@ impl Default for Queue {
 			backoff_steps: default_backoff_steps(),
 			provider_pause_secs: default_provider_pause_secs(),
 			suppression_scopes: default_suppression_scopes(),
-			suppression_days: 0,
+			suppression_days: default_suppression_days(),
 			suppression_threshold: default_suppression_threshold(),
 			undo_send: Default::default(),
 		}

@@ -383,3 +383,67 @@ async fn a_tenants_list_is_listed_and_cleared_on_its_own() {
 	assert_eq!(status, StatusCode::OK);
 	assert!(list.list_for_tenant("acme").is_empty());
 }
+
+#[tokio::test]
+async fn the_listing_says_the_scope_reason_and_end_of_each_entry() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let suppression = SuppressionList::open(dir.path()).expect("open");
+	suppression.suppress_because("bob@example.net", "manual", 1);
+	let app = router(test_state(dir.path(), 0));
+
+	let (status, body) = request(&app, "GET", "/api/v1/suppression", Some(TOKEN.as_str())).await;
+	assert_eq!(status, StatusCode::OK);
+	assert_eq!(body["addresses"][0], "bob@example.net");
+	let entry = &body["entries"][0];
+	assert_eq!(entry["address"], "bob@example.net");
+	assert_eq!(entry["scope"], "server");
+	assert_eq!(entry["reason"], "manual");
+	assert!(entry["since"].is_string(), "{entry}");
+	assert!(entry.get("until").is_none(), "{entry}");
+}
+
+#[tokio::test]
+async fn an_account_listing_keeps_the_entry_that_blocks_longest() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let text = format!(
+		"hostname = 'mail.example.org'\ndata_dir = {:?}\ndomains = ['example.org']\n",
+		dir.path()
+	);
+	let config = crate::config::Config::parse_text(&text, std::path::Path::new("mail.toml"))
+		.expect("config");
+	let rules = crate::queue::SuppressionRules::from_config(&config);
+	let list = SuppressionList::open(dir.path()).expect("open");
+	let target = "gone@example.net";
+	// Automatic under the address key, with the default 90-day lifetime.
+	list.record_bounce(&rules, "alice@example.org", target, "550", 1)
+		.expect("record");
+	// Manual under the name key, without an end.
+	list.suppress_for_because("alice", target, "manual", 1);
+	let app = router(test_state(dir.path(), 0));
+
+	let (status, body) = request(
+		&app,
+		"GET",
+		"/api/v1/suppression?account=alice",
+		Some(TOKEN.as_str()),
+	)
+	.await;
+	assert_eq!(status, StatusCode::OK);
+	assert_eq!(body["addresses"], json!([target]));
+	let entry = &body["entries"][0];
+	assert_eq!(entry["scope"], "account");
+	assert!(entry.get("until").is_none(), "{entry}");
+
+	// Only the automatic entry: it shows its end.
+	list.remove_for("alice", target).expect("remove");
+	let (status, body) = request(
+		&app,
+		"GET",
+		"/api/v1/suppression?account=alice",
+		Some(TOKEN.as_str()),
+	)
+	.await;
+	assert_eq!(status, StatusCode::OK);
+	assert_eq!(body["addresses"], json!([target]));
+	assert!(body["entries"][0]["until"].is_string(), "{body}");
+}

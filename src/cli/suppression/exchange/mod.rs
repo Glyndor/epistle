@@ -79,15 +79,24 @@ pub(super) fn show(
 		Some(account) => list.entry_for(account, &address),
 		None => list.entry(&address),
 	};
+	let now = std::time::SystemTime::now()
+		.duration_since(std::time::UNIX_EPOCH)
+		.map(|elapsed| elapsed.as_secs())
+		.unwrap_or(0);
+	// An entry past its end no longer blocks, swept or not.
+	let entry = entry.filter(|entry| entry.active_at(now));
 	let entry = entry.ok_or_else(|| {
 		ResourceError::refused(format!("{} is not suppressed", sanitize(&address)))
 	})?;
 	let since = stamp(entry.since);
 	if json {
-		let object = json!({
+		let mut object = json!({
 			"address": entry.address, "account": account, "suppressed": true,
 			"since": since, "reason": entry.reason,
 		});
+		if let Some(until) = entry.until {
+			object["until"] = json!(crate::clock::rfc3339(until));
+		}
 		resource::json(out, &object).map_err(ResourceError::Failure)?;
 		return Ok(ExitCode::SUCCESS);
 	}
@@ -104,6 +113,9 @@ pub(super) fn show(
 		sanitize(&entry.reason.unwrap_or(none)),
 	)
 	.map_err(failure)?;
+	if let Some(until) = entry.until {
+		writeln!(out, "until\t{}", crate::clock::rfc3339(until)).map_err(failure)?;
+	}
 	Ok(ExitCode::SUCCESS)
 }
 
