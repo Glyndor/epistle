@@ -1359,8 +1359,18 @@ query. Each durable change emits `alias.added` or `alias.removed` on
 a pseudonym of the alias and `client_ip`.
 
 Mail to an alias is delivered to each member account as before. The copy's
-`Delivered-To` names the member's address, not the alias, so a program that
-reads the mailbox cannot yet tell by it which alias a message came through.
+`Delivered-To` names the member's address; the alias the mail came through is in
+one `X-Epistle-Alias` field per alias, written by the server from the envelope
+recipient (so it is there when `To` lacks the alias, as with a forward or a
+`Bcc`) and never taken from the message the delivery carried: the field the
+sender wrote is removed before the server's own is written. A message a client
+appends over IMAP, or that an operator imports, keeps whatever headers it
+carried. A message that reached the account through two aliases carries two
+fields. A program that reads the mailbox over JMAP gets them with `Email/get`
+and `"bodyProperties": ["partId", "headers"]`: `bodyStructure.headers` lists the
+fields of the message in order, each as `{"name": "X-Epistle-Alias", "value": "
+uno@example.org"}` (the value keeps the space after the colon). Read every
+`X-Epistle-Alias` field, not only the first.
 
 ## Webhooks
 

@@ -395,6 +395,7 @@ fn check_reserved_name(name: &str, hostname: &str, value: Option<&[u8]>) -> Opti
 		"epistle-class" => Some("Epistle-Class"),
 		"x-epistle" => Some("X-Epistle"),
 		other if other.starts_with("x-spam-") => Some("X-Spam-Status"),
+		"x-epistle-alias" => Some("X-Epistle-Alias"),
 		other if other.starts_with("x-epistle-") => Some("X-Epistle-Attachment-Warning"),
 		_ => None,
 	}

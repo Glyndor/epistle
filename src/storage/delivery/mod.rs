@@ -282,13 +282,14 @@ impl LocalDelivery {
 		let mut listed = lists::ListedCopies::new(message);
 		let mut refused = 0;
 		let mut stored = 0;
-		for (account, (delivered_to, list)) in &accounts {
+		for (account, (delivered_to, list, aliases)) in &accounts {
 			// Mailing list: the copies of the accounts the list reaches
 			// carry that list's `List-*` headers; every other copy is the
 			// message as it came.
 			let one = match self.deliver_for_account(
 				account,
 				delivered_to,
+				aliases,
 				listed.for_list(list.as_ref()),
 				mailbox,
 				&mut stored,
@@ -334,11 +335,12 @@ impl LocalDelivery {
 		&self,
 		account: &str,
 		delivered_to: &str,
+		aliases: &[String],
 		message: &AcceptedMessage,
 		hint: Option<&str>,
 		stored_copies: &mut usize,
 	) -> Result<Delivered, SinkError> {
-		let stored = trace::final_copy(&message.reverse_path, delivered_to, &message.data);
+		let stored = trace::final_copy(&message.reverse_path, delivered_to, aliases, &message.data);
 		let data = &stored;
 		let mut store = |mailbox: Option<&str>, flags: &[String]| {
 			self.store_copy(account, mailbox, data, flags)?;
