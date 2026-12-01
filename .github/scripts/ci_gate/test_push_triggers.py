@@ -23,6 +23,7 @@ PUSHES_TO_DEVELOP = {
     "imaptest.yml": NOT_IN_THE_QUEUE,
     "interop.yml": NOT_IN_THE_QUEUE,
     "ldap.yml": NOT_IN_THE_QUEUE,
+    "seed-cache.yml": "saves the cargo caches of the Rust CI for pull requests to restore; it checks nothing",
     "upgrade.yml": NOT_IN_THE_QUEUE,
 }
 

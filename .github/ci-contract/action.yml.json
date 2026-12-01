@@ -11,6 +11,11 @@
    "description": "Extra path to cache besides the registry and the target directory, such as ~/.cargo/bin.",
    "required": false
   },
+  "lookup-only": {
+   "default": "false",
+   "description": "In `restore` mode, only ask whether the exact key exists, without downloading anything.",
+   "required": false
+  },
   "mode": {
    "default": "restore",
    "description": "`restore` (default) or `save`. Call `save` as the last step of the job.",
@@ -41,6 +46,7 @@
     "uses": "actions/cache/restore@PIN",
     "with": {
      "key": "${{ inputs.prefix }}-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'fuzz/Cargo.lock') }}",
+     "lookup-only": "${{ inputs.lookup-only }}",
      "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n${{ inputs.working-directory }}/target\n${{ inputs.extra-path }}\n",
      "restore-keys": "${{ inputs.prefix }}-${{ runner.os }}-"
     }

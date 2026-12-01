@@ -1,0 +1,106 @@
+# ci.yml runs on a push to `main` and on a schedule, which always uses the
+# default branch, so nothing saved its caches from `develop`. This workflow does,
+# for the lint and coverage prefixes only: the cache quota of the repository does
+# not fit all of them. An exact hit, including one on the entry `main` saved when
+# both branches have the same `Cargo.lock`, means pull requests are already
+# served and nothing is built.
+name: Seed the Rust cache
+
+on:
+  push:
+    branches: [develop]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: seed-cache
+  cancel-in-progress: false
+
+jobs:
+  lint:
+    name: Seed the lint cache
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
+    # Not measured yet: the first run of this job says what a cold build costs.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - id: cargo-cache
+        uses: ./.github/actions/rust-cache
+        with:
+          prefix: rust-lint
+          lookup-only: "true"
+
+      - name: Install toolchain
+        if: steps.cargo-cache.outputs.cache-hit != 'true'
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal --component rustfmt,clippy
+          rustup default 1.100.0
+
+      - name: clippy
+        if: steps.cargo-cache.outputs.cache-hit != 'true'
+        run: cargo clippy --locked --all-targets --all-features -- -D warnings
+
+      - name: Save the cargo cache
+        if: steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/rust-cache
+        with:
+          mode: save
+          cache-hit: ${{ steps.cargo-cache.outputs.cache-hit }}
+          prefix: rust-lint
+
+  coverage:
+    name: Seed the coverage cache
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
+    # Not measured yet: the first run of this job says what a cold build costs.
+    timeout-minutes: 75
+    # The same values as the coverage job, or it could not reuse the artifacts.
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - id: cargo-cache
+        uses: ./.github/actions/rust-cache
+        with:
+          prefix: rust-cov-0.9.2
+          extra-path: ~/.cargo/bin
+          lookup-only: "true"
+
+      - name: Install toolchain
+        if: steps.cargo-cache.outputs.cache-hit != 'true'
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal --component llvm-tools
+          rustup default 1.100.0
+
+      - name: Install cargo-llvm-cov
+        if: steps.cargo-cache.outputs.cache-hit != 'true'
+        run: command -v cargo-llvm-cov >/dev/null || cargo install cargo-llvm-cov --locked --version 0.9.2
+
+      # --list makes every test binary print its tests and exit, so everything is
+      # built as the coverage job builds it and no test runs.
+      - name: Build the instrumented tests
+        if: steps.cargo-cache.outputs.cache-hit != 'true'
+        run: cargo llvm-cov --locked --workspace --all-features --no-report -- --list > /dev/null
+
+      # The coverage job removes the artifacts of this package before it builds,
+      # so saving them would only spend the cache quota.
+      - name: Drop the artifacts of this package
+        if: steps.cargo-cache.outputs.cache-hit != 'true'
+        run: cargo clean --package epistle --target-dir target/llvm-cov-target
+
+      - name: Save the cargo cache
+        if: steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/rust-cache
+        with:
+          mode: save
+          cache-hit: ${{ steps.cargo-cache.outputs.cache-hit }}
+          prefix: rust-cov-0.9.2
+          extra-path: ~/.cargo/bin
