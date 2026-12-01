@@ -495,11 +495,13 @@ impl Worker {
 		// Only the recipients still pending are delayed; NOTIFY=DELAY is not
 		// modelled separately, so the failure opt-out also silences this.
 		let recipients = report_recipients(envelope, &envelope.pending());
+		let plan = self.delay_plan(id, envelope);
 		if !recipients.is_empty()
 			&& let Some(message) = crate::queue::bounce::build_delay_warning(
 				&self.ehlo_hostname,
 				&envelope.reverse_path,
 				&recipients,
+				Some(&plan),
 				&entry.data,
 				std::time::SystemTime::now(),
 				self.auto_submitted,

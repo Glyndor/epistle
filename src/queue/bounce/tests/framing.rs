@@ -50,6 +50,7 @@ fn every_report_built_from_headers_cut_anywhere_near_the_cap_fits_the_queue() {
 					"mail.example.org",
 					"alice@example.org",
 					&recipients(),
+					None,
 					&data,
 					now(),
 					true,

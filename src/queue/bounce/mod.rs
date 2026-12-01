@@ -4,8 +4,12 @@ use crate::clock;
 use crate::queue::reply::parse_enhanced;
 use crate::smtp::identification::SYSTEM_AUTO_SUBMITTED as SYSTEM;
 use crate::smtp::session::AcceptedMessage;
+use base64::Engine as _;
 
 mod delivery_report;
+mod explain;
+
+pub use explain::RetryPlan;
 
 /// Whether the report is a permanent failure or a transient-delay warning.
 #[derive(Clone, Copy)]
@@ -98,6 +102,7 @@ pub fn build_failed(
 		hostname,
 		original_reverse_path,
 		recipients,
+		None,
 		original_data,
 		now,
 		auto_submitted,
@@ -109,10 +114,12 @@ pub fn build_failed(
 /// recipients still pending. Unlike a bounce, the message stays queued; this
 /// just informs the sender it is taking a while. Returns `None` when the
 /// original was itself a bounce.
+#[allow(clippy::too_many_arguments)]
 pub fn build_delay_warning(
 	hostname: &str,
 	original_reverse_path: &str,
 	recipients: &[ReportRecipient],
+	retry: Option<&RetryPlan>,
 	original_data: &[u8],
 	now: std::time::SystemTime,
 	auto_submitted: bool,
@@ -123,6 +130,7 @@ pub fn build_delay_warning(
 		hostname,
 		original_reverse_path,
 		recipients,
+		retry,
 		original_data,
 		now,
 		auto_submitted,
@@ -156,15 +164,23 @@ fn recipient_fields(kind: Kind, recipient: &ReportRecipient, reason: &str) -> St
 		"Final-Recipient: rfc822; {}\r\nAction: {action}\r\nStatus: {status}\r\n",
 		recipient.recipient
 	);
+	// The delivery-status part is 7-bit: the remote host and the server's
+	// reply keep their ASCII characters, and every other one becomes `?`.
 	if let Some(remote) = &recipient.remote {
-		fields.push_str(&format!("Remote-MTA: dns; {}\r\n", sanitize_reason(remote)));
+		fields.push_str(&format!(
+			"Remote-MTA: dns; {}\r\n",
+			ascii_only(&sanitize_reason(remote))
+		));
 	}
 	// A server's reply is an SMTP diagnostic; a local reason that carries a
 	// status of its own is this server's (RFC 3464 section 2.3.6 allows an
 	// `X-` diagnostic type); any other local reason stays in the
 	// human-readable part.
 	if is_smtp_reply(reason) {
-		fields.push_str(&format!("Diagnostic-Code: smtp; {reason}\r\n"));
+		fields.push_str(&format!(
+			"Diagnostic-Code: smtp; {}\r\n",
+			ascii_only(reason)
+		));
 	} else if let Some((_, sentence)) = local {
 		fields.push_str(&format!("Diagnostic-Code: X-epistle; {sentence}\r\n"));
 	}
@@ -187,6 +203,7 @@ fn build_report(
 	hostname: &str,
 	original_reverse_path: &str,
 	recipients: &[ReportRecipient],
+	retry: Option<&RetryPlan>,
 	original_data: &[u8],
 	now: std::time::SystemTime,
 	auto_submitted: bool,
@@ -236,7 +253,15 @@ fn build_report(
 		// (header injection / DSN smuggling). Collapse all control
 		// characters to spaces and cap the length.
 		let reason = sanitize_reason(&recipient.reason);
-		human_recipients.push_str(&format!("   {}\r\n      {reason}\r\n", recipient.recipient));
+		human_recipients.push_str(&format!("   {}\r\n", recipient.recipient));
+		if !reason.is_empty() {
+			human_recipients.push_str(&format!("      {reason}\r\n"));
+		}
+		if matches!(kind, Kind::Failed) && recipient.expired {
+			human_recipients.push_str("      The time limit for delivering it ran out.\r\n");
+		}
+		let sentence = explain::sentence(&reason, matches!(kind, Kind::Delayed));
+		human_recipients.push_str(&format!("      {sentence}\r\n"));
 		per_recipient.push_str(&recipient_fields(kind, recipient, &reason));
 	}
 
@@ -249,6 +274,18 @@ fn build_report(
 		return None;
 	}
 	let original_headers = original_header_block(original_data);
+	let schedule = retry.map(explain::schedule).unwrap_or_default();
+	// The human-readable part is the whole text of the report. When any of it
+	// is not ASCII (the remote reply), the part is sent base64 encoded, which
+	// is 7-bit on the wire and needs no transfer-encoding negotiation.
+	let text = format!(
+		"This is the mail system at host {hostname}.\r\n\r\n{intro}\r\n\r\n{human_recipients}\r\n{closing}\r\n{schedule}\r\n"
+	);
+	let (transfer, text) = if text.is_ascii() {
+		("", text)
+	} else {
+		("Content-Transfer-Encoding: base64\r\n", base64_lines(&text))
+	};
 	// The server writes this notice, so it is `auto-generated`: a DSN that
 	// claims to be a reply invites an auto-responder to answer a bounce
 	// (RFC 3834 section 5).
@@ -272,16 +309,10 @@ Content-Type: multipart/report; report-type=delivery-status;\r\n\
 \tboundary=\"{boundary}\"\r\n\
 \r\n\
 --{boundary}\r\n\
-Content-Type: text/plain; charset=us-ascii\r\n\
+Content-Type: text/plain; charset=utf-8\r\n\
+{transfer}\
 \r\n\
-This is the mail system at host {hostname}.\r\n\
-\r\n\
-{intro}\r\n\
-\r\n\
-{human_recipients}\
-\r\n\
-{closing}\r\n\
-\r\n\
+{text}\
 --{boundary}\r\n\
 Content-Type: message/delivery-status\r\n\
 \r\n\
@@ -313,17 +344,48 @@ fn is_address(raw: &str) -> bool {
 	crate::util::address_reason::parse(raw).is_ok()
 }
 
+/// `text` with every non-ASCII character replaced by `?`, for the 7-bit
+/// delivery-status part.
+fn ascii_only(text: &str) -> String {
+	text.chars()
+		.map(|c| if c.is_ascii() { c } else { '?' })
+		.collect()
+}
+
+/// `text` base64 encoded in lines of at most 76 characters, each ending in
+/// CRLF (RFC 2045 section 6.8).
+fn base64_lines(text: &str) -> String {
+	let encoded = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
+	let mut lines = String::new();
+	for line in encoded.as_bytes().chunks(76) {
+		// Base64 output is ASCII, so every chunk is valid UTF-8.
+		lines.push_str(std::str::from_utf8(line).unwrap_or_default());
+		lines.push_str("\r\n");
+	}
+	lines
+}
+
 /// Sanitize a remote MTA's reply for safe inclusion in a DSN. Every control
 /// character (CR, LF, TAB, NUL, …) is replaced with a single space so it cannot
-/// break out of a header line or inject new headers, and the result is capped to
-/// bound the bounce size. The reply is otherwise attacker-influenced text.
+/// break out of a header line or inject new headers. The reply is otherwise
+/// attacker-influenced text, so it is capped to bound the bounce size: at 512
+/// characters, and at 900 bytes so that no line of the report passes the
+/// 998-byte limit of RFC 5322. The byte cap never splits a character.
 fn sanitize_reason(reason: &str) -> String {
 	const MAX_REASON_LEN: usize = 512;
-	reason
+	const MAX_REASON_BYTES: usize = 900;
+	let mut sanitized = String::new();
+	for c in reason
 		.chars()
 		.map(|c| if c.is_control() { ' ' } else { c })
 		.take(MAX_REASON_LEN)
-		.collect()
+	{
+		if sanitized.len() + c.len_utf8() > MAX_REASON_BYTES {
+			break;
+		}
+		sanitized.push(c);
+	}
+	sanitized
 }
 
 /// The header block of the original message (up to the first empty line),
