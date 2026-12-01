@@ -238,7 +238,9 @@ The web panel is such a client: its webmail and its administration share the one
 address it is given, the `api` listener's port, so JMAP cannot be moved for it
 alone. On a stack that runs the panel, `service disable jmap`, `service enable
 jmap` and an `[api] surfaces` list without `jmap` all leave the webmail without
-service.
+service. `service disable jmap` and `service enable jmap` warn about it, with
+`--dry-run` too, and still make the change; a list written by hand gets no
+warning.
 
 Edits preserve every other configuration value, use init's comment-free TOML
 formatting, and validate through the normal loader before atomically replacing
