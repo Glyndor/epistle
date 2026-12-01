@@ -21,8 +21,8 @@ jobs:
   lint:
     name: Seed the lint cache
     runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
-    # Not measured yet: the first run of this job says what a cold build costs.
-    timeout-minutes: 30
+    # Measured 2026-12-01: the first cold run took 3 min.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,8 +55,8 @@ jobs:
   coverage:
     name: Seed the coverage cache
     runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
-    # Not measured yet: the first run of this job says what a cold build costs.
-    timeout-minutes: 75
+    # Measured 2026-12-01: the first cold run took 6 min.
+    timeout-minutes: 30
     # The same values as the coverage job, or it could not reuse the artifacts.
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
