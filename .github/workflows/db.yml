@@ -129,6 +129,11 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
+      # No debug information and no incremental compilation: they are most of the
+      # size of the cached target directory, and nothing here reads them.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
       DATABASE_URL: postgres://postgres:postgres@localhost:5432/epistle_test
       # Compile the sqlx query! macros against the committed .sqlx cache; the
       # service database is migrated at runtime by the tests themselves, so a
@@ -151,7 +156,7 @@ jobs:
       - id: cargo-cache
         uses: ./.github/actions/rust-cache
         with:
-          prefix: rust-db
+          prefix: rust-db-slim
           extra-path: ~/.cargo/bin
 
       - name: Install cargo-llvm-cov
@@ -291,7 +296,7 @@ jobs:
         with:
           mode: save
           cache-hit: ${{ steps.cargo-cache.outputs.cache-hit }}
-          prefix: rust-db
+          prefix: rust-db-slim
           extra-path: ~/.cargo/bin
 
   # When this workflow fails on a pull request, the other runs of the same commit stop: they
