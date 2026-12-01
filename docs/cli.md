@@ -240,7 +240,9 @@ alone. On a stack that runs the panel, `service disable jmap`, `service enable
 jmap` and an `[api] surfaces` list without `jmap` all leave the webmail without
 service. `service disable jmap` and `service enable jmap` warn about it, with
 `--dry-run` too, and still make the change; a list written by hand gets no
-warning.
+warning. `service disable api` and a `service set api --port` that moves the
+port warn too, with `--dry-run` as well: the first leaves the panel without
+service, the second until `stack update` renders the new port.
 
 Edits preserve every other configuration value, use init's comment-free TOML
 formatting, and validate through the normal loader before atomically replacing

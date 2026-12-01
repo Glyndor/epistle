@@ -119,6 +119,12 @@ pub(super) fn run(
 		None => previous,
 	};
 	let stack = init::compose_file_path(&config.data_dir).exists();
+	// Only a move of the api listener is looked up in the compose file: the
+	// panel calls the api port, so the old one is what it still answers on.
+	let moves_panel = kind == ListenerKind::Api
+		&& port != previous
+		&& super::panel::runs_panel(&config.data_dir)
+		&& super::panel::called_port(&config.data_dir) != Some(port);
 	let narrow =
 		init::published_host_addresses(&init::compose_file_path(&config.data_dir)).map_err(text)?;
 	// The host-visible address after the change: the one asked for, else the
@@ -190,6 +196,9 @@ pub(super) fn run(
 	let socket = socket_label(host, port);
 	if dry_run {
 		let diff = document.dry_run().map_err(text)?;
+		if moves_panel {
+			writeln!(err, "{}", super::panel::API_MOVED).map_err(text)?;
+		}
 		// The mapping that moves is the part of a stack change the config
 		// diff does not carry, and a dry run that printed nothing for it
 		// would read as "this does nothing".
@@ -254,6 +263,9 @@ pub(super) fn run(
 		return Ok(ExitCode::SUCCESS);
 	}
 	writeln!(err, "{} {verb} {place} {socket}.", name.as_str()).map_err(text)?;
+	if moves_panel {
+		writeln!(err, "{}", super::panel::API_MOVED).map_err(text)?;
+	}
 	// A publication this change takes off every address of the host is said
 	// once the map carries it, so the note and the file agree.
 	init::announce_narrowed(&narrowed, err);

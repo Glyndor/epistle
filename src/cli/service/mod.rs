@@ -347,15 +347,23 @@ fn execute_with(
 	if !dry_run {
 		super::init::announce_mixed_state(&previous, err);
 	}
-	let warns_panel = name.kind() == ListenerKind::Jmap && panel::runs_panel(&previous.data_dir);
+	// Only a change that the panel depends on is looked up in the compose file.
+	let panel_warning = match (name.kind(), enabled) {
+		(ListenerKind::Jmap, _) => Some(panel::WARNING),
+		(ListenerKind::Api, false) => Some(panel::API_OFF),
+		_ => None,
+	}
+	.filter(|_| panel::runs_panel(&previous.data_dir));
 	let action = if enabled { "enable" } else { "disable" };
 	let fields = serde_json::json!({ "service": name.as_str(), "enabled": enabled });
 	let failure =
 		|error: std::io::Error| super::resource::ResourceError::Failure(error.to_string());
 	if dry_run {
 		let diff = document.dry_run()?;
-		if warns_panel && !diff.is_empty() {
-			writeln!(err, "{}", panel::WARNING)
+		if let Some(warning) = panel_warning
+			&& !diff.is_empty()
+		{
+			writeln!(err, "{warning}")
 				.map_err(|e| super::resource::ResourceError::Failure(e.to_string()))?;
 		}
 		if json {
@@ -401,8 +409,8 @@ fn execute_with(
 	}
 	writeln!(err, "{} {state}.", name.as_str())
 		.map_err(|e| super::resource::ResourceError::Failure(e.to_string()))?;
-	if warns_panel {
-		writeln!(err, "{}", panel::WARNING)
+	if let Some(warning) = panel_warning {
+		writeln!(err, "{warning}")
 			.map_err(|e| super::resource::ResourceError::Failure(e.to_string()))?;
 	}
 	// A publication this change takes off every address of the host is said
