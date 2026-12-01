@@ -57,7 +57,9 @@ impl ListBlock {
 /// delivered as (the first one when several recipients reach the same
 /// account) and the `List-*` headers of the list its delivery belongs to,
 /// when that delivery went through one.
-pub(super) type Recipients = BTreeMap<String, (String, Option<ListBlock>)>;
+/// The third part is the aliases the envelope named that reached the
+/// account, in the order of the envelope and once each.
+pub(super) type Recipients = BTreeMap<String, (String, Option<ListBlock>, Vec<String>)>;
 
 /// Resolve recipients to their distinct accounts. A multi-target alias fans
 /// out to every member account, as the member's own address. The session
@@ -83,15 +85,21 @@ pub(super) fn accounts_for(
 		// carries none. The account keeps the first one it reaches: an
 		// existing slot is never given a second list.
 		let list = ListBlock::of(directory, &address.to_string());
+		let alias = directory.alias_address(&address);
 		for (account, delivered_to) in finals {
 			let slot = accounts
 				.entry(account)
-				.or_insert_with(|| (delivered_to, list.clone()));
+				.or_insert_with(|| (delivered_to, list.clone(), Vec::new()));
 			// A copy addressed to the account itself is not a list post, so
 			// it keeps the plain message whatever else reached it, before
 			// or after the list in the envelope.
 			if slot.1.is_some() && list.is_none() {
 				slot.1 = None;
+			}
+			if let Some(alias) = &alias
+				&& !slot.2.contains(alias)
+			{
+				slot.2.push(alias.clone());
 			}
 		}
 	}

@@ -138,3 +138,37 @@ async fn mime_structure_headers_are_returned_only_when_requested() {
 		"bodyProperties must select raw part headers"
 	);
 }
+
+#[tokio::test]
+async fn the_alias_fields_of_a_stored_copy_are_readable_through_body_properties() {
+	use crate::api::tests::base::{TOKEN, request_with_body, test_state};
+	let dir = tempfile::tempdir().expect("tempdir");
+	let inbox = dir.path().join("accounts/alice/new");
+	std::fs::create_dir_all(&inbox).expect("inbox");
+	std::fs::write(
+		inbox.join(format!("{ID}.eml")),
+		b"Return-Path: <a@b.example>\r\nDelivered-To: alice@example.org\r\nX-Epistle-Alias: uno@example.org\r\nX-Epistle-Alias: dos@example.org\r\nSubject: hi\r\n\r\nHello",
+	)
+	.expect("message");
+	let app = crate::api::router(test_state(dir.path(), 0));
+	let (_, response) = request_with_body(
+		&app,
+		"POST",
+		"/jmap/api",
+		Some(TOKEN.as_str()),
+		Some(
+			json!({"methodCalls":[["Email/get",{"accountId":"alice","ids":[ID],
+		"bodyProperties":["partId","headers"]},"c"]]}),
+		),
+	)
+	.await;
+	let headers = response["methodResponses"][0][1]["list"][0]["bodyStructure"]["headers"]
+		.as_array()
+		.expect("headers");
+	let aliases: Vec<&str> = headers
+		.iter()
+		.filter(|header| header["name"] == "X-Epistle-Alias")
+		.map(|header| header["value"].as_str().expect("value"))
+		.collect();
+	assert_eq!(aliases, [" uno@example.org", " dos@example.org"]);
+}

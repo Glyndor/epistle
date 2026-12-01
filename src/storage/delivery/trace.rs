@@ -29,14 +29,26 @@ pub struct Redirect {
 
 /// The copy of `data` that lands in the mailbox of `delivered_to`, for a
 /// message whose envelope sender was `reverse_path`.
-pub(crate) fn final_copy(reverse_path: &str, delivered_to: &str, data: &[u8]) -> Vec<u8> {
-	let mut copy = format!(
+///
+/// `X-Epistle-Alias` names each alias the envelope reached the account by;
+/// any such field the message carried is removed, so only the server
+/// writes it.
+pub(crate) fn final_copy(
+	reverse_path: &str,
+	delivered_to: &str,
+	aliases: &[String],
+	data: &[u8],
+) -> Vec<u8> {
+	let mut head = format!(
 		"Return-Path: <{}>\r\nDelivered-To: {}\r\n",
 		one_line(reverse_path),
 		one_line(delivered_to)
-	)
-	.into_bytes();
-	copy.extend_from_slice(&strip_headers(data, &["return-path"]));
+	);
+	for alias in aliases {
+		head.push_str(&format!("X-Epistle-Alias: {}\r\n", one_line(alias)));
+	}
+	let mut copy = head.into_bytes();
+	copy.extend_from_slice(&strip_headers(data, &["return-path", "x-epistle-alias"]));
 	copy
 }
 
