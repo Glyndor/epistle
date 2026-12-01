@@ -176,7 +176,7 @@ fn render_text(view: &TlsView, out: &mut impl std::io::Write) -> std::io::Result
 		)?;
 	}
 	if let Some(error) = &view.last_request_error {
-		writeln!(out, "last request error: {error}")?;
+		writeln!(out, "last renewal error: {error}")?;
 	}
 	Ok(())
 }
