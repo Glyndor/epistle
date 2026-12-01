@@ -35,6 +35,7 @@ fn failing_dsn_cannot_generate_another_dsn_even_with_forged_return_path() {
 				"mail.epistle.test",
 				&first.reverse_path,
 				&[ReportRecipient::new("sender@outside.test", "451 later")],
+				None,
 				&forged,
 				UNIX_EPOCH,
 				true,
