@@ -25,6 +25,10 @@ inputs:
     description: In `save` mode, the `cache-hit` output of the restore step; an exact hit is not saved again.
     required: false
     default: ""
+  lookup-only:
+    description: In `restore` mode, only ask whether the exact key exists, without downloading anything.
+    required: false
+    default: "false"
 
 outputs:
   cache-hit:
@@ -46,6 +50,7 @@ runs:
           ${{ inputs.extra-path }}
         key: ${{ inputs.prefix }}-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'fuzz/Cargo.lock') }}
         restore-keys: ${{ inputs.prefix }}-${{ runner.os }}-
+        lookup-only: ${{ inputs.lookup-only }}
 
     - if: >-
         ${{ inputs.mode == 'save'
