@@ -2,6 +2,7 @@
 
 mod edit;
 pub(super) mod lock;
+mod panel;
 mod set;
 
 use std::collections::BTreeMap;
@@ -346,12 +347,17 @@ fn execute_with(
 	if !dry_run {
 		super::init::announce_mixed_state(&previous, err);
 	}
+	let warns_panel = name.kind() == ListenerKind::Jmap && panel::runs_panel(&previous.data_dir);
 	let action = if enabled { "enable" } else { "disable" };
 	let fields = serde_json::json!({ "service": name.as_str(), "enabled": enabled });
 	let failure =
 		|error: std::io::Error| super::resource::ResourceError::Failure(error.to_string());
 	if dry_run {
 		let diff = document.dry_run()?;
+		if warns_panel && !diff.is_empty() {
+			writeln!(err, "{}", panel::WARNING)
+				.map_err(|e| super::resource::ResourceError::Failure(e.to_string()))?;
+		}
 		if json {
 			let object = super::json_out::dry_run_object(action, fields, diff);
 			return writeln!(out, "{object}")
@@ -395,6 +401,10 @@ fn execute_with(
 	}
 	writeln!(err, "{} {state}.", name.as_str())
 		.map_err(|e| super::resource::ResourceError::Failure(e.to_string()))?;
+	if warns_panel {
+		writeln!(err, "{}", panel::WARNING)
+			.map_err(|e| super::resource::ResourceError::Failure(e.to_string()))?;
+	}
 	// A publication this change takes off every address of the host is said
 	// once the map carries it, so the note and the file agree.
 	super::init::announce_narrowed(&narrowed, err);
