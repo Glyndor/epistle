@@ -103,6 +103,12 @@ jobs:
       matrix:
         os: [ubuntu-22.04, ubuntu-24.04]
     env:
+      # No debug information and no incremental compilation: they are most of the
+      # size of the cached target directory, and nothing here reads them.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
       SQLX_OFFLINE: "true"
       # Real ports the local-delivery round trip uses; both implicit TLS.
       E2E_HOST: "127.0.0.1"
@@ -133,7 +139,7 @@ jobs:
           # The two images of the matrix must not share a cache: `runner.os` is
           # `Linux` for both, and objects built on ubuntu-24.04 (glibc 2.39) do not
           # link on ubuntu-22.04 (undefined symbol __isoc23_sscanf).
-          prefix: rust-e2e-${{ matrix.os }}
+          prefix: rust-e2e-slim-${{ matrix.os }}
 
       - name: Build release binary
         run: cargo build --locked --release
@@ -246,7 +252,7 @@ jobs:
           # The two images of the matrix must not share a cache: `runner.os` is
           # `Linux` for both, and objects built on ubuntu-24.04 (glibc 2.39) do not
           # link on ubuntu-22.04 (undefined symbol __isoc23_sscanf).
-          prefix: rust-e2e-${{ matrix.os }}
+          prefix: rust-e2e-slim-${{ matrix.os }}
 
   # When this workflow fails on a pull request, the other runs of the same commit stop: they
   # would spend runners on a commit that is already red. The job and the rules it follows are in

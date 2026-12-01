@@ -98,6 +98,12 @@ jobs:
     # Measured 2026-10-30: the slowest of four green runs took 8 min.
     timeout-minutes: 15
     env:
+      # No debug information and no incremental compilation: they are most of the
+      # size of the cached target directory, and nothing here reads them.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
       SQLX_OFFLINE: "true"
       E2E_HOST: "127.0.0.1"
       E2E_SERVER_NAME: "mail.epistle.test"
@@ -125,7 +131,7 @@ jobs:
       - id: cargo-cache
         uses: ./.github/actions/rust-cache
         with:
-          prefix: rust-upgrade
+          prefix: rust-upgrade-slim
 
       - name: Resolve the latest published release tag
         id: latest
@@ -444,7 +450,7 @@ jobs:
         with:
           mode: save
           cache-hit: ${{ steps.cargo-cache.outputs.cache-hit }}
-          prefix: rust-upgrade
+          prefix: rust-upgrade-slim
 
   # When this workflow fails on a pull request, the other runs of the same commit stop: they
   # would spend runners on a commit that is already red. The job and the rules it follows are in
