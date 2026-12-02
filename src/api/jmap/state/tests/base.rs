@@ -48,6 +48,8 @@ fn a_state_of_any_other_length_is_refused() {
 #[test]
 fn the_epoch_of_a_new_state_is_a_v7_uuid() {
 	let dir = tempfile::tempdir().expect("tempdir");
+	// The account's directory has to exist for its journal to be started.
+	std::fs::create_dir_all(dir.path().join("accounts").join("alice")).expect("mkdir");
 	let wire = current_state(dir.path(), "alice", Kind::Mailbox).expect("state");
 	let state = State::decode(&wire, Kind::Mailbox).expect("decode");
 	assert_eq!(state.epoch.get_version_num(), 7);

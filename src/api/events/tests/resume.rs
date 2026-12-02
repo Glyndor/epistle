@@ -150,13 +150,17 @@ async fn an_id_another_hub_sent_never_resumes_this_one() {
 	// Two servers started in the same second used to share the part of the id
 	// that named the run. Each hub now mints its own ids, so one hub's id is
 	// unknown to the other even when both saw the same change.
-	let dir = tempfile::tempdir().expect("tempdir");
-	let (state_a, state_b) = (state(dir.path(), fast()), state(dir.path(), fast()));
+	let (dir_a, dir_b) = (
+		tempfile::tempdir().expect("tempdir"),
+		tempfile::tempdir().expect("tempdir"),
+	);
+	let (state_a, state_b) = (state(dir_a.path(), fast()), state(dir_b.path(), fast()));
 	let (app_a, app_b) = (app(&state_a), app(&state_b));
 	let mut first_a = stream(&app_a, ADMIN, None).await;
 	let mut keeper_b = stream(&app_b, ADMIN, None).await;
 	settle().await;
-	suppress(dir.path(), "a@elsewhere.example");
+	suppress(dir_a.path(), "a@elsewhere.example");
+	suppress(dir_b.path(), "a@elsewhere.example");
 	let id_a = first_a.event(SOON).await.expect("event").id.expect("id");
 	let id_b = keeper_b.event(SOON).await.expect("event").id.expect("id");
 	assert_ne!(id_a, id_b, "two hubs minted the same id");
@@ -177,6 +181,8 @@ async fn only_the_last_event_of_a_refetch_can_be_resumed_from() {
 	// With nothing in the ring the checkpoint is the ring's own marker.
 	let mut empty = stream(&app, ADMIN, Some("not-an-id")).await;
 	let frames = empty.collect(QUIET).await;
+	// A key holds a few streams at once; the ones done with are let go.
+	drop(empty);
 	assert_eq!(frames.len(), ALL.len(), "{frames:?}");
 	let ids: Vec<String> = frames.iter().filter_map(|f| f.id.clone()).collect();
 	let checkpoint = ids.last().expect("an id").clone();
@@ -191,6 +197,7 @@ async fn only_the_last_event_of_a_refetch_can_be_resumed_from() {
 	// Completing the batch lets the client resume: nothing was missed.
 	let mut again = stream(&app, ADMIN, Some(&checkpoint)).await;
 	assert!(again.names(QUIET).await.is_empty());
+	drop(again);
 	// An interruption after any earlier event gets the whole set again.
 	for early in &ids[..ids.len() - 1] {
 		let mut back = stream(&app, ADMIN, Some(early)).await;
@@ -201,6 +208,7 @@ async fn only_the_last_event_of_a_refetch_can_be_resumed_from() {
 	assert!(!keeper.names(QUIET).await.is_empty());
 	let mut held = stream(&app, ADMIN, Some("not-an-id")).await;
 	let frames = held.collect(QUIET).await;
+	drop(held);
 	let tail = frames.last().and_then(|f| f.id.clone()).expect("id");
 	assert_eq!(
 		Some(tail.clone()),
@@ -212,6 +220,7 @@ async fn only_the_last_event_of_a_refetch_can_be_resumed_from() {
 	);
 	let mut resumed = stream(&app, ADMIN, Some(&tail)).await;
 	assert!(resumed.names(QUIET).await.is_empty(), "nothing was missed");
+	drop(resumed);
 	// What is published after the checkpoint is replayed.
 	enqueue(&state, "alice@a.example", "someone@elsewhere.example");
 	assert!(!keeper.names(QUIET * 2).await.is_empty());

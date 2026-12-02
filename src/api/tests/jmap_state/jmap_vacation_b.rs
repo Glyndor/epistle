@@ -296,8 +296,10 @@ async fn one_of_several_simultaneous_updates_naming_the_same_state_wins() {
 		)
 		.await;
 		let state = first[1]["newState"].clone();
-		let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(8));
-		let tasks: Vec<_> = (0..8)
+		// One credential may have four requests in flight; more are refused
+		// with a 429 before they reach the state check.
+		let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(4));
+		let tasks: Vec<_> = (0..4)
 			.map(|n| {
 				let (app, state, barrier) = (app.clone(), state.clone(), barrier.clone());
 				tokio::spawn(async move {
@@ -327,7 +329,7 @@ async fn one_of_several_simultaneous_updates_naming_the_same_state_wins() {
 				refused += 1;
 			}
 		}
-		assert_eq!((winners.len(), refused), (1, 7), "round {round}");
+		assert_eq!((winners.len(), refused), (1, 3), "round {round}");
 		// What the winner was told is what is stored.
 		let stored = call(
 			&app,
