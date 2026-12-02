@@ -16,7 +16,10 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::directory_store::AccountId;
 use crate::util::path_component::{AccountName, AccountRoot};
+
+mod stamp;
 
 /// Maximum octets allowed for the `textBody` and `htmlBody` properties
 /// (RFC 8621 §8.1: "a fixed maximum size chosen by the server"). 64 KiB is
@@ -88,12 +91,30 @@ pub fn vacation_file(data_dir: &Path, account: &str) -> io::Result<PathBuf> {
 /// Read the account's stored setting, or the disabled default when the file
 /// is missing. A parse error is propagated so an unreadable file does not
 /// silently disable the user's auto-responder.
+///
+/// A setting written for an account that held another identifier than the
+/// account holds now (the name changed hands) is not read: the default comes
+/// back, and the file is left where it is.
 pub fn read(data_dir: &Path, account: &str) -> io::Result<VacationSetting> {
+	read_as(
+		data_dir,
+		account,
+		crate::directory_store::current_id(account),
+	)
+}
+
+fn read_as(
+	data_dir: &Path,
+	account: &str,
+	current: Option<AccountId>,
+) -> io::Result<VacationSetting> {
 	let path = vacation_file(data_dir, account)?;
 	match fs::read(&path) {
 		Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(VacationSetting::disabled()),
 		Err(error) => Err(error),
-		Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
+		Ok(bytes) => Ok(stamp::decode(&bytes, current)
+			.map_err(io::Error::other)?
+			.unwrap_or_else(VacationSetting::disabled)),
 	}
 }
 
@@ -101,12 +122,29 @@ pub fn read(data_dir: &Path, account: &str) -> io::Result<VacationSetting> {
 /// sibling temporary file renamed into place, so a crash leaves either the
 /// old file or the new one, never a half-written one a concurrent reader
 /// could parse as JSON and trust.
+///
+/// The identifier the account holds is written next to the setting when the
+/// process knows one.
 pub fn write(data_dir: &Path, account: &str, setting: &VacationSetting) -> io::Result<()> {
+	write_as(
+		data_dir,
+		account,
+		setting,
+		crate::directory_store::current_id(account),
+	)
+}
+
+fn write_as(
+	data_dir: &Path,
+	account: &str,
+	setting: &VacationSetting,
+	account_id: Option<AccountId>,
+) -> io::Result<()> {
 	let path = vacation_file(data_dir, account)?;
 	if let Some(parent) = path.parent() {
 		fs::create_dir_all(parent)?;
 	}
-	let bytes = serde_json::to_vec(setting).map_err(io::Error::other)?;
+	let bytes = stamp::encode(setting, account_id).map_err(io::Error::other)?;
 	super::write_secret(&path, &bytes)
 }
 

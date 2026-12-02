@@ -57,6 +57,17 @@ pub struct Envelope {
 	/// as "submitted by an unknown account".
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub account: Option<String>,
+	/// The internal identifier the submitting account held when the entry was
+	/// queued, written next to `account` so that a later account of the same
+	/// name can be told from this one. `None` when the account had none (or
+	/// none was known) and in every envelope written before the field
+	/// existed; an older release reads the file and ignores the field.
+	#[serde(
+		default,
+		skip_serializing_if = "Option::is_none",
+		deserialize_with = "crate::directory_store::stored_id"
+	)]
+	pub account_id: Option<crate::directory_store::AccountId>,
 	/// The addresses the message is written under (its From field) when they
 	/// are not the envelope sender, for a message an account submitted. The
 	/// suppression lists are keyed by sender, so the worker asks them about

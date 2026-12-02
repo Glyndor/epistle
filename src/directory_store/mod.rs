@@ -41,7 +41,7 @@ pub use ldap::{LdapAccount, LdapAuthenticator, LdapBusy, load_ldap_accounts};
 
 mod account;
 mod account_id;
-pub use account_id::{AccountId, IdMatch, IdSummary};
+pub use account_id::{AccountId, IdMatch, IdSummary, current_id, same_owner, stored_id};
 mod address_edit;
 mod build;
 mod builders;

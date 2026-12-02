@@ -36,7 +36,8 @@ Every account made through the API or the CLI, and every account declared in
 `mail.toml`, holds an internal identifier: a UUID version 7 given once and never
 reused. It is opaque, it is not a secret or a credential, and nobody is asked
 for it. `epistle account show` prints it as `id`, and `GET /api/v1/accounts`
-lists it as the optional field `id`. Nothing else reads it yet.
+lists it as the optional field `id`. The records below keep it next to the
+account name; nothing else reads it yet.
 
 It is kept in three places for an account made through the API or the CLI:
 
@@ -80,6 +81,41 @@ quotes the file, which holds account names.
 
 The identifier is not exposed through SCIM, which keeps the account name as its
 `id`.
+
+### Identifier in the records
+
+Four stores that name an account also keep its identifier, in an optional
+`account_id` field written beside the name. The name stays the key and every
+read still goes through it, so an installation with existing data keeps working
+and a release that predates the field reads the same files: none of these
+formats rejects unknown fields, and a record of an account with no identifier
+is written exactly as before.
+
+- The spool envelope (`spool/new/<id>.json`): `account_id` next to `account`.
+- A held submission of undo send (`undo/pending/`, `undo/inflight/`): `account_id`
+  next to `account` in the metadata. The record of a released submission
+  (`undo/released/`) holds the name only.
+- The delivery log (`deliverylog/<day>.jsonl`): `account_id` on the line of a
+  record that names an account. Readers parse the record as before and ignore
+  the key.
+- The vacation setting (`accounts/<name>/.vacation.json`): `account_id` beside
+  the setting.
+
+The identifier written is the one the running server holds for the account at
+that moment. A command-line run, which does not publish identifiers, and an
+account that has none yet write no field.
+
+Where a name read back could hand a record to a later account of the same name,
+the identifiers are compared: a held submission cannot be cancelled by an
+account whose identifier differs from the one stored, and a vacation setting
+written for another identifier is not read (the disabled default applies, and
+the file stays). When either side has no identifier the name alone decides, as
+it did before. The operator can still cancel any held submission.
+
+The directories that are named after a digest of the account name
+(`correspondents/<digest>` and `suppression/accounts/<digest>`) and the
+per-sender reply markers under `accounts/<name>/.vacation/` are not covered by
+this field.
 
 ## Envelope encryption
 

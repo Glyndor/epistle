@@ -97,6 +97,19 @@ impl FsSpool {
 		id: Uuid,
 		options: &StoreOptions<'_>,
 	) -> std::io::Result<Uuid> {
+		let account_id = options.account.and_then(crate::directory_store::current_id);
+		self.store_stamped(message, id, options, account_id)
+	}
+
+	/// [`FsSpool::store_with`] writing `account_id` next to the account name
+	/// in the envelope. It is kept only when the entry has an account.
+	pub(super) fn store_stamped(
+		&self,
+		message: &AcceptedMessage,
+		id: Uuid,
+		options: &StoreOptions<'_>,
+		account_id: Option<crate::directory_store::AccountId>,
+	) -> std::io::Result<Uuid> {
 		let account = options
 			.account
 			.filter(|value| !value.is_empty())
@@ -123,6 +136,7 @@ impl FsSpool {
 					authors
 				})
 				.unwrap_or_default(),
+			account_id: account.as_ref().and(account_id),
 			account,
 			extra: options.extra.clone(),
 			owner: options

@@ -2,6 +2,7 @@ pub use super::*;
 
 #[cfg(all(test, unix))]
 pub(super) mod absent;
+pub(super) mod account_id;
 pub(super) mod base;
 pub(super) mod durability;
 pub(super) mod edit;

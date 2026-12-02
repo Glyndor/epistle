@@ -72,6 +72,7 @@ impl MessageSink for UndoSink {
 		let held = Held {
 			id: queue_id,
 			account: account.to_string(),
+			account_id: crate::directory_store::current_id(account),
 			accepted_at: now,
 			release_at: now.saturating_add(u64::from(delay)),
 			message,

@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 use super::frame::Held;
+use crate::directory_store::AccountId;
 use crate::storage::MessageCrypto;
 use crate::util::path_containment::contained_child;
 
@@ -400,8 +401,17 @@ impl UndoStore {
 	) -> Result<(), CancelError> {
 		let _guard = self.lock()?;
 		let now = now();
-		let owns = |account: &str| match by {
-			Canceller::Account(name) => name == account,
+		// An account owns a submission it made under its name, and not one an
+		// earlier account of that name made: when both carry an identifier
+		// and they differ, the name has changed hands.
+		let owns = |account: &str, stored: Option<AccountId>| match by {
+			Canceller::Account(name) => {
+				name == account
+					&& crate::directory_store::same_owner(
+						stored,
+						crate::directory_store::current_id(name),
+					)
+			}
 			Canceller::Operator => true,
 		};
 		if let Some((release_at, _)) = self
@@ -410,7 +420,7 @@ impl UndoStore {
 			.find(|(_, found)| *found == id)
 		{
 			let held = self.load(release_at, id)?;
-			if !owns(&held.account) {
+			if !owns(&held.account, held.account_id) {
 				return Err(CancelError::NotFound);
 			}
 			if now >= held.release_at {
@@ -426,14 +436,14 @@ impl UndoStore {
 			.find(|(_, found)| *found == id)
 		{
 			let held = self.load_in(Dir::Inflight, at, id)?;
-			return Err(if owns(&held.account) {
+			return Err(if owns(&held.account, held.account_id) {
 				CancelError::AlreadySent
 			} else {
 				CancelError::NotFound
 			});
 		}
 		if let Some(account) = self.released_account(id)?
-			&& owns(&account)
+			&& owns(&account, None)
 		{
 			return Err(CancelError::AlreadySent);
 		}

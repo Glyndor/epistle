@@ -170,7 +170,23 @@ impl DeliveryLog {
 	/// the first write of the day; subsequent writes reuse it. A no-op
 	/// when the log is disabled, so callers can keep the call site the
 	/// same regardless of configuration.
+	///
+	/// The identifier the record's account holds is written next to its name
+	/// (`account_id`) when the process knows one.
 	pub fn append(&self, record: &DeliveryRecord) -> std::io::Result<()> {
+		let account_id = record
+			.account
+			.as_deref()
+			.and_then(crate::directory_store::current_id);
+		self.append_stamped(record, account_id)
+	}
+
+	/// [`DeliveryLog::append`] writing `account_id` next to the account name.
+	fn append_stamped(
+		&self,
+		record: &DeliveryRecord,
+		account_id: Option<crate::directory_store::AccountId>,
+	) -> std::io::Result<()> {
 		if !self.is_enabled() {
 			return Ok(());
 		}
@@ -195,7 +211,7 @@ impl DeliveryLog {
 		let mut file = options.open(&path)?;
 		// The record and its newline go out in one write: `O_APPEND` makes a
 		// single write atomic against another writer of the same file, not two.
-		let mut line = serde_json::to_vec(record).map_err(std::io::Error::other)?;
+		let mut line = stamp::json(record, account_id).map_err(std::io::Error::other)?;
 		line.push(b'\n');
 		file.write_all(&line)?;
 		file.sync_all()?;
@@ -359,6 +375,7 @@ impl DeliveryLog {
 }
 
 mod lines;
+mod stamp;
 use lines::{Line, MAX_LINE_BYTES, day_in_window, read_capped_line};
 
 mod day;

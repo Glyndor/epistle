@@ -186,6 +186,7 @@ fn hold(undo: &crate::storage::undo::UndoStore, account: &str) -> uuid::Uuid {
 	undo.hold(&crate::storage::undo::Held {
 		id,
 		account: account.to_string(),
+		account_id: None,
 		accepted_at: 0,
 		release_at: u64::MAX / 2,
 		message: crate::smtp::session::AcceptedMessage {
