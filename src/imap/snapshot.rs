@@ -229,15 +229,14 @@ impl Snapshot {
 			return Ok(&self.messages[index].flags);
 		}
 		let id = self.messages[index].id;
-		super::flags::write_flags(&self.account_dir, id, &flags)?;
-		// A flag change advances the mailbox mod-sequence and stamps the message.
+		// The mod-sequence is reserved and stamped before the flags change, so a
+		// failure to take the lock or to write the stamp leaves the flags as they
+		// were. A failure of the flag write after that leaves a stamp one step
+		// ahead of the flags, which only makes a client re-fetch the message;
+		// the writes are not atomic across files.
 		let modseq = super::modseq::next_counter(self.account_root.data_dir(), &self.account_dir)?;
-		let _ = super::modseq::write_message(
-			self.account_root.data_dir(),
-			&self.account_dir,
-			id,
-			modseq,
-		);
+		super::modseq::write_message(self.account_root.data_dir(), &self.account_dir, id, modseq)?;
+		super::flags::write_flags(&self.account_dir, id, &flags)?;
 		self.highest_modseq = self.highest_modseq.max(modseq);
 		let seen = super::mailbox::Flag::Seen;
 		let unread_changed = self.messages[index].flags.contains(&seen) != flags.contains(&seen);
