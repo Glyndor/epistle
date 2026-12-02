@@ -6,3 +6,4 @@ mod base;
 mod dkim;
 mod invalid;
 mod srs;
+mod uuid_names;

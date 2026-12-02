@@ -196,6 +196,17 @@ fn the_webhook_timeout_is_the_one_in_the_guide() {
 	assert!(guide().contains("with a 15 second timeout and no retry"));
 }
 
+#[test]
+fn the_guide_says_a_new_account_name_cannot_be_a_uuid() {
+	let guide = guide();
+	for phrase in [
+		"New account names cannot have the UUID shape (8-4-4-4-12 hexadecimal digits).",
+		"Existing UUID-shaped names remain valid.",
+	] {
+		assert!(guide.contains(phrase), "docs/api.md lacks: {phrase}");
+	}
+}
+
 /// The `code: "..."` strings of `ApiError`.
 fn error_codes() -> BTreeSet<String> {
 	let text = source("src/api/error/mod.rs");

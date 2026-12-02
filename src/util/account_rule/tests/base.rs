@@ -107,3 +107,36 @@ fn a_refusal_echoes_the_value_escaped_and_cut() {
 	let long = refusal(&"a".repeat(500), &Fault::TooLong(500));
 	assert!(long.len() < 300, "{long}");
 }
+
+#[test]
+fn a_name_shaped_like_a_uuid_is_refused_for_a_new_account_only() {
+	let uuid = "123e4567-e89b-42d3-a456-426614174000";
+	assert_eq!(check_new(uuid), Err(Fault::UuidShape));
+	assert_eq!(derive(uuid), Err(Fault::UuidShape));
+	// An account that already has the name is not refused by the stored form.
+	assert_eq!(check(uuid), Ok(()));
+	// Capitals are refused as capitals, before the shape is looked at.
+	assert_eq!(
+		check_new("123E4567-E89B-42D3-A456-426614174000"),
+		Err(Fault::BadChar('E'))
+	);
+	assert!(has_uuid_shape("123E4567-E89B-42D3-A456-426614174000"));
+	assert!(
+		Fault::UuidShape.to_string().contains("UUID"),
+		"the refusal names the shape"
+	);
+}
+
+#[test]
+fn names_near_the_uuid_shape_are_accepted() {
+	for name in [
+		"123e4567-e89b-42d3-a456-42661417400",
+		"123e4567-e89b-42d3-a456-4266141740000",
+		"123e4567-e89b-42d3-a456",
+		"123e4567-e89b-42d3-a456-42661417400g",
+		"123e4567e89b42d3a456426614174000",
+		"torre-control",
+	] {
+		assert_eq!(check_new(name), Ok(()), "{name}");
+	}
+}

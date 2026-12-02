@@ -66,6 +66,9 @@ pub(super) fn require_unconfined(principal: &Principal, what: &str) -> Result<()
 	}
 }
 
+/// What a confined key is told of a new account name it cannot use.
+pub(super) const UNAVAILABLE: &str = "account name is not available";
+
 /// For a confined key, a new account name that cannot be used answers one way
 /// whether it is malformed or already held by an account outside the key's
 /// domains. Account names are one namespace for the whole server, so the
@@ -79,11 +82,10 @@ pub(super) fn name_available(
 	if principal.is_unrestricted() {
 		return Ok(());
 	}
-	let held_outside = state.accounts().iter().any(|account| {
-		account.name == name && !principal.admits_account(&account.name, &account.addresses)
-	});
-	if held_outside || crate::directory_store::validate_name(name).is_err() {
-		return Err(ApiError::invalid_input("account name is not available"));
+	if state.name_held_outside(principal, name)
+		|| crate::directory_store::validate_new_name(name).is_err()
+	{
+		return Err(ApiError::invalid_input(UNAVAILABLE));
 	}
 	Ok(())
 }

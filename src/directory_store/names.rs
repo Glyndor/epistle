@@ -48,3 +48,11 @@ pub(crate) fn validate_name(name: &str) -> Result<(), StoreError> {
 	crate::util::account_rule::check(name)
 		.map_err(|fault| StoreError::Invalid(crate::util::account_rule::refusal(name, &fault)))
 }
+
+/// [`validate_name`] for an account about to be created, which also refuses
+/// a name shaped like a UUID. Accounts that already have one are not refused
+/// by [`validate_name`].
+pub(crate) fn validate_new_name(name: &str) -> Result<(), StoreError> {
+	crate::util::account_rule::check_new(name)
+		.map_err(|fault| StoreError::Invalid(crate::util::account_rule::refusal(name, &fault)))
+}

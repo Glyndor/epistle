@@ -27,6 +27,9 @@ pub enum Fault {
 	LeadingHyphen,
 	/// A character outside lowercase letters, digits and hyphens.
 	BadChar(char),
+	/// Has the shape of a UUID, which is how an account is identified apart
+	/// from its name.
+	UuidShape,
 	/// The local part starts with a dot.
 	DotAtStart,
 	/// The local part ends with a dot.
@@ -58,6 +61,9 @@ impl fmt::Display for Fault {
 				f,
 				"{c:?} is not allowed; an account name has lowercase letters, digits and hyphens only"
 			),
+			Fault::UuidShape => f.write_str(
+				"it has the shape of a UUID (8-4-4-4-12 hexadecimal digits), which is kept for identifiers",
+			),
 			Fault::DotAtStart => f.write_str("the part before @ starts with a dot"),
 			Fault::DotAtEnd => f.write_str("the part before @ ends with a dot"),
 			Fault::DoubleDot => f.write_str("the part before @ has two dots in a row"),
@@ -83,7 +89,9 @@ pub fn refusal(name: &str, fault: &Fault) -> String {
 	}
 }
 
-/// Whether `name` is an account name as stored: the folder-name rule.
+/// Whether `name` is an account name as stored: the folder-name rule. It does
+/// not refuse a UUID shape; a name for a new account goes through
+/// [`check_new`].
 pub fn check(name: &str) -> Result<(), Fault> {
 	if name.is_empty() {
 		return Err(Fault::Empty);
@@ -104,10 +112,33 @@ pub fn check(name: &str) -> Result<(), Fault> {
 	Ok(())
 }
 
+/// Whether `name` may be given to an account being created: the stored form
+/// of [`check`] that is also not shaped like a UUID. An account that already
+/// has such a name keeps working, so the stored form is not refused here;
+/// `epistle status` lists those accounts.
+pub fn check_new(name: &str) -> Result<(), Fault> {
+	check(name)?;
+	if has_uuid_shape(name) {
+		return Err(Fault::UuidShape);
+	}
+	Ok(())
+}
+
+/// Whether `name` is the canonical text of a UUID: 8-4-4-4-12 hexadecimal
+/// digits, either case.
+pub fn has_uuid_shape(name: &str) -> bool {
+	let groups: Vec<&str> = name.split('-').collect();
+	groups.len() == 5
+		&& groups
+			.iter()
+			.zip([8usize, 4, 4, 4, 12])
+			.all(|(group, len)| group.len() == len && group.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 /// The account name an address gives: its local part in lowercase, with
 /// each dot turned into a hyphen. A dot at the start, at the end or twice in
 /// a row is refused, and so is any other character the name rule does not
-/// allow, which the fault names.
+/// allow or a UUID shape, which the fault names.
 pub fn derive(local_part: &str) -> Result<String, Fault> {
 	if local_part.starts_with('.') {
 		return Err(Fault::DotAtStart);
@@ -119,7 +150,7 @@ pub fn derive(local_part: &str) -> Result<String, Fault> {
 		return Err(Fault::DoubleDot);
 	}
 	let name = local_part.to_ascii_lowercase().replace('.', "-");
-	check(&name)?;
+	check_new(&name)?;
 	Ok(name)
 }
 

@@ -21,8 +21,8 @@ pub use app_passwords::{AppPassword, AppPasswordStore};
 pub mod aliases;
 pub mod masked;
 mod names;
-pub(crate) use names::validate_name;
 use names::with_safe_names;
+pub(crate) use names::{validate_name, validate_new_name};
 mod account_views;
 pub use account_views::HeldAccounts;
 mod app_passwords_api;
@@ -230,6 +230,7 @@ impl AccountStore {
 			..DynamicAccount::default()
 		};
 		normalize::account(&mut account);
+		validate_new_name(&account.name)?;
 		self.check_name_and_addresses(&account)
 	}
 
@@ -248,67 +249,6 @@ impl AccountStore {
 				)));
 			}
 		}
-		Ok(())
-	}
-
-	/// Add a dynamic account. `password_hash` must already be argon2id.
-	pub fn add(&self, account: DynamicAccount) -> Result<(), StoreError> {
-		self.add_if(account, || true)
-	}
-
-	/// [`add`](Self::add) for a caller whose authority was decided before the
-	/// account was prepared: `authorize` is asked under the store's lock, and a
-	/// refusal answers like an account that does not exist.
-	pub fn add_if(
-		&self,
-		mut account: DynamicAccount,
-		authorize: impl FnOnce() -> bool,
-	) -> Result<(), StoreError> {
-		account.name = normalize::account_name(&account.name);
-		normalize::account(&mut account);
-		account.display_name = display_name::stored(account.display_name.as_deref())?;
-		self.mutate_store_hosted(|state| {
-			if !authorize() {
-				return Err(StoreError::NotFound(account.name.clone()));
-			}
-			self.check_name_and_addresses(&account)?;
-			let name_taken = self
-				.static_accounts
-				.iter()
-				.map(|existing| existing.name.as_str())
-				.chain(state.accounts.iter().map(|existing| existing.name.as_str()))
-				.any(|existing| existing == account.name)
-				|| self
-					.directory_names()
-					.any(|existing| existing.eq_ignore_ascii_case(&account.name));
-			if name_taken {
-				return Err(StoreError::Duplicate(account.name.clone()));
-			}
-			for raw in &account.addresses {
-				if self.address_taken(&state.accounts, None, raw) {
-					return Err(StoreError::Duplicate(raw.to_string()));
-				}
-			}
-			self.admit_addresses(&account.name, &account.addresses, account.addresses.len())?;
-			// The tenant's cap on accounts is counted here, under the lock,
-			// over the accounts the file holds now: the count and the
-			// insert are one step, so two writers cannot both take the last
-			// place.
-			self.admit_tenant_accounts(
-				&account.addresses,
-				self.static_accounts
-					.iter()
-					.map(|fixed| fixed.addresses.as_slice())
-					.chain(
-						state
-							.accounts
-							.iter()
-							.map(|dynamic| dynamic.addresses.as_slice()),
-					),
-			)?;
-			state.accounts.push(account);
-			Ok(())
-		})?;
 		Ok(())
 	}
 

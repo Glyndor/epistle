@@ -6,6 +6,8 @@ use super::clock::epoch;
 use super::report::{AreaReport, Item, Level};
 use crate::cli::stack::started::mail_started_at;
 
+mod uuid_names;
+
 /// Report whether the configuration loaded and whether a restart is pending.
 pub(super) async fn check(ctx: &Ctx) -> AreaReport {
 	let config = match &ctx.config {
@@ -43,6 +45,14 @@ pub(super) async fn check(ctx: &Ctx) -> AreaReport {
 		n => summary.push_str(&format!(", {n} addresses with two owners")),
 	}
 	let mut items: Vec<_> = std::iter::once(restart).chain(addresses).collect();
+	let uuid_named = uuid_names::items(config);
+	if !uuid_named.is_empty() {
+		summary.push_str(&format!(
+			"; {} account names have the shape of a UUID",
+			uuid_named.len()
+		));
+		items.extend(uuid_named);
+	}
 	if config
 		.api
 		.as_ref()

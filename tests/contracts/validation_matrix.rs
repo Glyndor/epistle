@@ -38,11 +38,20 @@ use epistle::util::path_component::AccountName;
 
 #[test]
 fn the_account_name_rule_answers_the_same_through_every_path() {
-	let paths = ["rule", "rule-stored", "store", "dir-component"];
-	// `rule` is the definition reading a name as typed. `rule-stored` is the
-	// same definition applied to the stored form, which is what the store
-	// applies and the reason a mixed-case `--name` is converted rather than
-	// refused (owner decision of 2026-10-12). `store` is the path the CLI, the
+	let paths = [
+		"rule-new",
+		"rule-new-stored",
+		"store",
+		"dir-component",
+		"rule-existing",
+	];
+	// `rule-new` is the creation rule (`check_new`) reading a name as typed.
+	// `rule-new-stored` is the same rule applied to the stored form, which is
+	// what the store applies and the reason a mixed-case `--name` is converted
+	// rather than refused (owner decision of 2026-10-12). `rule-existing` is
+	// the rule an account that already exists is held to (`check`): it differs
+	// from the creation rule only in the UUID shape, which a new account cannot
+	// have and an old one keeps. `store` is the path the CLI, the
 	// management API and SCIM all take. `dir-component` is the path-safety
 	// rule an external directory row goes through, deliberately wider because
 	// SQL and LDAP name accounts `J_Smith`.
@@ -70,6 +79,8 @@ fn the_account_name_rule_answers_the_same_through_every_path() {
 		("CR LF", "torre\r\ncontrol"),
 		("a plus", "torre+tag"),
 		("a quote", "torre\"control"),
+		("a UUID", "123e4567-e89b-42d3-a456-426614174000"),
+		("a UUID in capitals", "123E4567-E89B-42D3-A456-426614174000"),
 	] {
 		let stored_form = epistle::directory_store::account_name(name);
 		// The address is built from the stored local part so this table
@@ -80,12 +91,13 @@ fn the_account_name_rule_answers_the_same_through_every_path() {
 			what,
 			value: name.to_string(),
 			accepted: vec![
-				account_rule::check(name).is_ok(),
-				account_rule::check(&stored_form).is_ok(),
+				account_rule::check_new(name).is_ok(),
+				account_rule::check_new(&stored_form).is_ok(),
 				store
 					.validate_for_add(name, std::slice::from_ref(&account))
 					.is_ok(),
 				AccountName::new(stored_form.trim()).is_ok(),
+				account_rule::check(&stored_form).is_ok(),
 			],
 		});
 	}
@@ -121,8 +133,18 @@ fn the_account_name_rule_answers_the_same_through_every_path() {
 		("CR LF", false),
 		("a plus", false),
 		("a quote", false),
+		("a UUID", false),
+		("a UUID in capitals", false),
 	] {
 		cell(&rows, &paths, what, 0, expected);
+	}
+	// A UUID-shaped name is refused at creation however it is typed, accepted
+	// as a directory component, and still valid for an account that has it.
+	for what in ["a UUID", "a UUID in capitals"] {
+		cell(&rows, &paths, what, 1, false);
+		cell(&rows, &paths, what, 2, false);
+		cell(&rows, &paths, what, 3, true);
+		cell(&rows, &paths, what, 4, true);
 	}
 	// The capital row is the one the stored form widens: read as typed the rule
 	// refuses a capital, read as stored it is lowercase and accepted.

@@ -145,10 +145,8 @@ fn require_name_available(
 	if principal.is_unrestricted() {
 		return Ok(());
 	}
-	let held_outside = state.accounts().iter().any(|account| {
-		account.name == name && !principal.admits_account(&account.name, &account.addresses)
-	});
-	if held_outside || crate::directory_store::validate_name(name).is_err() {
+	let held_outside = state.name_held_outside(principal, name);
+	if held_outside || crate::directory_store::validate_new_name(name).is_err() {
 		return Err(ScimError::invalid("userName is not available"));
 	}
 	Ok(())
@@ -395,9 +393,19 @@ pub async fn create_user(
 	let addresses = account.addresses.clone();
 	state
 		.store()
-		.add_if(account, || {
-			Principal::still_reaches_addresses(&state, &auth, Scope::Scim, &addresses)
-		})
+		.add_if_with_name_conflict(
+			account,
+			|| Principal::still_reaches_addresses(&state, &auth, Scope::Scim, &addresses),
+			// Decided on the account that holds the name under the store's
+			// lock: one outside the key's reach is not named.
+			|known, held| {
+				if !principal.is_unrestricted() && !principal.admits_account(known, held) {
+					StoreError::Invalid("userName is not available".to_string())
+				} else {
+					StoreError::Duplicate(name.clone())
+				}
+			},
+		)
 		.map_err(store_to_scim)?;
 	// The account is on disk: the password it was born with and the state it
 	// was born in are on the audit line, exactly as the management route

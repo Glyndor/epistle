@@ -93,4 +93,19 @@ impl AccountStore {
 			.iter()
 			.find(|account| account.name == name)
 	}
+
+	/// The name and addresses of every account the SQL or LDAP backend
+	/// loaded. Kept apart from [`Self::account_views`], which the listings
+	/// and counters use, so they do not change.
+	pub(crate) fn directory_account_views(&self) -> Vec<(String, Vec<String>)> {
+		let sql = self.sql_accounts.read().unwrap_or_else(|p| p.into_inner());
+		let ldap = self.ldap_accounts.read().unwrap_or_else(|p| p.into_inner());
+		sql.iter()
+			.map(|account| (account.name.clone(), account.addresses.clone()))
+			.chain(
+				ldap.iter()
+					.map(|account| (account.name.clone(), account.addresses.clone())),
+			)
+			.collect()
+	}
 }
