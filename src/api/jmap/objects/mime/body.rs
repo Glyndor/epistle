@@ -130,8 +130,8 @@ pub(super) fn preview(message: &Message<'_>, text: &[&Value]) -> String {
 
 /// How many distinct content ids are collected from the HTML bodies, and how
 /// long one may be.
-const MAX_CIDS: usize = 4096;
-const MAX_CID_LEN: usize = 998;
+const CID_CAP: usize = 4096;
+const CID_SPAN: usize = 998;
 
 /// The content ids that the HTML bodies point at with a `cid:` URL.
 pub(super) fn referenced_cids(message: &Message<'_>, html: &[&Value]) -> HashSet<String> {
@@ -149,19 +149,19 @@ pub(super) fn referenced_cids(message: &Message<'_>, html: &[&Value]) -> HashSet
 		// ASCII lowercasing keeps byte offsets, so `lower` indexes `text`.
 		let lower = text.to_ascii_lowercase();
 		for (start, _) in lower.match_indices("cid:") {
-			if cids.len() >= MAX_CIDS {
+			if cids.len() >= CID_CAP {
 				return cids;
 			}
 			let rest = &text[start + 4..];
 			// A content id is a message-id, so one longer than a line is not
 			// one; looking no further keeps a body made of `cid:` bounded.
-			let window = &rest[..rest.floor_char_boundary(MAX_CID_LEN + 1)];
+			let window = &rest[..rest.floor_char_boundary(CID_SPAN + 1)];
 			let end = window
 				.find(|c: char| {
 					c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '(' | ')')
 				})
 				.unwrap_or(window.len());
-			if end > 0 && end <= MAX_CID_LEN {
+			if end > 0 && end <= CID_SPAN {
 				cids.insert(rest[..end].to_string());
 			}
 		}
