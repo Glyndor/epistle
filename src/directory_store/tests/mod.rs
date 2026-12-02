@@ -3,6 +3,7 @@ pub use super::*;
 pub(super) mod account_mutators;
 pub(super) mod alias_switches;
 pub(super) mod base;
+pub(super) mod case_duplicates;
 pub(super) mod cross_handle;
 pub(super) mod external_claims;
 pub(super) mod lowercase;

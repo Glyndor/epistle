@@ -44,6 +44,46 @@ pub(super) fn with_safe_names<T>(
 		.collect()
 }
 
+/// Warn about rows of one external source whose names differ only in case.
+/// Only rows of the same source are compared: a pair split between SQL and
+/// LDAP is not reported.
+///
+/// The loader keeps every name exactly as the source gave it: the name is the
+/// directory under `<data_dir>/accounts/`, so lowercasing it would point an
+/// existing install at an empty mailbox after an upgrade. The login lookup
+/// ignores case, so the two spellings of a pair are the same login; the
+/// warning tells the operator to fix the source. No row is dropped.
+///
+/// `migrations/0004_directory.sql` says the SQL loader lowercases `name`.
+/// That is not what the code does, and the file cannot be edited because
+/// sqlx checks its checksum, so the discrepancy is documented here.
+pub(super) fn warn_case_duplicates<T>(
+	accounts: Vec<T>,
+	source: &str,
+	name_of: impl Fn(&T) -> &str,
+) -> Vec<T> {
+	let mut first_seen: std::collections::HashMap<String, String> =
+		std::collections::HashMap::new();
+	for account in &accounts {
+		let name = name_of(account);
+		match first_seen.entry(name.to_ascii_lowercase()) {
+			std::collections::hash_map::Entry::Occupied(entry) if entry.get() != name => {
+				tracing::warn!(
+					source,
+					first = %crate::log_id::account(entry.get()),
+					second = %crate::log_id::account(name),
+					"two directory accounts differ only in case; both are kept",
+				);
+			}
+			std::collections::hash_map::Entry::Occupied(_) => {}
+			std::collections::hash_map::Entry::Vacant(entry) => {
+				entry.insert(name.to_string());
+			}
+		}
+	}
+	accounts
+}
+
 pub(crate) fn validate_name(name: &str) -> Result<(), StoreError> {
 	crate::util::account_rule::check(name)
 		.map_err(|fault| StoreError::Invalid(crate::util::account_rule::refusal(name, &fault)))

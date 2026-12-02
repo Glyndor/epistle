@@ -384,21 +384,25 @@ impl PgBanStore {
 
 	async fn remove_account_inner(&self, account: &str) {
 		let subject = subject_account(account);
-		// The pairs of this account go too. Account names are lowercase
-		// letters, digits and hyphens, so the prefix holds no LIKE wildcard.
-		let pairs = format!("pair:{}|%", account.to_ascii_lowercase());
+		// The pairs of this account go too. SQL and LDAP names may hold `_`,
+		// so the login is escaped for the ESCAPE clauses below.
+		let pairs = pair_like_pattern(account);
 		let result = async {
 			let mut tx = self.pool.begin().await?;
-			sqlx::query("DELETE FROM auth_ban WHERE subject = $1 OR subject LIKE $2")
-				.bind(&subject)
-				.bind(&pairs)
-				.execute(&mut *tx)
-				.await?;
-			sqlx::query("DELETE FROM auth_failure WHERE subject = $1 OR subject LIKE $2")
-				.bind(&subject)
-				.bind(&pairs)
-				.execute(&mut *tx)
-				.await?;
+			sqlx::query(
+				"DELETE FROM auth_ban WHERE subject = $1 OR subject LIKE $2 ESCAPE E'\\\\'",
+			)
+			.bind(&subject)
+			.bind(&pairs)
+			.execute(&mut *tx)
+			.await?;
+			sqlx::query(
+				"DELETE FROM auth_failure WHERE subject = $1 OR subject LIKE $2 ESCAPE E'\\\\'",
+			)
+			.bind(&subject)
+			.bind(&pairs)
+			.execute(&mut *tx)
+			.await?;
 			sqlx::query("DELETE FROM auth_known_network WHERE account = $1")
 				.bind(account.to_ascii_lowercase())
 				.execute(&mut *tx)
