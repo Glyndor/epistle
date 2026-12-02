@@ -106,6 +106,12 @@ fn another_address_of_a_denied_account_is_refused() {
 	assert!(rcpt(&mut session, "carol@a.example").starts_with("250 "));
 }
 
+#[test]
+fn an_alias_reaches_every_address_of_a_denied_member() {
+	let mut session = session(&["robert@b.example"]);
+	assert_eq!(rcpt(&mut session, "team@a.example"), REFUSED, "the alias");
+}
+
 /// The events one closure wrote.
 fn capture(f: impl FnOnce()) -> Vec<CapturedEvent> {
 	keep_callsites_live();

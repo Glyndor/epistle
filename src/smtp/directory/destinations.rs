@@ -71,10 +71,15 @@ impl Directory {
 		{
 			include(&mut found, base);
 		}
-		// A masked address, a catch-all or a routed postmaster delivers to an
-		// account whose own addresses are not the one written: a rule about
-		// any of them judges the mail too.
-		if let Resolution::Account(account) = self.resolve(address) {
+		// A masked address, a catch-all, a routed postmaster or an alias
+		// delivers to accounts whose own addresses are not the one written: a
+		// rule about any of them judges the mail too.
+		let accounts = match self.resolve(address) {
+			Resolution::Account(account) => vec![account],
+			Resolution::Alias(members) => members,
+			_ => Vec::new(),
+		};
+		for account in accounts {
 			for owned in self.addresses_for(&account) {
 				include(&mut found, normalize(&owned));
 			}
