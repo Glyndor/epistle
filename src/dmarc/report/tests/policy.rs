@@ -35,7 +35,7 @@ fn the_published_p_sp_and_pct_are_quoted() {
 	assert_eq!(
 		policy_published(&[record("quarantine", "reject", 42)]),
 		"  <policy_published>\n    <domain>example.org</domain>\n    <p>quarantine</p>\n    \
-		 <sp>reject</sp>\n    <pct>42</pct>\n  </policy_published>\n"
+		 <sp>reject</sp>\n    <pct>42</pct>\n    <fo>0</fo>\n  </policy_published>\n"
 	);
 }
 
