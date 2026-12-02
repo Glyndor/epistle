@@ -8,6 +8,7 @@
 
 mod antispam_area;
 mod api_keys_area;
+mod argon2_area;
 mod av_area;
 mod boot_area;
 pub(in crate::cli) mod bounded;
@@ -102,6 +103,8 @@ pub enum CheckArea {
 	Evidence,
 	/// The sender panels the operator has not enrolled in. Only warns.
 	Deliverability,
+	/// The argon2id cost new password hashes are written with. Informational.
+	Argon2,
 }
 
 impl CheckArea {
@@ -126,6 +129,7 @@ impl CheckArea {
 		CheckArea::Clock,
 		CheckArea::Evidence,
 		CheckArea::Deliverability,
+		CheckArea::Argon2,
 	];
 
 	/// The name used on the command line and as the JSON key.
@@ -150,6 +154,7 @@ impl CheckArea {
 			CheckArea::Clock => "clock",
 			CheckArea::Evidence => "evidence",
 			CheckArea::Deliverability => "deliverability",
+			CheckArea::Argon2 => "argon2",
 		}
 	}
 }
@@ -523,6 +528,7 @@ async fn check_area(area: CheckArea, ctx: &Ctx) -> AreaReport {
 		CheckArea::Clock => clock_area::check(ctx).await,
 		CheckArea::Evidence => evidence_area::check(ctx).await,
 		CheckArea::Deliverability => deliverability_area::check(ctx).await,
+		CheckArea::Argon2 => argon2_area::check(ctx).await,
 	}
 }
 

@@ -1026,7 +1026,7 @@ same code, and `GET /api/v1/health/{area}` what `epistle check <area> --json`
 prints: one object keyed by the name of the area (`config`, `ports`, `tls`,
 `dns`, `db`, `api_keys`, `antivirus`, `antispam`, `queue`, `disk`, `spool`,
 `storage_keys`, `subid`, `boot`, `warmup`, `resources`, `clock`, `evidence`,
-`deliverability`), each with `status` (`ok`, `warn` or `fail`), a `detail` and
+`deliverability`, `argon2`), each with `status` (`ok`, `warn` or `fail`), a `detail` and
 its `items`. The answer is `200` whatever the areas find; a failing area is in
 the body, and the command's exit code has no HTTP counterpart. A name that is
 not an area is `404 no such area`.

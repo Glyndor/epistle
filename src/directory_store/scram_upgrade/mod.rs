@@ -33,6 +33,20 @@ pub trait ScramUpgrader: std::fmt::Debug + Send + Sync {
 	/// `verified_hash`. Errors are swallowed for the same reason as in
 	/// [`Self::upgrade`]. The default does nothing.
 	fn rehash_password(&self, _account: &str, _verified_hash: &str, _password: &str) {}
+
+	/// Rewrite the hash of `account`'s app password `label` from the
+	/// `password` that just verified against `verified_hash`, when that hash
+	/// is weaker than the cost in force. Same contract as
+	/// [`Self::rehash_password`]: best-effort, written only if the app
+	/// password still holds `verified_hash`. The default does nothing.
+	fn rehash_app_password(
+		&self,
+		_account: &str,
+		_label: &str,
+		_verified_hash: &str,
+		_password: &str,
+	) {
+	}
 }
 
 /// The default upgrader: no upgrade until the store is shared through
@@ -63,6 +77,12 @@ impl ScramUpgrader for StoreUpgrader {
 	fn rehash_password(&self, account: &str, verified_hash: &str, password: &str) {
 		if let Some(store) = self.0.upgrade() {
 			store.rehash_password(account, verified_hash, password);
+		}
+	}
+
+	fn rehash_app_password(&self, account: &str, label: &str, verified_hash: &str, password: &str) {
+		if let Some(store) = self.0.upgrade() {
+			store.rehash_app_password(account, label, verified_hash, password);
 		}
 	}
 }

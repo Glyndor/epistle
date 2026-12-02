@@ -34,7 +34,12 @@ control, its test and the residual risks, see the [threat model](threat-model.md
 ## Authentication
 
 - **Passwords** are stored as **argon2id** PHC hashes — never plaintext, never
-  reversible.
+  reversible. The cost is explicit: 19456 KiB of memory, 2 iterations and 1
+  lane by default (the OWASP minimum), raised with `[auth] argon2_*` (the
+  server takes it when it starts) and the configured cost is shown by
+  `epistle status` (area `argon2`). A hash below the cost in force, account
+  password or app password, is rewritten at the next correct sign-in; a
+  stronger one is never lowered.
 - **Breached / common passwords are refused locally**, with no network call.
   The bundled set merges the curated starter list under `src/password/`
   with the NCSC top-100k most-used passwords from `danielmiessler/SecLists`
