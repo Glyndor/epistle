@@ -4,10 +4,9 @@ use super::*;
 
 impl CloudflareProvider {
 	/// The Cloudflare record type for a kind we can publish. TXT/A/AAAA/CNAME
-	/// go through a plain `content` field; TLSA, SRV, MX, and CAA use a
-	/// structured `data` object — each carries its kind-specific shape
-	/// (`usage selector matching cert` / `priority weight port target` /
-	/// `priority host` / `flags tag value`).
+	/// go through a plain `content` field; TLSA, SRV and CAA use a structured
+	/// `data` object (`usage selector matching cert` / `priority weight port
+	/// target` / `flags tag value`); MX takes `content` and `priority`.
 	pub(super) fn api_kind(kind: &RecordKind) -> Result<&'static str, ProviderError> {
 		match kind {
 			RecordKind::A => Ok("A"),
@@ -100,8 +99,10 @@ impl CloudflareProvider {
 				"data": Self::caa_data(&record.value)?,
 			})
 		} else if record.kind == RecordKind::Mx {
-			// MX value: `<priority> <target>` — split into `priority` and
-			// `host` fields per Cloudflare's MX data shape.
+			// MX value: `<priority> <target>`. Cloudflare takes an MX as the
+			// host in `content` and the preference in `priority`, both at the
+			// top level; an MX written with a `data` object is refused with
+			// no reason given.
 			let mut parts = record.value.split_whitespace();
 			let priority: u8 = parts
 				.next()
@@ -115,10 +116,8 @@ impl CloudflareProvider {
 				"type": kind,
 				"name": record.name,
 				"ttl": record.ttl,
-				"data": {
-					"priority": priority,
-					"host": target,
-				},
+				"content": target,
+				"priority": priority,
 			})
 		} else {
 			// A TXT `content` "must consist of quoted "character
