@@ -53,7 +53,7 @@ fn windows_1252_and_iso_8859_15_words_decode() {
 		"Caf\u{e9} \u{20ac} \u{201c} \u{2019}"
 	);
 	assert_eq!(decode("=?iso-8859-15?Q?=A4_caf=E9?="), "\u{20ac} caf\u{e9}");
-	assert_eq!(decode("=?cp1252?B?QmFuZGXxYQ==?="), "Band\u{f1}a");
+	assert_eq!(decode("=?cp1252?B?QmFuZGXxYQ==?="), "Bande\u{f1}a");
 	// A charset outside the list is still left exactly as it arrived.
 	assert_eq!(decode("=?koi8-r?Q?abc?="), "=?koi8-r?Q?abc?=");
 }
