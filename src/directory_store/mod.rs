@@ -41,7 +41,7 @@ pub use ldap::{LdapAccount, LdapAuthenticator, LdapBusy, load_ldap_accounts};
 
 mod account;
 mod account_id;
-pub use account_id::{AccountId, IdSummary};
+pub use account_id::{AccountId, IdMatch, IdSummary};
 mod address_edit;
 mod build;
 mod builders;
@@ -140,6 +140,11 @@ pub struct AccountStore {
 	/// The identifier of each static account, from the registry. Filled when
 	/// the store opens and again by [`AccountStore::assign_account_ids`].
 	static_ids: RwLock<std::collections::HashMap<String, AccountId>>,
+	/// Whether this store tells [`crate::log_id`] which identifier each account
+	/// holds. Only the store that runs [`AccountStore::assign_account_ids`] in a
+	/// process whose pseudonym key is open does (the server's), so a store a
+	/// command or a test opens beside it never replaces what it published.
+	publishes_ids: std::sync::atomic::AtomicBool,
 	/// Accounts loaded from the SQL directory backend, refreshed periodically.
 	/// Static config and dynamic accounts take precedence over these on a name
 	/// or address conflict.

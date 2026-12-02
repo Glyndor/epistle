@@ -57,8 +57,9 @@
 //! entry whose account was not written is retired at the next start, and a
 //! marker that could not be written is tried again.
 //!
-//! Nothing reads the identifier yet apart from `epistle account show` and the
-//! account listing of the API.
+//! The identifier is read by `epistle account show`, by the account listing of
+//! the API and by [`crate::log_id`], which derives the account's log
+//! pseudonym from it.
 
 use std::fmt;
 use std::str::FromStr;
@@ -67,10 +68,12 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use uuid::Uuid;
 
 mod assign;
+mod lookup;
 pub(in crate::directory_store) mod marker;
 mod reconcile;
 mod registry;
 mod startup;
+pub use lookup::IdMatch;
 pub use startup::IdSummary;
 pub(in crate::directory_store) use startup::static_ids_on_disk;
 
@@ -84,6 +87,12 @@ impl AccountId {
 	/// A fresh identifier.
 	pub fn new() -> Self {
 		Self(Uuid::now_v7())
+	}
+
+	/// The 16 bytes of the identifier, which the log pseudonym is derived
+	/// from.
+	pub fn as_bytes(&self) -> &[u8; 16] {
+		self.0.as_bytes()
 	}
 }
 

@@ -51,6 +51,7 @@ impl AccountStore {
 			app_passwords,
 			dynamic: RwLock::new(dynamic.accounts),
 			static_ids,
+			publishes_ids: std::sync::atomic::AtomicBool::new(false),
 			sql_accounts: RwLock::new(Vec::new()),
 			ldap_accounts: RwLock::new(Vec::new()),
 			ldap_auth: None,

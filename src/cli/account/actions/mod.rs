@@ -24,7 +24,11 @@ use crate::cli::prompt;
 /// deliberately omitted.
 pub(crate) fn render(account: &DynamicAccount, out: &mut impl std::io::Write) {
 	let _ = writeln!(out, "name: {}", account.name);
-	let _ = writeln!(out, "log_id: {}", crate::log_id::account(&account.name));
+	let _ = writeln!(
+		out,
+		"log_id: {}",
+		super::log_id::shown(&account.name, account.id)
+	);
 	let _ = writeln!(out, "id: {}", shown_id(account.id));
 	let _ = writeln!(out, "source: dynamic");
 	let _ = writeln!(
@@ -370,39 +374,6 @@ pub(crate) fn save_sent_with_store(
 	}
 }
 
-/// Print the name of every account whose log pseudonym is `id`. A login
-/// that was an address (SMTP and IMAP clients often present one) is
-/// pseudonymised as a whole, so an account also matches when one of its
-/// addresses does. A miss prints nothing and fails.
-pub(crate) fn find_log_id_with_store(
-	store: &AccountStore,
-	id: &str,
-	out: &mut dyn Write,
-	json: bool,
-) -> ExitCode {
-	let id = id.trim().to_ascii_lowercase();
-	let mut views = store.account_views();
-	views.sort_by(|a, b| a.0.cmp(&b.0));
-	let found: Vec<&String> = views
-		.iter()
-		.filter(|(name, addresses, _)| {
-			crate::log_id::account(name) == id
-				|| addresses
-					.iter()
-					.any(|address| crate::log_id::account(address) == id)
-		})
-		.map(|(name, _, _)| name)
-		.collect();
-	if found.is_empty() {
-		return crate::cli::exit::refused("no account matches that log id on this server");
-	}
-	let mut report = Report::new(out, json);
-	for name in &found {
-		report.line(name);
-	}
-	report.object(json!({ "log_id": id, "accounts": found }))
-}
-
 pub(crate) fn show_with_store(
 	store: &AccountStore,
 	name: &str,
@@ -431,7 +402,7 @@ fn render_static(
 	out: &mut impl std::io::Write,
 ) {
 	let _ = writeln!(out, "name: {}", account.name);
-	let _ = writeln!(out, "log_id: {}", crate::log_id::account(&account.name));
+	let _ = writeln!(out, "log_id: {}", super::log_id::shown(&account.name, id));
 	let _ = writeln!(out, "id: {}", shown_id(id));
 	let _ = writeln!(out, "source: static");
 	let _ = writeln!(

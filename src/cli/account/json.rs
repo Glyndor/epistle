@@ -73,7 +73,7 @@ pub(crate) fn show(store: &AccountStore, name: &str, out: &mut impl std::io::Wri
 	let view = if let Some(account) = store.dynamic(name) {
 		json!({
 			"name": account.name,
-			"log_id": crate::log_id::account(&account.name),
+			"log_id": super::log_id::shown(&account.name, account.id),
 			"id": account.id,
 			"source": "dynamic",
 			"display_name": account.display_name,
@@ -90,7 +90,7 @@ pub(crate) fn show(store: &AccountStore, name: &str, out: &mut impl std::io::Wri
 	} else if let Some(account) = store.static_view(name) {
 		json!({
 			"name": account.name,
-			"log_id": crate::log_id::account(&account.name),
+			"log_id": super::log_id::shown(&account.name, store.account_id(name)),
 			"id": store.account_id(name),
 			"source": "static",
 			"display_name": account.display_name,
