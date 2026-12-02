@@ -44,7 +44,8 @@ impl Directory {
 	/// for; the member addresses of a multi-target alias; and the base
 	/// address of a sub-address, when nothing owns the address as written
 	/// (one that an account, an alias or a masked address has explicitly is
-	/// judged as itself). An address in a domain this server does not host is
+	/// judged as itself); and, when it delivers to an account, every address
+	/// of that account. An address in a domain this server does not host is
 	/// judged as written: its equivalences are not known here.
 	pub fn policy_destinations(&self, address: &Address) -> Vec<String> {
 		let mut found = vec![address.to_string()];
@@ -69,6 +70,14 @@ impl Directory {
 			&& self.accounts_by_address.contains_key(&base)
 		{
 			include(&mut found, base);
+		}
+		// A masked address, a catch-all or a routed postmaster delivers to an
+		// account whose own addresses are not the one written: a rule about
+		// any of them judges the mail too.
+		if let Resolution::Account(account) = self.resolve(address) {
+			for owned in self.addresses_for(&account) {
+				include(&mut found, normalize(&owned));
+			}
 		}
 		found
 	}

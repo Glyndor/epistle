@@ -28,6 +28,7 @@ fn directory() -> Arc<Directory> {
 			[
 				("alice@a.example".to_string(), "alice".to_string()),
 				("bob@b.example".to_string(), "bob".to_string()),
+				("robert@b.example".to_string(), "bob".to_string()),
 				("carol@a.example".to_string(), "carol".to_string()),
 				("carol+news@a.example".to_string(), "dave".to_string()),
 			],
@@ -95,6 +96,14 @@ fn a_remote_sub_address_is_not_stripped() {
 fn a_domain_alias_reaches_the_address_it_stands_for() {
 	let mut session = session(&["carol@a.example"]);
 	assert_eq!(rcpt(&mut session, "carol@alias.example"), REFUSED);
+}
+
+#[test]
+fn another_address_of_a_denied_account_is_refused() {
+	let mut session = session(&["bob@b.example"]);
+	assert_eq!(rcpt(&mut session, "bob@b.example"), REFUSED, "direct");
+	assert_eq!(rcpt(&mut session, "robert@b.example"), REFUSED, "its own");
+	assert!(rcpt(&mut session, "carol@a.example").starts_with("250 "));
 }
 
 /// The events one closure wrote.
