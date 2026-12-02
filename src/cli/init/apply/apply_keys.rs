@@ -351,6 +351,10 @@ pub(crate) fn prepare_keys_for_update(
 	if certs {
 		lines.extend(host_secrets::acme::place(data_dir, true)?);
 		lines.extend(host_secrets::acme::retire_data_dir_copy(data_dir)?);
+		// The configuration it starts with is made from the one `mail`
+		// serves, so an update brings it up to date, or creates it for a
+		// stack that was split before the file existed.
+		lines.extend(super::super::certs_config::write(data_dir, config_path)?);
 	}
 	// The first update after `apt install epistle-panel` creates the panel's
 	// key and secret; a later one reuses them, and renews the key when fewer

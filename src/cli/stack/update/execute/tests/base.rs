@@ -38,6 +38,8 @@ struct Fake {
 	unmounted: Vec<&'static str>,
 	/// Where the merged definition binds the host binary, when not on its own path.
 	bound_at: Option<&'static str>,
+	/// Whether the update rewrote the configuration `certs` starts with.
+	certs_config_changed: bool,
 }
 
 impl Fake {
@@ -149,6 +151,9 @@ impl UpdateHost for Fake {
 	}
 	fn runs_certs(&self) -> bool {
 		self.certs
+	}
+	fn certs_config_changed(&self) -> bool {
+		self.certs_config_changed
 	}
 	fn wait_steady(&mut self, service: &str) -> Result<(), String> {
 		self.calls.push(format!("steady {service}"));

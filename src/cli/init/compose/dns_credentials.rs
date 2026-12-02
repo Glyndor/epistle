@@ -10,15 +10,56 @@ use super::Answers;
 /// list of `[[dns]]` tables (one credential per zone, which `init` leaves
 /// alone), the container needs the credential of each of them, so they come
 /// from that file and not from the single entry of the answers.
+///
+/// Besides the token, a provider can read a credential from a file of its own
+/// (`credentials_file`, the service-account key of Google Cloud). The
+/// container sees only what the compose file mounts, so every such file the
+/// configuration names is returned as one more file to mount, next to the
+/// token files.
 pub(super) fn of(answers: &Answers) -> Vec<(Option<String>, Option<PathBuf>)> {
-	if let Some(kept) = kept_dns_list(&answers.config_path) {
-		return kept;
+	let mut found = match kept_dns_list(&answers.config_path) {
+		Some(kept) => kept,
+		None => answers
+			.dns
+			.iter()
+			.map(|dns| (dns.token_env.clone(), dns.token_file.clone()))
+			.collect(),
+	};
+	for file in credential_files(&answers.config_path) {
+		if !found.iter().any(|(_, known)| known.as_ref() == Some(&file)) {
+			found.push((None, Some(file)));
+		}
 	}
-	answers
-		.dns
-		.iter()
-		.map(|dns| (dns.token_env.clone(), dns.token_file.clone()))
-		.collect()
+	found
+}
+
+/// The files the `[dns]` table, or every `[[dns]]` table, of the
+/// configuration at `path` reads a credential from: `token_file` and
+/// `credentials_file`. Empty when the file is absent or has no such key.
+fn credential_files(path: &Path) -> Vec<PathBuf> {
+	let Some(text) = crate::cli::regular::read::read_to_string(path).ok() else {
+		return Vec::new();
+	};
+	let Ok(value) = toml::from_str::<toml::Value>(&text) else {
+		return Vec::new();
+	};
+	let entries: Vec<&toml::Value> = match value.get("dns") {
+		Some(list) if list.is_array() => list.as_array().into_iter().flatten().collect(),
+		Some(table) => vec![table],
+		None => Vec::new(),
+	};
+	let mut files = Vec::new();
+	for entry in entries {
+		for key in ["token_file", "credentials_file"] {
+			if let Some(file) = entry.get(key).and_then(toml::Value::as_str) {
+				let file = PathBuf::from(file);
+				if !files.contains(&file) {
+					files.push(file);
+				}
+			}
+		}
+	}
+	files
 }
 
 /// The credentials of the `[[dns]]` list in the configuration at `path`, or

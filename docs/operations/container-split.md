@@ -137,22 +137,37 @@ and `REACHED` on the last is the state the container is meant to give.
 - `mail` runs `epistle serve --role mail`: the listeners, the pair read from
   `<data_dir>/acme` and reloaded when it changes, no order, no DNS write and
   no TLSA state written.
-- `certs` mounts the config directory read-only, `<data_dir>/acme` and the
-  TLSA retry state (`<data_dir>/dns-tlsa`) read-write, the DNS credential
+- `certs` mounts `<data_dir>/certs-config` read-only, `<data_dir>/acme` and
+  the TLSA retry state (`<data_dir>/dns-tlsa`) read-write, the DNS credential
   read-only, and the ACME account key as a read-only secret at
   `secrets/acme_account.key` beside data_dir. It mounts nothing else of
-  data_dir. It cannot mount the configuration file alone: a command that edits
-  the configuration replaces the file atomically, and a container bound to the
-  old file would keep reading it. The process drops the `[database]`,
-  `[accounts]`, `[api]`, `[storage]`, `[oauth]` and `[dkim]` tables before it
-  parses the file, so it never reads the account hashes, the API token hash,
-  the OAuth configuration, the storage key or the DKIM key paths; the file it
-  can read still carries them.
-- `mail` mounts data_dir read-write as before, with three directories over it
-  read-only: `<data_dir>/acme`, `<data_dir>/dns-tlsa` and `<data_dir>/compose`.
-  The rule behind the list: `certs` acts on nothing `mail` can write, and the
-  file that says which container holds the credential is not writable by
-  `mail` either.
+  data_dir, and it does not mount the configuration directory of `mail`.
+- The configuration `certs` starts with is a file of its own,
+  `<data_dir>/certs-config/mail.toml`, written by epistle from the
+  configuration `mail` serves. It carries `hostname`, `data_dir`, `domains`,
+  `domain_aliases`, `log_format`, `[privileges]`, `[acme]` and the `[dns]`
+  entries, and nothing else: no account, no password hash, no API token hash,
+  no DKIM key path, no SRS secret, no OAuth or storage setting. A section
+  added to the configuration later reaches the container only if the list in
+  `src/cli/init/compose/certs_config.rs` names it. The file is mode 0600 in a
+  directory of mode 0700, owned by the service account, and it is written
+  while the lock beside the compose file is held, before the compose file that
+  names it: by `stack certs enable`, by every `stack update` (a stack split
+  before the file existed gets it on its first update), and by `dns provider
+  set` and `unset`, which write it again from the configuration they just
+  saved. The `certs` container reads the file at start, so `stack update`
+  restarts it when the file came out different and `up` did not recreate it.
+  A provider that reads a credential from a file of its own
+  (`credentials_file`, the Google Cloud service-account key) has that file
+  mounted read-only in the container that writes the zone, like a
+  `token_file`, so it keeps working from any path. `stack certs disable`
+  deletes it. A hand edit of the file is lost at
+  the next of those; edit the configuration `mail` serves instead.
+- `mail` mounts data_dir read-write as before, with four directories over it
+  read-only: `<data_dir>/acme`, `<data_dir>/dns-tlsa`, `<data_dir>/compose`
+  and `<data_dir>/certs-config`. The rule behind the list: `certs` acts on
+  nothing `mail` can write, and neither the file that says which container
+  holds the credential nor the file `certs` renews with is writable by `mail`.
 - The rendered Compose file is checked for the split layout: every path each
   service mounts and the mode it mounts it with, the pair and the TLSA state
   writable only in `certs`, and the read-only mounts that keep `mail` from

@@ -39,6 +39,7 @@ use super::apply::{ApplyError, Report, ReportStep, listeners_to_write};
 use super::compose_publish;
 use crate::config::AcmeChallenge;
 
+pub(crate) mod certs_config;
 pub(super) mod challenge;
 mod dns_credentials;
 mod host_binary;
@@ -175,12 +176,20 @@ pub(super) fn write_compose_step_with_host_binary(
 	{
 		return Err(ApplyError::HostBinaryInvalid(message));
 	}
-	// The certificates container mounts its account key and two directories
+	// The certificates container mounts its account key and three directories
 	// of data_dir; podup refuses a bind or a secret whose source is missing.
 	if answers.services.certs {
 		super::host_secrets::acme::place(&answers.data_dir, true).map_err(|error| {
 			ApplyError::KeyWrite(
 				super::host_secrets::acme_account_key(&answers.data_dir),
+				std::io::Error::other(error),
+			)
+		})?;
+		// `certs` reads a configuration of its own, not the one `mail`
+		// serves, and the compose file mounts its directory.
+		certs_config::write(&answers.data_dir, &answers.config_path).map_err(|error| {
+			ApplyError::ConfigWrite(
+				certs_config::file(&answers.data_dir),
 				std::io::Error::other(error),
 			)
 		})?;

@@ -170,7 +170,14 @@ fn an_update_places_the_account_key_only_for_the_split_and_never_back() {
 	let data_dir = root.path().join("data");
 	std::fs::create_dir_all(&data_dir).unwrap();
 	let config = root.path().join("mail.toml");
-	std::fs::write(&config, "").unwrap();
+	std::fs::write(
+		&config,
+		format!(
+			"hostname = 'mail.example.org'\ndata_dir = '{}'\n",
+			data_dir.display()
+		),
+	)
+	.unwrap();
 	std::fs::set_permissions(&config, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
 	crate::acme::renew::load_or_create_account_key(&data_dir).unwrap();
 	let in_data_dir = crate::acme::renew::account_key_path(&data_dir);

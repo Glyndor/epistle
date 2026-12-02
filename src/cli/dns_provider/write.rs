@@ -134,6 +134,15 @@ pub(super) fn run(
 		compose.update.map(|update| update.companion),
 	)
 	.map_err(ResourceError::from)?;
+	// The certificates container reads a configuration of its own, made from
+	// this one, so it is written again under the lock that guards the
+	// compose file.
+	crate::cli::init::certs_config::refresh(&config.data_dir, path).map_err(|error| {
+		format!(
+			"the configuration of the certificates container was not refreshed ({error}); \
+			 `epistle stack update` writes it again"
+		)
+	})?;
 	// The generated file is written, so the lock that guarded it is free
 	// again: a command that waits for it does not wait for the container
 	// this one recreates.

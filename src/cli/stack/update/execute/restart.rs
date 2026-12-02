@@ -79,6 +79,29 @@ pub(super) fn restart_unrecreated(
 	Ok(())
 }
 
+/// Restart each service whose configuration file the update rewrote, when
+/// `up` did not recreate it: the container reads the file at start only.
+pub(super) fn restart_for_config(
+	host: &mut impl UpdateHost,
+	before: &[Before],
+) -> Result<(), String> {
+	for (service, _, was) in before {
+		let now = host.started_at(service);
+		let started_now = match (was, &now) {
+			(Ok(None), Ok(Some(_))) => true,
+			(Ok(Some(was)), Ok(Some(now))) => was != now,
+			_ => false,
+		};
+		if !started_now {
+			host.log(&format!(
+				"{service} was not recreated and its configuration changed; restarting it"
+			));
+			host.podup(&["restart".to_string(), (*service).to_string()])?;
+		}
+	}
+	Ok(())
+}
+
 /// Fail unless each service started during this update and runs `installed`
 /// from the path the binary is bound at.
 pub(super) fn verify(

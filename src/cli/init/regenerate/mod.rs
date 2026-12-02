@@ -205,7 +205,7 @@ pub(crate) fn regenerate_in(
 
 /// The config path `mail` serves: the argument after `--config` in its
 /// command.
-fn served_config(mail: &Value) -> Result<PathBuf, String> {
+pub(in crate::cli::init) fn served_config(mail: &Value) -> Result<PathBuf, String> {
 	let command: Vec<&str> = mail["command"]
 		.as_array()
 		.map(|items| items.iter().filter_map(Value::as_str).collect())
@@ -235,6 +235,7 @@ fn dns_forwarding(service: &Value, config_dir: &Path, data_dir: &Path) -> Option
 			.parent()
 			.map(Path::to_path_buf)
 			.unwrap_or_default(),
+		crate::cli::init::certs_config::dir(data_dir),
 	];
 	let token_env = mail["environment"].as_object().and_then(|environment| {
 		environment

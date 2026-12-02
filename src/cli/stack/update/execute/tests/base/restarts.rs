@@ -233,3 +233,57 @@ fn a_binary_bound_elsewhere_is_checked_where_it_is_bound() {
 		host.calls
 	);
 }
+
+/// `certs` reads its configuration at start: a rewritten file restarts the
+/// container when `up` left it running, even where it does not mount the
+/// host binary.
+#[test]
+fn a_certs_container_whose_configuration_changed_is_restarted() {
+	let mut host = Fake {
+		certs: true,
+		certs_config_changed: true,
+		recreated: vec!["mail"],
+		..Fake::default()
+	};
+	let mut plan = plan(false);
+	plan.host_binary = vec!["mail"];
+	execute(&mut host, &plan).unwrap();
+	assert_eq!(count(&host, "podup restart certs"), 1, "{:?}", host.calls);
+	assert!(
+		at(&host, "podup up -d") < at(&host, "podup restart certs")
+			&& at(&host, "podup restart certs") < at(&host, "steady certs"),
+		"{:?}",
+		host.calls
+	);
+}
+
+#[test]
+fn a_certs_container_up_recreated_or_unchanged_is_not_restarted_for_its_configuration() {
+	let mut plan = plan(false);
+	plan.host_binary = vec!["mail"];
+	let mut recreated = Fake {
+		certs: true,
+		certs_config_changed: true,
+		recreated: vec!["mail", "certs"],
+		..Fake::default()
+	};
+	execute(&mut recreated, &plan).unwrap();
+	assert_eq!(
+		count(&recreated, "podup restart certs"),
+		0,
+		"{:?}",
+		recreated.calls
+	);
+	let mut unchanged = Fake {
+		certs: true,
+		recreated: vec!["mail"],
+		..Fake::default()
+	};
+	execute(&mut unchanged, &plan).unwrap();
+	assert_eq!(
+		count(&unchanged, "podup restart certs"),
+		0,
+		"{:?}",
+		unchanged.calls
+	);
+}

@@ -5,6 +5,7 @@
 use std::path::PathBuf;
 
 use super::UpdatePlan;
+use crate::cli::init::HOST_EPISTLE_PATH;
 use crate::cli::stack::images::{Change, Outcome};
 
 mod restart;
@@ -50,6 +51,12 @@ pub(super) trait UpdateHost {
 	) -> Result<Vec<(&'static str, String)>, String>;
 	/// Whether the compose file runs the certificates container.
 	fn runs_certs(&self) -> bool;
+	/// Whether `prepare_keys` wrote the configuration the certificates
+	/// container starts with and left it different from what it was. That
+	/// container reads the file at start only, so it has to start again.
+	fn certs_config_changed(&self) -> bool {
+		false
+	}
 	/// Wait until `service` is up with the same start, the way `stack certs`
 	/// judges the certificates container.
 	fn wait_steady(&mut self, service: &str) -> Result<(), String>;
@@ -96,10 +103,23 @@ pub(super) fn execute(host: &mut impl UpdateHost, plan: &UpdatePlan) -> Result<(
 	}
 	let host_binary = restart::mounting(host, &plan.host_binary);
 	let before = restart::started_before(host, &host_binary);
+	// A `certs` the host-binary check above does not already restart reads
+	// its configuration at start, so a changed file needs its own restart
+	// when `up` did not recreate the container.
+	let config_watch = if host.certs_config_changed()
+		&& host.runs_certs()
+		&& !host_binary.iter().any(|(service, _)| *service == "certs")
+	{
+		restart::started_before(host, &[("certs", HOST_EPISTLE_PATH.to_string())])
+	} else {
+		Vec::new()
+	};
 	for step in &plan.steps {
 		host.podup(&step.0)?;
 	}
 	restart::restart_unrecreated(host, &before).map_err(|error| format!("{error}. {ROLLBACK}"))?;
+	restart::restart_for_config(host, &config_watch)
+		.map_err(|error| format!("{error}. {ROLLBACK}"))?;
 	// Only now is `db` running with the admin secret mounted. Mail's open
 	// sessions keep the renamed role's superuser until it reconnects.
 	if host.has_database()

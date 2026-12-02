@@ -48,8 +48,26 @@ impl SwitchHost for StackHost<'_> {
 	}
 
 	fn write_compose(&mut self, text: &str) -> Result<(), String> {
+		use crate::cli::init::certs_config;
+		let config = self.config;
+		// The compose file with `certs` mounts the directory of its own
+		// configuration, and podup refuses a bind whose source is missing, so
+		// the file is there before the compose file names it and goes after
+		// the compose file stops naming it.
+		let split = certs_config::mail_config_if_split(text)?;
+		if let Some(mail_config) = &split
+			&& let Some(line) = certs_config::write(&config.data_dir, mail_config)?
+		{
+			self.log(&line);
+		}
 		crate::storage::write_secret(self.compose, text.as_bytes())
-			.map_err(|error| format!("cannot write {}: {error}", self.compose.display()))
+			.map_err(|error| format!("cannot write {}: {error}", self.compose.display()))?;
+		if split.is_none()
+			&& let Some(line) = certs_config::remove(&config.data_dir)?
+		{
+			self.log(&line);
+		}
+		Ok(())
 	}
 
 	fn podup(&mut self, step: &[&str]) -> Result<(), String> {

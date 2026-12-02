@@ -579,10 +579,11 @@ Where the certificates container departs from a separation by uid:
 
 - `certs` runs with the same uid and the same `keep-id` mapping as `mail`, so a
   file one of them can read under a path both mount is readable by the other.
-- `certs` mounts the whole configuration directory read-only. The process drops
-  the `[database]`, `[accounts]`, `[api]`, `[storage]`, `[oauth]` and `[dkim]`
-  tables before it parses the file, but the file it can read still carries the
-  account hashes and the API token hash.
+- `certs` does not mount the configuration directory of `mail`. It reads
+  `<data_dir>/certs-config/mail.toml`, which epistle writes from that
+  configuration with the host name, the domains, `[acme]` and `[dns]` and
+  nothing else, so it holds no account hash, no API token hash and no DKIM key
+  path. `mail` mounts that directory read-only.
 - `mail` reaches the hand-off directory through its read-write `data_dir`, so
   it can write results as well as requests. Only its own rotation reads the
   results, so a forged result can stall or mislead that rotation and nothing

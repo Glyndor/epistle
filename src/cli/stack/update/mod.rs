@@ -234,6 +234,7 @@ pub(super) fn run(config: &Config, compose: &Path, podup: &str) -> ExitCode {
 		database: plan_has_database(compose),
 		certs: plan_has_certs(compose),
 		config_path: &plan.config_path,
+		certs_config_changed: false,
 	};
 	match execute::execute(&mut host, &plan) {
 		Ok(()) => ExitCode::SUCCESS,
@@ -274,6 +275,9 @@ struct Live<'a> {
 	database: bool,
 	certs: bool,
 	config_path: &'a Path,
+	/// Set by `prepare_keys` when the file the certificates container starts
+	/// with came out different from what it was.
+	certs_config_changed: bool,
 }
 
 impl execute::UpdateHost for Live<'_> {
@@ -317,14 +321,25 @@ impl execute::UpdateHost for Live<'_> {
 		crate::cli::db::harden::run(self.compose)
 	}
 
+	fn certs_config_changed(&self) -> bool {
+		self.certs_config_changed
+	}
+
 	fn prepare_keys(&mut self, panel: bool) -> Result<Vec<String>, String> {
-		crate::cli::init::prepare_keys_for_update(
+		let file = crate::cli::init::certs_config::file(&self.config.data_dir);
+		let before = std::fs::read(&file).ok();
+		let lines = crate::cli::init::prepare_keys_for_update(
 			&self.config.data_dir,
 			self.config_path,
 			self.has_database(),
 			super::certs::runs_certs(self.compose)?,
 			panel,
-		)
+		)?;
+		// The container reads that file at start only.
+		if super::certs::runs_certs(self.compose)? && std::fs::read(&file).ok() != before {
+			self.certs_config_changed = true;
+		}
+		Ok(lines)
 	}
 
 	fn write_compose(&mut self, text: &str) -> Result<(), String> {
