@@ -34,8 +34,11 @@ pub(super) fn of(answers: &Answers) -> Vec<(Option<String>, Option<PathBuf>)> {
 }
 
 /// The files the `[dns]` table, or every `[[dns]]` table, of the
-/// configuration at `path` reads a credential from: `token_file` and
-/// `credentials_file`. Empty when the file is absent or has no such key.
+/// configuration at `path` reads a provider credential from:
+/// `credentials_file`. The token files come from the answers or from
+/// [`kept_dns_list`], which is the single source of the token: reading them
+/// here too would keep mounting a token the answers replaced. Empty when the
+/// file is absent or has no such key.
 fn credential_files(path: &Path) -> Vec<PathBuf> {
 	let Some(text) = crate::cli::regular::read::read_to_string(path).ok() else {
 		return Vec::new();
@@ -50,12 +53,10 @@ fn credential_files(path: &Path) -> Vec<PathBuf> {
 	};
 	let mut files = Vec::new();
 	for entry in entries {
-		for key in ["token_file", "credentials_file"] {
-			if let Some(file) = entry.get(key).and_then(toml::Value::as_str) {
-				let file = PathBuf::from(file);
-				if !files.contains(&file) {
-					files.push(file);
-				}
+		if let Some(file) = entry.get("credentials_file").and_then(toml::Value::as_str) {
+			let file = PathBuf::from(file);
+			if !files.contains(&file) {
+				files.push(file);
 			}
 		}
 	}
@@ -79,4 +80,24 @@ fn kept_dns_list(path: &Path) -> Option<Vec<(Option<String>, Option<PathBuf>)>> 
 			})
 			.collect(),
 	)
+}
+
+/// The token the configuration at `path` names for a single `[dns]` table:
+/// its `token_env` and `token_file`. `None` when the file is absent, has no
+/// `[dns]` table, or has the `[[dns]]` list, whose tokens
+/// [`kept_dns_list`] reads. `stack update` takes the token from here, so a
+/// token edited in the configuration replaces the one the compose file
+/// carried instead of joining it.
+pub(in crate::cli::init) fn single_table(path: &Path) -> Option<super::super::answers::DnsAnswers> {
+	let text = crate::cli::regular::read::read_to_string(path).ok()?;
+	let value: toml::Value = toml::from_str(&text).ok()?;
+	let table = value.get("dns")?.as_table()?;
+	let text = |key: &str| table.get(key).and_then(toml::Value::as_str);
+	let token_env = text("token_env").map(str::to_string);
+	let token_file = text("token_file").map(PathBuf::from);
+	(token_env.is_some() || token_file.is_some()).then(|| super::super::answers::DnsAnswers {
+		token_env,
+		token_file,
+		..Default::default()
+	})
 }

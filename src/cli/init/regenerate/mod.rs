@@ -105,7 +105,11 @@ pub(crate) fn regenerate_in(
 	let running_certs = document["services"]
 		.get("certs")
 		.filter(|certs| certs.is_object());
-	let forwarding = dns_forwarding(running_certs.unwrap_or(mail), &config_dir, data_dir);
+	// The token the configuration names for a single `[dns]` table is the
+	// one in effect: what the compose file carried is only the fallback for
+	// a configuration that cannot be read or names none.
+	let forwarding = super::compose::dns_credentials::single_table(&config_path)
+		.or_else(|| dns_forwarding(running_certs.unwrap_or(mail), &config_dir, data_dir));
 	let mut answers = Answers {
 		mode: Mode::Manual,
 		hostname: String::new(),

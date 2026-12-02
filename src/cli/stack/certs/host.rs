@@ -43,6 +43,21 @@ impl SwitchHost for StackHost<'_> {
 		.map(|regenerated| regenerated.text)
 	}
 
+	fn refresh_certs_config(&mut self) -> Result<bool, String> {
+		use crate::cli::init::certs_config;
+		let text = self.compose_text()?;
+		let Some(mail_config) = certs_config::mail_config_if_split(&text)? else {
+			return Ok(false);
+		};
+		match certs_config::write(&self.config.data_dir, &mail_config)? {
+			Some(line) => {
+				self.log(&line);
+				Ok(true)
+			}
+			None => Ok(false),
+		}
+	}
+
 	fn place_keys(&mut self, on: bool) -> Result<Vec<String>, String> {
 		crate::cli::init::host_secrets::acme::place(&self.config.data_dir, on)
 	}
@@ -175,6 +190,9 @@ pub(in crate::cli) fn preflight(config: &Config) -> Result<(), String> {
 	// The `[acme]` section the container renews with.
 	let _acme = crate::cli::serve::certs_requirements(config)?;
 	dns_credential(config)?;
+	// The compose file mounts each provider file at the path it has on the
+	// host; a relative one is refused here, before `mail` is stopped.
+	crate::cli::init::certs_config::check_paths(config)?;
 	account_key(config)?;
 	Ok(())
 }

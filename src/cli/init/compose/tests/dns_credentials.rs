@@ -113,7 +113,7 @@ fn the_credentials_file_of_a_provider_is_mounted_read_only_where_the_zone_is_wri
 		mounts.contains(&mount("/etc/epistle/gcloud-sa.json")),
 		"{mounts:?}"
 	);
-	let mail =split["services"]["mail"]["volumes"].as_array().unwrap();
+	let mail = split["services"]["mail"]["volumes"].as_array().unwrap();
 	assert!(
 		!mail.contains(&mount("/etc/epistle/gcloud-sa.json")),
 		"mail must not keep the credentials file once certs holds it: {mail:?}"

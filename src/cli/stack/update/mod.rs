@@ -234,7 +234,6 @@ pub(super) fn run(config: &Config, compose: &Path, podup: &str) -> ExitCode {
 		database: plan_has_database(compose),
 		certs: plan_has_certs(compose),
 		config_path: &plan.config_path,
-		certs_config_changed: false,
 	};
 	match execute::execute(&mut host, &plan) {
 		Ok(()) => ExitCode::SUCCESS,
@@ -275,9 +274,6 @@ struct Live<'a> {
 	database: bool,
 	certs: bool,
 	config_path: &'a Path,
-	/// Set by `prepare_keys` when the file the certificates container starts
-	/// with came out different from what it was.
-	certs_config_changed: bool,
 }
 
 impl execute::UpdateHost for Live<'_> {
@@ -321,25 +317,38 @@ impl execute::UpdateHost for Live<'_> {
 		crate::cli::db::harden::run(self.compose)
 	}
 
-	fn certs_config_changed(&self) -> bool {
-		self.certs_config_changed
+	fn mail_unprotected(&self) -> bool {
+		// A compose file written before this release carries `certs` but no
+		// read-only mount of its configuration directory in `mail`, so `mail`
+		// can still write data_dir under it.
+		let Ok(Some(bytes)) = crate::cli::init::compose_read::read(self.compose) else {
+			return false;
+		};
+		let Ok(document) = serde_json::from_slice::<Value>(&bytes) else {
+			return false;
+		};
+		if document["services"].get("certs").is_none() {
+			return false;
+		}
+		let folder = crate::cli::init::certs_config::dir(&self.config.data_dir);
+		!document["services"]["mail"]["volumes"]
+			.as_array()
+			.is_some_and(|mounts| {
+				mounts.iter().any(|mount| {
+					mount["source"].as_str().map(Path::new) == Some(folder.as_path())
+						&& mount["read_only"].as_bool() == Some(true)
+				})
+			})
 	}
 
 	fn prepare_keys(&mut self, panel: bool) -> Result<Vec<String>, String> {
-		let file = crate::cli::init::certs_config::file(&self.config.data_dir);
-		let before = std::fs::read(&file).ok();
-		let lines = crate::cli::init::prepare_keys_for_update(
+		crate::cli::init::prepare_keys_for_update(
 			&self.config.data_dir,
 			self.config_path,
 			self.has_database(),
 			super::certs::runs_certs(self.compose)?,
 			panel,
-		)?;
-		// The container reads that file at start only.
-		if super::certs::runs_certs(self.compose)? && std::fs::read(&file).ok() != before {
-			self.certs_config_changed = true;
-		}
-		Ok(lines)
+		)
 	}
 
 	fn write_compose(&mut self, text: &str) -> Result<(), String> {

@@ -54,7 +54,7 @@ pub(super) fn run(
 	} else {
 		super::compose::lock_compose(&current)?
 	};
-	let compose = super::compose::with_token(&current, &zone, None, &dropped)?;
+	let compose = super::compose::with_token(&current, &zone, None, None, &dropped)?;
 	// The services whose definition the compose change touches: each one of
 	// them has to be recreated, or its container keeps the mount it had.
 	let touched: Vec<&'static str> = compose
@@ -89,12 +89,21 @@ pub(super) fn run(
 	// The certificates container reads a configuration of its own, made from
 	// this one, so it is written again under the lock that guards the
 	// compose file.
-	crate::cli::init::certs_config::refresh(&config.data_dir, path).map_err(|error| {
-		format!(
-			"the configuration of the certificates container was not refreshed ({error}); \
-			 `epistle stack update` writes it again"
-		)
-	})?;
+	let refreshed =
+		crate::cli::init::certs_config::refresh(&config.data_dir, path).map_err(|error| {
+			format!(
+				"the configuration of the certificates container was not refreshed ({error}); \
+				 `epistle stack update` writes it again"
+			)
+		})?;
+	// A file that had to be written again is a change the container has not
+	// read, even when the configuration and the compose file were current: the
+	// command run again after a failed refresh finds both unchanged.
+	let outcome = if refreshed.is_some() {
+		Outcome::Changed
+	} else {
+		outcome
+	};
 	// The generated file is written, so the lock that guarded it is free
 	// again: a command that waits for it does not wait for the container
 	// this one recreates.

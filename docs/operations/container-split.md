@@ -156,12 +156,30 @@ and `REACHED` on the last is the state the container is meant to give.
   before the file existed gets it on its first update), and by `dns provider
   set` and `unset`, which write it again from the configuration they just
   saved. The `certs` container reads the file at start, so `stack update`
-  restarts it when the file came out different and `up` did not recreate it.
+  restarts it whenever `up` left it running, whether or not this attempt
+  changed the file: an earlier attempt, or a `dns provider` change made with
+  the restart deferred, may have written it without the container reading it.
+  `stack certs enable` on a stack that already runs `certs` writes the file
+  again when it is missing or stale and restarts the container. The directory
+  and the file are opened without following a link and checked to be a real
+  directory and a regular file with one name; a link, a fifo or a second name
+  is an error and what it points to is left alone, and the modes `0700` and
+  `0600` are set again on every run, even when the bytes are right. A stack
+  whose compose file predates the read-only mount of that directory in `mail`
+  has `mail` stopped by `stack update` before the directory is prepared, and
+  `mail` comes back with the new mount. `epistle init` writes the file and the
+  compose file under the lock beside the compose file; it starts and stops no
+  container, so it cannot stop `mail`, and relies on the checks above.
   A provider that reads a credential from a file of its own
   (`credentials_file`, the Google Cloud service-account key) has that file
   mounted read-only in the container that writes the zone, like a
-  `token_file`, so it keeps working from any path. `stack certs disable`
-  deletes it. A hand edit of the file is lost at
+  `token_file`, from an absolute path readable by the service account; a
+  relative path is refused by name before anything is written or stopped.
+  `dns provider set` and `unset` move these mounts with the configuration. A
+  credential written inline in `[dns]` (`token`, `secret_key`,
+  `consumer_key`) is copied with the entry, because `certs` is the container
+  that uses it; the command that writes the file says so, and `token_file` or
+  `token_env` keeps it out of the file. `stack certs disable` deletes it. A hand edit of the file is lost at
   the next of those; edit the configuration `mail` serves instead.
 - `mail` mounts data_dir read-write as before, with four directories over it
   read-only: `<data_dir>/acme`, `<data_dir>/dns-tlsa`, `<data_dir>/compose`

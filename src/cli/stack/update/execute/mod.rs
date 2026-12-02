@@ -51,10 +51,11 @@ pub(super) trait UpdateHost {
 	) -> Result<Vec<(&'static str, String)>, String>;
 	/// Whether the compose file runs the certificates container.
 	fn runs_certs(&self) -> bool;
-	/// Whether `prepare_keys` wrote the configuration the certificates
-	/// container starts with and left it different from what it was. That
-	/// container reads the file at start only, so it has to start again.
-	fn certs_config_changed(&self) -> bool {
+	/// Whether the compose file on disk runs `certs` and lets `mail` write the
+	/// directory of the configuration `certs` starts with: a file from before
+	/// the split mounted it read-only. `mail` has to be stopped before that
+	/// directory is prepared, since it could swap a link into its place.
+	fn mail_unprotected(&self) -> bool {
 		false
 	}
 	/// Wait until `service` is up with the same start, the way `stack certs`
@@ -87,6 +88,14 @@ pub(super) fn execute(host: &mut impl UpdateHost, plan: &UpdatePlan) -> Result<(
 			saved.display()
 		));
 	}
+	// `mail` could write data_dir under a compose file from before the split
+	// mounted the directory of `certs`'s configuration read-only. It stays
+	// stopped until the new file mounts it, so nothing can put a link in the
+	// place the directory is about to be made.
+	if host.mail_unprotected() {
+		host.log("stopping mail while the configuration directory of certs is prepared");
+		host.podup(&["stop".to_string(), "mail".to_string()])?;
+	}
 	// The compose file mounts the keys from outside data_dir, so they have
 	// to be there before podup reads it.
 	for line in host.prepare_keys(plan.panel)? {
@@ -104,16 +113,16 @@ pub(super) fn execute(host: &mut impl UpdateHost, plan: &UpdatePlan) -> Result<(
 	let host_binary = restart::mounting(host, &plan.host_binary);
 	let before = restart::started_before(host, &host_binary);
 	// A `certs` the host-binary check above does not already restart reads
-	// its configuration at start, so a changed file needs its own restart
-	// when `up` did not recreate the container.
-	let config_watch = if host.certs_config_changed()
-		&& host.runs_certs()
-		&& !host_binary.iter().any(|(service, _)| *service == "certs")
-	{
-		restart::started_before(host, &[("certs", HOST_EPISTLE_PATH.to_string())])
-	} else {
-		Vec::new()
-	};
+	// its configuration at start, and an earlier attempt, or a change made
+	// with a restart deferred, may have written the file without the
+	// container ever reading it. So it is restarted whenever `up` leaves it
+	// running, whether or not this attempt changed the file.
+	let config_watch =
+		if host.runs_certs() && !host_binary.iter().any(|(service, _)| *service == "certs") {
+			restart::started_before(host, &[("certs", HOST_EPISTLE_PATH.to_string())])
+		} else {
+			Vec::new()
+		};
 	for step in &plan.steps {
 		host.podup(&step.0)?;
 	}

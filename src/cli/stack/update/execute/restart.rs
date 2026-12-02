@@ -79,8 +79,8 @@ pub(super) fn restart_unrecreated(
 	Ok(())
 }
 
-/// Restart each service whose configuration file the update rewrote, when
-/// `up` did not recreate it: the container reads the file at start only.
+/// Restart each service that reads a configuration file at start, when `up`
+/// did not recreate it, so it runs with the file as it is now.
 pub(super) fn restart_for_config(
 	host: &mut impl UpdateHost,
 	before: &[Before],
@@ -94,7 +94,7 @@ pub(super) fn restart_for_config(
 		};
 		if !started_now {
 			host.log(&format!(
-				"{service} was not recreated and its configuration changed; restarting it"
+				"{service} was not recreated; restarting it so it reads its configuration again"
 			));
 			host.podup(&["restart".to_string(), (*service).to_string()])?;
 		}

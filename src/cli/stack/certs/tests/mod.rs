@@ -35,6 +35,8 @@ pub(super) struct Recorder {
 	pub(super) compose: String,
 	pub(super) steps: Vec<String>,
 	pub(super) fail: Vec<&'static str>,
+	/// Whether the configuration `certs` starts with was missing or stale.
+	pub(super) repaired: bool,
 }
 
 impl Recorder {
@@ -52,6 +54,7 @@ impl Recorder {
 			compose: format!(r#"{{"services": {services}}}"#),
 			steps: Vec::new(),
 			fail: Vec::new(),
+			repaired: false,
 		}
 	}
 
@@ -81,6 +84,11 @@ impl SwitchHost for Recorder {
 	fn render(&mut self, _existing: &str, on: bool) -> Result<String, String> {
 		self.step(format!("render {on}"))?;
 		Ok(Recorder::split_layout(on).compose)
+	}
+
+	fn refresh_certs_config(&mut self) -> Result<bool, String> {
+		self.step("refresh".to_string())?;
+		Ok(self.repaired)
 	}
 
 	fn place_keys(&mut self, on: bool) -> Result<Vec<String>, String> {

@@ -41,7 +41,7 @@ use crate::config::AcmeChallenge;
 
 pub(crate) mod certs_config;
 pub(super) mod challenge;
-mod dns_credentials;
+pub(in crate::cli::init) mod dns_credentials;
 mod host_binary;
 pub(super) mod panel_package;
 pub(super) mod panel_secrets;
@@ -176,6 +176,22 @@ pub(super) fn write_compose_step_with_host_binary(
 	{
 		return Err(ApplyError::HostBinaryInvalid(message));
 	}
+	// The compose file and the configuration of `certs` are written together,
+	// under the lock every other writer of the compose file takes, so
+	// `stack update`, `stack certs` and `stack resources set` cannot
+	// interleave with them. The common lock is held already by the apply
+	// phase, and this one comes after it, as everywhere else.
+	let folder = answers.data_dir.join("compose");
+	fs::create_dir_all(&folder).map_err(|error| ApplyError::ConfigDir(folder.clone(), error))?;
+	#[cfg(unix)]
+	{
+		use std::os::unix::fs::PermissionsExt;
+		fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700))
+			.map_err(|error| ApplyError::ConfigDir(folder.clone(), error))?;
+	}
+	let lock = crate::storage::locked::lock_path(&compose_file_path(&answers.data_dir));
+	let _held = crate::cli::compose::lock::acquire(&lock)
+		.map_err(|error| ApplyError::ConfigWrite(lock.clone(), std::io::Error::other(error)))?;
 	// The certificates container mounts its account key and three directories
 	// of data_dir; podup refuses a bind or a secret whose source is missing.
 	if answers.services.certs {

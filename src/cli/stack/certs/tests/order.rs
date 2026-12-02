@@ -94,10 +94,41 @@ fn turning_off_puts_the_key_back_before_mail_renews_again() {
 fn asking_for_the_layout_that_runs_checks_the_keys_and_changes_nothing() {
 	let mut on = Recorder::split_layout(true);
 	assert_eq!(switch(&mut on, true), Ok(Switched::AlreadyThere));
-	assert_eq!(on.steps, ["place true", "retire"]);
+	assert_eq!(on.steps, ["place true", "refresh", "retire"]);
 	let mut off = Recorder::split_layout(false);
 	assert_eq!(switch(&mut off, false), Ok(Switched::AlreadyThere));
 	assert_eq!(off.steps, ["place false"]);
+}
+
+/// A split that already runs with a configuration file that is missing or
+/// stale is repaired by `enable`, and the container that reads it only at
+/// start is restarted and waited for before the key copy goes.
+#[test]
+fn enable_on_a_split_that_runs_repairs_the_configuration_and_restarts_certs() {
+	let mut on = Recorder::split_layout(true);
+	on.repaired = true;
+	assert_eq!(switch(&mut on, true), Ok(Switched::AlreadyThere));
+	assert_eq!(
+		on.steps,
+		[
+			"place true",
+			"refresh",
+			"podup restart certs",
+			"ready certs",
+			"retire"
+		]
+	);
+}
+
+/// A restart that fails is reported, not swallowed.
+#[test]
+fn a_failed_restart_after_the_repair_is_an_error() {
+	let mut on = Recorder::split_layout(true);
+	on.repaired = true;
+	on.fail = vec!["podup restart certs"];
+	let error = switch(&mut on, true).expect_err("the restart failed");
+	assert!(error.contains("podup restart certs failed"), "{error}");
+	assert!(!on.steps.contains(&"retire".to_string()), "{:?}", on.steps);
 }
 
 #[test]

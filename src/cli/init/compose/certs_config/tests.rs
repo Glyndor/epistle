@@ -191,3 +191,163 @@ fn a_refresh_writes_the_file_only_for_a_stack_that_runs_certs() {
 	assert!(refresh(&data_dir, &mail_config).expect("split").is_some());
 	assert!(file(&data_dir).is_file());
 }
+
+fn stage(root: &Path) -> (PathBuf, PathBuf) {
+	let data_dir = root.join("data");
+	let mail_config = root.join("mail.toml");
+	std::fs::create_dir_all(&data_dir).expect("data dir");
+	std::fs::write(&mail_config, full(&data_dir)).expect("config");
+	(data_dir, mail_config)
+}
+
+/// A file outside data_dir that a link must never reach.
+fn outside(root: &Path) -> (PathBuf, PathBuf) {
+	let folder = root.join("external");
+	std::fs::create_dir_all(&folder).expect("external dir");
+	let target = folder.join("mail.toml");
+	std::fs::write(&target, "original").expect("original");
+	std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o640)).expect("mode");
+	(folder, target)
+}
+
+fn untouched(target: &Path) {
+	assert_eq!(std::fs::read_to_string(target).expect("read"), "original");
+	let mode = std::fs::metadata(target)
+		.expect("stat")
+		.permissions()
+		.mode();
+	assert_eq!(mode & 0o777, 0o640, "the mode outside is not changed");
+}
+
+/// `mail` could write data_dir before the split mounted the directory
+/// read-only, so a link it left in the place of the directory must not carry
+/// the write or the removal to the configuration it names.
+#[test]
+fn a_link_in_the_place_of_the_directory_is_refused_and_nothing_outside_changes() {
+	let root = tempfile::tempdir().expect("tempdir");
+	let (data_dir, mail_config) = stage(root.path());
+	let (folder, target) = outside(root.path());
+	std::os::unix::fs::symlink(&folder, dir(&data_dir)).expect("link");
+
+	let error = write(&data_dir, &mail_config).expect_err("a link is not followed");
+	assert!(error.contains("not a directory of its own"), "{error}");
+	let error = remove(&data_dir).expect_err("a link is not followed");
+	assert!(error.contains("not a directory of its own"), "{error}");
+	let error = read(&data_dir).expect_err("a link is not followed");
+	assert!(error.contains("not a directory of its own"), "{error}");
+	untouched(&target);
+	assert!(
+		std::fs::symlink_metadata(dir(&data_dir))
+			.expect("stat")
+			.file_type()
+			.is_symlink(),
+		"the link is left for the operator"
+	);
+}
+
+#[test]
+fn a_link_in_the_place_of_the_file_is_refused_and_its_target_is_left_alone() {
+	let root = tempfile::tempdir().expect("tempdir");
+	let (data_dir, mail_config) = stage(root.path());
+	let (_folder, target) = outside(root.path());
+	std::fs::create_dir_all(dir(&data_dir)).expect("dir");
+	std::os::unix::fs::symlink(&target, file(&data_dir)).expect("link");
+
+	assert!(write(&data_dir, &mail_config).is_err());
+	assert!(remove(&data_dir).is_err());
+	assert!(read(&data_dir).is_err());
+	untouched(&target);
+	assert!(
+		std::fs::symlink_metadata(file(&data_dir))
+			.expect("stat")
+			.file_type()
+			.is_symlink()
+	);
+}
+
+/// A fifo in the place of the file does not park the command: it is an error
+/// at once.
+#[test]
+fn a_fifo_in_the_place_of_the_file_is_an_error_and_not_a_wait() {
+	let root = tempfile::tempdir().expect("tempdir");
+	let (data_dir, mail_config) = stage(root.path());
+	std::fs::create_dir_all(dir(&data_dir)).expect("dir");
+	let name =
+		std::ffi::CString::new(file(&data_dir).as_os_str().as_encoded_bytes()).expect("name");
+	// SAFETY: `name` is a valid NUL-terminated path for the whole call.
+	assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+	let (sender, receiver) = std::sync::mpsc::channel();
+	let worker_dir = data_dir.clone();
+	std::thread::spawn(move || {
+		let _ = sender.send((
+			write(&worker_dir, &mail_config).is_err(),
+			read(&worker_dir).is_err(),
+			remove(&worker_dir).is_err(),
+		));
+	});
+	let answered = receiver
+		.recv_timeout(std::time::Duration::from_secs(5))
+		.expect("a fifo is refused without waiting");
+	assert_eq!(answered, (true, true, true));
+}
+
+/// The modes are set again on every call, so a file and a directory made
+/// wider are repaired even when the bytes are right.
+#[test]
+fn an_unchanged_file_still_gets_its_modes_back() {
+	let root = tempfile::tempdir().expect("tempdir");
+	let (data_dir, mail_config) = stage(root.path());
+	write(&data_dir, &mail_config).expect("first");
+	std::fs::set_permissions(file(&data_dir), std::fs::Permissions::from_mode(0o644))
+		.expect("mode");
+	std::fs::set_permissions(dir(&data_dir), std::fs::Permissions::from_mode(0o755)).expect("mode");
+	assert_eq!(write(&data_dir, &mail_config).expect("second"), None);
+	let mode = |path: PathBuf| std::fs::metadata(path).expect("stat").permissions().mode() & 0o777;
+	assert_eq!(mode(file(&data_dir)), 0o600);
+	assert_eq!(mode(dir(&data_dir)), 0o700);
+	crate::config::Config::load(&file(&data_dir)).expect("the strict loader reads it again");
+}
+
+/// The container mounts each provider file at the path it has on the host,
+/// so a relative one is refused before anything is written or stopped.
+#[test]
+fn a_relative_provider_file_is_refused_by_name() {
+	let with = |line: &str| {
+		format!(
+			"hostname = 'mail.example.org'\ndata_dir = '/d'\n[dns]\nprovider = 'gcloud'\nzone = 'example.org'\n{line}\n"
+		)
+	};
+	let error = render(&with("token_file = 'rel/token'")).expect_err("relative");
+	assert!(
+		error.contains("example.org")
+			&& error.contains("token_file")
+			&& error.contains("rel/token"),
+		"{error}"
+	);
+	let error = render(&with("credentials_file = 'sa.json'")).expect_err("relative");
+	assert!(
+		error.contains("credentials_file") && error.contains("absolute"),
+		"{error}"
+	);
+	render(&with("credentials_file = '/etc/epistle/sa.json'")).expect("absolute");
+}
+
+/// A credential written inline in `[dns]` belongs to the container that
+/// writes the zone, so it is copied; the line says so, to move it out.
+#[test]
+fn an_inline_credential_is_named_when_the_file_is_written() {
+	let root = tempfile::tempdir().expect("tempdir");
+	let (data_dir, mail_config) = stage(root.path());
+	std::fs::write(
+		&mail_config,
+		format!(
+			"hostname = 'mail.example.org'\ndata_dir = '{}'\n[dns]\nprovider = 'cloudflare'\nzone = 'example.org'\ntoken = 'inline-secret'\n",
+			data_dir.display()
+		),
+	)
+	.expect("config");
+	let line = write(&data_dir, &mail_config)
+		.expect("write")
+		.expect("line");
+	assert!(line.contains("inline"), "{line}");
+}
