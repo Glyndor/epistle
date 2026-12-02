@@ -1,7 +1,7 @@
 //! Run database administration where the compose stack's socket is mounted.
 
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command as ProcessCommand, ExitCode};
 use std::str::FromStr;
 
@@ -29,13 +29,19 @@ fn database_config(command: &Command) -> Option<&Path> {
 	}
 }
 
-/// `podup exec` of the mail container's epistle with `args`, when the
-/// database socket only exists inside the stack; `None` when the database is
-/// reachable from here (or there is no stack), so the caller runs locally.
-pub(in crate::cli) fn exec_spec(
-	config: &Config,
-	args: &[OsString],
-) -> Result<Option<ProcessCommand>, String> {
+/// How the stack-side epistle is started.
+#[derive(Clone, Copy)]
+enum Launch {
+	/// `podup exec` into the running `mail` container.
+	Exec,
+	/// `podup run` of a one-off `mail` container that does not start `serve`:
+	/// the image, user and mounts of `mail`, with the server stopped.
+	Maintenance,
+}
+
+/// The database socket the configuration names, when the stack has one:
+/// `None` when there is no database, no stack, or no socket URL.
+fn database_socket(config: &Config) -> Result<Option<PathBuf>, String> {
 	let Some(database) = &config.database else {
 		return Ok(None);
 	};
@@ -44,10 +50,31 @@ pub(in crate::cli) fn exec_spec(
 	}
 	let options = sqlx::postgres::PgConnectOptions::from_str(&database.url)
 		.map_err(|_| "cannot parse the configured PostgreSQL URL".to_string())?;
-	let Some(socket) = options.get_socket() else {
-		return Ok(None);
-	};
-	stack_exec_for_socket(config, socket, args)
+	Ok(options.get_socket().map(Path::to_path_buf))
+}
+
+/// `podup exec` of the mail container's epistle with `args`, when the
+/// database socket only exists inside the stack; `None` when the database is
+/// reachable from here (or there is no stack), so the caller runs locally.
+pub(in crate::cli) fn exec_spec(
+	config: &Config,
+	args: &[OsString],
+) -> Result<Option<ProcessCommand>, String> {
+	match database_socket(config)? {
+		Some(socket) => stack_command(config, &socket, args, Launch::Exec),
+		None => Ok(None),
+	}
+}
+
+/// [`exec_spec`] for a command that needs the server stopped: a one-off
+/// container of the `mail` service runs epistle with `args` instead of
+/// `serve`, so the mounts the database socket needs are there and no server
+/// is.
+fn maintenance_spec(config: &Config, args: &[OsString]) -> Result<Option<ProcessCommand>, String> {
+	match database_socket(config)? {
+		Some(socket) => stack_command(config, &socket, args, Launch::Maintenance),
+		None => Ok(None),
+	}
 }
 
 /// `podup exec` of the mail container's epistle with `args`, when clamd's
@@ -58,7 +85,7 @@ pub(in crate::cli) fn clamd_exec_spec(
 	args: &[OsString],
 ) -> Result<Option<ProcessCommand>, String> {
 	match &config.antispam.clamd_socket {
-		Some(socket) => stack_exec_for_socket(config, socket, args),
+		Some(socket) => stack_command(config, socket, args, Launch::Exec),
 		None => Ok(None),
 	}
 }
@@ -66,10 +93,11 @@ pub(in crate::cli) fn clamd_exec_spec(
 /// The stack-side command for a Unix socket that does not exist on this
 /// host but is mounted in the mail container; `None` when there is no
 /// stack or the socket is reachable here.
-fn stack_exec_for_socket(
+fn stack_command(
 	config: &Config,
 	socket: &Path,
 	args: &[OsString],
+	launch: Launch,
 ) -> Result<Option<ProcessCommand>, String> {
 	let compose = crate::cli::init::compose_file_path(&config.data_dir);
 	if !compose.is_file() || socket.exists() {
@@ -88,11 +116,19 @@ fn stack_exec_for_socket(
 		.find(|pair| pair[0].as_str() == Some("--config"))
 		.and_then(|pair| pair[1].as_str())
 		.ok_or("the mail command has no --config path in the compose file")?;
-	let mut child = crate::cli::stack::build_command(
-		"podup",
-		&compose,
-		&["exec", "-T", "mail", crate::cli::init::HOST_EPISTLE_PATH],
-	);
+	let prefix: &[&str] = match launch {
+		Launch::Exec => &["exec", "-T", "mail", crate::cli::init::HOST_EPISTLE_PATH],
+		Launch::Maintenance => &[
+			"run",
+			"--rm",
+			"-i",
+			"-T",
+			"--entrypoint",
+			crate::cli::init::HOST_EPISTLE_PATH,
+			"mail",
+		],
+	};
+	let mut child = crate::cli::stack::build_command("podup", &compose, prefix);
 	let mut args = args.iter();
 	while let Some(arg) = args.next() {
 		if arg == "--config" {
@@ -116,6 +152,30 @@ fn require_running_mail(json: &str) -> Result<(), String> {
 	} else {
 		Err("the mail container is not running; run `epistle stack up`".to_string())
 	}
+}
+
+fn require_stopped_mail(json: &str) -> Result<(), String> {
+	let rows: Vec<serde_json::Value> =
+		serde_json::from_str(json).map_err(|_| "cannot parse podup ps output".to_string())?;
+	if rows
+		.iter()
+		.any(|row| row["Service"] == "mail" && row["State"] == "running")
+	{
+		Err("the mail container is running; stop it with `epistle stack stop mail`".to_string())
+	} else {
+		Ok(())
+	}
+}
+
+/// Fail early, with a hint, when the mail container is running.
+fn ensure_mail_stopped(config: &Config) -> Result<(), String> {
+	let compose = crate::cli::init::compose_file_path(&config.data_dir);
+	let json = crate::cli::stack::started::ps_json_until(
+		"podup",
+		&compose,
+		std::time::Instant::now() + crate::cli::stack::started::PS_TIMEOUT,
+	)?;
+	require_stopped_mail(&json)
 }
 
 /// Fail early, with a hint, when the mail container is not running.
@@ -146,10 +206,29 @@ pub(in crate::cli) fn reexecute(command: &Command) -> Result<Option<ExitCode>, S
 		return Ok(None);
 	};
 	let args = crate::cli::pick::effective_args();
-	let Some(mut child) = exec_spec(&config, &args)? else {
+	// `account purge-trace` deletes by the absence of an account, so the
+	// server must be stopped: it runs in a one-off container of `mail`,
+	// never inside the running one.
+	let maintenance = matches!(
+		command,
+		Command::Account {
+			action: crate::cli::account::Subcommand::PurgeTrace { .. },
+			..
+		}
+	);
+	let spec = if maintenance {
+		maintenance_spec(&config, &args)?
+	} else {
+		exec_spec(&config, &args)?
+	};
+	let Some(mut child) = spec else {
 		return Ok(None);
 	};
-	ensure_mail_running(&config)?;
+	if maintenance {
+		ensure_mail_stopped(&config)?;
+	} else {
+		ensure_mail_running(&config)?;
+	}
 	let status = child
 		.status()
 		.map_err(|error| format!("cannot run podup: {error}"))?;

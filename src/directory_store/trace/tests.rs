@@ -295,3 +295,79 @@ fn empty_directories_are_not_a_trace_but_a_file_or_a_link_is() {
 		["blobs/accounts/bob"]
 	);
 }
+
+/// Two masked addresses of `bob` (the second switched off) and one of
+/// `carol`, in `masked.json`.
+fn masks_of_bob(data_dir: &Path) {
+	let mut store = MaskedAddressStore::open(data_dir).expect("masked");
+	store.add("bob", "shop", "example.org", 1).expect("mask");
+	let paused = store.add("bob", "news", "example.org", 2).expect("mask");
+	store
+		.set_enabled("bob", &paused.address, false)
+		.expect("pause");
+	store.add("carol", "club", "example.org", 3).expect("mask");
+}
+
+#[test]
+fn masked_addresses_alone_are_a_trace_and_the_purge_deletes_them() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	masks_of_bob(dir.path());
+	assert_eq!(
+		found(dir.path(), "bob").expect("found"),
+		["2 masked address(es) in masked.json"]
+	);
+	assert_eq!(
+		found(dir.path(), "BOB").expect("found"),
+		["2 masked address(es) in masked.json"]
+	);
+	assert_eq!(found(dir.path(), "carol").expect("found").len(), 1);
+	let text = refuse_leftover(&dir.path().join("accounts.toml"), "bob")
+		.expect_err("a mask stops the add")
+		.to_string();
+	assert!(text.contains("masked.json"), "{text}");
+	assert_eq!(
+		purge(dir.path(), "bob").expect("purge"),
+		["2 masked address(es) in masked.json"]
+	);
+	assert!(found(dir.path(), "bob").expect("found").is_empty());
+	let store = MaskedAddressStore::open(dir.path()).expect("masked");
+	assert!(store.list_for_account("bob").is_empty());
+	assert_eq!(store.list_for_account("carol").len(), 1);
+	assert!(store.entries().all(|(_, owner)| owner == "carol") && store.paused().next().is_none());
+}
+
+#[test]
+fn an_unreadable_masked_file_stops_the_check_and_the_purge() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	std::fs::write(dir.path().join("masked.json"), "{not json").expect("write");
+	assert!(found(dir.path(), "bob").is_err());
+	assert!(refuse_leftover(&dir.path().join("accounts.toml"), "bob").is_err());
+	assert!(purge(dir.path(), "bob").is_err());
+}
+
+#[test]
+fn a_new_account_with_a_purged_name_gets_no_mask_of_the_old_one() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	masks_of_bob(dir.path());
+	let store = crate::directory_store::AccountStore::open(
+		dir.path(),
+		vec!["example.org".to_string()],
+		std::collections::HashMap::new(),
+		Vec::new(),
+	)
+	.expect("store");
+	let account = || crate::directory_store::DynamicAccount {
+		name: "bob".to_string(),
+		addresses: vec!["bob@example.org".to_string()],
+		password_hash: "$argon2id$stub".to_string(),
+		..crate::directory_store::DynamicAccount::default()
+	};
+	store
+		.add(account())
+		.expect_err("a mask alone refuses the add");
+	purge(dir.path(), "bob").expect("purge");
+	store.add(account()).expect("add after purge");
+	let masked = MaskedAddressStore::open(dir.path()).expect("masked");
+	assert!(masked.list_for_account("bob").is_empty());
+	assert_eq!(masked.list_for_account("carol").len(), 1);
+}

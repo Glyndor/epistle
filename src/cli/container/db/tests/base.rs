@@ -232,3 +232,81 @@ fn an_absent_clamd_socket_delegates_the_antivirus_check_to_mail() {
 	config.antispam.clamd_socket = None;
 	assert!(clamd_exec_spec(&config, &args).unwrap().is_none());
 }
+
+/// `account purge-trace` needs the server stopped, so the stack runs it in a
+/// one-off container of `mail` with the epistle binary as the entrypoint, not
+/// `podup exec` into the running one. The credentials stay in the mounted
+/// config, never in the arguments.
+#[test]
+fn purge_trace_runs_in_a_one_off_mail_container() {
+	let dir = tempfile::tempdir().expect("dir");
+	let config = config_in(dir.path(), &dir.path().join("missing-socket"));
+	let compose = compose_in(dir.path());
+	let args = [
+		"account",
+		"purge-trace",
+		"bob",
+		"--yes",
+		"--config=/host/config/mail.toml",
+	]
+	.map(OsString::from);
+	let command = maintenance_spec(&config, &args)
+		.expect("decision")
+		.expect("a stack with an absent host socket must delegate to mail");
+	assert_eq!(
+		argv(&command),
+		vec![
+			OsString::from("podup"),
+			OsString::from("-f"),
+			compose.into_os_string(),
+			OsString::from("run"),
+			OsString::from("--rm"),
+			OsString::from("-i"),
+			OsString::from("-T"),
+			OsString::from("--entrypoint"),
+			OsString::from("/usr/bin/epistle"),
+			OsString::from("mail"),
+			OsString::from("account"),
+			OsString::from("purge-trace"),
+			OsString::from("bob"),
+			OsString::from("--yes"),
+			OsString::from("--config"),
+			OsString::from("/mounted/config/mail.toml"),
+		]
+	);
+	let cli = crate::cli::Cli::try_parse_from(
+		std::iter::once(OsString::from("epistle")).chain(argv(&command).into_iter().skip(10)),
+	)
+	.expect("delegated argv parses");
+	assert!(database_config(&cli.command).is_some());
+}
+
+#[test]
+fn a_reachable_socket_or_no_stack_purges_here() {
+	let dir = tempfile::tempdir().expect("dir");
+	let args = ["account", "purge-trace", "bob"].map(OsString::from);
+	let config = config_in(dir.path(), &dir.path().join("missing-socket"));
+	assert!(
+		maintenance_spec(&config, &args).unwrap().is_none(),
+		"without a compose stack the purge runs here"
+	);
+	compose_in(dir.path());
+	let config = config_in(dir.path(), dir.path());
+	assert!(maintenance_spec(&config, &args).unwrap().is_none());
+}
+
+#[test]
+fn a_running_mail_container_refuses_the_purge() {
+	let refused = require_stopped_mail(r#"[{"Service":"mail","State":"running"}]"#)
+		.expect_err("the server is running");
+	assert!(refused.contains("epistle stack stop mail"), "{refused}");
+	assert_eq!(require_stopped_mail("[]"), Ok(()));
+	assert_eq!(
+		require_stopped_mail(r#"[{"Service":"mail","State":"exited"}]"#),
+		Ok(())
+	);
+	assert_eq!(
+		require_stopped_mail(r#"[{"Service":"db","State":"running"}]"#),
+		Ok(())
+	);
+}

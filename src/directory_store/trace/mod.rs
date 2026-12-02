@@ -11,7 +11,9 @@
 //! - `correspondents/<sha256(name)>`: who the account has written to;
 //! - `suppression/accounts/<sha256(name)>`: the account's own suppression list;
 //! - the app passwords and the API keys bound to the name, which would give a
-//!   new owner of the name the credentials of the old one.
+//!   new owner of the name the credentials of the old one;
+//! - the masked addresses owned by the name, enabled or not, which the
+//!   directory delivers to the owner of the name.
 //!
 //! `refuse_leftover` stops an account from being created over a trace,
 //! `purge` deletes one on the operator's say, and `orphans` lists the
@@ -24,7 +26,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use super::{AppPasswordStore, StoreError};
+use super::{AppPasswordStore, MaskedAddressStore, StoreError};
 use crate::api::api_keys::ApiKeyStore;
 use crate::util::path_component::{AccountName, DigestName};
 use crate::util::path_containment::{contained, contained_child};
@@ -125,6 +127,15 @@ fn credentials(data_dir: &Path, name: &str) -> std::io::Result<(usize, usize)> {
 	Ok((passwords.for_account(name).len(), keys))
 }
 
+/// How many masked addresses in `masked.json` belong to `name`, enabled or
+/// not: a disabled one can be switched on again. The store matches the owner
+/// without regard to ASCII case. A file that does not parse is an error, not
+/// an absence.
+fn masked_addresses(data_dir: &Path, name: &str) -> std::io::Result<usize> {
+	let store = MaskedAddressStore::open(data_dir).map_err(io_error)?;
+	Ok(store.list_for_account(name).len())
+}
+
 /// The labels of the places under `data_dir` that still hold data keyed by
 /// `name`, empty directories not counted, secrets never among them. `name` must already be a valid
 /// account name.
@@ -142,12 +153,17 @@ pub fn found(data_dir: &Path, name: &str) -> std::io::Result<Vec<String>> {
 	if keys > 0 {
 		labels.push(format!("{keys} API key(s) bound in api_keys.toml"));
 	}
+	let masked = masked_addresses(data_dir, name)?;
+	if masked > 0 {
+		labels.push(format!("{masked} masked address(es) in masked.json"));
+	}
 	Ok(labels)
 }
 
 /// Delete the trace of `name` and return the labels of what was there. The
-/// app passwords and the API keys bound to the name go first, so a new
-/// account never gets a credential of the one before. A link at one of the
+/// app passwords, the API keys and the masked addresses bound to the name go
+/// first, so a new account never gets a credential or an address of the one
+/// before. A link at one of the
 /// places is removed, never followed. The caller has checked that no account
 /// has this name and holds the store lock that keeps one from being made.
 pub fn purge(data_dir: &Path, name: &str) -> std::io::Result<Vec<String>> {
@@ -157,6 +173,12 @@ pub fn purge(data_dir: &Path, name: &str) -> std::io::Result<Vec<String>> {
 		passwords.remove_account(name).map_err(io_error)?;
 	}
 	ApiKeyStore::open(data_dir)?.revoke_bound_to(name)?;
+	if masked_addresses(data_dir, name)? > 0 {
+		MaskedAddressStore::open(data_dir)
+			.map_err(io_error)?
+			.remove_all_for_account(name)
+			.map_err(io_error)?;
+	}
 	for (_, path) in locations(data_dir, name)? {
 		let meta = match fs::symlink_metadata(&path) {
 			Ok(meta) => meta,
