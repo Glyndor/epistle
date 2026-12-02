@@ -828,3 +828,30 @@ Backups copy stored credentials and ciphertext verbatim: apply the same access
 controls and retire obsolete backups after planned credential replacement.
 External OAuth bearer tokens and pending authorization grants are held in memory;
 they are not durable credential stores and must be renewed after expiry/restart.
+
+## What protects what
+
+Each secret or channel below, the algorithm that protects it, its parameters, where the code or
+configuration fixes them, and how to change them. Unless a cell says otherwise, the parameters are
+the ones the build ships with. Replacement steps for stored credentials are in
+"Stored secrets and upgrade compatibility" above.
+
+| Protects | Algorithm | Parameters | Where they are set | How to change them |
+| --- | --- | --- | --- | --- |
+| Account and app passwords | Argon2id, version 0x13, PHC string | 19456 KiB memory, 2 passes, 1 lane. Each `[auth]` value may only be raised, up to 1 GiB, 20 passes and 16 lanes | Defaults in `src/smtp/auth/cost.rs`; hashing in `src/smtp/auth/mod.rs`; keys in `src/config/auth/mod.rs` | Set `argon2_memory_kib`, `argon2_iterations` or `argon2_parallelism` under `[auth]`. A stored hash weaker than the new values is rewritten on the next successful login (`src/directory_store/password_rehash/mod.rs`). Other hashes keep their own parameters until then |
+| SCRAM-SHA-256 and SCRAM-SHA-256-PLUS verifiers | PBKDF2-HMAC-SHA256 for the verifier; SCRAM with `tls-server-end-point` channel binding for PLUS | 600000 iterations | `SCRAM_ITERATIONS` in `src/smtp/scram/mod.rs`; `[auth] scram_iterations` in `src/config/auth/mod.rs` | Raise `[auth] scram_iterations`. It cannot go below 600000 (`src/smtp/scram/iterations.rs`). A verifier with fewer iterations is raised on the next successful PLAIN or LOGIN login (`src/smtp/directory/scram_upgrade.rs`). PLUS is offered only inside TLS |
+| API keys and the `sha256:` form of the static API token | SHA-256 digest, stored as `sha256:<hex>` | No parameters; unsalted digest | `src/api/api_keys/mod.rs` | Not a setting. Rotate with `epistle api-key rotate LABEL`, or generate a new static token and run `epistle token-hash` |
+| Second factor (TOTP) | HMAC-SHA1 inside the RFC 6238 TOTP construction | 30-second step, 6 digits, one step of clock skew accepted on each side | `src/totp/mod.rs` | Not a setting. HMAC-SHA1 stays because authenticator apps implement RFC 6238 with it by default, and a different hash would fail for them. Reset a secret with DELETE then POST `/api/v1/accounts/{name}/totp` |
+| Message storage at rest (`[storage] encrypt_at_rest`) | ChaCha20-Poly1305 (`ring`) | 256-bit key; off by default | `src/storage/crypto/mod.rs`; switch in `src/config/storage/mod.rs` | Set `encrypt_at_rest = true` and a key source (`encryption_key_file` or `encryption_key_env`). Key rotation is in "Stored secrets and upgrade compatibility" |
+| TLS for the listeners | rustls on the `ring` crypto provider; TLS 1.3 and TLS 1.2 only | Minimum TLS 1.2. Key exchange: X25519, P-256 and P-384 | `src/tls/mod.rs` | Not a setting: both the protocol list and the provider are compiled in. `epistle limits show` reports the minimum. `epistle tls show` prints the certificate, not the protocol |
+| DKIM signatures | Ed25519-SHA256 (RFC 8463); optional rsa-sha256 as a second signature | Ed25519 keys; RSA keys of 2048 bits when a dual-signing key is created, and the generator accepts 2048 or 4096 | `src/dkim/sign/mod.rs`; `src/dkim/domain_keys/mod.rs`; `src/dkim/rsa_keygen.rs`; `[dkim]` `rsa_selector` and `rsa_key_file` in `src/config/dkim/mod.rs` | `epistle dkim rotate`; for overrides, `epistle dkim-keygen`. Publish the new selector in DNS before the key is used |
+| OAuth access tokens | Verification: ES256 or RS256. Issuing (when epistle is the issuer): ES256 only | Signing key is a PKCS#8 ES256 private key | `algorithm` and `signing_key` in `src/config/oauth/mod.rs` | Set `algorithm` to match the issuer's key. To issue, run `epistle oauth-keygen`, restart, and renew issued tokens |
+| Evidence log | SHA-256 digests of each record (`src/evidence/record/mod.rs`); Ed25519 signatures on checkpoints and acknowledgements (`src/evidence/ack/mod.rs`, `src/evidence/key`) | 32-byte digests; Ed25519 keys | Signing key under `<evidence>/key.pk8` | `epistle evidence key rotate`. Old public keys and signed hand-over records are kept so that historical evidence still verifies |
+| Webhook signatures | HMAC-SHA256 over the request body, sent as `X-Webhook-Signature: sha256=<hex>` | 32-byte tag; one secret per webhook | `src/webhook/mod.rs`; header in `src/webhook/endpoint.rs` | Set `[webhook] secret` or `[tenant.webhook] secret`, then replace it at the sender and the receiver together |
+
+Not available today: the hybrid post-quantum key exchange X25519MLKEM768 is not negotiated in TLS.
+epistle installs the `ring` crypto provider as the process default (`src/tls/mod.rs`). The `ring`
+provider in the pinned rustls version offers only X25519, secp256r1 and secp384r1 as key exchange
+groups, and X25519MLKEM768 is available only in the aws-lc-rs provider. `Cargo.lock` still pins
+rustls 0.23.46 and aws-lc-rs 1.19.0. aws-lc-rs is in the build to generate RSA DKIM keys, and no
+listener uses it for TLS. Clients therefore use classical key exchange only.
