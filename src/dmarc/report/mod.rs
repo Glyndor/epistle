@@ -85,6 +85,7 @@ fn generate_xml(
 	let mut out = String::with_capacity(2048);
 	out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n");
 	out.push_str("<feedback>\n");
+	out.push_str("  <version>1.0</version>\n");
 
 	// Report metadata.
 	out.push_str("  <report_metadata>\n");
@@ -129,6 +130,7 @@ fn generate_xml(
 	out.push_str(&format!("    <p>{policy}</p>\n"));
 	out.push_str(&format!("    <sp>{subdomain_policy}</sp>\n"));
 	out.push_str(&format!("    <pct>{pct}</pct>\n"));
+	out.push_str("    <fo>0</fo>\n");
 	out.push_str("  </policy_published>\n");
 
 	// Aggregate: group by (source_ip, disposition, spf, dkim), each already

@@ -162,3 +162,18 @@ fn text_fields_are_escaped() {
 		"{xml}"
 	);
 }
+
+#[test]
+fn elements_follow_the_schema_order() {
+	let xml = xml(&[record()]);
+	let at = |needle: &str| {
+		xml.find(needle)
+			.unwrap_or_else(|| panic!("{needle} in {xml}"))
+	};
+	assert!(xml.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n<feedback>\n  <version>1.0</version>\n  <report_metadata>\n"), "{xml}");
+	assert!(at("<version>") < at("<report_metadata>"), "{xml}");
+	assert!(at("<report_metadata>") < at("<policy_published>"), "{xml}");
+	assert!(at("<pct>") < at("<fo>0</fo>"), "{xml}");
+	assert!(at("<fo>0</fo>") < at("</policy_published>"), "{xml}");
+	assert!(at("</policy_published>") < at("<record>"), "{xml}");
+}
