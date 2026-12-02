@@ -26,9 +26,6 @@ use tls::TlsStack;
 mod run;
 pub use run::{load, run, run_from};
 
-#[cfg(test)]
-use tasks::dns_write_for_role;
-
 async fn serve(
 	config: Config,
 	role: ServeRole,
