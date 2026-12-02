@@ -40,7 +40,7 @@ pub(crate) struct State {
 const PAYLOAD_LEN: usize = 1 + 16 + 8;
 
 /// The bytes of a state minted while the epoch was a 64-bit number: the type,
-/// the number, the position. Still read, as the epoch [`changelog::legacy_epoch`]
+/// the number, the position. Still read, as the epoch `changelog::legacy_epoch`
 /// names, so a client's state survives the upgrade.
 const LEGACY_PAYLOAD_LEN: usize = 1 + 8 + 8;
 

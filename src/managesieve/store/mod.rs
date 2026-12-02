@@ -211,7 +211,7 @@ impl ScriptStore {
 	/// The store's change counter: it moves whenever the set of scripts,
 	/// their content, their names or the active one changes, by whichever
 	/// protocol, and at no other time. It is a tally for diagnosis; a client
-	/// is shown [`Self::state_id`], which a rebuilt index never repeats.
+	/// is shown `Self::state_id`, which a rebuilt index never repeats.
 	pub fn state(&self) -> Result<u64, StoreError> {
 		self.counted_snapshot().map(|(counter, _, _)| counter)
 	}

@@ -11,7 +11,7 @@
 //! state, once, under the lock, and keeps that state from then on.
 //!
 //! Every write and every read-modify-write takes an exclusive lock on
-//! `.vacation.lock` in the account's directory, so [`edit`] can compare the
+//! `.vacation.lock` in the account's directory, so `edit` can compare the
 //! state a client expects with the one on disk and publish the change as one
 //! step.
 
@@ -39,11 +39,11 @@ const NEVER_WRITTEN: Uuid = Uuid::nil();
 pub struct Versioned {
 	/// The stored setting, or the disabled default when nothing is stored.
 	pub setting: VacationSetting,
-	/// The UUID of the write that published it ([`NEVER_WRITTEN`] when none).
+	/// The UUID of the write that published it (the nil UUID when none).
 	pub state: Uuid,
 }
 
-/// How [`edit`] ended, besides the state it started from.
+/// How `edit` ended, besides the state it started from.
 #[derive(Debug, PartialEq, Eq)]
 pub enum EditResult<E> {
 	/// The state the caller expected is not the stored one; nothing changed.

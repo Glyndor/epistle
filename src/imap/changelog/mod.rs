@@ -18,7 +18,7 @@
 //! (a state minted for another account, or before the account was deleted and
 //! re-created, never matches) and the position below which old lines were
 //! trimmed. A header written before epochs were UUIDs holds a decimal number
-//! instead; it is read as [`legacy_epoch`], so the states clients already hold
+//! instead; it is read as `legacy_epoch`, so the states clients already hold
 //! stay valid. Readers and writers serialise on an `flock` of
 //! `<account>/.jmap_lock`, so concurrent deliveries and IMAP sessions never
 //! reuse a position and a reader never sees a half-written line.
