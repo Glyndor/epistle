@@ -286,9 +286,9 @@ pub(crate) fn listeners_from_existing(
 }
 
 /// Write `bytes` to `path` after staging them on a sibling file with
-/// a random suffix, validating the candidate through `Config::load`,
+/// a unique suffix, validating the candidate through `Config::load`,
 /// and atomically renaming onto `path`. The staging filename cannot
-/// collide with `config_path` (it always carries a random hex suffix)
+/// collide with `config_path` (it always carries a unique suffix)
 /// and the staging file is created with `O_EXCL` at mode `0600` from
 /// the very first byte, so it never has a wider-mode lifetime. The
 /// destination is never touched when the candidate does not validate.
@@ -340,7 +340,7 @@ pub(super) fn write_validated_config(path: &Path, bytes: &str) -> Result<(), App
 }
 
 /// Create a unique staging file under `parent` derived from
-/// `file_name` plus a random hex suffix. The file is opened with
+/// `file_name` plus a unique suffix. The file is opened with
 /// `O_EXCL` at mode `0600` from the start: a pre-existing file at
 /// the chosen name fails creation, so the operator can never lose a
 /// sibling at a deterministic staging basename. Returns whether
@@ -355,7 +355,7 @@ fn create_unique_staging(
 		parent,
 		file_name,
 		bytes,
-		&mut random_hex_suffix,
+		&mut staging_suffix,
 		write_and_sync,
 	)
 }
@@ -363,7 +363,7 @@ fn create_unique_staging(
 /// Same as `create_unique_staging` but the suffix source and the
 /// byte-write step are injected so the test can drive a controlled
 /// collision sequence and a forced write failure. Production code
-/// uses `create_unique_staging` and gets the real CSPRNG and the
+/// uses `create_unique_staging` and gets the real suffix source and the
 /// `write_all` + `sync_all` step.
 pub(super) fn create_unique_staging_with(
 	parent: &Path,
@@ -379,7 +379,7 @@ pub(super) fn create_unique_staging_with(
 		use std::os::unix::fs::OpenOptionsExt;
 		opts.mode(0o600);
 	}
-	// The random suffix must be drawn inside the loop: the previous
+	// The suffix must be drawn inside the loop: the previous
 	// shape held the suffix constant across all sixteen attempts and
 	// the `AlreadyExists` arm could never fire on a different
 	// candidate, so the retry loop was inert and a pre-existing
@@ -447,23 +447,11 @@ impl Drop for StagingGuard {
 	}
 }
 
-/// Twelve hex digits drawn from the system CSPRNG. The CSPRNG cannot
-/// fail on a well-formed host, but `init` only ever needs a unique
-/// suffix; if it ever did, the fallback returns the constant
-/// `424242424242` on every call, so the retry loop never finds a
-/// free candidate and surfaces an `ApplyError::ConfigWrite` after
-/// sixteen attempts.
-fn random_hex_suffix() -> String {
-	use ring::rand::SecureRandom;
-	let mut bytes = [0u8; 6];
-	if ring::rand::SystemRandom::new().fill(&mut bytes).is_err() {
-		bytes = [0x42; 6];
-	}
-	let mut out = String::with_capacity(12);
-	for byte in bytes {
-		out.push_str(&format!("{byte:02x}"));
-	}
-	out
+/// The suffix of a staging file: a UUID v7 without hyphens, new on every
+/// call, so a retry never lands on the name an earlier attempt or an
+/// abandoned run used and the name never repeats from one run to the next.
+pub(super) fn staging_suffix() -> String {
+	uuid::Uuid::now_v7().simple().to_string()
 }
 
 fn write_config_value(path: &Path, value: &toml::Value) -> Result<(), ApplyError> {

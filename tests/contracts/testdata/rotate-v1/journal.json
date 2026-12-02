@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "scope": "all",
+  "started_at": 1,
+  "steps": [
+    {
+      "kind": "api-key",
+      "item": "ci",
+      "state": "prepared",
+      "intent": {
+        "type": "replace",
+        "old": null,
+        "new": "sha256:a852e0dad72b5a9a9a4b6aba3173b9db4730776ef3677b66057068f8d7facab3"
+      }
+    }
+  ],
+  "notes": []
+}

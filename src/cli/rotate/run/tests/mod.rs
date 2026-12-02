@@ -3,6 +3,7 @@ mod accounts;
 mod checks;
 mod edge;
 mod fixture;
+mod identity;
 mod kill;
 mod lock_residue;
 mod registry;

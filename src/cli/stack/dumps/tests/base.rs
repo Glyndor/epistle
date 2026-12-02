@@ -14,10 +14,14 @@ fn at(secs: u64) -> SystemTime {
 fn a_dump_is_gzipped_private_and_named_by_utc_time() {
 	let dir = tempfile::tempdir().unwrap();
 	let path = keep(dir.path(), "pre-0.12.0", b"-- sql", at(1_760_000_000)).unwrap();
-	assert_eq!(
-		path.file_name().unwrap(),
-		"pre-0.12.0-20251009T085320Z.sql.gz"
-	);
+	let name = path.file_name().unwrap().to_str().unwrap();
+	let id = name
+		.strip_prefix("pre-0.12.0-20251009T085320Z-")
+		.and_then(|rest| rest.strip_suffix(".sql.gz"))
+		.unwrap_or_else(|| panic!("unexpected name {name}"));
+	assert_eq!(id.len(), 32, "{name}");
+	let parsed = uuid::Uuid::parse_str(id).unwrap();
+	assert_eq!(parsed.get_version_num(), 7);
 	assert_eq!(
 		std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
 		0o600
@@ -104,4 +108,43 @@ fn removing_the_update_dumps_leaves_every_other_file() {
 fn removing_the_update_dumps_of_a_missing_folder_is_an_error_not_a_panic() {
 	let dir = tempfile::tempdir().unwrap();
 	assert!(remove_update(dir.path()).is_err());
+}
+
+#[test]
+fn two_dumps_of_one_name_and_second_both_survive() {
+	let dir = tempfile::tempdir().unwrap();
+	let first = keep(dir.path(), "pre-0.12.0", b"one", at(1_760_000_000)).unwrap();
+	let second = keep(dir.path(), "pre-0.12.0", b"two", at(1_760_000_000)).unwrap();
+	assert_ne!(first, second);
+	let read = |path: &std::path::Path| {
+		let mut text = String::new();
+		flate2::read::GzDecoder::new(std::fs::File::open(path).unwrap())
+			.read_to_string(&mut text)
+			.unwrap();
+		text
+	};
+	assert_eq!(read(&first), "one");
+	assert_eq!(read(&second), "two");
+}
+
+#[test]
+fn dumps_named_before_the_id_and_after_it_are_ordered_together() {
+	let dir = tempfile::tempdir().unwrap();
+	let backups = dir.path().join("backups");
+	std::fs::create_dir_all(&backups).unwrap();
+	// Taken by an earlier build, with no id: the oldest and the newest.
+	std::fs::write(backups.join("pre-0.10.0-20250101T000000Z.sql.gz"), "a").unwrap();
+	std::fs::write(backups.join("pre-0.13.0-20270101T000000Z.sql.gz"), "d").unwrap();
+	keep(dir.path(), "pre-0.11.0", b"b", at(1_760_000_000)).unwrap();
+	keep(dir.path(), "pre-0.12.0", b"c", at(1_760_000_001)).unwrap();
+	let left: Vec<String> = std::fs::read_dir(&backups)
+		.unwrap()
+		.map(|entry| entry.unwrap().file_name().into_string().unwrap())
+		.collect();
+	assert_eq!(left.len(), KEEP, "{left:?}");
+	assert!(!left.iter().any(|name| name.starts_with("pre-0.10.0-")));
+	assert!(left.iter().any(|name| name.starts_with("pre-0.13.0-")));
+	let newest_old = newest(dir.path(), "pre-0.13.0-").expect("the old-format dump");
+	assert!(newest_old.ends_with("pre-0.13.0-20270101T000000Z.sql.gz"));
+	assert_eq!(remove_update(dir.path()).unwrap(), KEEP);
 }
