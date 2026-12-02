@@ -9,6 +9,9 @@
 use crate::directory_store::app_passwords::AppPasswordStore;
 use crate::directory_store::{AccountStore, StoreError};
 
+/// The event a failed rewrite is logged under.
+const EVENT: &str = "app_password.rehash.failed";
+
 impl AccountStore {
 	/// Rewrite the hash of `account`'s app password `label` from `password`,
 	/// which verified against `verified_hash`. Does nothing when the
@@ -35,16 +38,18 @@ impl AccountStore {
 		// every other reader of the store.
 		let fresh = match crate::smtp::auth::upgraded_hash(verified_hash, password) {
 			Some(Ok(fresh)) => fresh,
-			Some(Err(error)) => return super::failed(account, &error),
+			Some(Err(error)) => return super::failed(EVENT, account, &error),
 			None => return,
 		};
 		let Some(data_dir) = self.path.parent() else {
-			return super::failed(account, "account store path has no parent directory");
+			return super::failed(EVENT, account, "account store path has no parent directory");
 		};
-		let written = AppPasswordStore::open(data_dir).and_then(|mut disk| {
-			disk.rehash_and_commit(&owner, label, verified_hash, fresh, |entries| {
-				self.replace_app_passwords(entries);
-			})
+		let mut disk = match AppPasswordStore::open(data_dir) {
+			Ok(disk) => disk,
+			Err(error) => return super::failed(EVENT, account, &error.to_string()),
+		};
+		let written = disk.rehash_and_commit(&owner, label, verified_hash, fresh, |entries| {
+			self.replace_app_passwords(entries);
 		});
 		match written {
 			Ok(()) => {
@@ -59,7 +64,7 @@ impl AccountStore {
 			// The secret was rotated or the credential removed first: nothing
 			// to write, nothing to say.
 			Err(StoreError::Invalid(_) | StoreError::NotFound(_)) => {}
-			Err(error) => super::failed(account, &error.to_string()),
+			Err(error) => super::failed(EVENT, account, &error.to_string()),
 		}
 	}
 }

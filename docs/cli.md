@@ -365,7 +365,7 @@ after 5 s. `--config` defaults to `/etc/epistle/mail.toml`.
 | `subid` | the ranges `glyndor-epistle` holds in `/etc/subuid` and `/etc/subgid` overlap no other account's | `glyndor-epistle` has no range in a table | a range overlaps another account's; the finding names that account and the shared interval (see [Moving an overlapping range](#moving-an-overlapping-subordinate-id-range)) |
 | `warmup` | one finding per receiver group (cap, sent today, deferred and bounced share, verdict, next cap, waiting); also `off` when the warm-up is not running | a group's verdict is `very_bad`; the warm-up is off while the address looks new and 200 or more recipients went out today or are queued (see [warm-up](operations/warmup.md)); the warm-up files cannot be read | |
 | `deliverability` | every sender panel is enrolled (the list in `[deliverability] enrolled`) | one finding per panel the operator has not enrolled in, for a provider the server has delivered mail to (`[deliverability] remind = false` turns it off): the panel, what it is and where it lives (see [sender panels](operations/providers.md)) | |
-| `argon2` | always: it shows the argon2id cost new password hashes are written with (memory, iterations, parallelism, from `[auth]`); informational | | |
+| `argon2` | always: it shows the argon2id cost configured in `[auth]` for new password hashes (memory, iterations, parallelism; a running server takes it when it starts); informational | | |
 
 The `boot` area reads, without starting or changing anything, what the next
 reboot depends on, as `glyndor-epistle`. Each item is `ok`, `warn` or `fail`

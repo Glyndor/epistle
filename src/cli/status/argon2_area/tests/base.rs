@@ -1,7 +1,8 @@
-//! The `argon2` area shows the cost in force and never warns or fails.
+//! The `argon2` area shows the configured cost and never warns or fails.
 
-use super::{Level, check};
+use super::{Level, check, summary};
 use crate::cli::status::test_support::ctx;
+use crate::smtp::auth::cost::Argon2Cost;
 
 #[tokio::test]
 async fn the_defaults_are_shown_as_informational() {
@@ -13,6 +14,21 @@ async fn the_defaults_are_shown_as_informational() {
 		"{}",
 		report.detail
 	);
+}
+
+#[test]
+fn every_parameter_is_listed() {
+	let report = summary(Argon2Cost {
+		memory_kib: 65_536,
+		iterations: 3,
+		parallelism: 2,
+	});
+	assert_eq!(report.status, Level::Ok, "{report:?}");
+	assert!(
+		report.detail.contains("m=65536 KiB, t=3, p=2"),
+		"{}",
+		report.detail
+	);
 	let shown: Vec<_> = report
 		.items
 		.iter()
@@ -21,24 +37,10 @@ async fn the_defaults_are_shown_as_informational() {
 	assert_eq!(
 		shown,
 		[
-			("memory", "19456 KiB (19 MiB)"),
-			("iterations", "2"),
-			("parallelism", "1")
+			("memory", "65536 KiB (64 MiB)"),
+			("iterations", "3"),
+			("parallelism", "2")
 		]
-	);
-}
-
-#[tokio::test]
-async fn a_raised_cost_is_shown() {
-	let dir = tempfile::tempdir().expect("tempdir");
-	let extra =
-		"[auth]\nargon2_memory_kib = 65536\nargon2_iterations = 3\nargon2_parallelism = 2\n";
-	let report = check(&ctx(dir.path(), extra)).await;
-	assert_eq!(report.status, Level::Ok, "{report:?}");
-	assert!(
-		report.detail.contains("m=65536 KiB, t=3, p=2"),
-		"{}",
-		report.detail
 	);
 }
 
