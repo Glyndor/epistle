@@ -41,14 +41,28 @@ async fn serve(
 		super::style::warn("no listeners configured, nothing to serve");
 		return Ok(());
 	}
-	let (mut store, crypto) = startup::open_runtime(&config)?;
+	let ldap_auth = tasks::build_ldap_authenticator(&config);
+	let crypto =
+		crate::storage::MessageCrypto::from_full_config(&config).map_err(std::io::Error::other)?;
+	let mut store = store::open_account_store(&config)?;
+	for collision in store.address_collisions() {
+		tracing::error!("{collision}");
+	}
+	if let Some(auth) = ldap_auth {
+		store = store.with_ldap_authenticator(auth);
+	}
 	let metrics = Arc::new(crate::metrics::Metrics::new());
 	crate::clock::check_drift(&metrics);
 	let reputation_pool = tasks::connect_database(&config, &metrics).await?;
 	store = store.with_metrics(metrics.clone());
 	let policy = ban_policy::ban_policy_for(&config);
 	if let Some(pool) = &reputation_pool {
-		store = store.with_ban_store(ban_policy::pg_ban_store(pool, &metrics, &config));
+		store = store.with_ban_store(ban_policy::pg_ban_store(
+			pool,
+			&metrics,
+			policy,
+			&config.data_dir,
+		));
 	}
 	let ban_admin = reputation_pool
 		.as_ref()

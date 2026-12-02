@@ -40,23 +40,3 @@ pub(super) fn subjectpass(
 		.map(Some)
 		.inspect_err(|error| eprintln!("error: cannot open subjectpass key: {error}"))
 }
-
-/// Open account and encryption state before connecting the optional database.
-pub(super) fn open_runtime(
-	config: &Config,
-) -> std::io::Result<(
-	crate::directory_store::AccountStore,
-	crate::storage::MessageCrypto,
-)> {
-	let ldap_auth = super::tasks::build_ldap_authenticator(config);
-	let crypto =
-		crate::storage::MessageCrypto::from_full_config(config).map_err(std::io::Error::other)?;
-	let mut store = super::store::open_account_store(config)?;
-	for collision in store.address_collisions() {
-		tracing::error!("{collision}");
-	}
-	if let Some(auth) = ldap_auth {
-		store = store.with_ldap_authenticator(auth);
-	}
-	Ok((store, crypto))
-}

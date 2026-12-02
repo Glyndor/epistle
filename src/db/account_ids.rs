@@ -3,13 +3,16 @@ use sqlx::PgPool;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
+/// The registry as it was read, and when.
+type Cached = (std::time::Instant, Vec<(String, Uuid)>);
+
 /// A registry location, scoped to one store rather than global process state.
 #[derive(Clone, Default)]
 pub struct AccountIds {
 	dir: Option<PathBuf>,
 	/// The registry as it was read last, for a few seconds, so a flood of
 	/// failed sign-ins does not read the file again for each one.
-	cache: std::sync::Arc<std::sync::Mutex<Option<(std::time::Instant, Vec<(String, Uuid)>)>>>,
+	cache: std::sync::Arc<std::sync::Mutex<Option<Cached>>>,
 }
 
 /// How long a read of the registry is reused by the lookups of the writes.
