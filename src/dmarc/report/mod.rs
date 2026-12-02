@@ -6,7 +6,9 @@ use flate2::Compression;
 use flate2::write::GzEncoder;
 
 mod email;
+mod schema;
 pub use email::build_email;
+use schema::xml_escape;
 
 /// One per-message DMARC delivery record.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -117,22 +119,28 @@ fn generate_xml(
 			(policy, subdomain_policy, record.pct)
 		})
 		.unwrap_or(("none", "none", 100));
+	let (policy, subdomain_policy) = (
+		schema::disposition(policy),
+		schema::disposition(subdomain_policy),
+	);
+	let pct = schema::pct(pct);
 	out.push_str("  <policy_published>\n");
 	out.push_str(&format!("    <domain>{}</domain>\n", xml_escape(domain)));
-	out.push_str(&format!("    <p>{}</p>\n", xml_escape(policy)));
-	out.push_str(&format!("    <sp>{}</sp>\n", xml_escape(subdomain_policy)));
+	out.push_str(&format!("    <p>{policy}</p>\n"));
+	out.push_str(&format!("    <sp>{subdomain_policy}</sp>\n"));
 	out.push_str(&format!("    <pct>{pct}</pct>\n"));
 	out.push_str("  </policy_published>\n");
 
-	// Aggregate: group by (source_ip, disposition, spf, dkim).
-	type RowKey = (String, String, String, String);
+	// Aggregate: group by (source_ip, disposition, spf, dkim), each already
+	// held to the schema's enumeration.
+	type RowKey = (String, &'static str, &'static str, &'static str);
 	let mut rows: HashMap<RowKey, (u64, &DeliveryRecord)> = HashMap::new();
 	for rec in records {
 		let key = (
 			rec.source_ip.clone(),
-			rec.disposition.clone(),
-			rec.spf.clone(),
-			rec.dkim.clone(),
+			schema::disposition(&rec.disposition),
+			schema::spf_result(&rec.spf),
+			schema::dkim_result(&rec.dkim),
 		);
 		let entry = rows.entry(key).or_insert((0, rec));
 		entry.0 += 1;
@@ -142,6 +150,8 @@ fn generate_xml(
 	sorted_rows.sort_by_key(|(k, _)| k.clone());
 
 	for ((source_ip, disposition, spf, dkim), (count, rec)) in &sorted_rows {
+		// `<policy_evaluated>` only knows pass and fail.
+		let (eval_dkim, eval_spf) = (schema::evaluated(dkim), schema::evaluated(spf));
 		out.push_str("  <record>\n");
 		out.push_str("    <row>\n");
 		out.push_str(&format!(
@@ -151,11 +161,10 @@ fn generate_xml(
 		out.push_str(&format!("      <count>{count}</count>\n"));
 		out.push_str("      <policy_evaluated>\n");
 		out.push_str(&format!(
-			"        <disposition>{}</disposition>\n",
-			xml_escape(disposition)
+			"        <disposition>{disposition}</disposition>\n"
 		));
-		out.push_str(&format!("        <dkim>{}</dkim>\n", xml_escape(dkim)));
-		out.push_str(&format!("        <spf>{}</spf>\n", xml_escape(spf)));
+		out.push_str(&format!("        <dkim>{eval_dkim}</dkim>\n"));
+		out.push_str(&format!("        <spf>{eval_spf}</spf>\n"));
 		out.push_str("      </policy_evaluated>\n");
 		out.push_str("    </row>\n");
 		out.push_str("    <identifiers>\n");
@@ -190,6 +199,7 @@ fn generate_xml(
 			"        <domain>{}</domain>\n",
 			xml_escape(spf_domain)
 		));
+		out.push_str("        <scope>mfrom</scope>\n");
 		out.push_str(&format!("        <result>{spf}</result>\n"));
 		out.push_str("      </spf>\n");
 		out.push_str("    </auth_results>\n");
@@ -198,20 +208,6 @@ fn generate_xml(
 
 	out.push_str("</feedback>\n");
 	out
-}
-
-/// Escape `&`, `<`, `>`, `"`, `'` for XML text/attribute content.
-fn xml_escape(s: &str) -> String {
-	s.chars()
-		.flat_map(|c| match c {
-			'&' => "&amp;".chars().collect::<Vec<_>>(),
-			'<' => "&lt;".chars().collect(),
-			'>' => "&gt;".chars().collect(),
-			'"' => "&quot;".chars().collect(),
-			'\'' => "&apos;".chars().collect(),
-			c => vec![c],
-		})
-		.collect()
 }
 
 #[cfg(test)]
