@@ -15,9 +15,9 @@ use serde_json::{Value, json};
 use super::Principal;
 use super::send_gate::SendGate;
 use crate::api::state::ApiState;
+use crate::directory_store::HeldAccounts;
 use crate::storage::vacation_store::{
-	self, EditResult, MAX_BODY_BYTES, VacationSetting, Versioned, edit as edit_setting,
-	read_versioned,
+	self, EditResult, MAX_BODY_BYTES, VacationSetting, edit as edit_setting, read_versioned,
 };
 use crate::util::header::MAX_HEADER_VALUE_LEN;
 
@@ -49,6 +49,10 @@ pub(crate) fn get(state: &ApiState, principal: &Principal, args: &Value, call_id
 	let Some(properties) = requested_properties(args) else {
 		return method_error("invalidArguments", call_id);
 	};
+	let _held = match hold_account(state, &account, call_id) {
+		Ok(held) => held,
+		Err(error) => return error,
+	};
 	let (wanted, not_found): (Vec<&str>, Vec<&str>) = match args.get("ids") {
 		None | Some(Value::Null) => (vec![SINGLETON_ID], Vec::new()),
 		Some(Value::Array(ids)) => {
@@ -59,14 +63,10 @@ pub(crate) fn get(state: &ApiState, principal: &Principal, args: &Value, call_id
 		}
 		Some(_) => return method_error("invalidArguments", call_id),
 	};
-	let versioned = read_versioned(state.data_dir(), &account).unwrap_or_else(|error| {
-		tracing::warn!(
-			error = %error,
-			account = %crate::log_id::account(&account),
-			"vacation setting unreadable"
-		);
-		unreadable()
-	});
+	let versioned = match read_versioned(state.data_dir(), &account) {
+		Ok(versioned) => versioned,
+		Err(error) => return store_failure(&error, &account, call_id),
+	};
 	let list: Vec<Value> = if wanted.is_empty() {
 		Vec::new()
 	} else {
@@ -97,6 +97,10 @@ pub(crate) fn set(state: &ApiState, principal: &Principal, args: &Value, call_id
 		Ok(account) => account,
 		Err(error) => return error,
 	};
+	let _held = match hold_account(state, &account, call_id) {
+		Ok(held) => held,
+		Err(error) => return error,
+	};
 	// A condition that is not a string never equals a state.
 	let expected = args
 		.get("ifInState")
@@ -125,7 +129,10 @@ pub(crate) fn set(state: &ApiState, principal: &Principal, args: &Value, call_id
 	}
 	let (old_state, new_state) = match updates.and_then(|updates| updates.get(SINGLETON_ID)) {
 		None => {
-			let current = current_state(state, &account);
+			let current = match read_versioned(state.data_dir(), &account) {
+				Ok(versioned) => versioned.state.to_string(),
+				Err(error) => return store_failure(&error, &account, call_id),
+			};
 			if expected.is_some_and(|expected| expected != current) {
 				return method_error("stateMismatch", call_id);
 			}
@@ -159,14 +166,7 @@ pub(crate) fn set(state: &ApiState, principal: &Principal, args: &Value, call_id
 					updated.insert(SINGLETON_ID.to_string(), Value::Null);
 					(old.to_string(), new.to_string())
 				}
-				Err(error) => {
-					not_updated.insert(
-						SINGLETON_ID.to_string(),
-						json!({ "type": "serverFail", "description": error.to_string() }),
-					);
-					let current = current_state(state, &account);
-					(current.clone(), current)
-				}
+				Err(error) => return store_failure(&error, &account, call_id),
 			}
 		}
 	};
@@ -222,23 +222,45 @@ fn project(setting: &VacationSetting, properties: &[&str]) -> Value {
 	object
 }
 
-/// What an unreadable file reads as: the disabled default under the state of
-/// an account that has stored nothing.
-fn unreadable() -> Versioned {
-	Versioned {
-		setting: VacationSetting::disabled(),
-		state: uuid::Uuid::nil(),
-	}
+/// A vacation setting that cannot be read or written, as a method error. The
+/// cause stays in the log, without the account's name; the file is left as it
+/// is and nothing is made up in its place.
+fn store_failure(error: &std::io::Error, account: &str, call_id: &str) -> Value {
+	tracing::warn!(
+		error = %error,
+		account = %crate::log_id::account(account),
+		"the vacation setting could not be read or written"
+	);
+	method_error("serverFail", call_id)
 }
 
-/// The state string of an account's singleton, for a request that changes
-/// nothing: the stored state, or the nil UUID when the file is missing or
-/// unreadable.
-fn current_state(state: &ApiState, account: &str) -> String {
-	read_versioned(state.data_dir(), account)
-		.unwrap_or_else(|_| unreadable())
-		.state
-		.to_string()
+/// Hold a dynamic account still while its setting is read or changed: until
+/// the guard drops no removal can reserve it, so the directory the setting
+/// lives in is not deleted, and recreated for a new account of the same name,
+/// under the request. An account that is gone or being removed is
+/// `accountNotFound`. A static account cannot be removed and needs no hold.
+/// The lock of `accounts.toml` is taken before the vacation lock.
+fn hold_account<'a>(
+	state: &'a ApiState,
+	account: &str,
+	call_id: &str,
+) -> Result<Option<HeldAccounts<'a>>, Value> {
+	let dynamic = state
+		.accounts()
+		.into_iter()
+		.find(|view| view.name == account)
+		.is_some_and(|view| view.dynamic);
+	if !dynamic {
+		return Ok(None);
+	}
+	let held =
+		crate::util::blocking::may_block(|| state.store().hold_accounts()).map_err(|error| {
+			store_failure(&std::io::Error::other(error.to_string()), account, call_id)
+		})?;
+	if held.removal_pending(account) || held.addresses_of(account).is_none() {
+		return Err(method_error("accountNotFound", call_id));
+	}
+	Ok(Some(held))
 }
 
 fn method_error(kind: &str, call_id: &str) -> Value {

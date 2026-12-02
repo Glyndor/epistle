@@ -852,7 +852,9 @@ sent before ids were UUIDs, is treated the same way.
   from it (the ring moved past it, the server restarted, or nobody was
   connected for a while, because nothing is watched without a stream) it sends
   one event for each topic the key may be told about, which means "fetch
-  everything again". A new connection without the header is told only what
+  everything again". Only the last of those events carries an id the
+  server can resume from: a connection that drops before it has them all
+  reconnects with an id the server does not know and gets the whole set again. A new connection without the header is told only what
   happens from then on.
 - **What a key sees.** An unconfined key gets every topic. A key confined to
   some domains gets only `status`, `accounts` and `domains`, and only when the

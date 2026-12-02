@@ -1,8 +1,8 @@
 //! The version a stored vacation setting carries.
 //!
 //! `.vacation.json` holds the setting and, beside it, a UUID v7 `state`
-//! minted for every write. JMAP reports that value as the `state` of
-//! `VacationResponse`, so it changes with the content and with nothing else:
+//! minted for every write that changes the setting. JMAP reports that value
+//! as the `state` of `VacationResponse`, so it changes with the content and with nothing else:
 //! the file's modification time (which two writes can share, and which a
 //! restore can rewind) plays no part. The file also carries the identifier of
 //! the account it was written for (see `stamp`); one written for an account
@@ -50,7 +50,8 @@ pub enum EditResult<E> {
 	Stale,
 	/// The change function refused; nothing changed.
 	Rejected(E),
-	/// The change was written, and this is the state it was published under.
+	/// The change was accepted, and this is the state the setting has now: a
+	/// new one when the setting changed, the unchanged one when it did not.
 	Written(Uuid),
 }
 
@@ -66,7 +67,8 @@ pub(super) fn lock(data_dir: &Path, account: &str) -> io::Result<fs::File> {
 		.truncate(false)
 		.write(true)
 		.open(path)?;
-	file.lock()?;
+	// Waiting for another holder must not hold up a runtime worker.
+	crate::util::blocking::may_block(|| file.lock())?;
 	Ok(file)
 }
 
@@ -156,31 +158,46 @@ pub fn read_versioned(data_dir: &Path, account: &str) -> io::Result<Versioned> {
 /// `expected` is the client's `ifInState` (`None` for no condition); it is
 /// compared with the stored state's text form. `change` gets the stored
 /// setting and returns the one to publish, or the reason it refuses. The
-/// result starts with the state found under the lock. An unreadable file
-/// counts as the disabled default, as the reply sender treats it, so a
-/// client can always write over it.
+/// result starts with the state found under the lock. A change that leaves the
+/// setting as it is writes nothing and keeps the state. A file that cannot be
+/// read is an error and is left as it is.
 pub fn edit<E>(
 	data_dir: &Path,
 	account: &str,
 	expected: Option<&str>,
 	change: impl FnOnce(&VacationSetting) -> Result<VacationSetting, E>,
 ) -> io::Result<(Uuid, EditResult<E>)> {
+	edit_as(
+		data_dir,
+		account,
+		crate::directory_store::current_id(account),
+		expected,
+		change,
+	)
+}
+
+/// [`edit`] for the account that holds the identifier `account_id`: a file
+/// written for another one is not this account's and counts as nothing stored,
+/// and what is published carries `account_id`.
+pub(super) fn edit_as<E>(
+	data_dir: &Path,
+	account: &str,
+	account_id: Option<AccountId>,
+	expected: Option<&str>,
+	change: impl FnOnce(&VacationSetting) -> Result<VacationSetting, E>,
+) -> io::Result<(Uuid, EditResult<E>)> {
 	let _lock = lock(data_dir, account)?;
-	let account_id = crate::directory_store::current_id(account);
-	let current = load(data_dir, account, account_id).unwrap_or_else(|error| {
-		tracing::warn!(
-			error = %error,
-			account = %crate::log_id::account(account),
-			"vacation setting unreadable; treating it as the disabled default"
-		);
-		nothing_stored()
-	});
+	// A file that cannot be read or given its state is an error, never the
+	// disabled default under the nil state: the client would be handed, and
+	// could overwrite, data that is not there.
+	let current = load(data_dir, account, account_id)?;
 	let old = current.state;
 	if expected.is_some_and(|expected| expected != old.to_string()) {
 		return Ok((old, EditResult::Stale));
 	}
 	match change(&current.setting) {
 		Err(error) => Ok((old, EditResult::Rejected(error))),
+		Ok(next) if next == current.setting => Ok((old, EditResult::Written(old))),
 		Ok(next) => {
 			let state = Uuid::now_v7();
 			publish(data_dir, account, &next, state, account_id)?;

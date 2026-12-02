@@ -115,18 +115,22 @@ fn read_as(
 	match fs::read(&path) {
 		Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(VacationSetting::disabled()),
 		Err(error) => Err(error),
-		Ok(bytes) => Ok(stamp::decode(&bytes, current)
+		// Only the operative fields: the state beside them is not the reply
+		// sender's business, and one that is damaged must not switch it off.
+		Ok(bytes) => Ok(stamp::setting_for(&bytes, current)
 			.map_err(io::Error::other)?
-			.map_or_else(VacationSetting::disabled, |stored| stored.setting)),
+			.unwrap_or_else(VacationSetting::disabled)),
 	}
 }
 
 /// Persist `setting` for `account`, owner-only, through a uniquely named
 /// sibling temporary file renamed into place, so a crash leaves either the
 /// old file or the new one, never a half-written one a concurrent reader
-/// could parse as JSON and trust. The write takes the account's vacation
-/// lock and publishes the setting under a new UUID v7 state, with the
-/// identifier the account holds written next to it when the process knows one.
+/// could parse as JSON and trust. The write goes through [`edit`]: it takes
+/// the account's vacation lock and publishes the setting under a new UUID v7
+/// state, or keeps the file and its state when `setting` is what is stored.
+/// The identifier the account holds is written next to the setting when the
+/// process knows one.
 pub fn write(data_dir: &Path, account: &str, setting: &VacationSetting) -> io::Result<()> {
 	write_as(
 		data_dir,
@@ -142,18 +146,18 @@ fn write_as(
 	setting: &VacationSetting,
 	account_id: Option<AccountId>,
 ) -> io::Result<()> {
-	let _lock = versioned::lock(data_dir, account)?;
-	versioned::publish(data_dir, account, setting, uuid::Uuid::now_v7(), account_id)
+	versioned::edit_as(data_dir, account, account_id, None, |_| {
+		Ok::<_, std::convert::Infallible>(setting.clone())
+	})
+	.map(|_| ())
 }
 
-/// Wipe the stored setting (revert to the disabled default).
+/// Revert the account to the disabled default, through a versioned write: the
+/// setting is replaced by the disabled one under the vacation lock, and a
+/// setting that was stored gets a new state rather than going back to the
+/// state of an account that never stored one.
 pub fn clear(data_dir: &Path, account: &str) -> io::Result<()> {
-	let path = vacation_file(data_dir, account)?;
-	match fs::remove_file(&path) {
-		Ok(()) => Ok(()),
-		Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-		Err(error) => Err(error),
-	}
+	write(data_dir, account, &VacationSetting::disabled())
 }
 
 /// Parse a UTCDate (`YYYY-MM-DDThh:mm:ss[.fraction]Z`, RFC 8620 §1.4) to

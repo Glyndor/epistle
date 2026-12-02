@@ -63,7 +63,7 @@ fn write_uses_crash_safe_rename() {
 }
 
 #[test]
-fn clear_removes_file() {
+fn clear_reverts_to_the_disabled_default() {
 	let dir = tempfile::tempdir().expect("tempdir");
 	write_enabled(dir.path(), "alice");
 	clear(dir.path(), "alice").expect("clear");

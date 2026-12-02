@@ -476,7 +476,7 @@ impl ScriptStore {
 		if left_out > 0 {
 			self.warn_once("names", || {
 				tracing::warn!(
-					account = %self.account,
+					account = %crate::log_id::account(&self.account),
 					left_out,
 					active_left_out,
 					"scripts whose names are not valid since a stricter name check are not listed; \
@@ -489,7 +489,7 @@ impl ScriptStore {
 		if names.len() > MAX_SCRIPTS {
 			self.warn_once("count", || {
 				tracing::warn!(
-					account = %self.account,
+					account = %crate::log_id::account(&self.account),
 					scripts = names.len(),
 					limit = MAX_SCRIPTS,
 					"the account holds more scripts than the limit; none can be added until some are deleted"

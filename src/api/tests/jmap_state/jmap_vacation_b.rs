@@ -171,10 +171,19 @@ async fn set_reports_the_state_before_and_after_and_honours_if_in_state() {
 	let first = call(&app, token, "VacationResponse/set", args.clone()).await;
 	assert_eq!(first[1]["oldState"], before);
 	assert_ne!(first[1]["newState"], before, "a write moves the state");
-	let second = call(&app, token, "VacationResponse/set", args).await;
+	// The same update again changes nothing, so it keeps the state.
+	let same = call(&app, token, "VacationResponse/set", args).await;
+	assert_eq!(same[1]["oldState"], first[1]["newState"]);
+	assert_eq!(same[1]["newState"], first[1]["newState"]);
+	assert!(same[1]["updated"].get("singleton").is_some());
+	let changed = json!({
+		"accountId": "alice",
+		"update": { "singleton": { "subject": "Away" } },
+	});
+	let second = call(&app, token, "VacationResponse/set", changed).await;
 	assert_ne!(
 		second[1]["newState"], first[1]["newState"],
-		"two writes in one second still differ"
+		"a real change moves the state"
 	);
 	let stale = json!({
 		"accountId": "alice",
@@ -248,38 +257,88 @@ async fn a_state_that_is_not_the_stored_one_is_a_mismatch() {
 }
 
 #[tokio::test]
-async fn one_of_two_updates_naming_the_same_state_wins() {
+async fn an_update_that_changes_nothing_keeps_the_state() {
 	let dir = tempfile::tempdir().expect("tempdir");
 	let app = router(test_state(dir.path(), 0));
 	let token = TOKEN.as_str();
-	let first = call(
-		&app,
-		token,
-		"VacationResponse/set",
-		json!({"accountId": "alice", "update": { "singleton": { "subject": "zero" } }}),
-	)
-	.await;
-	let state = first[1]["newState"].clone();
-	let update = |subject: &'static str| {
+	let set = |patch: Value| {
 		call(
 			&app,
 			token,
 			"VacationResponse/set",
-			json!({
-				"accountId": "alice",
-				"ifInState": state,
-				"update": { "singleton": { "subject": subject } },
-			}),
+			json!({"accountId": "alice", "update": { "singleton": patch }}),
 		)
 	};
-	let (a, b) = tokio::join!(update("a"), update("b"));
-	let accepted = [&a, &b]
-		.iter()
-		.filter(|response| response[1]["updated"].get("singleton").is_some())
-		.count();
-	let refused = [&a, &b]
-		.iter()
-		.filter(|response| response[1]["type"] == "stateMismatch")
-		.count();
-	assert_eq!((accepted, refused), (1, 1), "{a} {b}");
+	let first = set(json!({ "subject": "Away" })).await;
+	let state = first[1]["newState"].clone();
+	for patch in [
+		json!({}),
+		json!({ "subject": "Away" }),
+		json!({ "isEnabled": false }),
+	] {
+		let response = set(patch).await;
+		assert_eq!(response[1]["oldState"], state);
+		assert_eq!(response[1]["newState"], state);
+	}
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_of_several_simultaneous_updates_naming_the_same_state_wins() {
+	for round in 0..10 {
+		let dir = tempfile::tempdir().expect("tempdir");
+		let app = router(test_state(dir.path(), 0));
+		let token = TOKEN.as_str();
+		let first = call(
+			&app,
+			token,
+			"VacationResponse/set",
+			json!({"accountId": "alice", "update": { "singleton": { "subject": "zero" } }}),
+		)
+		.await;
+		let state = first[1]["newState"].clone();
+		let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(8));
+		let tasks: Vec<_> = (0..8)
+			.map(|n| {
+				let (app, state, barrier) = (app.clone(), state.clone(), barrier.clone());
+				tokio::spawn(async move {
+					barrier.wait().await;
+					call(
+						&app,
+						TOKEN.as_str(),
+						"VacationResponse/set",
+						json!({
+							"accountId": "alice",
+							"ifInState": state,
+							"update": { "singleton": { "subject": format!("writer {n}") } },
+						}),
+					)
+					.await
+				})
+			})
+			.collect();
+		let mut winners = Vec::new();
+		let mut refused = 0;
+		for task in tasks {
+			let response = task.await.expect("task");
+			if response[1]["updated"].get("singleton").is_some() {
+				winners.push(response);
+			} else {
+				assert_eq!(response[1]["type"], "stateMismatch", "round {round}");
+				refused += 1;
+			}
+		}
+		assert_eq!((winners.len(), refused), (1, 7), "round {round}");
+		// What the winner was told is what is stored.
+		let stored = call(
+			&app,
+			token,
+			"VacationResponse/get",
+			json!({"accountId": "alice"}),
+		)
+		.await;
+		assert_eq!(
+			stored[1]["state"], winners[0][1]["newState"],
+			"round {round}"
+		);
+	}
 }

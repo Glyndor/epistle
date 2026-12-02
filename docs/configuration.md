@@ -3060,13 +3060,16 @@ singleton (`ids` and `properties` work as for any `/get`) and
 The account check is the one every JMAP method uses: an `accountId` the
 credential cannot reach is `accountNotFound`.
 
-`state` is a UUID stored with the setting, replaced by every successful
-`/set`; it does not depend on the file's modification time. An account that
+`state` is a UUID stored with the setting, replaced by every `/set` that
+changes it (one that leaves every property as it is keeps the state); it does
+not depend on the file's modification time. An account that
 has stored nothing reports the nil UUID. A setting saved by an earlier
 version is given its state the first time it is read, and keeps it. `/set`
 compares `ifInState` and writes under one lock per account, so of several
-calls carrying the same state exactly one is accepted and the others get
-`stateMismatch`. A `state` from an earlier version, a number, is a
+calls carrying the same state exactly one that changes the setting is
+accepted and the others get `stateMismatch`. A setting file that cannot be
+read is `serverFail` and is left as it is; it is never shown as the disabled
+default. A dynamic account that is gone or being removed is `accountNotFound`. A `state` from an earlier version, a number, is a
 `stateMismatch` once.
 
 `/set` refuses with `invalidProperties` a date that is not a UTCDate, a

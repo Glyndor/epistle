@@ -173,12 +173,13 @@ impl Hub {
 		self.lock().next
 	}
 
-	/// The id of the latest notification held, or the ring's marker when it
-	/// holds none: what stands for "everything up to now". A reconnect with it
-	/// resumes from the head as it is at this moment.
-	pub(super) fn tail_id(&self) -> Uuid {
+	/// The head and the id that stands for it, read together: the id of the
+	/// latest notification held, or the ring's marker when it holds none. A
+	/// reconnect with that id resumes from exactly that head.
+	pub(super) fn checkpoint(&self) -> (u64, Uuid) {
 		let shared = self.lock();
-		shared.ring.back().map_or(shared.marker.0, |entry| entry.id)
+		let id = shared.ring.back().map_or(shared.marker.0, |entry| entry.id);
+		(shared.next, id)
 	}
 
 	/// The position after the notification `id` names, when this hub can still

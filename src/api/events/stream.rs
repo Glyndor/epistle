@@ -48,24 +48,33 @@ pub(super) struct Events {
 }
 
 impl Events {
-	/// A stream that starts at `cursor`; with `resync` it first names every
-	/// topic the credential may be told about, because it cannot be known
-	/// what it missed.
+	/// A stream that starts at `cursor`; with a `resync` checkpoint it first
+	/// names every topic the credential may be told about, because it cannot
+	/// be known what it missed. Only the last of those events carries the
+	/// checkpoint: a connection that drops before it has them all reconnects
+	/// with an id the server does not know and gets the whole set again.
 	pub(super) fn open(
 		state: ApiState,
 		auth: MatchedAuth,
 		principal: Principal,
-		(cursor, resync): (u64, bool),
+		(cursor, resync): (u64, Option<Uuid>),
 		slots: (CallerSlot, ServerSlot),
 	) -> Self {
 		let hub = state.events();
 		let mut pending = VecDeque::new();
-		if resync {
-			let id = hub.tail_id().to_string();
-			for topic in Topic::ALL {
-				if visible_at_resync(topic, &principal) {
-					pending.push_back(event(&id, topic));
-				}
+		if let Some(checkpoint) = resync {
+			let topics: Vec<Topic> = Topic::ALL
+				.into_iter()
+				.filter(|topic| visible_at_resync(*topic, &principal))
+				.collect();
+			let last = topics.len().saturating_sub(1);
+			for (place, topic) in topics.into_iter().enumerate() {
+				let id = if place == last {
+					checkpoint
+				} else {
+					Uuid::now_v7()
+				};
+				pending.push_back(event(&id.to_string(), topic));
 			}
 		}
 		let now = tokio::time::Instant::now();

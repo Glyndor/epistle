@@ -27,13 +27,19 @@ struct Stamped<'a> {
 	account_id: Option<AccountId>,
 }
 
-/// The keys of the file that are not part of the setting.
+/// The one key of the file that says whose it is.
 #[derive(Deserialize)]
 struct Owner {
-	#[serde(default)]
-	state: Option<Uuid>,
 	#[serde(default, deserialize_with = "crate::directory_store::stored_id")]
 	account_id: Option<AccountId>,
+}
+
+/// The state of the write that produced the file, read apart from the setting
+/// so that a damaged one never reaches the reply sender.
+#[derive(Deserialize)]
+struct Version {
+	#[serde(default)]
+	state: Option<Uuid>,
 }
 
 /// What a file held: the setting, the state of the write that produced it
@@ -59,6 +65,19 @@ pub(super) fn encode(
 	})
 }
 
+/// Only the operative fields of the setting in `bytes`, unless it was written
+/// for an account that held a different identifier than `current` (see
+/// [`decode`]). The state beside them is not the reply sender's business, and
+/// one that is damaged must not switch it off.
+pub(super) fn setting_for(
+	bytes: &[u8],
+	current: Option<AccountId>,
+) -> serde_json::Result<Option<VacationSetting>> {
+	let setting: VacationSetting = serde_json::from_slice(bytes)?;
+	let owner: Owner = serde_json::from_slice(bytes)?;
+	Ok(crate::directory_store::same_owner(owner.account_id, current).then_some(setting))
+}
+
 /// What `bytes` hold, unless it was written for an account that held a
 /// different identifier than `current`: then the name has changed hands and
 /// the setting is not this account's.
@@ -68,10 +87,11 @@ pub(super) fn decode(
 ) -> serde_json::Result<Option<Stored>> {
 	let setting: VacationSetting = serde_json::from_slice(bytes)?;
 	let owner: Owner = serde_json::from_slice(bytes)?;
+	let version: Version = serde_json::from_slice(bytes)?;
 	Ok(
 		crate::directory_store::same_owner(owner.account_id, current).then_some(Stored {
 			setting,
-			state: owner.state,
+			state: version.state,
 			account_id: owner.account_id,
 		}),
 	)
