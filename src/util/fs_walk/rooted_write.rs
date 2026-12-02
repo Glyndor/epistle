@@ -135,14 +135,10 @@ pub(crate) fn write_atomic(root: &Path, path: &Path, bytes: &[u8]) -> io::Result
 		.and_then(|name| name.to_str())
 		.ok_or_else(escapes_root)?;
 	let staging = contained_child(&parent, &format!("{name}.{}.tmp", Uuid::now_v7()))?;
-	let mut options = OpenOptions::new();
-	options.write(true).create_new(true);
-	#[cfg(unix)]
-	{
-		use std::os::unix::fs::OpenOptionsExt;
-		options.mode(0o600);
-	}
-	let mut file = options.open(&staging)?;
+	let mut file = OpenOptions::new()
+		.write(true)
+		.create_new(true)
+		.open(&staging)?;
 	let written = file.write_all(bytes).and_then(|()| file.flush());
 	drop(file);
 	let moved = written.and_then(|()| std::fs::rename(&staging, &leaf));
@@ -222,4 +218,34 @@ pub(crate) fn create_dir_all(root: &Path, path: &Path) -> io::Result<()> {
 		checked = resolved;
 	}
 	Ok(())
+}
+
+/// Write private bytes durably before the rename, then sync the parent so
+/// a later read cannot trust an empty file left by a power failure.
+pub(crate) fn write_secret(root: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
+	let (parent, leaf) = leaf(root, path)?;
+	let name = leaf
+		.file_name()
+		.and_then(|name| name.to_str())
+		.ok_or_else(escapes_root)?;
+	let staging = contained_child(&parent, &format!("{name}.{}.tmp", Uuid::now_v7()))?;
+	let mut options = OpenOptions::new();
+	options.write(true).create_new(true);
+	#[cfg(unix)]
+	{
+		use std::os::unix::fs::OpenOptionsExt;
+		options.mode(0o600);
+	}
+	let mut file = options.open(&staging)?;
+	let staged = file.write_all(bytes).and_then(|()| file.sync_all());
+	drop(file);
+	if let Err(error) = staged {
+		let _ = std::fs::remove_file(&staging);
+		return Err(error);
+	}
+	if let Err(error) = std::fs::rename(&staging, &leaf) {
+		let _ = std::fs::remove_file(&staging);
+		return Err(error);
+	}
+	File::open(parent)?.sync_all()
 }

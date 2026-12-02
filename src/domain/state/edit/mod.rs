@@ -184,12 +184,20 @@ pub fn commit_checked(
 			let Some(domain) = done.before.domain(&name) else {
 				continue;
 			};
-			if config
-				.domain_seed
-				.dkim_domains
-				.iter()
-				.any(|entry| entry.name.eq_ignore_ascii_case(&domain.name))
-			{
+			let source = crate::dkim::domain_keys::key_dir(&config.data_dir, &domain.name)
+				.map_err(EditError::Io)?;
+			let named_by_config = config.domain_seed.dkim_domains.iter().any(|entry| {
+				let same_file = |file: &std::path::Path| {
+					file == source.join("ed25519.pem") || file == source.join("rsa.pem")
+				};
+				entry.name.eq_ignore_ascii_case(&domain.name)
+					|| same_file(&entry.key_file)
+					|| entry
+						.rsa_key_file
+						.as_ref()
+						.is_some_and(|file| same_file(file))
+			});
+			if named_by_config {
 				tracing::info!(domain = %domain.name, "the configuration file names this domain's DKIM key; it stays where it is");
 				continue;
 			}
@@ -208,7 +216,7 @@ pub fn commit_checked(
 					.as_secs(),
 			) {
 				tracing::warn!(%error, domain = %domain.name, "cannot archive removed domain DKIM keys");
-				failures.push(format!("the DKIM keys of {} were not archived: {error}; inspect {} and keys/dkim/removed/ before retrying", domain.name, config.data_dir.join("keys/dkim").join(&domain.name).display()));
+				failures.push(format!("the DKIM keys of {} were not archived: {error}; inspect {} and keys/dkim/removed/, and add a `selectors` file to the archive when it has none before retrying", domain.name, config.data_dir.join("keys/dkim").join(&domain.name).display()));
 			}
 		}
 		done.archived = (!failures.is_empty()).then(|| failures.join("; "));

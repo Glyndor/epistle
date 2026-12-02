@@ -312,7 +312,7 @@ fn an_unretired_leftover_key_requires_manual_intervention() {
 	.unwrap_err()
 	.to_string();
 	assert!(error.contains(&dir.display().to_string()));
-	assert!(error.contains("by hand (keep its selectors file)"));
+	assert!(error.contains("by hand (keep its `selectors` file when it has one)"));
 	assert!(!dir.join("retired").exists());
 }
 
@@ -402,4 +402,28 @@ fn disabling_and_enabling_a_domain_keeps_its_key_in_place() {
 		assert!(prepared.created.iter().all(|path| path.is_file()));
 		assert!(!fixture.data_dir.join("keys/dkim/removed").exists());
 	}
+}
+
+#[test]
+fn a_key_named_by_another_configured_domain_is_not_archived() {
+	let fixture = with_dkim("");
+	let prepared = added(&fixture, "a.example", Signing::OwnKey);
+	let key_file = fixture.data_dir.join("keys/dkim/a.example/ed25519.pem");
+	let default = fixture.data_dir.join("default.pem");
+	fixture.write_config(
+		"[\"example.org\"]",
+		&format!("[dkim]\nselector = 's1'\nkey_file = {default:?}\n[[dkim.domain]]\nname = 'other.example'\nselector = 'other'\nkey_file = {key_file:?}\n"),
+	);
+	let done = commit(
+		&fixture.load(),
+		&Change::Remove {
+			name: "a.example".into(),
+		},
+	)
+	.unwrap();
+	assert!(done.changed);
+	assert!(done.archived.is_none());
+	assert!(prepared.created.iter().all(|file| file.is_file()));
+	assert!(key_file.is_file());
+	assert!(!fixture.data_dir.join("keys/dkim/removed").exists());
 }

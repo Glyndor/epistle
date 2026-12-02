@@ -994,7 +994,8 @@ The hosted domains, their roles, their switches and the domain aliases live
 in `<data_dir>/domains.toml` (see
 [configuration](configuration.md#the-domain-state-file)), not in the
 configuration file. Every command below that changes them writes that file
-and nothing else; the running server reloads it within a few seconds, so no
+and nothing else, except `remove`, which also archives the removed domain's
+key directory (see [DNS](dns.md)); the running server reloads it within a few seconds, so no
 command restarts `mail`. The command waits for the reload the way `account`
 commands do, and the JSON result's `reload` is `loaded`, `no-server` or
 `timed-out`. The first change, or the first start of `serve`, writes the file
@@ -1089,8 +1090,10 @@ of the domain's own means a leaked key signs only as that domain.
 configuration file already names in `[[dkim.domain]]` keeps that key.
 `--dry-run` shows the entry and writes no key. The running server loads the
 new key and the new secret when it reloads the file, and signs the domain's
-mail with them from then on. `remove` leaves the key files, which are yours to
-delete once the record is gone from DNS; an entry of the configuration file for
+mail with them from then on. `remove` moves the domain's key directory to
+`<data_dir>/keys/dkim/removed/<domain>-<timestamp>` and keeps its `selectors`
+file, so the selectors it used stay reserved (see [DNS](dns.md)); the archive
+is yours to delete once the record is gone from DNS; an entry of the configuration file for
 a domain that is no longer hosted is ignored. The records are published by the
 DNS reconcile loop on its next run, which reads the hosted domains again each
 time; the key's rotation is scheduled at the next start of `serve`.

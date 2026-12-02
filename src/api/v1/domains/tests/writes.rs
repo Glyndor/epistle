@@ -50,6 +50,7 @@ async fn domain_add_and_remove_write_only_data_and_leave_reload_to_the_watcher()
 		body,
 		json!({"changed":true,"domain":"new.example","reload":"watcher"})
 	);
+	assert!(body.get("archived").is_none(), "{body}");
 	let file = disk(&world);
 	let added = file.domain("new.example").unwrap();
 	assert_eq!(added.role, StoredRole::ReceiveOnly);
@@ -74,6 +75,7 @@ async fn domain_add_and_remove_write_only_data_and_leave_reload_to_the_watcher()
 	)
 	.await;
 	assert_eq!(status, StatusCode::OK, "{body}");
+	assert!(body.get("archived").is_none(), "{body}");
 	assert!(disk(&world).domain("new.example").is_none());
 	assert_eq!(std::fs::read(config_path).unwrap(), before);
 }
@@ -266,4 +268,43 @@ async fn last_enabled_domain_and_in_use_refusals_match_the_cli_rules() {
 		assert_eq!(body["error"]["message"], refusal);
 		assert_eq!(disk(&world), before);
 	}
+}
+
+#[tokio::test]
+async fn an_archive_failure_response_does_not_expose_server_paths() {
+	let world = world_with_dkim();
+	let (status, body) = call(
+		&world,
+		"POST",
+		"/api/v1/domains",
+		WRITER,
+		Some(json!({"domain":"own.example"})),
+	)
+	.await;
+	assert_eq!(status, StatusCode::CREATED, "{body}");
+	std::fs::write(
+		world.state.data_dir().join("keys/dkim/removed"),
+		"not a directory",
+	)
+	.unwrap();
+	let (status, body) = call(
+		&world,
+		"DELETE",
+		"/api/v1/domains/own.example",
+		WRITER,
+		None,
+	)
+	.await;
+	assert_eq!(status, StatusCode::OK, "{body}");
+	assert!(
+		body["archived"]
+			.as_str()
+			.is_some_and(|message| !message.is_empty()),
+		"{body}"
+	);
+	let text = serde_json::to_string(&body).unwrap();
+	assert!(
+		!text.contains(world._dir.path().to_str().unwrap()),
+		"{text}"
+	);
 }

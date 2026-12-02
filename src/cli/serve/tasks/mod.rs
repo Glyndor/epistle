@@ -85,3 +85,7 @@ pub(in crate::cli) use dkim_rotation::{DkimRotationPlan, decide_dkim_rotation};
 mod dns_write;
 
 pub(in crate::cli) use dns_write::DnsWrite;
+
+#[cfg(test)]
+pub(super) use dns_write::dns_write_for_role;
+pub(super) use dns_write::spawn_rotations;

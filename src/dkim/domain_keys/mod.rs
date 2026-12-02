@@ -77,7 +77,7 @@ pub fn archive(
 		));
 	}
 	rooted::check_directories(data_dir, &source).map_err(|error| error.to_string())?;
-	rooted_write::write_atomic(data_dir, &source.join("retired"), b"")
+	rooted_write::write_secret(data_dir, &source.join("retired"), b"")
 		.map_err(|error| error.to_string())?;
 	let mut history = selectors.to_vec();
 	match rooted::read_to_string(data_dir, source.join("selectors")) {
@@ -112,7 +112,7 @@ pub fn archive(
 	history.retain(|selector| !selector.is_empty());
 	history.sort_unstable();
 	history.dedup();
-	rooted_write::write_atomic(
+	rooted_write::write_secret(
 		data_dir,
 		&source.join("selectors"),
 		history.join("\n").as_bytes(),
@@ -199,7 +199,14 @@ pub(crate) fn with_archived_selectors(
 					{
 						continue;
 					}
-					return Err(error.to_string());
+					return Err(format!(
+						"{} holds retired keys but no `selectors` file; write the selectors this \
+						 domain used, one per line, into that file, or move the directory out of \
+						 {} by hand; until then no key of this domain can be made, because a \
+						 selector it already used could be published with another key",
+						path.display(),
+						data_dir.join("keys/dkim/removed").display()
+					));
 				}
 				Err(error) => return Err(error.to_string()),
 			};

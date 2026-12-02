@@ -12,6 +12,7 @@ use crate::domain::state::{Change, Committed, EditError};
 #[derive(Debug, Serialize)]
 pub struct Changed {
 	pub changed: bool,
+	#[serde(skip_serializing_if = "Option::is_none")]
 	pub archived: Option<String>,
 	pub domain: String,
 	/// The write is durable; the watcher applies it to the running server.

@@ -340,3 +340,16 @@ fn archiving_merges_history_and_all_rotation_selectors() {
 	.unwrap();
 	assert_eq!(selected.0, "own20000x3");
 }
+
+#[test]
+fn retired_keys_without_selectors_name_the_archive_and_the_recovery() {
+	let dir = tempfile::tempdir().unwrap();
+	let archive = dir
+		.path()
+		.join("keys/dkim/removed/example.org-20260101T000000Z");
+	std::fs::create_dir_all(&archive).unwrap();
+	std::fs::write(archive.join("ed25519.pem"), "retired key").unwrap();
+	let error = with_archived_selectors(dir.path(), "example.org", &[]).unwrap_err();
+	assert!(error.contains(&archive.display().to_string()), "{error}");
+	assert!(error.contains("selectors"), "{error}");
+}

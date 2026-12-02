@@ -190,12 +190,14 @@ history is merged without duplicates. Adding the domain again creates new
 keys and chooses unused `own<day>` / `ownrsa<day>` selectors, adding `x2`,
 `x3`, etc. as needed. Publish the new DNS records before sending mail.
 An archive failure does not prevent removal: it logs a warning and is also
-reported by the CLI and in the API's `archived` field (`null` means no failure).
+reported by the CLI and in the API's `archived` field (absent when there is no failure).
 A later add retries a leftover directory marked `retired`. A key directory
 without that marker, or a leftover without selector history, requires manual
 intervention; the error names the directory and explains what to move to
 `keys/dkim/removed/`, preserving its `selectors` file, before trying again.
-An add never silently reuses an unclaimed key.
+An archive without `selectors` is repaired by writing the selectors the domain
+used, one per line, to that file, or by moving the directory out of
+`keys/dkim/removed/`. An add never silently reuses an unclaimed key.
 
 Archives contain private keys, stay private, and are included in
 `epistle backup`. There is no automatic retention policy. Inspect the exact

@@ -109,7 +109,7 @@ fn own_key(
 		if holds_key && !dir.join("retired").exists() {
 			return Err(EditError::Io(format!(
 				"{} holds a DKIM key that no hosted domain claims; move it to \
-				 keys/dkim/removed/ by hand (keep its selectors file) or delete it, \
+				 keys/dkim/removed/ by hand (keep its `selectors` file when it has one) or delete it, \
 				 then add the domain again",
 				dir.display()
 			)));
