@@ -46,6 +46,11 @@ pub fn prepare(
 	(signing, dry_run): (Signing, bool),
 	now: u64,
 ) -> Result<Prepared, EditError> {
+	let _lock = if dry_run {
+		None
+	} else {
+		Some(domain_keys::lifecycle_lock(&config.data_dir).map_err(EditError::Io)?)
+	};
 	let name = rules::check_new_domain(config, raw)?;
 	let secret = crate::queue::srs::generate_secret().ok_or_else(|| {
 		EditError::Io("the system gave no random bytes for the domain's SRS secret".into())
@@ -97,6 +102,16 @@ fn own_key(
 			Vec::new(),
 		)
 	} else {
+		// Only a removed domain's directory may be archived. An unmarked
+		// directory can belong to an addition still waiting to commit.
+		let dir = domain_keys::key_dir(&config.data_dir, name).map_err(EditError::Io)?;
+		if dir.join("ed25519.pem").exists() && !dir.join("retired").exists() {
+			return Err(EditError::Io(
+				"an unretired DKIM key directory already exists; refusing to reuse or replace it"
+					.into(),
+			));
+		}
+		domain_keys::archive(&config.data_dir, name, &[], now).map_err(EditError::Io)?;
 		domain_keys::ensure(&config.data_dir, name, dual, now, &reserved).map_err(EditError::Io)?
 	};
 	let (rsa_selector, rsa_key_file) = match keys.rsa {

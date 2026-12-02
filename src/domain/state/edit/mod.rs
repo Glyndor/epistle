@@ -140,11 +140,38 @@ pub fn commit_checked(
 	change: &Change,
 	check: impl FnOnce(&Config, &DomainsFile) -> Result<(), EditError>,
 ) -> Result<Committed, EditError> {
-	crate::editable::commit(config, |current: &Config, file: &mut DomainsFile| {
+	let _lock = if matches!(change, Change::Remove { .. }) {
+		Some(crate::dkim::domain_keys::lifecycle_lock(&config.data_dir).map_err(EditError::Io)?)
+	} else {
+		None
+	};
+	let done = crate::editable::commit(config, |current: &Config, file: &mut DomainsFile| {
 		check(current, file)?;
 		rules::apply(current, file, change)
 	})
-	.map_err(refusal)
+	.map_err(refusal)?;
+	if done.changed
+		&& let Change::Remove { name } = change
+		&& let Some(domain) = done.before.domain(name)
+	{
+		let mut selectors = Vec::new();
+		if let Some(key) = &domain.dkim {
+			selectors.push(key.selector.clone());
+			selectors.extend(key.rsa_selector.clone());
+		}
+		if let Err(error) = crate::dkim::domain_keys::archive(
+			&config.data_dir,
+			&domain.name,
+			&selectors,
+			std::time::SystemTime::now()
+				.duration_since(std::time::UNIX_EPOCH)
+				.unwrap_or_default()
+				.as_secs(),
+		) {
+			tracing::warn!(%error, domain = %domain.name, "cannot archive removed domain DKIM keys");
+		}
+	}
+	Ok(done)
 }
 
 /// What [`commit`] would do, without the lock and without writing: for a

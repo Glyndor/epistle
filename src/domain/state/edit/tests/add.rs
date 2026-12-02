@@ -176,3 +176,113 @@ fn a_domain_the_configuration_file_already_keys_gets_no_second_key() {
 		"o1"
 	);
 }
+
+#[test]
+fn removing_and_recreating_a_domain_replaces_its_key_and_selector() {
+	let fixture = with_dkim("");
+	added(&fixture, "a.example", Signing::OwnKey);
+	let old = fixture
+		.state()
+		.unwrap()
+		.domain("a.example")
+		.unwrap()
+		.dkim
+		.clone()
+		.unwrap();
+	let old_public = public(&old.key_file);
+	let key_dir = old.key_file.parent().unwrap();
+	std::fs::write(key_dir.join("extra"), "keep the entire directory").unwrap();
+	let removed = commit(
+		&fixture.load(),
+		&Change::Remove {
+			name: "A.EXAMPLE".into(),
+		},
+	)
+	.unwrap();
+	assert!(
+		removed.after.domain("a.example").is_none(),
+		"the selector leaves the state with the domain"
+	);
+	assert!(!key_dir.exists());
+	let archives: Vec<_> = std::fs::read_dir(fixture.data_dir.join("keys/dkim/removed"))
+		.unwrap()
+		.map(|entry| entry.unwrap().path())
+		.collect();
+	assert_eq!(archives.len(), 1);
+	assert!(
+		archives[0]
+			.file_name()
+			.unwrap()
+			.to_str()
+			.unwrap()
+			.starts_with("a.example-")
+	);
+	assert_eq!(public(&archives[0].join("ed25519.pem")), old_public);
+	assert_eq!(
+		std::fs::read_to_string(archives[0].join("extra")).unwrap(),
+		"keep the entire directory"
+	);
+	let mut selectors = vec![old.selector.clone()];
+	for _ in 0..2 {
+		let next = added(&fixture, "a.example", Signing::OwnKey);
+		let selector = next.selector.unwrap();
+		assert!(!selectors.contains(&selector));
+		selectors.push(selector);
+		let key = fixture
+			.state()
+			.unwrap()
+			.domain("a.example")
+			.unwrap()
+			.dkim
+			.clone()
+			.unwrap();
+		assert_ne!(public(&key.key_file), old_public);
+		commit(
+			&fixture.load(),
+			&Change::Remove {
+				name: "a.example".into(),
+			},
+		)
+		.unwrap();
+	}
+}
+
+#[test]
+fn a_failed_archive_does_not_prevent_removal_or_reuse_the_leftover_key() {
+	let fixture = with_dkim("");
+	added(&fixture, "a.example", Signing::OwnKey);
+	let old = fixture
+		.state()
+		.unwrap()
+		.domain("a.example")
+		.unwrap()
+		.dkim
+		.clone()
+		.unwrap();
+	let old_public = public(&old.key_file);
+	let removed = fixture.data_dir.join("keys/dkim/removed");
+	std::fs::write(&removed, "not a directory").unwrap();
+	commit(
+		&fixture.load(),
+		&Change::Remove {
+			name: "a.example".into(),
+		},
+	)
+	.unwrap();
+	assert!(fixture.state().unwrap().domain("a.example").is_none());
+	assert!(old.key_file.exists());
+	assert!(
+		prepare(
+			&fixture.load(),
+			"a.example",
+			StoredRole::Full,
+			(Signing::OwnKey, false),
+			NOW
+		)
+		.is_err()
+	);
+	std::fs::remove_file(removed).unwrap();
+	let next = added(&fixture, "a.example", Signing::OwnKey);
+	assert_ne!(next.selector.as_ref(), Some(&old.selector));
+	assert_ne!(public(&old.key_file), old_public);
+}

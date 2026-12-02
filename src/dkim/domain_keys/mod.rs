@@ -11,6 +11,8 @@
 //! record never replaces the record the key it still signs with is published
 //! under. `<day>` is the day the key was made, taken from the file when the
 //! key already exists, so running the same step again names the same record.
+//! Archived selectors are reserved, so recreating a domain never republishes
+//! an old selector with a different key.
 
 use std::path::{Path, PathBuf};
 
@@ -43,6 +45,124 @@ pub fn key_dir(data_dir: &Path, domain: &str) -> Result<PathBuf, String> {
 		));
 	}
 	Ok(data_dir.join("keys").join("dkim").join(name))
+}
+
+/// Serialize domain additions and removals across processes, including their
+/// key-directory changes. The lock is released when the file is dropped.
+pub fn lifecycle_lock(data_dir: &Path) -> Result<std::fs::File, String> {
+	let mut options = std::fs::OpenOptions::new();
+	options.read(true).write(true).create(true).truncate(false);
+	#[cfg(unix)]
+	{
+		use std::os::unix::fs::OpenOptionsExt;
+		options.mode(0o600);
+	}
+	let file = options
+		.open(data_dir.join(".dkim-lifecycle.lock"))
+		.map_err(|error| error.to_string())?;
+	file.lock().map_err(|error| error.to_string())?;
+	Ok(file)
+}
+
+/// Archive a removed domain's complete key directory without replacing an
+/// existing archive. The caller decides whether failure is fatal.
+pub fn archive(
+	data_dir: &Path,
+	domain: &str,
+	selectors: &[String],
+	now: u64,
+) -> Result<(), String> {
+	let source = key_dir(data_dir, domain)?;
+	if !source.try_exists().map_err(|error| error.to_string())? {
+		return Ok(());
+	}
+	if !selectors.is_empty() {
+		crate::storage::write_secret(&source.join("selectors"), selectors.join("\n").as_bytes())
+			.map_err(|error| error.to_string())?;
+		crate::storage::write_secret(&source.join("retired"), b"")
+			.map_err(|error| error.to_string())?;
+	}
+	// A residual directory must carry its old selectors before it can move.
+	// Missing history must never cause a selector to be silently reused.
+	std::fs::read_to_string(source.join("selectors")).map_err(|error| error.to_string())?;
+	let removed = data_dir.join("keys/dkim/removed");
+	private_dir(&removed).map_err(|error| error.to_string())?;
+	let timestamp = crate::clock::rfc3339(now).replace(['-', ':'], "");
+	let name = source
+		.file_name()
+		.ok_or("missing DKIM domain directory name")?
+		.to_string_lossy();
+	let base = format!("{name}-{timestamp}");
+	let mut suffix = 0_u64;
+	loop {
+		let target = removed.join(if suffix == 0 {
+			base.clone()
+		} else {
+			format!("{base}-{suffix}")
+		});
+		// Reserve the name atomically. On Unix rename can replace this empty
+		// directory, but no directory belonging to an earlier archive is used.
+		match std::fs::create_dir(&target) {
+			Ok(()) => {}
+			Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+				suffix += 1;
+				continue;
+			}
+			Err(error) => return Err(error.to_string()),
+		}
+		if let Err(error) = std::fs::rename(&source, &target) {
+			let _ = std::fs::remove_dir(&target);
+			return Err(error.to_string());
+		}
+		sync_dir(&removed).map_err(|error| error.to_string())?;
+		sync_dir(source.parent().ok_or("missing DKIM key directory")?)
+			.map_err(|error| error.to_string())?;
+		return Ok(());
+	}
+}
+
+/// Include every selector kept with this domain's archived keys. Read errors
+/// fail closed: otherwise a new key could replace an old selector's DNS TXT.
+fn with_archived_selectors(
+	data_dir: &Path,
+	domain: &str,
+	reserved: &[String],
+) -> Result<Vec<String>, String> {
+	let source = key_dir(data_dir, domain)?;
+	let name = source
+		.file_name()
+		.ok_or("missing DKIM domain directory name")?
+		.to_string_lossy();
+	let prefix = format!("{name}-");
+	let mut found = reserved.to_vec();
+	let entries = match std::fs::read_dir(data_dir.join("keys/dkim/removed")) {
+		Ok(entries) => entries,
+		Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(found),
+		Err(error) => return Err(error.to_string()),
+	};
+	for entry in entries {
+		let entry = entry.map_err(|error| error.to_string())?;
+		if entry.file_name().to_string_lossy().starts_with(&prefix) {
+			let path = entry.path();
+			let text = match std::fs::read_to_string(path.join("selectors")) {
+				Ok(text) => text,
+				Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+					// An empty name reservation has no retired key or selector.
+					if std::fs::read_dir(&path)
+						.map_err(|error| error.to_string())?
+						.next()
+						.is_none()
+					{
+						continue;
+					}
+					return Err(error.to_string());
+				}
+				Err(error) => return Err(error.to_string()),
+			};
+			found.extend(text.lines().map(str::to_owned));
+		}
+	}
+	Ok(found)
 }
 
 /// The day number a key file was made on, from its modification time.
@@ -180,12 +300,13 @@ pub fn planned(
 	reserved: &[String],
 ) -> Result<DomainKeys, String> {
 	let dir = key_dir(data_dir, domain)?;
+	let reserved = with_archived_selectors(data_dir, domain, reserved)?;
 	Ok(DomainKeys {
-		selector: free_selector("own", day(now), reserved),
+		selector: free_selector("own", day(now), &reserved),
 		key_file: dir.join("ed25519.pem"),
 		rsa: dual_signing.then(|| {
 			(
-				free_selector("ownrsa", day(now), reserved),
+				free_selector("ownrsa", day(now), &reserved),
 				dir.join("rsa.pem"),
 			)
 		}),
@@ -205,6 +326,7 @@ pub fn ensure(
 	reserved: &[String],
 ) -> Result<(DomainKeys, Vec<PathBuf>), String> {
 	let dir = key_dir(data_dir, domain)?;
+	let reserved = with_archived_selectors(data_dir, domain, reserved)?;
 	private_dir(&dir).map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
 	let mut created = Vec::new();
 	let ed_file = dir.join("ed25519.pem");
@@ -218,7 +340,7 @@ pub fn ensure(
 	Signer::load("check", &ed_file)
 		.map_err(|error| format!("{} does not load: {error}", ed_file.display()))?;
 	// Read back from the file, so the first run and every later one agree.
-	let selector = free_selector("own", made_on(&ed_file).unwrap_or(day(now)), reserved);
+	let selector = free_selector("own", made_on(&ed_file).unwrap_or(day(now)), &reserved);
 	let rsa = if dual_signing {
 		let rsa_file = dir.join("rsa.pem");
 		if !rsa_file.exists() {
@@ -235,10 +357,14 @@ pub fn ensure(
 		super::rsa_record_value(&rsa_file)
 			.map_err(|error| format!("{} does not load: {error}", rsa_file.display()))?;
 		let rsa_day = made_on(&rsa_file).unwrap_or(day(now));
-		Some((free_selector("ownrsa", rsa_day, reserved), rsa_file))
+		Some((free_selector("ownrsa", rsa_day, &reserved), rsa_file))
 	} else {
 		None
 	};
+	let mut selectors = vec![selector.clone()];
+	selectors.extend(rsa.iter().map(|(selector, _)| selector.clone()));
+	crate::storage::write_secret(&dir.join("selectors"), selectors.join("\n").as_bytes())
+		.map_err(|error| error.to_string())?;
 	Ok((
 		DomainKeys {
 			selector,

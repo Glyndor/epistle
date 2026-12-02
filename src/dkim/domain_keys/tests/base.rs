@@ -178,3 +178,33 @@ fn a_directory_that_cannot_be_synced_means_the_key_is_not_reported_installed() {
 	let outcome = install_new_with(&path, "pem", |_| Err(std::io::Error::other("no")));
 	assert!(outcome.is_err(), "{outcome:?}");
 }
+
+#[test]
+fn archives_never_replace_existing_destinations_even_when_they_are_empty() {
+	let dir = tempfile::tempdir().expect("dir");
+	let removed = dir.path().join("keys/dkim/removed");
+	std::fs::create_dir_all(&removed).unwrap();
+	let timestamp = crate::clock::rfc3339(NOW).replace(['-', ':'], "");
+	let occupied = removed.join(format!("example.org-{timestamp}"));
+	std::fs::create_dir(&occupied).unwrap();
+	let (first, _) = ensure(dir.path(), "example.org", true, NOW, &[]).unwrap();
+	let first_public = public(&first.key_file);
+	archive(dir.path(), "example.org", &[], NOW).unwrap();
+	assert_eq!(std::fs::read_dir(&occupied).unwrap().count(), 0);
+	let first_archive = removed.join(format!("example.org-{timestamp}-1"));
+	assert_eq!(public(&first_archive.join("ed25519.pem")), first_public);
+	let (second, _) = ensure(dir.path(), "example.org", true, NOW, &[]).unwrap();
+	assert_ne!(second.selector, first.selector);
+	assert_ne!(
+		second.rsa.as_ref().unwrap().0,
+		first.rsa.as_ref().unwrap().0
+	);
+	let second_public = public(&second.key_file);
+	assert_ne!(second_public, first_public);
+	archive(dir.path(), "example.org", &[], NOW).unwrap();
+	assert_eq!(public(&first_archive.join("ed25519.pem")), first_public);
+	assert_eq!(
+		public(&removed.join(format!("example.org-{timestamp}-2/ed25519.pem"))),
+		second_public
+	);
+}
