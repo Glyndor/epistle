@@ -54,6 +54,26 @@ pub(in crate::directory_store) fn static_ids_on_disk(
 }
 
 impl AccountStore {
+	/// Tell [`crate::log_id`] which identifier each account holds, so that log
+	/// lines name the account by the pseudonym of its identifier. `dynamic` is
+	/// the state that was just committed or read under the lock of
+	/// `accounts.toml`. Nothing happens unless this store publishes (see
+	/// [`AccountStore::assign_account_ids`]).
+	pub(in crate::directory_store) fn publish_ids(&self, dynamic: &[DynamicAccount]) {
+		if !self
+			.publishes_ids
+			.load(std::sync::atomic::Ordering::Relaxed)
+		{
+			return;
+		}
+		let statics = self.static_ids.read().expect("store lock");
+		let ids = dynamic
+			.iter()
+			.filter_map(|account| Some((account.name.clone(), account.id?)))
+			.chain(statics.iter().map(|(name, id)| (name.clone(), *id)));
+		crate::log_id::load_ids(ids);
+	}
+
 	/// The identifier of the account `name`, static or dynamic; `None` for an
 	/// unknown name, for an account that has none yet (the server gives one
 	/// at its next start), and for an account of an external directory.
@@ -85,6 +105,12 @@ impl AccountStore {
 	/// registry is written leaves everything as it was; after it, the next
 	/// pass repairs what is left.
 	pub fn assign_account_ids(&self) -> Result<IdSummary, StoreError> {
+		// The server's store publishes the identifiers; one opened for a
+		// command, or in a process that never opened the pseudonym key, does not.
+		self.publishes_ids.store(
+			crate::log_id::enabled(),
+			std::sync::atomic::Ordering::Relaxed,
+		);
 		let data_dir = self.data_dir().to_path_buf();
 		let registry_path = registry::path(&data_dir);
 		let statics: Vec<String> = self
@@ -101,6 +127,7 @@ impl AccountStore {
 		let looked = reconcile::run(&data_dir, &mut accounts, &statics, &mut registry);
 		if !looked.summary.changed() {
 			*self.static_ids.write().expect("store lock") = looked.statics;
+			self.publish_ids(&accounts);
 			return Ok(looked.summary);
 		}
 		let mut done = IdSummary::default();
@@ -117,11 +144,12 @@ impl AccountStore {
 			Ok(())
 		})?;
 		*self.static_ids.write().expect("store lock") = ids;
+		self.publish_ids(&self.dynamic.read().expect("store lock"));
 		Ok(done)
 	}
 
 	/// The dynamic accounts as `accounts.toml` holds them now.
-	fn accounts_on_disk(&self) -> Result<Vec<DynamicAccount>, StoreError> {
+	pub(super) fn accounts_on_disk(&self) -> Result<Vec<DynamicAccount>, StoreError> {
 		let text = crate::directory_store::reload_api::read_state(&self.path)?;
 		// The parser's message quotes the line it stopped at, which holds an
 		// account name: it is not carried into an error that reaches a log.

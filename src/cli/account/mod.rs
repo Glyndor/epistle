@@ -31,6 +31,7 @@ mod encryption_key;
 mod forward_catch_all;
 pub(super) mod json;
 pub(super) mod list_aliases;
+mod log_id;
 pub(super) mod name;
 mod parse;
 pub(super) mod reload;
@@ -41,9 +42,9 @@ mod two_factor;
 #[allow(unused_imports)]
 pub(super) use actions::{
 	address_add_with_store, address_remove_with_store, disable_with_store, enable_with_store,
-	find_log_id_with_store, handle_error, password_with_store, protocols_changed,
-	protocols_with_store, quota_changed, quota_with_store, render, render_protocols,
-	save_sent_with_store, set_name_with_store, show_with_store,
+	handle_error, password_with_store, protocols_changed, protocols_with_store, quota_changed,
+	quota_with_store, render, render_protocols, save_sent_with_store, set_name_with_store,
+	show_with_store,
 };
 pub use args::{
 	AddressArgs, AddressSubcommand, CatchAllArgs, CatchAllSubcommand, ForwardArgs,
@@ -55,6 +56,7 @@ pub(super) use forward_catch_all::{
 	catch_all_add_with_store, catch_all_list, catch_all_remove_with_store, forward_add_with_store,
 	forward_list, forward_remove_with_store,
 };
+pub(super) use log_id::find_log_id_with_store;
 pub(super) use parse::{parse_on_off, parse_protocol_list, parse_quota_size};
 use store_access::{init_log_id, open_store};
 pub(super) use store_access::{prepare, prepare_show};

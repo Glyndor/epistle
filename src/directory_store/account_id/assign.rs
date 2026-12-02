@@ -42,7 +42,7 @@ impl AccountStore {
 		marker::install_all(data_dir, &[(account.name.clone(), id)]);
 		if !leftovers.is_empty() {
 			tracing::warn!(
-				account = %crate::log_id::account(&account.name),
+				account = %crate::log_id::of(&id),
 				retired = leftovers.len(),
 				"a new account took a name that still had an identifier; the old one is retired"
 			);

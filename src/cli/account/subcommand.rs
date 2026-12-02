@@ -171,8 +171,10 @@ pub enum Subcommand {
 	},
 	/// Map a log pseudonym back to the account it stands for.
 	///
-	/// Map a log pseudonym (`acct-` plus 12 hex characters) back to the account
-	/// it stands for, using this server's pseudonym key.
+	/// Map a log pseudonym (`acct-` plus 32 hex characters, or 12 for the
+	/// older name-derived form) back to the account it stands for, using this
+	/// server's pseudonym key. A pseudonym of a removed account answers with
+	/// its name marked `(removed)`.
 	FindLogId {
 		/// The pseudonym as it appears in the server log.
 		#[arg(value_name = "LOG_ID")]

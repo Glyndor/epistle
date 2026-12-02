@@ -33,8 +33,9 @@ pub(super) fn open_account_store(config: &Config) -> std::io::Result<AccountStor
 }
 
 /// Give every account its identifier (see [`crate::directory_store::AccountId`]).
-/// Nothing reads the identifier yet, so a failure is logged and the server
-/// starts anyway; the pass runs again at the next start.
+/// The log pseudonym of an account is derived from it, so a failure is logged
+/// and the server starts anyway: the accounts that keep no identifier are
+/// logged under the name-derived pseudonym until the next start.
 fn log_account_ids(store: &AccountStore) {
 	match store.assign_account_ids() {
 		Ok(summary) if summary.changed() => tracing::info!(

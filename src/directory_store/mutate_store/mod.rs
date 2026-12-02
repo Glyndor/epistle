@@ -88,6 +88,9 @@ impl AccountStore {
 	/// authentication or resolution call sees the change without
 	/// going through the file watcher.
 	fn refresh_after_write(&self, new_state: DynamicFile) {
+		// Published only now that the write succeeded, so a creation or a
+		// removal that failed leaves the identifiers the log uses as they were.
+		self.publish_ids(&new_state.accounts);
 		*self.dynamic.write().expect("store lock") = new_state.accounts;
 		self.rebuild_directory();
 	}

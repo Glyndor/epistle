@@ -43,7 +43,8 @@ fn show_prints_the_log_pseudonym() {
 		ExitCode::SUCCESS
 	);
 	let text = String::from_utf8(out).expect("utf8");
-	let expected = format!("log_id: {}\n", crate::log_id::account("bob"));
+	let id = store.account_id("bob").expect("identifier");
+	let expected = format!("log_id: {}\n", crate::log_id::of(&id));
 	assert!(
 		text.contains(&expected),
 		"`account show` must print the log_id line"

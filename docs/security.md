@@ -745,14 +745,30 @@ queue has drained and the evidence it sealed has aged out; until then
 ## Logs and account names
 
 Server logs never carry an account name. A log line identifies an account by a
-stable pseudonym, `acct-<12 hex>`: an HMAC-SHA256 of the name under a per-server
-key that lives in `<data_dir>/log-pseudonym.key` (created `0600` on first use,
-like the other data-directory keys). The same account always maps to the same
-pseudonym on one server, so its lines can still be followed, but the log alone
-does not reveal who it is about. Paths under an account directory are logged
-with that directory replaced by the pseudonym. The operator, who holds the key,
-maps in either direction with `epistle account show` and
-`epistle account find-log-id` (see [the CLI reference](cli.md#accounts)).
+stable pseudonym, `acct-<32 hex>`: the first 16 bytes of an HMAC-SHA256 of the
+account's internal identifier (the `id` that `epistle account show` prints)
+under a per-server key that lives in `<data_dir>/log-pseudonym.key` (created
+`0600` on first use, like the other data-directory keys). The pseudonym follows
+the account, not its name: the same account always maps to the same pseudonym
+on one server, so its lines can still be followed, but an account that is
+removed and created again under the same name gets a different one, and the log
+alone does not reveal who it is about. Two cases write the older form, `acct-<12 hex>`: the first 6 bytes of an
+HMAC-SHA256 of the name under the same key. A log site that has only a name and
+no identifier to look up writes it (an account that has none yet), and so does
+a site that has an address rather than a name: a login that arrives as
+`user@example.org` (SMTP and IMAP clients often present one) is pseudonymised
+as a whole. An account can therefore carry two pseudonyms in one log, and only
+the identifier form follows the account. The form also changes twice in an
+account's life: the first start after an upgrade gives the accounts that
+predate the identifier one, so their lines before and after cannot be joined by
+the pseudonym, and a removal retires the identifier, so later lines carry the
+name-derived form. Releases before this one wrote only that form, so old logs
+carry it. Paths under an account directory are
+logged with that directory replaced by the pseudonym. The operator, who holds
+the key, maps in either direction with `epistle account show` and
+`epistle account find-log-id` (see [the CLI reference](cli.md#accounts)); the
+second command takes both forms and says when the account it finds has been
+removed.
 Test diagnostics follow the same rule: an assertion message names the field,
 never the credential or account data it checked.
 
