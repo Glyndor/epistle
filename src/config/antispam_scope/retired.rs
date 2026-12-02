@@ -27,7 +27,10 @@ impl Config {
 		self.antispam_scopes.iter().filter_map(|scope| {
 			let account = scope.account.as_deref()?;
 			let used = !scope.senders.deny.is_empty() || !scope.senders.deny_recipients.is_empty();
-			let fixed = self.accounts.iter().any(|fixed| fixed.name == account);
+			let fixed = self
+				.accounts
+				.iter()
+				.any(|fixed| fixed.name.eq_ignore_ascii_case(account));
 			(used && !fixed).then_some((account, &scope.senders))
 		})
 	}

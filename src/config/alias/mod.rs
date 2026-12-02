@@ -43,6 +43,25 @@ fn default_hidden() -> bool {
 }
 
 impl Alias {
+	/// Whether the rules of the alias are the ones an alias may have: it only
+	/// receives mail, so it has the two lists about senders, and every entry
+	/// is an address or a domain. Kept apart from [`Self::validate`]: the
+	/// configuration file's tables are refused with these errors, but the
+	/// state file, which a command writes, is read with a note instead, so a
+	/// rule that does not load never stops the server or the command that
+	/// clears it.
+	pub fn validate_rules(&self) -> Result<(), String> {
+		if !self.rules.allow_to.is_empty() || !self.rules.deny_to.is_empty() {
+			return Err(format!(
+				"alias {} has allow_to or deny_to rules, which only an account has",
+				self.address
+			));
+		}
+		self.rules
+			.validate()
+			.map_err(|why| format!("alias {}: rules {why}", self.address))
+	}
+
 	/// An alias must deliver somewhere.
 	pub fn validate(&self) -> Result<(), String> {
 		if self.members.is_empty() {
@@ -77,16 +96,6 @@ impl Alias {
 				));
 			}
 		}
-		// An alias only receives mail, so it has the two lists about senders.
-		if !self.rules.allow_to.is_empty() || !self.rules.deny_to.is_empty() {
-			return Err(format!(
-				"alias {} has allow_to or deny_to rules, which only an account has",
-				self.address
-			));
-		}
-		self.rules
-			.validate()
-			.map_err(|why| format!("alias {}: rules {why}", self.address))?;
 		if let Some(list_id) = &self.list_id
 			&& !usable_list_id(list_id)
 		{

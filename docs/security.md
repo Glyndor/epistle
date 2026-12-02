@@ -634,19 +634,28 @@ and a stolen credential cannot mail the world from the domain's reputation.
   when this server verified it: a local account signed in, or SPF passed for its
   domain, or a DKIM signature of the same organization did. That is known after
   the message arrived, so it is decided at the end of the message, with the
-  reply `550 5.7.1 sender not verified for this recipient`, for the whole
-  message. Without a DNS resolver (`[dns]`), and for a relay in
+  reply `550 5.7.1 sender not verified for this recipient` when no recipient
+  is left. SMTP cannot refuse one recipient after the data, so the recipients
+  that list their senders are left out of the message without a notice (a bounce
+  would go to a sender nobody verified) and the others get it. Without a DNS resolver (`[dns]`), and for a relay in
   `[smtp] trusted_networks`, nothing is verified, so such a recipient accepts
   mail only from local accounts.
 - **The lists apply to everybody**, local accounts included, and an empty allow
   list allows everybody. A deny entry wins over an allow entry. The null sender
-  is on no list.
+  is on no list. The local part is compared without regard to case, as the
+  antispam lists do: `Bob@example.net` and `bob@example.net` are one entry, even
+  though RFC 5321 makes the local part case-sensitive.
 - **An alias adds to its members.** Mail to an alias is refused when the alias
   or any member account refuses the sender.
 - **The server's own sending is not covered**: forwards, Sieve redirects,
   vacation replies and delivery notices are not messages submitted by the
-  account. `POST /api/v1/send` and JMAP `EmailSubmission/set` do not check the
-  lists yet; SMTP submission does.
+  account. SMTP submission, `POST /api/v1/send` and JMAP `EmailSubmission/set`
+  check `allow_to` and `deny_to`; mail an account sends to a local account
+  through the API or JMAP is not yet judged by the recipient's `allow_from` and
+  `deny_from`, which apply when the message arrives over SMTP.
+- **A misspelt list name is refused**, not ignored: a key other than the four
+  lists makes the file unreadable, because ignoring it would leave the list
+  empty, and an empty list allows everybody.
 - **Nothing leaves the log but a pseudonym.** A refusal logs the account's
   `acct-` pseudonym and, for a refused recipient, its domain; never an address.
 

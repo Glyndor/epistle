@@ -86,6 +86,15 @@ impl Config {
 				path.display()
 			));
 		}
+		for alias in &file.aliases {
+			if let Err(why) = alias.validate_rules() {
+				self.adjusted.push(format!(
+					"{}: {why}; the rules are kept, an entry that does not parse refuses everybody \
+					 in its list, and `epistle alias rules clear` removes them",
+					path.display()
+				));
+			}
+		}
 		self.alias = file.aliases;
 		Ok(())
 	}

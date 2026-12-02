@@ -89,3 +89,25 @@ fn an_alias_with_no_members_is_refused_before_its_list_id() {
 	alias.members.clear();
 	assert!(alias.validate().is_err());
 }
+
+#[test]
+fn rules_about_recipients_fail_the_rules_check_and_not_the_alias_check() {
+	let mut team = alias(None);
+	team.rules.deny_to = vec!["example.net".to_string()];
+	assert!(team.validate().is_ok());
+	let error = team.validate_rules().expect_err("an alias does not send");
+	assert!(error.contains("team@example.org"), "{error}");
+	assert!(error.contains("allow_to or deny_to"), "{error}");
+}
+
+#[test]
+fn an_entry_that_is_not_an_address_fails_the_rules_check_with_the_alias_named() {
+	let mut team = alias(None);
+	team.rules.allow_from = vec!["not an address".to_string()];
+	let error = team.validate_rules().expect_err("refused");
+	assert!(
+		error.starts_with("alias team@example.org: rules allow_from"),
+		"{error}"
+	);
+	assert!(alias(None).validate_rules().is_ok());
+}

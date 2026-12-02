@@ -213,6 +213,21 @@ fn submit_email(
 				})?,
 		),
 	};
+	// The account writes only to the recipients its `allow_to` and `deny_to`
+	// lists admit, as on SMTP submission and `POST /api/v1/send`. The
+	// description starts with the stable code `recipient_not_allowed`.
+	if let Some(recipient) = state
+		.directory_snapshot()
+		.as_deref()
+		.and_then(|directory| directory.refused_recipient(account, &recipients))
+	{
+		return Err(Refusal {
+			kind: "forbiddenToSend",
+			description: Some(format!(
+				"recipient_not_allowed: sending to {recipient} is not allowed for this account"
+			)),
+		});
+	}
 	let mut queued = crate::smtp::session::AcceptedMessage {
 		reverse_path: mail_from.clone(),
 		recipients,

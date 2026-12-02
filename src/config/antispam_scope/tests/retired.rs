@@ -74,3 +74,15 @@ fn a_static_account_keeps_its_keys_and_is_not_told_to_move_them() {
 		"the key still applies"
 	);
 }
+
+#[test]
+fn a_static_account_written_in_another_case_is_not_told_to_move() {
+	let config = load(
+		"[[accounts]]\nname = \"carol\"\naddresses = [\"carol@example.org\"]\n\
+		 [[antispam_scope]]\naccount = \"Carol\"\n[antispam_scope.senders]\n\
+		 deny = [\"example.net\"]\n",
+	)
+	.expect("loads");
+	assert_eq!(config.retired_account_lists(), (0, 0));
+	assert!(config.retired_list_warnings().is_empty());
+}

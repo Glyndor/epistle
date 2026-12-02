@@ -6,7 +6,7 @@ use crate::antispam::attachments::policy::Overlay;
 use crate::antispam::scopes::{Checks, SpamNumbers, Target};
 use crate::dmarc::author::{AuthorDomain, author_domain};
 use crate::smtp::address::Address;
-use crate::smtp::directory::Resolution;
+use crate::smtp::directory::{Directory, Resolution};
 use crate::smtp::reply::Reply;
 use crate::smtp::session::AcceptedMessage;
 
@@ -73,70 +73,57 @@ impl Server {
 				.all(|target| scopes.favours_sender(&envelope.to_string(), target))
 	}
 
-	/// The refusal for `message` when a recipient's rules list the senders
-	/// it accepts (`allow_from`) and nothing verified this one.
+	/// Take off `message` the recipients whose rules list the senders they
+	/// accept (`allow_from`) when nothing verified this sender, and return the
+	/// refusal when none is left.
 	///
 	/// A recipient with a non-empty `allow_from` accepts an envelope sender
 	/// that is on the list only when this server verified it: a local account
 	/// signed in, or SPF passed for its domain, or a DKIM signature of the
 	/// same organization did (`message.sender_verified`). SPF and DKIM are
 	/// only known after the message arrived, so this is decided here and not
-	/// at `RCPT TO`; the reply is the permanent `550 5.7.1` the list gives
-	/// at `RCPT TO`, it is sent for the whole message, and nothing is stored
-	/// and no bounce goes to the forged sender. Mail from a relay listed in
-	/// `[smtp] trusted_networks` is never verified, so it is refused here too.
-	pub(super) fn sender_unverified(&self, message: &AcceptedMessage) -> Option<Reply> {
+	/// at `RCPT TO`, where SMTP could still refuse one recipient. Now it
+	/// cannot: the recipients that ask for proof are dropped from the message
+	/// without a notice, because a bounce would go to a sender nobody
+	/// verified, and the others get it. A message left with no recipient is
+	/// refused with the permanent `550 5.7.1` the list gives at `RCPT TO`;
+	/// nothing is stored. Mail from a relay listed in `[smtp]
+	/// trusted_networks` is never verified, so it is dropped here too.
+	pub(super) fn withhold_unverified(&self, message: &mut AcceptedMessage) -> Option<Reply> {
 		if message.sender_verified {
 			return None;
 		}
 		let directory = self.directory.current();
 		let mut proof = Vec::new();
 		let mut alias = false;
-		for address in message
-			.recipients
-			.iter()
-			.filter_map(|recipient| Address::parse(recipient).ok())
-		{
-			let resolution = directory.resolve(&address);
-			if !directory
-				.inbound_rules(&address, &resolution)
-				.iter()
-				.any(|rules| rules.needs_verified_sender())
-			{
-				continue;
-			}
-			// Who asked for proof, by pseudonym: the account itself, or the
-			// members of an alias whose own lists ask for it.
-			match &resolution {
-				Resolution::Account(account) => proof.push(crate::log_id::account(account)),
-				Resolution::Alias(members) => {
-					alias = true;
-					proof.extend(
-						members
-							.iter()
-							.filter(|member| {
-								directory
-									.account_rules(member)
-									.is_some_and(|rules| rules.needs_verified_sender())
-							})
-							.map(|member| crate::log_id::account(member)),
-					);
-				}
-				Resolution::NotLocal | Resolution::UnknownUser => {}
-			}
-		}
-		if proof.is_empty() && !alias {
+		let (kept, withheld): (Vec<String>, Vec<String>) = std::mem::take(&mut message.recipients)
+			.into_iter()
+			.partition(|recipient| {
+				let Ok(address) = Address::parse(recipient) else {
+					return true;
+				};
+				!asks_for_proof(&directory, &address, &mut proof, &mut alias)
+			});
+		message.recipients = kept;
+		if withheld.is_empty() {
 			return None;
 		}
+		let kept = &message.recipients;
+		message.no_dsn.retain(|recipient| {
+			kept.iter()
+				.any(|known| known.eq_ignore_ascii_case(recipient))
+		});
 		tracing::info!(
 			accounts = %proof.join(","),
 			alias,
-			"refused at the end of the message: the sender is not verified"
+			withheld = withheld.len(),
+			kept = message.recipients.len(),
+			"the sender is not verified: recipients that list their senders are left out"
 		);
-		Some(Reply::single(
-			550,
-			"5.7.1 sender not verified for this recipient",
-		))
+		message
+			.recipients
+			.is_empty()
+			.then(|| Reply::single(550, "5.7.1 sender not verified for this recipient"))
 	}
 
 	/// The thresholds and delays that apply to `message`: the server's own,
@@ -172,4 +159,41 @@ impl Server {
 			None => Overlay::default(),
 		}
 	}
+}
+
+/// Whether the rules of `address` ask for a verified sender, adding to
+/// `proof` the pseudonyms of the accounts that do and setting `alias` when an
+/// alias does.
+fn asks_for_proof(
+	directory: &Directory,
+	address: &Address,
+	proof: &mut Vec<String>,
+	alias: &mut bool,
+) -> bool {
+	let resolution = directory.resolve(address);
+	if !directory
+		.inbound_rules(address, &resolution)
+		.iter()
+		.any(|rules| rules.needs_verified_sender())
+	{
+		return false;
+	}
+	match &resolution {
+		Resolution::Account(account) => proof.push(crate::log_id::account(account)),
+		Resolution::Alias(members) => {
+			*alias = true;
+			proof.extend(
+				members
+					.iter()
+					.filter(|member| {
+						directory
+							.account_rules(member)
+							.is_some_and(|rules| rules.needs_verified_sender())
+					})
+					.map(|member| crate::log_id::account(member)),
+			);
+		}
+		Resolution::NotLocal | Resolution::UnknownUser => {}
+	}
+	true
 }

@@ -196,3 +196,23 @@ fn the_names_of_the_lists_round_trip() {
 	assert_eq!(RuleList::parse("ALLOW-FROM"), Some(RuleList::AllowFrom));
 	assert_eq!(RuleList::parse("allow_from"), None);
 }
+
+#[test]
+fn a_key_that_is_not_a_list_is_refused() {
+	let error = toml::from_str::<AddressRules>("allow_form = [\"a.example\"]")
+		.expect_err("a key that is not a list is refused");
+	assert!(error.to_string().contains("allow_form"), "{error}");
+}
+
+#[test]
+fn the_four_lists_still_read() {
+	let rules: AddressRules = toml::from_str(
+		"allow_from = [\"a.example\"]\nallow_to = [\"b.example\"]\n\
+		 deny_from = [\"c.example\"]\ndeny_to = [\"d.example\"]\n",
+	)
+	.expect("reads");
+	assert_eq!(rules.allow_from, ["a.example"]);
+	assert_eq!(rules.allow_to, ["b.example"]);
+	assert_eq!(rules.deny_from, ["c.example"]);
+	assert_eq!(rules.deny_to, ["d.example"]);
+}

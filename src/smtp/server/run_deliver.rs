@@ -139,7 +139,7 @@ impl Server {
 		// this hop's SPF or DKIM pass. Never read from the headers.
 		message.sender_verified = session.authenticated().is_some() || sender_passed;
 		// A recipient that lists the senders it accepts wants them verified.
-		if let Some(refusal) = self.sender_unverified(&message) {
+		if let Some(refusal) = self.withhold_unverified(&mut message) {
 			self.refuse(peer, stream, &refusal).await?;
 			return Ok(());
 		}

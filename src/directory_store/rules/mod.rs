@@ -46,10 +46,24 @@ impl AccountStore {
 }
 
 /// The non-empty rules of every dynamic account, by account name.
+///
+/// An entry that does not parse is not refused here, because the command that
+/// clears it has to be able to open the store: its list keeps restricting, so
+/// the account refuses everybody it names, and the log says so, by the
+/// pseudonym of the account, each time the directory is built.
 pub(super) fn account_rules(dynamic: &[DynamicAccount]) -> Vec<(String, AddressRules)> {
 	dynamic
 		.iter()
 		.filter(|account| !account.rules.is_empty())
+		.inspect(|account| {
+			if let Err(why) = account.rules.validate() {
+				tracing::warn!(
+					account = %crate::log_id::account(&account.name),
+					"the rules of the account hold an entry that does not parse ({why}); the list \
+					 refuses everybody until `epistle account rules clear` or the file is fixed"
+				);
+			}
+		})
 		.map(|account| (account.name.clone(), account.rules.clone()))
 		.collect()
 }

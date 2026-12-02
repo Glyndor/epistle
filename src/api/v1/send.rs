@@ -185,6 +185,16 @@ pub async fn send(
 	if !state.can_send(&account) {
 		return Err(ApiError::sending_off());
 	}
+	// The account writes only to the recipients its `allow_to` and `deny_to`
+	// lists admit, as on SMTP submission: refused before anything is spent,
+	// and nothing reaches the queue.
+	if let Some(recipient) = state
+		.directory_snapshot()
+		.as_deref()
+		.and_then(|directory| directory.refused_recipient(&account, &recipients))
+	{
+		return Err(ApiError::recipient_not_allowed(recipient));
+	}
 	// `Sender` names who actually sent the message and `envelope_from` is the
 	// address bounces return to: the same rule as From for all three. An
 	// address an account owns through a list can sit in a domain a confined

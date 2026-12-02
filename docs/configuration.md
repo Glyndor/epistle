@@ -2722,7 +2722,16 @@ subdomains) and `*.example.com` (every subdomain). They are stored lower case,
 with a Unicode domain as its A-label. A list holds up to 4096 entries. An empty
 list is not written, so an account that never had rules keeps a file with no new
 key, and a release that does not know the lists ignores them in
-`accounts.toml`.
+`accounts.toml`. A key that is not one of the four lists (a misspelt
+`allow_form`, which would leave the list empty and allow everybody) is refused
+when the file is read, with the name of the key, and the server does not start
+until it is fixed. An entry that is not an address or a domain is not refused:
+its list keeps restricting, so the account refuses everybody it names, and the
+log (`epistle config-check` for an alias) says so until `epistle account rules
+clear`, or `epistle alias rules clear`, or the file, is fixed. The comparison is
+without regard to case, also for the local part, so an entry for
+`bob@example.org` also accepts `BOB@example.org`, although RFC 5321 makes the
+local part case-sensitive.
 
 The lists apply to every sender, a local one included, and an alias with rules
 applies them in addition to the rules of each member account: mail to the alias
@@ -2735,15 +2744,23 @@ A refusal is a permanent `550 5.7.1` before any data: `sender not accepted for
 this recipient` at `RCPT TO`, `sending to ADDRESS is not allowed for this
 account` for a recipient the account may not write to, and `sender not verified
 for this recipient` at the end of the message when the sender is on an
-`allow_from` list and neither SPF nor DKIM passed for it (that is only known
-after the message arrived, and the refusal then covers the whole message).
-Nothing is stored and no bounce is sent. Mail from a relay in `[smtp]
+`allow_from` list and neither SPF nor DKIM passed for it. That is only known
+after the message arrived, when SMTP can no longer refuse one recipient: the
+recipients that list their senders are left out of the message, without a
+notice, because a bounce would go to a sender nobody verified, and the other
+recipients of the same message get it. The refusal is sent when no recipient is
+left. Nothing is stored for a refused message and no bounce is sent. Mail from a relay in `[smtp]
 trusted_networks` is never verified, so a recipient with an `allow_from` list
 refuses it. Each refusal writes a log line with the pseudonym of the account
 (see "Logs and account names" in the security guide) and no address.
 
-The lists are checked by the SMTP server, on port 25 and on submission.
-`POST /api/v1/send` and JMAP `EmailSubmission/set` do not check them yet.
+The lists about senders are checked by the SMTP server, on port 25 and on
+submission. The lists about recipients (`allow_to`, `deny_to`) are checked on
+SMTP submission, by `POST /api/v1/send` (`403 recipient_not_allowed`) and by JMAP
+`EmailSubmission/set` (`forbiddenToSend`, with the same code in the
+description). Mail an account sends to another account of this server through
+the API or JMAP is not judged by that account's `allow_from` or `deny_from`
+lists yet: those apply when the message arrives over SMTP.
 
 `senders.deny` and `senders.deny_recipients` of an `[[antispam_scope]]` entry
 with `account` take the same entries as `deny_from` and `deny_to`, and are

@@ -178,28 +178,45 @@ fn run(
 			"account {name}: only a dynamic account has rules"
 		));
 	};
-	let mut after = before.clone();
-	if let Err(error) = change.apply(&mut after) {
-		return super::handle_error(name, error);
+	if let Err(why) = before.validate() {
+		style::warn_to(
+			&mut style::stderr(),
+			format_args!(
+				"account {name}: the lists hold an entry that does not parse ({why}); the list \
+				 refuses everybody until it is fixed"
+			),
+		);
 	}
 	let action = change.action();
-	let fields = json!({ "account": name, "rules": rules_json(&after) });
-	let mut report = Report::new(out, json);
 	if dry_run {
+		// A preview of what the command would leave, from the lists as they
+		// are now; nothing is written.
+		let mut would_be = before.clone();
+		if let Err(error) = change.apply(&mut would_be) {
+			return super::handle_error(name, error);
+		}
+		let fields = json!({ "account": name, "rules": rules_json(&would_be) });
+		let mut report = Report::new(out, json);
 		report.line(format_args!("account {name}: would leave"));
-		print_lists(&mut report, &after);
+		print_lists(&mut report, &would_be);
 		let mut object = crate::cli::json_out::change_object(&action, false, fields, None);
 		object["result"] = "dry-run".into();
-		object["would_change"] = (before != after).into();
+		object["would_change"] = (before != would_be).into();
 		return report.object(object);
 	}
+	// The change is applied to the lists read under the lock of the file, and
+	// what is reported is what that read and the write found, not the lists as
+	// they were a moment before, which another command may have changed.
+	let (before, after) = match store.edit_rules(name, |rules| change.apply(rules)) {
+		Ok(pair) => pair,
+		Err(error) => return super::handle_error(name, error),
+	};
+	let fields = json!({ "account": name, "rules": rules_json(&after) });
+	let mut report = Report::new(out, json);
 	if before == after {
 		report.line(format_args!("account {name}: nothing to change"));
 		print_lists(&mut report, &after);
 		return report.change(&action, false, fields, Some(Reload::None));
-	}
-	if let Err(error) = store.edit_rules(name, |rules| change.apply(rules)) {
-		return super::handle_error(name, error);
 	}
 	print_lists(&mut report, &after);
 	let reload = Reload::from(super::reload::wait(

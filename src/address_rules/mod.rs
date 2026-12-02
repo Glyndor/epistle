@@ -82,7 +82,12 @@ impl RuleList {
 /// The rules of one account or one alias. All four lists are empty by
 /// default, which allows everything, and an empty list is not written to the
 /// state file, so a file nobody set rules in does not change.
+///
+/// A key that is not one of the four lists is refused when the file is read:
+/// a misspelt `allow_form` would otherwise leave the list empty, which allows
+/// everybody.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AddressRules {
 	/// Envelope senders accepted. Empty means everybody.
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]

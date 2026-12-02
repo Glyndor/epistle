@@ -142,3 +142,51 @@ fn the_rules_of_an_alias_reach_the_directory_with_those_of_its_members() {
 			.all(|rules| rules.refuses_sender("good@partner.example"))
 	);
 }
+
+#[test]
+fn an_entry_that_does_not_parse_leaves_the_list_restrictive_and_the_store_open() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	std::fs::write(
+		dir.path().join("accounts.toml"),
+		"[[accounts]]\nname = \"bob\"\naddresses = [\"bob@example.org\"]\n\
+		 password_hash = \"$argon2id$stub\"\n[accounts.rules]\nallow_from = [\"not an address\"]\n",
+	)
+	.expect("accounts.toml");
+	let store = open_store(dir.path());
+	let held = store.rules("bob").expect("dynamic");
+	assert!(held.validate().is_err());
+	let directory = store.handle().current();
+	let bob = Address::parse("bob@example.org").expect("address");
+	let resolution = directory.resolve(&bob);
+	let judges = directory.inbound_rules(&bob, &resolution);
+	assert_eq!(judges.len(), 1);
+	assert!(judges[0].refuses_sender("anyone@example.net"));
+	// The command that fixes it can run.
+	store
+		.edit_rules("bob", |rules| {
+			rules.clear_all();
+			Ok(())
+		})
+		.expect("cleared");
+	assert!(store.rules("bob").expect("dynamic").is_empty());
+}
+
+#[test]
+fn a_key_that_is_not_a_list_stops_the_store_from_opening() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	std::fs::write(
+		dir.path().join("accounts.toml"),
+		"[[accounts]]\nname = \"bob\"\naddresses = [\"bob@example.org\"]\n\
+		 password_hash = \"$argon2id$stub\"\n[accounts.rules]\nallow_form = [\"partner.example\"]\n",
+	)
+	.expect("accounts.toml");
+	let error = AccountStore::open(
+		dir.path(),
+		vec!["example.org".to_string()],
+		std::collections::HashMap::new(),
+		vec![static_account()],
+	)
+	.err()
+	.expect("a misspelt list would allow everybody, so the file is refused");
+	assert!(error.to_string().contains("allow_form"), "{error}");
+}

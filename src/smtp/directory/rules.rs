@@ -31,6 +31,22 @@ impl Directory {
 		self.account_rules.get(&account.to_ascii_lowercase())
 	}
 
+	/// The first of `recipients` that the rules of `account` forbid it to
+	/// write to, for the paths that submit a message without an SMTP session
+	/// (`POST /api/v1/send`, JMAP `EmailSubmission/set`). `None` when the
+	/// account has no rules or every recipient is admitted.
+	pub fn refused_recipient<'a>(
+		&self,
+		account: &str,
+		recipients: &'a [String],
+	) -> Option<&'a str> {
+		let rules = self.account_rules(account)?;
+		recipients
+			.iter()
+			.map(String::as_str)
+			.find(|recipient| rules.refuses_recipient(recipient))
+	}
+
 	/// The rule sets that judge mail addressed to `recipient`, which
 	/// `resolution` found: the rules of the account it delivers to, or for a
 	/// multi-target alias the rules of the alias and then those of every

@@ -180,23 +180,23 @@ pub enum Subcommand {
 	/// accepts. An empty list accepts everybody. A sender on the list must also
 	/// have passed SPF or DKIM, or be a local account that signed in. `--remove`
 	/// takes entries off.
-	AllowFrom(rules::EntriesArgs),
+	AllowFrom(EntriesArgs),
 	/// Let the account send only to these recipients.
 	///
 	/// Adds addresses, domains or subdomains to the list of recipients the
 	/// account may send to, over SMTP submission. An empty list allows every
 	/// recipient. `--remove` takes entries off.
-	AllowTo(rules::EntriesArgs),
+	AllowTo(EntriesArgs),
 	/// Refuse mail to the account from these senders.
 	///
 	/// A deny entry wins over an allow entry. `--remove` takes entries off.
-	DenyFrom(rules::EntriesArgs),
+	DenyFrom(EntriesArgs),
 	/// Forbid the account to send to these recipients.
 	///
 	/// A deny entry wins over an allow entry. `--remove` takes entries off.
-	DenyTo(rules::EntriesArgs),
+	DenyTo(EntriesArgs),
 	/// Manage the allow and deny lists as a whole.
-	Rules(rules::RulesArgs),
+	Rules(RulesArgs),
 	/// Print the public view of an account, never its secrets.
 	///
 	/// Print the public view of an account (addresses, disabled, quota,
