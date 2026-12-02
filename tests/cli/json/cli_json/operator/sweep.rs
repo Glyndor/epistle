@@ -46,6 +46,10 @@ const EXEMPT: &[&str] = &[
 	"autodiscover",
 ];
 
+/// Why the commands that edit the address lists are not run here.
+const ACCOUNT_LISTS: &str = "edits the lists of a dynamic account, which the sweep has none of; src/cli/account/rules/tests/mod.rs";
+const ALIAS_LISTS: &str = "edits the lists of a multi-target alias, which the sweep has none of; src/cli/alias/tests/rules.rs";
+
 /// Leaves not run here, each with the test that covers it or the reason it
 /// cannot run on a bare temporary setup.
 const SKIPPED: &[(&str, &str)] = &[
@@ -53,38 +57,14 @@ const SKIPPED: &[(&str, &str)] = &[
 		"account purge-trace",
 		"takes the store exclusively and deletes what a removed account left; src/cli/account/purge_trace/tests.rs",
 	),
-	(
-		"account allow-from",
-		"edits the lists of a dynamic account, which the sweep has none of; src/cli/account/rules/tests/mod.rs",
-	),
-	(
-		"account allow-to",
-		"edits the lists of a dynamic account, which the sweep has none of; src/cli/account/rules/tests/mod.rs",
-	),
-	(
-		"account deny-from",
-		"edits the lists of a dynamic account, which the sweep has none of; src/cli/account/rules/tests/mod.rs",
-	),
-	(
-		"account deny-to",
-		"edits the lists of a dynamic account, which the sweep has none of; src/cli/account/rules/tests/mod.rs",
-	),
-	(
-		"account rules clear",
-		"edits the lists of a dynamic account, which the sweep has none of; src/cli/account/rules/tests/mod.rs",
-	),
-	(
-		"alias rules allow-from",
-		"edits the lists of a multi-target alias, which the sweep has none of; src/cli/alias/tests/rules.rs",
-	),
-	(
-		"alias rules clear",
-		"edits the lists of a multi-target alias, which the sweep has none of; src/cli/alias/tests/rules.rs",
-	),
-	(
-		"alias rules deny-from",
-		"edits the lists of a multi-target alias, which the sweep has none of; src/cli/alias/tests/rules.rs",
-	),
+	("account allow-from", ACCOUNT_LISTS),
+	("account allow-to", ACCOUNT_LISTS),
+	("account deny-from", ACCOUNT_LISTS),
+	("account deny-to", ACCOUNT_LISTS),
+	("account rules clear", ACCOUNT_LISTS),
+	("alias rules allow-from", ALIAS_LISTS),
+	("alias rules clear", ALIAS_LISTS),
+	("alias rules deny-from", ALIAS_LISTS),
 	(
 		"deliverability test",
 		"sends mail and reads the network's DNS; src/cli/deliverability/tests",
