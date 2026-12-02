@@ -31,7 +31,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::names::validate_name;
-use super::{AccountStore, DynamicAccount, StoreError};
+use super::{AccountId, AccountStore, DynamicAccount, StoreError, same_owner};
 use crate::queue::SuppressionList;
 use crate::storage::undo::UndoStore;
 use crate::storage::{CorrespondentStore, FsSpool};
@@ -181,10 +181,15 @@ fn is_identifier_marker(path: &Path) -> bool {
 /// not to whoever its reverse path names: a message that came in from the
 /// account's address and was forwarded by another tenant is that tenant's.
 /// An entry written before the account was recorded is left alone.
+///
+/// An entry also keeps the identifier its account held when it was queued. A
+/// queue left behind by an earlier removal stays with the account that made
+/// it: when both identifiers are known and differ, the entry is not
+/// `account`'s.
 fn process_spool_queue(
 	spool: &FsSpool,
 	data_dir: &Path,
-	account: &str,
+	(account, account_id): (&str, Option<AccountId>),
 	policy: QueuePolicy,
 ) -> std::io::Result<(u32, u32)> {
 	let mut discarded = 0u32;
@@ -194,7 +199,8 @@ fn process_spool_queue(
 			Ok(entry) => entry,
 			Err(_) => continue, // A corrupt envelope is not the removal caller's problem.
 		};
-		let matches = entry.envelope.account.as_deref() == Some(account);
+		let matches = entry.envelope.account.as_deref() == Some(account)
+			&& same_owner(entry.envelope.account_id, account_id);
 		match (matches, policy) {
 			(true, QueuePolicy::Discard) => {
 				// A message that kept evidence ends on record, not by vanishing
@@ -214,18 +220,19 @@ fn process_spool_queue(
 }
 
 /// Apply `policy` to the submissions `account` has held back: the number
-/// taken back and the number left.
+/// taken back and the number left. Those of an earlier or later account of
+/// the same name, told apart by identifier, are neither.
 fn process_held(
 	held: &UndoStore,
-	account: &str,
+	(account, account_id): (&str, Option<AccountId>),
 	policy: QueuePolicy,
 ) -> std::io::Result<(u32, u32)> {
 	match policy {
 		QueuePolicy::Discard => {
-			let taken = held.take_back_account(account)?;
+			let taken = held.take_back_account(account, account_id)?;
 			Ok((taken.discarded, taken.claimed))
 		}
-		QueuePolicy::Drain => Ok((0, held.held_by(account)?)),
+		QueuePolicy::Drain => Ok((0, held.held_by(account, account_id)?)),
 	}
 }
 
@@ -302,7 +309,7 @@ pub async fn remove_account_if(
 	let addresses = reserved.addresses;
 
 	let (mut queued_messages_discarded, mut queued_messages_left) =
-		process_spool_queue(spool, data_dir, name, queue).map_err(StoreError::Io)?;
+		process_spool_queue(spool, data_dir, (name, reserved.id), queue).map_err(StoreError::Io)?;
 	// The submissions the account holds back by undo send are its queue too.
 	// They are sealed with the server's keys, so they are read with the
 	// spool's: a store that is there and cannot be opened stops the removal
@@ -310,7 +317,8 @@ pub async fn remove_account_if(
 	let held =
 		UndoStore::open_existing(data_dir, spool.crypto().clone()).map_err(StoreError::Io)?;
 	if let Some(held) = held {
-		let (discarded, left) = process_held(&held, name, queue).map_err(StoreError::Io)?;
+		let (discarded, left) =
+			process_held(&held, (name, reserved.id), queue).map_err(StoreError::Io)?;
 		queued_messages_discarded = queued_messages_discarded.saturating_add(discarded);
 		queued_messages_left = queued_messages_left.saturating_add(left);
 	}

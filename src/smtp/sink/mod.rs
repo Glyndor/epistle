@@ -2,6 +2,9 @@
 
 use super::session::AcceptedMessage;
 
+mod submitter;
+pub use submitter::SubmitterId;
+
 /// Receives accepted messages. The real implementation will be the storage
 /// layer; tests and early milestones use the in-memory sink.
 pub trait MessageSink: Send + Sync {
@@ -56,6 +59,8 @@ pub struct Submission {
 	pub extra: std::collections::BTreeMap<String, String>,
 	/// The class the server granted.
 	pub class: crate::evidence::MailClass,
+	/// The identifier of the submitting account that its queue entry keeps.
+	pub account_id: SubmitterId,
 }
 
 impl Submission {
@@ -64,6 +69,7 @@ impl Submission {
 		Submission {
 			extra: std::collections::BTreeMap::new(),
 			class,
+			account_id: SubmitterId::Current,
 		}
 	}
 }

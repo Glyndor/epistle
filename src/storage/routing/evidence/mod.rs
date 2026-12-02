@@ -107,7 +107,11 @@ impl SplitDelivery {
 			let mut local = None;
 			let routed = self.route_reporting(
 				message,
-				(queue_id, Some(account), &submission.extra),
+				(
+					queue_id,
+					Some((account, submission.account_id)),
+					&submission.extra,
+				),
 				(class, Some(retention.days)),
 				Some(signed),
 				&mut local,
@@ -156,7 +160,7 @@ impl SplitDelivery {
 			evidence: Some(&record),
 			retain_days: retention.days,
 		};
-		match self.outbound.store_with(&message, queue_id, &options) {
+		match self.store_attributed(&message, queue_id, &options, submission.account_id) {
 			Ok(_) => Ok(()),
 			Err(error) if hook_failed.get() => {
 				Err(SinkError::EvidenceUnavailable(error.kind().to_string()))

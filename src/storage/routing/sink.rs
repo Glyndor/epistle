@@ -61,7 +61,7 @@ impl MessageSink for SplitDelivery {
 			None => self.route_classed(
 				message,
 				queue_id,
-				Some(account),
+				Some((account, submission.account_id)),
 				&submission.extra,
 				(submission.class, None),
 				None,

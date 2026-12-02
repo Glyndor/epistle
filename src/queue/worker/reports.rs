@@ -74,7 +74,7 @@ impl Worker {
 			extra: envelope.extra.clone(),
 			class: envelope.class,
 		};
-		if let Err(error) = log.append(&record) {
+		if let Err(error) = log.append_stamped(&record, envelope.account_id) {
 			tracing::warn!(id = %envelope.id, %error, "delivery log write failed");
 		}
 	}

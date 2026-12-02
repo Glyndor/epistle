@@ -72,8 +72,10 @@ mod lookup;
 pub(in crate::directory_store) mod marker;
 mod reconcile;
 mod registry;
+mod stamp;
 mod startup;
 pub use lookup::IdMatch;
+pub use stamp::{current_id, same_owner, stored_id};
 pub use startup::IdSummary;
 pub(in crate::directory_store) use startup::static_ids_on_disk;
 

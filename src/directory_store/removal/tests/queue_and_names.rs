@@ -182,10 +182,20 @@ async fn queue_tenant_owner_removal_discards_what_the_account_submitted_and_only
 /// A held submission as undo send keeps it: `account` made it, and it waits
 /// for the releaser.
 fn hold(undo: &crate::storage::undo::UndoStore, account: &str) -> uuid::Uuid {
+	hold_as(undo, account, None)
+}
+
+/// [`hold`] for the account `account` as it was known by `account_id`.
+fn hold_as(
+	undo: &crate::storage::undo::UndoStore,
+	account: &str,
+	account_id: Option<crate::directory_store::AccountId>,
+) -> uuid::Uuid {
 	let id = uuid::Uuid::now_v7();
 	undo.hold(&crate::storage::undo::Held {
 		id,
 		account: account.to_string(),
+		account_id,
 		accepted_at: 0,
 		release_at: u64::MAX / 2,
 		message: crate::smtp::session::AcceptedMessage {
@@ -260,4 +270,81 @@ async fn drain_leaves_what_the_account_held_and_counts_it() {
 	assert_eq!(result.queued_messages_discarded, 0);
 	assert_eq!(result.queued_messages_left, 3, "two queued and one held");
 	assert_eq!(undo.pending().expect("pending").len(), 1);
+}
+
+const REUSED: &str = "queue-id-alice";
+
+/// An account called [`REUSED`], and what an earlier account of that name
+/// left queued and held next to what the present one has: the spool entry and
+/// the held submission of each. Returns the store, the spool, the undo store
+/// and the ids of the earlier account's two.
+fn two_generations(
+	dir: &std::path::Path,
+) -> (
+	std::sync::Arc<crate::directory_store::AccountStore>,
+	crate::storage::FsSpool,
+	crate::storage::undo::UndoStore,
+	(uuid::Uuid, uuid::Uuid),
+) {
+	let (store, spool) = store_and_spool(dir);
+	add_account(&store, REUSED, "queue-id-alice@example.org");
+	let present = store
+		.account_id(REUSED)
+		.expect("the account has an identifier");
+	let earlier = crate::directory_store::AccountId::new();
+	let address = "queue-id-alice@example.org";
+	crate::log_id::set_for_tests(REUSED, earlier);
+	enqueue(&spool, address, Some(REUSED), "earlier");
+	crate::log_id::set_for_tests(REUSED, present);
+	enqueue(&spool, address, Some(REUSED), "present");
+	let undo = undo_store(dir);
+	let held = hold_as(&undo, REUSED, Some(earlier));
+	hold_as(&undo, REUSED, Some(present));
+	let queued = spool
+		.list()
+		.expect("list")
+		.into_iter()
+		.find(|id| spool.load(*id).expect("load").envelope.account_id == Some(earlier))
+		.expect("the earlier account's entry");
+	(store, spool, undo, (queued, held))
+}
+
+#[tokio::test]
+async fn discard_leaves_the_queue_an_earlier_account_of_the_name_kept() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let (store, spool, undo, (queued, held)) = two_generations(dir.path());
+	let result = remove_account(
+		&store,
+		&spool,
+		dir.path(),
+		REUSED,
+		QueuePolicy::Discard,
+		None,
+	)
+	.await
+	.expect("remove");
+	assert_eq!(
+		result.queued_messages_discarded, 2,
+		"the present account's entry and held submission"
+	);
+	assert_eq!(result.queued_messages_left, 0);
+	assert_eq!(spool.list().expect("list"), vec![queued]);
+	let left = undo.pending().expect("pending");
+	assert_eq!(left.len(), 1);
+	assert_eq!(left[0].0.id, held);
+}
+
+#[tokio::test]
+async fn drain_does_not_count_what_an_earlier_account_of_the_name_kept() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let (store, spool, _, _) = two_generations(dir.path());
+	let result = remove_account(&store, &spool, dir.path(), REUSED, QueuePolicy::Drain, None)
+		.await
+		.expect("remove");
+	assert_eq!(result.queued_messages_discarded, 0);
+	assert_eq!(
+		result.queued_messages_left, 2,
+		"the present account's entry and held submission"
+	);
+	assert_eq!(spool.list().expect("list").len(), 2, "both entries stay");
 }

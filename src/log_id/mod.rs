@@ -45,6 +45,11 @@ use ring::rand::{SecureRandom, SystemRandom};
 
 use crate::directory_store::AccountId;
 
+mod known;
+pub use known::id_of;
+#[cfg(test)]
+pub(crate) use known::set_for_tests;
+
 /// File under the data directory that holds the 32-byte pseudonym key.
 const KEY_FILE: &str = "log-pseudonym.key";
 /// Prefix that marks a string as a log pseudonym.
