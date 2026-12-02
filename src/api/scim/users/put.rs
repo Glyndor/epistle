@@ -15,7 +15,7 @@ use crate::directory_store::{DynamicAccount, NewPassword};
 
 use super::audit::Changes;
 use super::{
-	check_password, derive_scram, hash_password, lookup, lookup_in_scope, render_user,
+	check_password, derive_scram, hash_password, lookup, lookup_in_scope, path_name, render_user,
 	require_addresses_in_scope, resolve_addresses, scim_resource, store_to_scim,
 };
 
@@ -31,6 +31,8 @@ pub async fn put_user(
 	Json(body): Json<User>,
 ) -> Result<impl IntoResponse, ScimError> {
 	let principal = Principal::for_token(&state, &auth);
+	// From here `id` is the account name, whichever of the two the path held.
+	let id = path_name(&state, &id);
 	let existing = lookup_in_scope(&state, &principal, &id)?;
 	if crate::directory_store::account_name(&body.user_name) != id {
 		return Err(ScimError::invalid(

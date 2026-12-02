@@ -83,9 +83,15 @@ impl Uploads {
 			if !allowed {
 				continue;
 			}
-			let Some(account) = args.get("accountId").and_then(Value::as_str) else {
+			let Some(raw) = args.get("accountId").and_then(Value::as_str) else {
 				continue;
 			};
+			// The account is named by its identifier or by its name, and the
+			// blobs are kept under the name.
+			let Some(account) = state.store().resolve_wire_id(raw) else {
+				continue;
+			};
+			let account = account.as_str();
 			let admitted = state.accounts().into_iter().any(|view| {
 				view.name == account && principal.admits_account(&view.name, &view.addresses)
 			});

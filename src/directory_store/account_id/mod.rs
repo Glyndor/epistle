@@ -16,7 +16,8 @@
 //!
 //! What it is not: a secret, and a credential. Knowing an identifier grants
 //! nothing, and no user is ever asked to type one. People keep using the name
-//! and the addresses; the identifier is for the server's own records.
+//! and the addresses; the identifier is for the server's own records and for
+//! the opaque `accountId` and `id` that JMAP and SCIM clients are shown.
 //!
 //! # Where it lives
 //!
@@ -58,8 +59,9 @@
 //! marker that could not be written is tried again.
 //!
 //! The identifier is read by `epistle account show`, by the account listing of
-//! the API and by [`crate::log_id`], which derives the account's log
-//! pseudonym from it.
+//! the API, by [`crate::log_id`], which derives the account's log pseudonym
+//! from it, and by JMAP and SCIM, which show it to a client as `accountId` and
+//! `id` (see [`wire_id`]).
 
 use std::fmt;
 use std::str::FromStr;
@@ -76,10 +78,12 @@ mod reconcile;
 mod registry;
 mod stamp;
 mod startup;
+mod wire;
 pub use lookup::IdMatch;
 pub use stamp::{current_id, same_owner, stored_id};
 pub use startup::IdSummary;
 pub(in crate::directory_store) use startup::static_ids_on_disk;
+pub use wire::wire_id;
 
 /// The internal identifier of an account: a UUID version 7, given once and
 /// never reused. It is opaque, not a secret and not a credential, and no user

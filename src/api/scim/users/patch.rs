@@ -20,8 +20,8 @@ use crate::directory_store::{AccountChanges, NewPassword};
 
 use super::audit::Changes;
 use super::{
-	check_password, derive_scram, hash_password, lookup_in_scope, render_user, scim_resource,
-	store_to_scim,
+	check_password, derive_scram, hash_password, lookup_in_scope, path_name, render_user,
+	scim_resource, store_to_scim,
 };
 
 /// One checked operation, ready to be written.
@@ -97,9 +97,10 @@ const MAX_PATCH_OPERATIONS: usize = 20;
 /// a 600000 round SCRAM derivation.
 const MAX_PATCH_PASSWORDS: usize = 3;
 
-/// `PATCH /Users/{id}` — apply a sequence of narrow operations. We
-/// accept `replace` (and the equivalent `add` for single-value
-/// attributes) on `active` and `password` only. Everything else is 400.
+/// `PATCH /Users/{id}` (the account's identifier or its name) — apply a
+/// sequence of narrow operations. We accept `replace` (and the equivalent
+/// `add` for single-value attributes) on `active` and `password` only.
+/// Everything else is 400.
 ///
 /// The SCIM RFC names `remove` and `add` of multi-value attributes as
 /// legitimate operations; we do not honour them — the directory has no
@@ -115,6 +116,8 @@ pub async fn patch_user(
 	Json(body): Json<PatchRequest>,
 ) -> Result<impl IntoResponse, ScimError> {
 	let principal = Principal::for_token(&state, &auth);
+	// From here `id` is the account name, whichever of the two the path held.
+	let id = path_name(&state, &id);
 	let existing = lookup_in_scope(&state, &principal, &id)?;
 	if body.operations.len() > MAX_PATCH_OPERATIONS {
 		return Err(ScimError::invalid(format!(

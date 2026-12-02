@@ -10,12 +10,18 @@ use super::{ApiState, DEFAULT_BLOB_TYPE, blobs, jmap_error, objects, sieve_blob}
 
 /// `GET /jmap/download/{accountId}/{blobId}/{name}` (RFC 8620 §6.2): return the
 /// transfer-decoded bytes of a MIME leaf, a stored message or an uploaded blob.
+/// `accountId` is the account's identifier, or its name.
 pub async fn download(
 	State(state): State<ApiState>,
 	Extension(auth): Extension<MatchedAuth>,
 	Path((account, blob_id, _name)): Path<(String, String, String)>,
 ) -> impl IntoResponse {
 	let principal = Principal::for_token(&state, &auth);
+	// The URL names the account by its identifier or, as older clients stored
+	// it, by its name.
+	let Some(account) = state.store().resolve_wire_id(&account) else {
+		return jmap_error(StatusCode::NOT_FOUND, "notFound", "account not found");
+	};
 	let Some(view) = state.accounts().into_iter().find(|a| a.name == account) else {
 		return jmap_error(StatusCode::NOT_FOUND, "notFound", "account not found");
 	};

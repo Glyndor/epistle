@@ -1439,8 +1439,8 @@ posts a `test` event and reports the status the endpoint answered.
 ## JMAP
 
 JMAP accepts the same keys and local OAuth access tokens (see [OAuth](#oauth)). `GET /jmap/session` (or `/.well-known/jmap`) returns
-the Session resource: the accounts the key reaches (the JMAP account id is the
-account name), the capabilities and the limits; its URLs are relative.
+the Session resource: the accounts the key reaches (keyed by `accountId`, see
+below), the capabilities and the limits; its URLs are relative.
 `POST /jmap/api` runs method calls. The scope is checked per call: a call the
 key does not cover answers a `forbidden` method error inside a `200`.
 
@@ -1467,6 +1467,18 @@ key does not cover answers a `forbidden` method error inside a `200`.
   `forbidden`, to turn a reply on or to store or activate a script that
   redirects, replies or rejects: those would send for the account. Mail
   already in the account's mailbox and every read are untouched.
+- `accountId` is the identifier of the account (a UUID), the same one
+  `epistle account show` prints. The Session, every method response, the
+  `changed` map of a `StateChange` and the upload response show it, and so do
+  the `{accountId}` of the two URLs below. An account that holds no identifier
+  (one of an SQL or LDAP directory, or one declared in the configuration file
+  before the server first started) is shown by its name. The account name is
+  still accepted wherever an `accountId` is read: in a method, in `fromAccountId`
+  of `Email/copy` and in both URLs. An identifier no account holds is
+  `accountNotFound`, as an unknown name is. A client that stored the name before
+  the identifier was shown sees the account under a new `accountId`, so it
+  drops what it cached for the old one and synchronises again; the Session
+  carries the `name` to show. `Mailbox` ids, blob ids and states do not change.
 - Upload with `POST /jmap/upload/{accountId}` (scope `write`) and download with
   `GET /jmap/download/{accountId}/{blobId}/{name}`.
 - `GET /jmap/ws` is JMAP over WebSocket. It accepts the upgrade but does not
@@ -1496,9 +1508,13 @@ value escaped as `\"`, `startIndex`, `count` up to 200), `POST`, and on
 `/Users/{id}` `GET`, `PUT`, `PATCH` (`replace` or `add` of `active`, `password`
 or `displayName` only, at most 20 operations and 3 password changes per request, and all of them are
 checked before the first is applied) and
-`DELETE` (`204`, queued mail is kept). `id` is the account name. Only
-API-managed accounts appear. `totalResults` is the number of users on the
-page, not the number that match. `/Groups` answers `501`. A `POST` and `PUT`
+`DELETE` (`204`, queued mail is kept). `id` is the identifier of the account (a
+UUID), and `userName` is the account name; an account that holds no identifier
+yet is shown with its name as `id`. A route that takes an `{id}` also takes the
+account name, so an identity provider that stored the name keeps working, but
+it sees the user under a new `id` in the next response and updates what it
+holds. `userName` cannot be changed. Only API-managed accounts appear.
+`totalResults` is the number of users on the page, not the number that match. `/Groups` answers `501`. A `POST` and `PUT`
 need `active`; without it the answer is a plain-text `422`. A `PUT` replaces
 what SCIM models (`active`, `emails`, `displayName`, `password` when sent) and
 leaves the quota, forwards, catch-all and the other account settings as they

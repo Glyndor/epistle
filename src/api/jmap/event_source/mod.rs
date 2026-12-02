@@ -153,7 +153,8 @@ impl Options {
 }
 
 /// The journal position (epoch, position) of every account `principal`
-/// reaches. An account whose journal cannot be read is left out until it can.
+/// reaches, keyed by the `accountId` the Session shows for it. An account
+/// whose journal cannot be read is left out until it can.
 pub(super) fn positions(
 	state: &ApiState,
 	principal: &Principal,
@@ -164,7 +165,10 @@ pub(super) fn positions(
 		.filter_map(|account| {
 			let root = account_root(state.data_dir(), &account.name)?;
 			let position = crate::imap::changelog::current(&root).ok()?;
-			Some((account.name.clone(), (position.epoch, position.current)))
+			Some((
+				state.store().account_wire_id(&account.name),
+				(position.epoch, position.current),
+			))
 		})
 		.collect()
 }
