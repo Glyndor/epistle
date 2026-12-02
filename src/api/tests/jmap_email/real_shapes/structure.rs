@@ -43,8 +43,9 @@ async fn mixed_related_alternative_nesting_keeps_its_shape() {
 			{"type": DOCX},
 			{"type": DOCX}]})
 	);
-	assert_eq!(part_ids(&email["textBody"]), ["3"]);
-	assert_eq!(part_ids(&email["htmlBody"]), ["4"]);
+	let lists = store.get(&ids[0], json!({})).await;
+	assert_eq!(part_ids(&lists["textBody"]), ["3"]);
+	assert_eq!(part_ids(&lists["htmlBody"]), ["4"]);
 }
 
 #[tokio::test]
@@ -105,10 +106,11 @@ async fn a_related_root_with_a_tab_folded_content_type_is_parsed() {
 				{"type": "text/plain"}, {"type": "text/html"}]},
 			{"type": "image/png"}]})
 	);
-	assert_eq!(part_ids(&email["textBody"]), ["2"]);
-	assert_eq!(part_ids(&email["htmlBody"]), ["3"]);
-	assert_eq!(email["hasAttachment"], false);
-	assert_eq!(part_ids(&email["attachments"]), ["4"]);
+	let lists = store.get(&ids[0], json!({})).await;
+	assert_eq!(part_ids(&lists["textBody"]), ["2"]);
+	assert_eq!(part_ids(&lists["htmlBody"]), ["3"]);
+	assert_eq!(lists["hasAttachment"], false);
+	assert_eq!(part_ids(&lists["attachments"]), ["4"]);
 }
 
 #[tokio::test]
