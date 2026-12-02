@@ -6,6 +6,7 @@ use std::task::{Context, Poll};
 
 use axum::response::sse::Event;
 use serde_json::json;
+use uuid::Uuid;
 
 use super::hub::Window;
 use super::topic::{Topic, visible_at_resync};
@@ -60,7 +61,7 @@ impl Events {
 		let hub = state.events();
 		let mut pending = VecDeque::new();
 		if resync {
-			let id = hub.id(hub.head().saturating_sub(1));
+			let id = hub.tail_id().to_string();
 			for topic in Topic::ALL {
 				if visible_at_resync(topic, &principal) {
 					pending.push_back(event(&id, topic));
@@ -107,14 +108,17 @@ impl Events {
 			return false;
 		};
 		// One event per topic, however many times it moved: the last id.
-		let mut last: BTreeMap<Topic, u64> = BTreeMap::new();
-		for (seq, topic) in entries {
-			last.insert(topic, seq);
+		let mut last: BTreeMap<Topic, (u64, Uuid)> = BTreeMap::new();
+		for (seq, id, topic) in entries {
+			last.insert(topic, (seq, id));
 		}
-		let mut ordered: Vec<(u64, Topic)> = last.into_iter().map(|(t, s)| (s, t)).collect();
+		let mut ordered: Vec<(u64, Uuid, Topic)> = last
+			.into_iter()
+			.map(|(topic, (seq, id))| (seq, id, topic))
+			.collect();
 		ordered.sort();
-		for (seq, topic) in ordered {
-			self.pending.push_back(event(&hub.id(seq), topic));
+		for (_, id, topic) in ordered {
+			self.pending.push_back(event(&id.to_string(), topic));
 		}
 		true
 	}

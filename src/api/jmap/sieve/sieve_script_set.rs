@@ -114,14 +114,14 @@ fn run(
 ) -> Result<Value, Value> {
 	let account = super::state::admitted_account(state, principal, args, call_id)?;
 	let store = sieve_blob::store(state.data_dir(), &account);
-	// The state the caller expects, as the counter it names. A string that
-	// is no state this server minted is a state that is not the current one.
+	// The state the caller expects, as the UUID it names. A string that is
+	// no state this server minted (a decimal counter from before states were
+	// UUIDs, say) is a state that is not the current one.
 	let expected = match args.get("ifInState") {
 		None | Some(Value::Null) => None,
-		Some(Value::String(text)) => Some(
-			text.parse::<u64>()
-				.map_err(|_| method_error("stateMismatch", call_id))?,
-		),
+		Some(Value::String(text)) => {
+			Some(uuid::Uuid::parse_str(text).map_err(|_| method_error("stateMismatch", call_id))?)
+		}
 		Some(_) => return Err(method_error("invalidArguments", call_id)),
 	};
 	let create = object_argument(args, "create", call_id)?;
@@ -156,7 +156,7 @@ fn run(
 	// expects is checked where it changes things, and nothing, not another
 	// protocol and not another call, moves between its parts.
 	let done = store.transact(expected, |tx| {
-		let old_state = tx.state();
+		let old_state = tx.state_id();
 		// Activating a script that already sends mail takes the `send` scope
 		// too, and is refused before the call changes anything.
 		if !gate.is_open()
@@ -207,7 +207,7 @@ fn run(
 		} else {
 			Ok(())
 		};
-		Ok((old_state, tx.state(), out, activated))
+		Ok((old_state, tx.state_id(), out, activated))
 	});
 	let (old_state, new_state, out, activated) = match done {
 		Ok(Ok(done)) => done,

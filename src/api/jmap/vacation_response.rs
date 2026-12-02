@@ -6,8 +6,9 @@
 //! §8.2: "There MUST be exactly one VacationResponse object ... the id is
 //! `singleton`"). `/set` therefore refuses `create` and `destroy` with
 //! `forbidden` and only honours an `update` keyed by `singleton`. The
-//! file's modification time is the `state` string, so any change is visible
-//! to the next `/get`.
+//! `state` string is a UUID v7 stored with the setting and minted by every
+//! write, so any change is visible to the next `/get`; `ifInState` is
+//! compared and the change written under one lock.
 
 use serde_json::{Value, json};
 
@@ -15,7 +16,8 @@ use super::Principal;
 use super::send_gate::SendGate;
 use crate::api::state::ApiState;
 use crate::storage::vacation_store::{
-	self, MAX_BODY_BYTES, VacationSetting, read as read_setting, write as write_setting,
+	self, EditResult, MAX_BODY_BYTES, VacationSetting, Versioned, edit as edit_setting,
+	read_versioned,
 };
 use crate::util::header::MAX_HEADER_VALUE_LEN;
 
@@ -57,20 +59,24 @@ pub(crate) fn get(state: &ApiState, principal: &Principal, args: &Value, call_id
 		}
 		Some(_) => return method_error("invalidArguments", call_id),
 	};
-	let setting = read_setting(state.data_dir(), &account).unwrap_or_else(|error| {
-		tracing::warn!(error = %error, account = %account, "vacation setting unreadable");
-		VacationSetting::disabled()
+	let versioned = read_versioned(state.data_dir(), &account).unwrap_or_else(|error| {
+		tracing::warn!(
+			error = %error,
+			account = %crate::log_id::account(&account),
+			"vacation setting unreadable"
+		);
+		unreadable()
 	});
 	let list: Vec<Value> = if wanted.is_empty() {
 		Vec::new()
 	} else {
-		vec![project(&setting, &properties)]
+		vec![project(&versioned.setting, &properties)]
 	};
 	json!([
 		"VacationResponse/get",
 		{
 			"accountId": account,
-			"state": state_string(state.data_dir(), &account),
+			"state": versioned.state.to_string(),
 			"list": list,
 			"notFound": not_found,
 		},
@@ -91,12 +97,11 @@ pub(crate) fn set(state: &ApiState, principal: &Principal, args: &Value, call_id
 		Ok(account) => account,
 		Err(error) => return error,
 	};
-	let old_state = state_string(state.data_dir(), &account);
-	if let Some(expected) = args.get("ifInState").filter(|value| !value.is_null())
-		&& expected.as_str() != Some(old_state.as_str())
-	{
-		return method_error("stateMismatch", call_id);
-	}
+	// A condition that is not a string never equals a state.
+	let expected = args
+		.get("ifInState")
+		.filter(|value| !value.is_null())
+		.map(|value| value.as_str().unwrap_or_default());
 	let mut not_created = serde_json::Map::new();
 	let mut not_updated = serde_json::Map::new();
 	let mut not_destroyed = serde_json::Map::new();
@@ -112,45 +117,59 @@ pub(crate) fn set(state: &ApiState, principal: &Principal, args: &Value, call_id
 	}
 	let gate = SendGate::of(state, principal, &account);
 	let mut updated = serde_json::Map::new();
-	if let Some(updates) = args.get("update").and_then(Value::as_object) {
-		for (id, patch) in updates {
-			if id != SINGLETON_ID {
-				not_updated.insert(id.clone(), json!({ "type": "notFound" }));
-				continue;
+	let updates = args.get("update").and_then(Value::as_object);
+	for id in updates.into_iter().flat_map(|updates| updates.keys()) {
+		if id != SINGLETON_ID {
+			not_updated.insert(id.clone(), json!({ "type": "notFound" }));
+		}
+	}
+	let (old_state, new_state) = match updates.and_then(|updates| updates.get(SINGLETON_ID)) {
+		None => {
+			let current = current_state(state, &account);
+			if expected.is_some_and(|expected| expected != current) {
+				return method_error("stateMismatch", call_id);
 			}
-			let current = read_setting(state.data_dir(), &account)
-				.unwrap_or_else(|_| VacationSetting::disabled());
-			match apply_patch(&current, patch) {
+			(current.clone(), current)
+		}
+		Some(patch) => {
+			// The state check, the validation and the write are one step under
+			// the account's vacation lock: two requests carrying the same
+			// `ifInState` cannot both be accepted.
+			let outcome = edit_setting(state.data_dir(), &account, expected, |current| {
+				let next = apply_patch(current, patch)?;
 				// A reply that is on makes the server send mail: switching it
 				// on, or changing one that is on, takes `send`, as storing a
 				// script that replies does. Switching it off, or editing one
 				// that stays off, takes only `write`.
-				Ok(next) if next.is_enabled && next != current && !gate.is_open() => {
-					not_updated.insert(
-						id.clone(),
-						json!({
-							"type": "forbidden",
-							"description": gate.describe("a vacation reply that is on"),
-						}),
-					);
+				if next.is_enabled && next != *current && !gate.is_open() {
+					return Err(json!({
+						"type": "forbidden",
+						"description": gate.describe("a vacation reply that is on"),
+					}));
 				}
-				Ok(next) => {
-					if let Err(error) = write_setting(state.data_dir(), &account, &next) {
-						not_updated.insert(
-							id.clone(),
-							json!({ "type": "serverFail", "description": error.to_string() }),
-						);
-						continue;
-					}
-					updated.insert(id.clone(), Value::Null);
+				Ok(next)
+			});
+			match outcome {
+				Ok((_, EditResult::Stale)) => return method_error("stateMismatch", call_id),
+				Ok((old, EditResult::Rejected(error))) => {
+					not_updated.insert(SINGLETON_ID.to_string(), error);
+					(old.to_string(), old.to_string())
+				}
+				Ok((old, EditResult::Written(new))) => {
+					updated.insert(SINGLETON_ID.to_string(), Value::Null);
+					(old.to_string(), new.to_string())
 				}
 				Err(error) => {
-					not_updated.insert(id.clone(), error);
+					not_updated.insert(
+						SINGLETON_ID.to_string(),
+						json!({ "type": "serverFail", "description": error.to_string() }),
+					);
+					let current = current_state(state, &account);
+					(current.clone(), current)
 				}
 			}
 		}
-	}
-	let new_state = state_string(state.data_dir(), &account);
+	};
 	json!([
 		"VacationResponse/set",
 		{
@@ -203,24 +222,23 @@ fn project(setting: &VacationSetting, properties: &[&str]) -> Value {
 	object
 }
 
-/// `state` for an account's singleton: the file's modification time in
-/// nanoseconds since the epoch, `"0"` when the file does not exist. Every
-/// write renames a new file into place, so even two writes in one second
-/// give two states.
-fn state_string(data_dir: &std::path::Path, account: &str) -> String {
-	let Ok(path) = vacation_store::vacation_file(data_dir, account) else {
-		return "0".to_string();
-	};
-	let Ok(meta) = std::fs::metadata(&path) else {
-		return "0".to_string();
-	};
-	let Ok(modified) = meta.modified() else {
-		return "0".to_string();
-	};
-	modified
-		.duration_since(std::time::UNIX_EPOCH)
-		.map(|d| d.as_nanos().to_string())
-		.unwrap_or_else(|_| "0".to_string())
+/// What an unreadable file reads as: the disabled default under the state of
+/// an account that has stored nothing.
+fn unreadable() -> Versioned {
+	Versioned {
+		setting: VacationSetting::disabled(),
+		state: uuid::Uuid::nil(),
+	}
+}
+
+/// The state string of an account's singleton, for a request that changes
+/// nothing: the stored state, or the nil UUID when the file is missing or
+/// unreadable.
+fn current_state(state: &ApiState, account: &str) -> String {
+	read_versioned(state.data_dir(), account)
+		.unwrap_or_else(|_| unreadable())
+		.state
+		.to_string()
 }
 
 fn method_error(kind: &str, call_id: &str) -> Value {

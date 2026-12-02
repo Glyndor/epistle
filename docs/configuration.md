@@ -782,7 +782,10 @@ and `.jmap_lock`); it is trimmed to its newer half past 1 MiB.
   type or account, one older than the trimmed journal, and one ahead of
   it. `epistle restore` never brings back the journal header
   (`.jmap_state`), so after a restore every JMAP client resyncs once
-  instead of trusting positions the restore rewound.
+  instead of trusting positions the restore rewound. The header names the
+  journal's generation with a UUID; a state carries it, so a state from
+  another generation or another account is refused. A journal started with a
+  numeric generation keeps it, and the states clients hold stay valid.
 - Push over an event source (RFC 8620 §7.3) is served at
   `/jmap/eventsource?types=..&closeafter=..&ping=..`. It reads the same
   journal once a second for every account the key reaches, sends a
@@ -3057,6 +3060,15 @@ singleton (`ids` and `properties` work as for any `/get`) and
 The account check is the one every JMAP method uses: an `accountId` the
 credential cannot reach is `accountNotFound`.
 
+`state` is a UUID stored with the setting, replaced by every successful
+`/set`; it does not depend on the file's modification time. An account that
+has stored nothing reports the nil UUID. A setting saved by an earlier
+version is given its state the first time it is read, and keeps it. `/set`
+compares `ifInState` and writes under one lock per account, so of several
+calls carrying the same state exactly one is accepted and the others get
+`stateMismatch`. A `state` from an earlier version, a number, is a
+`stateMismatch` once.
+
 `/set` refuses with `invalidProperties` a date that is not a UTCDate, a
 `fromDate` after `toDate`, a `textBody` or `htmlBody` over 64 KiB, and a
 `subject` with a line break or other control character or longer than 998
@@ -3122,8 +3134,12 @@ answer in full because it holds at most 50 scripts.
 the same scripts under `<data_dir>/accounts/<account>/sieve/`, with the same
 checks, so a script written by either is listed, valid and active in the
 other. Each script has an id of 32 hex digits that survives a rewrite and a
-rename through either protocol. `state` (and `queryState`) is a counter that
-moves on every change by either protocol and at no other time. Every
+rename through either protocol. `state` (and `queryState`) is a UUID that
+changes on every change by either protocol and at no other time; an account
+that has never had a script reports the nil UUID. It is stored in the
+account's script index, so an index that is lost and rebuilt never goes back
+to a state a client already holds. A state from an earlier version, a
+decimal number, is a `stateMismatch` once. Every
 operation runs under a lock per account, and a whole `/set` is one step under
 it: `ifInState` is compared where the changes are made, so of several calls
 carrying one state exactly one runs. Waiting for the lock does not hold a

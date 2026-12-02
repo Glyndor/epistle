@@ -14,10 +14,12 @@
 //! Every line gets its own position, so a page of `/changes` can always end
 //! between two lines and hand back a resumable intermediate state. The last
 //! line's position is the account's current position. `<account>/.jmap_state`
-//! holds `<epoch> <floor>`: a random epoch chosen when the journal starts (a
-//! state minted for another account, or before the account was deleted and
+//! holds `<epoch> <floor>`: an epoch, a UUID v7 minted when the journal starts
+//! (a state minted for another account, or before the account was deleted and
 //! re-created, never matches) and the position below which old lines were
-//! trimmed. Readers and writers serialise on an `flock` of
+//! trimmed. A header written before epochs were UUIDs holds a decimal number
+//! instead; it is read as [`legacy_epoch`], so the states clients already hold
+//! stay valid. Readers and writers serialise on an `flock` of
 //! `<account>/.jmap_lock`, so concurrent deliveries and IMAP sessions never
 //! reuse a position and a reader never sees a half-written line.
 
@@ -87,10 +89,18 @@ pub(crate) struct Entry {
 	pub change: Change,
 }
 
+/// The epoch a journal written with a 64-bit epoch has as a UUID: the number
+/// in the low half and zeros above, which no UUID v7 has (its version bits
+/// are never zero). Headers and JMAP states from before epochs were UUIDs
+/// keep their meaning through it.
+pub(crate) fn legacy_epoch(number: u64) -> uuid::Uuid {
+	uuid::Uuid::from_u64_pair(0, number)
+}
+
 /// Where the account's journal stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Position {
-	pub epoch: u64,
+	pub epoch: uuid::Uuid,
 	pub current: u64,
 	pub floor: u64,
 }
@@ -172,7 +182,7 @@ pub(crate) fn current(account_root: &Path) -> std::io::Result<Position> {
 /// Every entry after `since` in `epoch`, with the position they lead to.
 pub(crate) fn since(
 	account_root: &Path,
-	epoch: u64,
+	epoch: uuid::Uuid,
 	since: u64,
 ) -> Result<(Position, Vec<Entry>), SinceError> {
 	let read = with_header(account_root, |header_epoch, floor| {
@@ -209,7 +219,7 @@ pub(crate) fn since(
 /// header under the exclusive lock instead.
 fn with_header<T>(
 	account_root: &Path,
-	read: impl FnOnce(u64, u64) -> std::io::Result<T>,
+	read: impl FnOnce(uuid::Uuid, u64) -> std::io::Result<T>,
 ) -> std::io::Result<T> {
 	{
 		let _guard = lock(account_root, false)?;
@@ -303,11 +313,11 @@ fn lock(account_root: &Path, exclusive: bool) -> std::io::Result<File> {
 /// Caller holds the exclusive lock. A journal without a header (the header
 /// was lost) is discarded: positions in it can no longer be trusted, and the
 /// new epoch makes every client resync once.
-fn header_or_init(account_root: &Path) -> std::io::Result<(u64, u64)> {
+fn header_or_init(account_root: &Path) -> std::io::Result<(uuid::Uuid, u64)> {
 	if let Some(header) = read_header(account_root) {
 		return Ok(header);
 	}
-	let epoch = random_epoch()?;
+	let epoch = uuid::Uuid::now_v7();
 	match std::fs::remove_file(state_file(account_root, StateFile::JmapJournal)?) {
 		Ok(()) => {}
 		Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -317,32 +327,28 @@ fn header_or_init(account_root: &Path) -> std::io::Result<(u64, u64)> {
 	Ok((epoch, 0))
 }
 
-fn read_header(account_root: &Path) -> Option<(u64, u64)> {
+/// The header: a UUID epoch, or a decimal one from before epochs were UUIDs.
+fn read_header(account_root: &Path) -> Option<(uuid::Uuid, u64)> {
 	let text = state_file(account_root, StateFile::JmapState)
 		.and_then(std::fs::read_to_string)
 		.ok()?;
 	let (epoch, floor) = text.trim().split_once(' ')?;
-	Some((epoch.parse().ok()?, floor.parse().ok()?))
+	let epoch = match epoch.parse::<u64>() {
+		Ok(number) => legacy_epoch(number),
+		Err(_) => uuid::Uuid::parse_str(epoch).ok()?,
+	};
+	Some((epoch, floor.parse().ok()?))
 }
 
-fn write_header(account_root: &Path, epoch: u64, floor: u64) -> std::io::Result<()> {
+fn write_header(account_root: &Path, epoch: uuid::Uuid, floor: u64) -> std::io::Result<()> {
 	let tmp = state_tmp_file(account_root, StateFile::JmapState)?;
 	std::fs::write(&tmp, format!("{epoch} {floor}\n"))?;
 	std::fs::rename(&tmp, state_file(account_root, StateFile::JmapState)?)
 }
 
-fn random_epoch() -> std::io::Result<u64> {
-	use ring::rand::SecureRandom;
-	let mut bytes = [0u8; 8];
-	ring::rand::SystemRandom::new()
-		.fill(&mut bytes)
-		.map_err(|_| std::io::Error::other("no randomness for the JMAP journal epoch"))?;
-	Ok(u64::from_be_bytes(bytes).max(1))
-}
-
 /// Keep the newer half of the journal and raise the floor to the last
 /// dropped position. Caller holds the exclusive lock.
-fn trim(account_root: &Path, epoch: u64) -> std::io::Result<()> {
+fn trim(account_root: &Path, epoch: uuid::Uuid) -> std::io::Result<()> {
 	let path = state_file(account_root, StateFile::JmapJournal)?;
 	let text = std::fs::read_to_string(&path)?;
 	let lines: Vec<&str> = text.lines().collect();

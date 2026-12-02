@@ -154,7 +154,10 @@ impl Options {
 
 /// The journal position (epoch, position) of every account `principal`
 /// reaches. An account whose journal cannot be read is left out until it can.
-pub(super) fn positions(state: &ApiState, principal: &Principal) -> HashMap<String, (u64, u64)> {
+pub(super) fn positions(
+	state: &ApiState,
+	principal: &Principal,
+) -> HashMap<String, (uuid::Uuid, u64)> {
 	principal
 		.admissible_accounts(&state.accounts())
 		.into_iter()
@@ -172,8 +175,8 @@ pub(super) fn positions(state: &ApiState, principal: &Principal) -> HashMap<Stri
 /// accepts. Accounts not in `before` are left out; so is everything when
 /// `types` is empty.
 pub(super) fn changed_states(
-	before: &HashMap<String, (u64, u64)>,
-	now: &HashMap<String, (u64, u64)>,
+	before: &HashMap<String, (uuid::Uuid, u64)>,
+	now: &HashMap<String, (uuid::Uuid, u64)>,
 	types: &[(&str, Kind)],
 ) -> Map<String, Value> {
 	let mut changed = Map::new();
@@ -210,7 +213,7 @@ struct Events {
 	auth: MatchedAuth,
 	principal: Principal,
 	options: Options,
-	known: HashMap<String, (u64, u64)>,
+	known: HashMap<String, (uuid::Uuid, u64)>,
 	poll: tokio::time::Interval,
 	/// When the last event was sent (or the stream opened).
 	quiet_since: tokio::time::Instant,

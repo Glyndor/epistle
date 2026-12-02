@@ -20,6 +20,9 @@ use crate::directory_store::AccountId;
 use crate::util::path_component::{AccountName, AccountRoot};
 
 mod stamp;
+mod versioned;
+
+pub use versioned::{EditResult, Versioned, edit, read_versioned};
 
 /// Maximum octets allowed for the `textBody` and `htmlBody` properties
 /// (RFC 8621 §8.1: "a fixed maximum size chosen by the server"). 64 KiB is
@@ -114,17 +117,16 @@ fn read_as(
 		Err(error) => Err(error),
 		Ok(bytes) => Ok(stamp::decode(&bytes, current)
 			.map_err(io::Error::other)?
-			.unwrap_or_else(VacationSetting::disabled)),
+			.map_or_else(VacationSetting::disabled, |stored| stored.setting)),
 	}
 }
 
 /// Persist `setting` for `account`, owner-only, through a uniquely named
 /// sibling temporary file renamed into place, so a crash leaves either the
 /// old file or the new one, never a half-written one a concurrent reader
-/// could parse as JSON and trust.
-///
-/// The identifier the account holds is written next to the setting when the
-/// process knows one.
+/// could parse as JSON and trust. The write takes the account's vacation
+/// lock and publishes the setting under a new UUID v7 state, with the
+/// identifier the account holds written next to it when the process knows one.
 pub fn write(data_dir: &Path, account: &str, setting: &VacationSetting) -> io::Result<()> {
 	write_as(
 		data_dir,
@@ -140,12 +142,8 @@ fn write_as(
 	setting: &VacationSetting,
 	account_id: Option<AccountId>,
 ) -> io::Result<()> {
-	let path = vacation_file(data_dir, account)?;
-	if let Some(parent) = path.parent() {
-		fs::create_dir_all(parent)?;
-	}
-	let bytes = stamp::encode(setting, account_id).map_err(io::Error::other)?;
-	super::write_secret(&path, &bytes)
+	let _lock = versioned::lock(data_dir, account)?;
+	versioned::publish(data_dir, account, setting, uuid::Uuid::now_v7(), account_id)
 }
 
 /// Wipe the stored setting (revert to the disabled default).

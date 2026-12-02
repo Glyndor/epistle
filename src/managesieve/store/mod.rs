@@ -210,16 +210,29 @@ impl ScriptStore {
 
 	/// The store's change counter: it moves whenever the set of scripts,
 	/// their content, their names or the active one changes, by whichever
-	/// protocol, and at no other time.
+	/// protocol, and at no other time. It is a tally for diagnosis; a client
+	/// is shown [`Self::state_id`], which a rebuilt index never repeats.
 	pub fn state(&self) -> Result<u64, StoreError> {
+		self.counted_snapshot().map(|(counter, _, _)| counter)
+	}
+
+	/// The opaque state of the scripts: a UUID v7 minted by every change, the
+	/// nil UUID for a store that has never changed.
+	pub fn state_id(&self) -> Result<uuid::Uuid, StoreError> {
 		self.snapshot().map(|(state, _)| state)
 	}
 
-	/// The change counter and the scripts it counts, read together: the
-	/// listing is exactly what the counter says it is.
-	pub fn snapshot(&self) -> Result<(u64, Vec<ScriptInfo>), StoreError> {
+	/// The state and the scripts it covers, read together: the listing is
+	/// exactly what the state says it is.
+	pub fn snapshot(&self) -> Result<(uuid::Uuid, Vec<ScriptInfo>), StoreError> {
+		self.counted_snapshot()
+			.map(|(_, state, scripts)| (state, scripts))
+	}
+
+	/// The change counter, the state and the scripts, read together.
+	fn counted_snapshot(&self) -> Result<(u64, uuid::Uuid, Vec<ScriptInfo>), StoreError> {
 		let Some(mut txn) = self.read_txn()? else {
-			return Ok((0, Vec::new()));
+			return Ok((0, uuid::Uuid::nil(), Vec::new()));
 		};
 		let active = self.active_name();
 		let scripts = txn
@@ -231,7 +244,7 @@ impl ScriptStore {
 		// A reconcile that changed the index is a change, and is counted
 		// before the listing is reported.
 		txn.commit_in_place()?;
-		Ok((txn.index.state, scripts))
+		Ok((txn.index.state, txn.state_id(), scripts))
 	}
 
 	/// Read a script's contents.
@@ -415,12 +428,16 @@ impl ScriptStore {
 			.map_err(|_| StoreError::Io)?;
 		let path = contained_child(&dirs.sieve_dir, ".index.json").map_err(|_| StoreError::Io)?;
 		let mut index = Index::read(&path);
-		let changed = index.reconcile(&self.names_on_disk()?);
+		// An index with scripts and no state (one from before states, or one
+		// that was rebuilt) is given its first state by this operation.
+		let changed = index.reconcile(&self.names_on_disk()?)
+			|| (index.state_id.is_none() && !index.scripts.is_empty());
 		Ok(Txn {
 			_lock: lock,
 			path,
 			index,
 			changed,
+			next_state: uuid::Uuid::now_v7(),
 		})
 	}
 
@@ -508,6 +525,10 @@ struct Txn {
 	index: Index,
 	/// Whether the operation changed anything the counter counts.
 	changed: bool,
+	/// The state the index gets when this operation changed something. It
+	/// is minted once, here, so the state the caller is shown while the
+	/// operation runs is the state that is written.
+	next_state: uuid::Uuid,
 }
 
 impl Txn {
@@ -519,7 +540,18 @@ impl Txn {
 		outcome.and(committed)
 	}
 
-	/// Write the index, with the counter moved when something changed.
+	/// The state as this operation leaves it: the one it will write when it
+	/// changed something, else the stored one, nil when there is none.
+	fn state_id(&self) -> uuid::Uuid {
+		if self.changed {
+			self.next_state
+		} else {
+			self.index.state_id.unwrap_or_default()
+		}
+	}
+
+	/// Write the index, with the counter and the state moved when something
+	/// changed.
 	fn commit(mut self) -> Result<(), StoreError> {
 		self.commit_in_place()
 	}
@@ -529,6 +561,8 @@ impl Txn {
 	fn commit_in_place(&mut self) -> Result<(), StoreError> {
 		if self.changed {
 			self.index.state += 1;
+			self.index.state_id = Some(self.next_state);
+			self.next_state = uuid::Uuid::now_v7();
 			self.changed = false;
 			self.index.save(&self.path).map_err(|_| StoreError::Io)?;
 		}

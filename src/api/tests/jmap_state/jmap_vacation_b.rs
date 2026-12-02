@@ -187,3 +187,99 @@ async fn set_reports_the_state_before_and_after_and_honours_if_in_state() {
 	let after = crate::storage::vacation_store::read(dir.path(), "alice").expect("read");
 	assert!(after.is_enabled, "a mismatched ifInState changes nothing");
 }
+
+#[tokio::test]
+async fn the_state_is_a_uuid_that_only_a_write_moves() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let app = router(test_state(dir.path(), 0));
+	let token = TOKEN.as_str();
+	let get = || {
+		call(
+			&app,
+			token,
+			"VacationResponse/get",
+			json!({"accountId": "alice"}),
+		)
+	};
+	let missing = get().await;
+	assert_eq!(missing[1]["state"], uuid::Uuid::nil().to_string());
+	let args = json!({
+		"accountId": "alice",
+		"update": { "singleton": { "isEnabled": true } },
+	});
+	let written = call(&app, token, "VacationResponse/set", args).await;
+	let state = written[1]["newState"].as_str().expect("state").to_string();
+	let parsed = uuid::Uuid::parse_str(&state).expect("a uuid");
+	assert_eq!(parsed.get_version_num(), 7);
+	assert_eq!(get().await[1]["state"], state);
+	// Touching the file does not move the state.
+	let path = crate::storage::vacation_store::vacation_file(dir.path(), "alice").expect("path");
+	std::fs::OpenOptions::new()
+		.write(true)
+		.open(path)
+		.expect("open")
+		.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000))
+		.expect("set mtime");
+	assert_eq!(get().await[1]["state"], state);
+}
+
+#[tokio::test]
+async fn a_state_that_is_not_the_stored_one_is_a_mismatch() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let app = router(test_state(dir.path(), 0));
+	let token = TOKEN.as_str();
+	for stale in [
+		json!("1700000000000000000"),
+		json!("0"),
+		json!(7),
+		json!(uuid::Uuid::now_v7().to_string()),
+	] {
+		let args = json!({
+			"accountId": "alice",
+			"ifInState": stale,
+			"update": { "singleton": { "isEnabled": true } },
+		});
+		let response = call(&app, token, "VacationResponse/set", args).await;
+		assert_eq!(response[0], "error", "{stale}");
+		assert_eq!(response[1]["type"], "stateMismatch", "{stale}");
+	}
+	let after = crate::storage::vacation_store::read(dir.path(), "alice").expect("read");
+	assert!(!after.is_enabled, "a mismatched ifInState changes nothing");
+}
+
+#[tokio::test]
+async fn one_of_two_updates_naming_the_same_state_wins() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let app = router(test_state(dir.path(), 0));
+	let token = TOKEN.as_str();
+	let first = call(
+		&app,
+		token,
+		"VacationResponse/set",
+		json!({"accountId": "alice", "update": { "singleton": { "subject": "zero" } }}),
+	)
+	.await;
+	let state = first[1]["newState"].clone();
+	let update = |subject: &'static str| {
+		call(
+			&app,
+			token,
+			"VacationResponse/set",
+			json!({
+				"accountId": "alice",
+				"ifInState": state,
+				"update": { "singleton": { "subject": subject } },
+			}),
+		)
+	};
+	let (a, b) = tokio::join!(update("a"), update("b"));
+	let accepted = [&a, &b]
+		.iter()
+		.filter(|response| response[1]["updated"].get("singleton").is_some())
+		.count();
+	let refused = [&a, &b]
+		.iter()
+		.filter(|response| response[1]["type"] == "stateMismatch")
+		.count();
+	assert_eq!((accepted, refused), (1, 1), "{a} {b}");
+}

@@ -822,7 +822,7 @@ curl -sN -H "Authorization: Bearer $KEY" "$API/api/v1/events"
 ```
 
 ```text
-id: 1792346437.12
+id: 019a1b2c-3d4e-7f50-8a6b-7c8d9e0f1a2b
 event: queue
 data: {"topic":"queue"}
 ```
@@ -838,7 +838,11 @@ data: {"topic":"queue"}
 
 No address, subject, message content or credential is ever in an event. The
 `data` is `{"topic": "<name>"}` and the `id` is opaque: keep it, and send it
-back as `Last-Event-ID` when you reconnect.
+back as `Last-Event-ID` when you reconnect. It is a UUID that the server mints
+for each notification, so an id only means something to the server that sent
+it: another server, or the same one after a restart, does not know it and
+answers with the full refetch below. An id of the form `<number>.<number>`,
+sent before ids were UUIDs, is treated the same way.
 
 - **Coalescing.** Changes are looked for once a second, so a burst of queue
   activity is one `queue` event, and a reader that was slow gets one event per

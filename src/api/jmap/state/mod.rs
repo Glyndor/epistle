@@ -3,7 +3,8 @@
 //! Every state is a position in the account's change journal
 //! ([`crate::imap::changelog`]), which IMAP, POP3, SMTP delivery and JMAP all
 //! write through the same mailbox operations. The wire form is
-//! `base64url(kind || epoch || position)`: opaque to the client, identical
+//! `base64url(kind || epoch || position)` (1, 16 and 8 bytes; the epoch is the
+//! journal's UUID): opaque to the client, identical
 //! before and after a restart when nothing changed, and bound to the
 //! journal's epoch so a state from another account, or from before the
 //! account was re-created, is refused with `cannotCalculateChanges`.
@@ -31,16 +32,24 @@ pub(crate) enum Kind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct State {
 	pub kind: Kind,
-	pub epoch: u64,
+	pub epoch: uuid::Uuid,
 	pub position: u64,
 }
 
+/// The bytes of a state: the type, the journal's epoch, the position.
+const PAYLOAD_LEN: usize = 1 + 16 + 8;
+
+/// The bytes of a state minted while the epoch was a 64-bit number: the type,
+/// the number, the position. Still read, as the epoch [`changelog::legacy_epoch`]
+/// names, so a client's state survives the upgrade.
+const LEGACY_PAYLOAD_LEN: usize = 1 + 8 + 8;
+
 impl State {
 	pub(crate) fn encode(&self) -> String {
-		let mut payload = [0u8; 17];
+		let mut payload = [0u8; PAYLOAD_LEN];
 		payload[0] = self.kind as u8;
-		payload[1..9].copy_from_slice(&self.epoch.to_be_bytes());
-		payload[9..].copy_from_slice(&self.position.to_be_bytes());
+		payload[1..17].copy_from_slice(self.epoch.as_bytes());
+		payload[17..].copy_from_slice(&self.position.to_be_bytes());
 		base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(payload)
 	}
 
@@ -50,14 +59,24 @@ impl State {
 		let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
 			.decode(value)
 			.ok()?;
-		let payload: [u8; 17] = bytes.try_into().ok()?;
-		if payload[0] != expected as u8 {
+		if bytes.first() != Some(&(expected as u8)) {
 			return None;
 		}
+		let (epoch, position) = match bytes.len() {
+			PAYLOAD_LEN => (
+				uuid::Uuid::from_slice(&bytes[1..17]).ok()?,
+				u64::from_be_bytes(bytes[17..].try_into().ok()?),
+			),
+			LEGACY_PAYLOAD_LEN => (
+				changelog::legacy_epoch(u64::from_be_bytes(bytes[1..9].try_into().ok()?)),
+				u64::from_be_bytes(bytes[9..].try_into().ok()?),
+			),
+			_ => return None,
+		};
 		Some(Self {
 			kind: expected,
-			epoch: u64::from_be_bytes(payload[1..9].try_into().ok()?),
-			position: u64::from_be_bytes(payload[9..].try_into().ok()?),
+			epoch,
+			position,
 		})
 	}
 }
