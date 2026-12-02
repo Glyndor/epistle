@@ -39,3 +39,17 @@ pub(crate) async fn check(pool: &PgPool, table: &str, column: &str, key: &str, i
 	.await
 	.unwrap();
 }
+
+/// Replace the registry entry of `name` with a new identifier, as a removal
+/// followed by a recreation of the account does.
+pub(crate) fn replace_id(dir: &std::path::Path, name: &str) -> uuid::Uuid {
+	let id = uuid::Uuid::now_v7();
+	std::fs::write(
+		dir.join("account-ids.toml"),
+		format!(
+			"[[account]]\nname = '{name}'\nid = '{id}'\nsource = 'dynamic'\ncreated_at = 'now'\n"
+		),
+	)
+	.unwrap();
+	id
+}

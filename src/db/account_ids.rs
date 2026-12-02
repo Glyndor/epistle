@@ -3,27 +3,17 @@ use sqlx::PgPool;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
-/// The registry as it was read, and when.
-type Cached = (std::time::Instant, Vec<(String, Uuid)>);
-
 /// A registry location, scoped to one store rather than global process state.
 #[derive(Clone, Default)]
 pub struct AccountIds {
 	dir: Option<PathBuf>,
-	/// The registry as it was read last, for a few seconds, so a flood of
-	/// failed sign-ins does not read the file again for each one.
-	cache: std::sync::Arc<std::sync::Mutex<Option<Cached>>>,
 }
-
-/// How long a read of the registry is reused by the lookups of the writes.
-const CACHE_FOR: std::time::Duration = std::time::Duration::from_secs(5);
 
 impl AccountIds {
 	/// Resolve against this data directory on every write, including after reloads.
 	pub fn new(data_dir: &Path) -> Self {
 		Self {
 			dir: Some(data_dir.to_path_buf()),
-			cache: Default::default(),
 		}
 	}
 
@@ -37,23 +27,14 @@ impl AccountIds {
 			.map_err(sqlx::Error::Io)
 	}
 
-	/// The entries for a write of the security tables. A registry that cannot
-	/// be read gives no identifier and a warning: the failure or the ban of a
-	/// sign-in is recorded either way, and the backfill fills the identifier in
-	/// later.
-	async fn cached(&self) -> Vec<(String, Uuid)> {
-		if let Some((at, entries)) = self.cache.lock().ok().and_then(|held| held.clone())
-			&& at.elapsed() < CACHE_FOR
-		{
-			return entries;
-		}
+	/// The entries for a write of the security tables, read fresh each time so
+	/// a replaced account never keeps the identifier of the previous one. A
+	/// registry that cannot be read gives no identifier and a warning: the
+	/// failure or the ban of a sign-in is recorded either way, and the backfill
+	/// fills the identifier in later.
+	async fn current(&self) -> Vec<(String, Uuid)> {
 		match self.entries().await {
-			Ok(entries) => {
-				if let Ok(mut held) = self.cache.lock() {
-					*held = Some((std::time::Instant::now(), entries.clone()));
-				}
-				entries
-			}
+			Ok(entries) => entries,
 			Err(error) => {
 				tracing::warn!(%error, "the account identifier registry cannot be read; rows are written without an identifier");
 				Vec::new()
@@ -67,7 +48,7 @@ impl AccountIds {
 			return Ok(None);
 		}
 		Ok(self
-			.cached()
+			.current()
 			.await
 			.into_iter()
 			.find(|(name, _)| name == scope)
@@ -76,7 +57,7 @@ impl AccountIds {
 
 	/// Authentication keys are lowercased. Ambiguous names have no known id.
 	pub async fn account(&self, account: &str) -> Result<Option<Uuid>, sqlx::Error> {
-		let entries = self.cached().await;
+		let entries = self.current().await;
 		let mut matches = entries
 			.into_iter()
 			.filter(|(name, _)| name.eq_ignore_ascii_case(account));
