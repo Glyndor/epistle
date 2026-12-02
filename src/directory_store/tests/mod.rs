@@ -6,6 +6,7 @@ pub(super) mod base;
 pub(super) mod case_duplicates;
 pub(super) mod cross_handle;
 pub(super) mod external_claims;
+pub(super) mod leftover_trace;
 pub(super) mod lowercase;
 pub(super) mod paused;
 pub(super) mod protocols_and_reload;

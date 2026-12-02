@@ -50,6 +50,10 @@ const EXEMPT: &[&str] = &[
 /// cannot run on a bare temporary setup.
 const SKIPPED: &[(&str, &str)] = &[
 	(
+		"account purge-trace",
+		"takes the store exclusively and deletes what a removed account left; src/cli/account/purge_trace/tests.rs",
+	),
+	(
 		"deliverability test",
 		"sends mail and reads the network's DNS; src/cli/deliverability/tests",
 	),

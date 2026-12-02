@@ -62,6 +62,22 @@ pub enum Subcommand {
 		#[arg(long, short = 'y')]
 		yes: bool,
 	},
+	/// Delete the data a name left on disk after its account went away.
+	///
+	/// An account removed outside `account remove` (cut from `mail.toml`,
+	/// dropped from the SQL or LDAP directory) leaves its mailbox, blobs,
+	/// correspondents and suppression list. A new account cannot take the name
+	/// until they are gone, and so are the app passwords and API keys bound to
+	/// it. Refused while any account holds the name. Needs the server stopped.
+	PurgeTrace {
+		/// The name the data was left under.
+		#[arg(value_name = "NAME", value_parser = crate::cli::account::name::parse_exact)]
+		name: String,
+		/// Skip the interactive confirmation. A non-interactive run without
+		/// `--yes` is refused with exit code 2.
+		#[arg(long, short = 'y')]
+		yes: bool,
+	},
 	/// Change an account's password.
 	///
 	/// Update the password for an account: asked twice with echo off on a

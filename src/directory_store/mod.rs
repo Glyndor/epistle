@@ -31,6 +31,7 @@ mod reload_api;
 pub use masked::{MaskedAddress, MaskedAddressStore, MaskedAddressView};
 
 pub mod removal;
+pub mod trace;
 pub use removal::{QueuePolicy, Removed, remove_account, remove_account_if};
 
 pub mod sql;

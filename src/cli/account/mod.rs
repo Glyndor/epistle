@@ -34,6 +34,7 @@ pub(super) mod list_aliases;
 mod log_id;
 pub(super) mod name;
 mod parse;
+mod purge_trace;
 pub(super) mod reload;
 mod store_access;
 mod subcommand;
@@ -126,6 +127,9 @@ pub(super) fn run(
 				}
 			};
 			super::accounts::remove_reporting(&config, &name, queue, yes, out, json)
+		}
+		Subcommand::PurgeTrace { name, yes } => {
+			purge_trace::run(config_path, &name, yes, out, json)
 		}
 		Subcommand::Password { name } => {
 			let store = match prepare(config_path, &name) {

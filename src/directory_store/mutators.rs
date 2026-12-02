@@ -67,6 +67,7 @@ impl AccountStore {
 			if let Some((known, addresses)) = holder {
 				return Err(name_conflict(&known, &addresses));
 			}
+			super::trace::refuse_leftover(&self.path, &account.name)?;
 			for raw in &account.addresses {
 				if self.address_taken(&state.accounts, None, raw) {
 					return Err(StoreError::Duplicate(raw.to_string()));

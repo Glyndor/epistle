@@ -151,12 +151,12 @@ fn creating_an_account_does_not_make_its_mailbox_directory() {
 }
 
 #[test]
-fn an_account_is_created_when_there_is_no_directory_to_hold_a_marker() {
+fn an_account_is_created_when_the_marker_cannot_be_written() {
 	let dir = tempfile::tempdir().expect("tempdir");
 	let store = open(dir.path(), &[]);
-	// A file where the account directory would be: no marker can go there.
-	std::fs::create_dir_all(dir.path().join("accounts")).expect("accounts");
-	std::fs::write(dir.path().join("accounts/bob"), "not a directory").expect("file");
+	// A directory where the marker would be: no marker can go there, and an
+	// empty directory is not a trace of another account.
+	std::fs::create_dir_all(dir.path().join("accounts/bob/account.id")).expect("blocker");
 	store
 		.add(dynamic("bob"))
 		.expect("the account is created anyway");

@@ -103,7 +103,7 @@ fn parse_missing(missing: &str) -> Option<(Insert, String)> {
 /// Which pickable thing `value` names under the subcommand `path`.
 fn classify(path: &[&str], value: &str, positionals: &[String]) -> Option<Kind> {
 	match (path, value) {
-		(["account", "add"], _) | (["alias", "add"], _) => None,
+		(["account", "add" | "purge-trace"], _) | (["alias", "add"], _) => None,
 		(["account", ..], "NAME") => Some(Kind::Account),
 		(["account", "catch-all", ..], "DOMAIN") => Some(Kind::Domain),
 		(["export" | "import" | "mobileconfig"], "NAME") => Some(Kind::Account),
