@@ -232,16 +232,38 @@ impl Journal {
 	/// collide may have written their secrets to the same place, so it is
 	/// not continued: a secret already overwritten cannot be rebuilt.
 	fn check_identities(&self) -> Result<(), String> {
-		let mut seen = std::collections::HashMap::new();
+		let mut names = std::collections::HashMap::new();
+		let mut ids = std::collections::HashMap::new();
 		for (index, step) in self.steps.iter().enumerate() {
-			if self.version == VERSION && !step.id.is_some_and(|id| id.get_version_num() == 7) {
+			// A format 1 journal that carries an id was not written by any
+			// build: its secrets sit under the old names, not under the id.
+			if self.version == LEGACY_VERSION && step.id.is_some() {
 				return Err(format!(
-					"step {} has no valid id, so the journal cannot be trusted; move it away only \
-					 once you know what it rotated",
+					"step {} has an id in a format 1 journal; the run is not continued",
 					index + 1
 				));
 			}
-			if let Some(first) = seen.insert(step.secret_key(), index) {
+			if self.version == VERSION {
+				if !step.id.is_some_and(|id| {
+					id.get_version_num() == 7 && id.get_variant() == uuid::Variant::RFC4122
+				}) {
+					return Err(format!(
+						"step {} has no valid id, so the journal cannot be trusted; move it away \
+						 only once you know what it rotated",
+						index + 1
+					));
+				}
+				if let Some(id) = step.id
+					&& let Some(first) = ids.insert(id, index)
+				{
+					return Err(format!(
+						"steps {} and {} repeat an id; the run is not continued",
+						first + 1,
+						index + 1
+					));
+				}
+			}
+			if let Some(first) = names.insert(step.secret_key(), index) {
 				return Err(format!(
 					"steps {} and {} would keep their new secret under the same name, so the run \
 					 is not continued: move this journal and secrets.json away only once you know \

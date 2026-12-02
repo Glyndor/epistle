@@ -490,6 +490,10 @@ name = "limits_docs"
 path = "tests/contracts/limits_docs.rs"
 
 [[test]]
+name = "rotation_journal"
+path = "tests/contracts/rotation_journal.rs"
+
+[[test]]
 name = "mta_sts_serve"
 path = "tests/contracts/mta_sts_serve.rs"
 
