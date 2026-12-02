@@ -27,6 +27,14 @@ pub struct Alias {
 	/// refused at load.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub list_id: Option<String>,
+	/// Who may write to the alias (`allow_from`, `deny_from`), checked besides
+	/// the rules of each member account. Empty lists, which allow everybody,
+	/// are not written. Set with `epistle alias rules`.
+	#[serde(
+		default,
+		skip_serializing_if = "crate::address_rules::AddressRules::is_empty"
+	)]
+	pub rules: crate::address_rules::AddressRules,
 }
 
 /// Aliases hide their membership by default (privacy / secure by default).
@@ -69,6 +77,16 @@ impl Alias {
 				));
 			}
 		}
+		// An alias only receives mail, so it has the two lists about senders.
+		if !self.rules.allow_to.is_empty() || !self.rules.deny_to.is_empty() {
+			return Err(format!(
+				"alias {} has allow_to or deny_to rules, which only an account has",
+				self.address
+			));
+		}
+		self.rules
+			.validate()
+			.map_err(|why| format!("alias {}: rules {why}", self.address))?;
 		if let Some(list_id) = &self.list_id
 			&& !usable_list_id(list_id)
 		{

@@ -7,6 +7,7 @@ use crate::antispam::scopes::{Checks, SpamNumbers, Target};
 use crate::dmarc::author::{AuthorDomain, author_domain};
 use crate::smtp::address::Address;
 use crate::smtp::directory::Resolution;
+use crate::smtp::reply::Reply;
 use crate::smtp::session::AcceptedMessage;
 
 use super::Server;
@@ -70,6 +71,72 @@ impl Server {
 			&& targets
 				.iter()
 				.all(|target| scopes.favours_sender(&envelope.to_string(), target))
+	}
+
+	/// The refusal for `message` when a recipient's rules list the senders
+	/// it accepts (`allow_from`) and nothing verified this one.
+	///
+	/// A recipient with a non-empty `allow_from` accepts an envelope sender
+	/// that is on the list only when this server verified it: a local account
+	/// signed in, or SPF passed for its domain, or a DKIM signature of the
+	/// same organization did (`message.sender_verified`). SPF and DKIM are
+	/// only known after the message arrived, so this is decided here and not
+	/// at `RCPT TO`; the reply is the permanent `550 5.7.1` the list gives
+	/// at `RCPT TO`, it is sent for the whole message, and nothing is stored
+	/// and no bounce goes to the forged sender. Mail from a relay listed in
+	/// `[smtp] trusted_networks` is never verified, so it is refused here too.
+	pub(super) fn sender_unverified(&self, message: &AcceptedMessage) -> Option<Reply> {
+		if message.sender_verified {
+			return None;
+		}
+		let directory = self.directory.current();
+		let mut proof = Vec::new();
+		let mut alias = false;
+		for address in message
+			.recipients
+			.iter()
+			.filter_map(|recipient| Address::parse(recipient).ok())
+		{
+			let resolution = directory.resolve(&address);
+			if !directory
+				.inbound_rules(&address, &resolution)
+				.iter()
+				.any(|rules| rules.needs_verified_sender())
+			{
+				continue;
+			}
+			// Who asked for proof, by pseudonym: the account itself, or the
+			// members of an alias whose own lists ask for it.
+			match &resolution {
+				Resolution::Account(account) => proof.push(crate::log_id::account(account)),
+				Resolution::Alias(members) => {
+					alias = true;
+					proof.extend(
+						members
+							.iter()
+							.filter(|member| {
+								directory
+									.account_rules(member)
+									.is_some_and(|rules| rules.needs_verified_sender())
+							})
+							.map(|member| crate::log_id::account(member)),
+					);
+				}
+				Resolution::NotLocal | Resolution::UnknownUser => {}
+			}
+		}
+		if proof.is_empty() && !alias {
+			return None;
+		}
+		tracing::info!(
+			accounts = %proof.join(","),
+			alias,
+			"refused at the end of the message: the sender is not verified"
+		);
+		Some(Reply::single(
+			550,
+			"5.7.1 sender not verified for this recipient",
+		))
 	}
 
 	/// The thresholds and delays that apply to `message`: the server's own,

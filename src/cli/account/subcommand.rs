@@ -173,6 +173,30 @@ pub enum Subcommand {
 		#[arg(value_name = "STATE")]
 		state: String,
 	},
+	/// Accept mail to the account only from these senders.
+	///
+	/// Adds addresses (`user@example.com`), domains (`example.com`) or
+	/// subdomains (`*.example.com`) to the list of envelope senders the account
+	/// accepts. An empty list accepts everybody. A sender on the list must also
+	/// have passed SPF or DKIM, or be a local account that signed in. `--remove`
+	/// takes entries off.
+	AllowFrom(rules::EntriesArgs),
+	/// Let the account send only to these recipients.
+	///
+	/// Adds addresses, domains or subdomains to the list of recipients the
+	/// account may send to, over SMTP submission. An empty list allows every
+	/// recipient. `--remove` takes entries off.
+	AllowTo(rules::EntriesArgs),
+	/// Refuse mail to the account from these senders.
+	///
+	/// A deny entry wins over an allow entry. `--remove` takes entries off.
+	DenyFrom(rules::EntriesArgs),
+	/// Forbid the account to send to these recipients.
+	///
+	/// A deny entry wins over an allow entry. `--remove` takes entries off.
+	DenyTo(rules::EntriesArgs),
+	/// Manage the allow and deny lists as a whole.
+	Rules(rules::RulesArgs),
 	/// Print the public view of an account, never its secrets.
 	///
 	/// Print the public view of an account (addresses, disabled, quota,

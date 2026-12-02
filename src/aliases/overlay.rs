@@ -23,14 +23,26 @@ pub fn digest(aliases: &[Alias]) -> String {
 				list.sort();
 				list.join(",")
 			};
-			format!(
+			let mut line = format!(
 				"{}|{}|{}|{}|{}",
 				alias.address.trim().to_ascii_lowercase(),
 				sorted(&alias.members),
 				sorted(&alias.senders),
 				alias.hidden,
 				alias.list_id.as_deref().unwrap_or("")
-			)
+			);
+			// Rules count only when there are some, so the digest of a table
+			// without them is the one every earlier release computed.
+			if !alias.rules.is_empty() {
+				line.push_str(&format!(
+					"|{}|{}|{}|{}",
+					sorted(&alias.rules.allow_from),
+					sorted(&alias.rules.allow_to),
+					sorted(&alias.rules.deny_from),
+					sorted(&alias.rules.deny_to)
+				));
+			}
+			line
 		})
 		.collect();
 	lines.sort();

@@ -11,6 +11,7 @@ use std::process::ExitCode;
 
 use clap::{ArgAction, Args, Subcommand};
 
+use crate::address_rules::RuleList;
 use crate::aliases::view::{self, AliasRow};
 use crate::config::Config;
 
@@ -20,9 +21,11 @@ pub(in crate::cli) use helpers::disabled_set;
 
 mod dispatch;
 mod helpers;
+mod rules;
 mod state;
 mod writers;
 use dispatch::{Outcome, execute};
+pub use rules::RulesArgs;
 
 /// Multi-target alias administration.
 #[derive(Debug, Subcommand)]
@@ -62,6 +65,8 @@ pub enum AliasCli {
 	Member(MemberArgs),
 	/// Edit the allowed senders for one alias.
 	Sender(SenderArgs),
+	/// Limit who may write to an alias: allow and deny lists of senders.
+	Rules(RulesArgs),
 	/// Enable an alias that was previously disabled.
 	Enable {
 		/// The alias address.
@@ -219,7 +224,16 @@ fn show(config: &Config, address: &str, json: bool, out: &mut impl Write) -> std
 	let row = view::row(config, address)
 		.ok_or_else(|| std::io::Error::other("alias not found".to_string()))?;
 	if json {
-		serde_json::to_writer(&mut *out, &row).map_err(std::io::Error::other)?;
+		let mut value = serde_json::to_value(&row).map_err(std::io::Error::other)?;
+		// The lists appear when the alias has rules, so an alias without
+		// them keeps the object it always had.
+		if let Some(alias) = helpers::find_alias(config, address).filter(|a| !a.rules.is_empty()) {
+			value["rules"] = serde_json::json!({
+				"allow_from": alias.rules.allow_from,
+				"deny_from": alias.rules.deny_from,
+			});
+		}
+		serde_json::to_writer(&mut *out, &value).map_err(std::io::Error::other)?;
 		writeln!(out)?;
 		return Ok(());
 	}
@@ -240,6 +254,18 @@ fn show(config: &Config, address: &str, json: bool, out: &mut impl Write) -> std
 		"enabled\t{}",
 		if row.enabled { "true" } else { "false" }
 	)?;
+	// The lists appear when the alias has rules.
+	if let Some(alias) = helpers::find_alias(config, address).filter(|a| !a.rules.is_empty()) {
+		for list in [RuleList::AllowFrom, RuleList::DenyFrom] {
+			let entries = alias.rules.list(list);
+			let shown = if entries.is_empty() {
+				"(none)".to_string()
+			} else {
+				entries.join(",")
+			};
+			writeln!(out, "{}\t{shown}", list.key())?;
+		}
+	}
 	Ok(())
 }
 

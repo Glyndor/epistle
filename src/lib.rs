@@ -11,6 +11,7 @@
 #![deny(missing_docs)]
 
 pub mod acme;
+pub mod address_rules;
 pub mod alerts;
 pub mod aliases;
 pub mod antispam;

@@ -2688,6 +2688,77 @@ Rules:
 - `quota_bytes` is enforced on `POST /jmap/upload` alongside the per-account quota, with the JMAP limit problem type (`urn:ietf:params:jmap:error:limit`, `limit: "tenant_storage"`, HTTP `507`).
 - `submission_rate_limit_per_min` is enforced on SMTP submission, `POST /api/v1/send` and JMAP `EmailSubmission/set` with one counter per tenant shared by the three, counted and charged like the per-account limit (one unit per recipient, once, when the message is accepted, together with the per-account limit or not at all). An account with addresses in two tenants is charged by both. On SMTP submission a tenant is also charged for a message sent under one of its addresses that the account may send as, such as a list it belongs to in another domain: the envelope sender, asked at `MAIL FROM`, and the addresses in `From` and `Sender`, asked at the end of the data. Only addresses the account may send as are counted. The refusal is the one the per-account limit gives and does not name the tenant.
 
+### Rules of an account or an alias
+
+Who may write to an account or an alias, and to whom an account may write, is
+kept as four lists per account (`accounts.toml`, in the data directory) and two
+per multi-target alias (`address-aliases.toml`). They are set with `epistle
+account allow-from`, `allow-to`, `deny-from` and `deny-to`, and with `epistle
+alias rules`; see [the CLI reference](cli.md#accounts). Only a dynamic account
+has them: the file `accounts.toml` is the one the commands write.
+
+```toml
+# <data_dir>/accounts.toml, written by the commands; do not copy it into mail.toml
+[[accounts]]
+name = "invoices"
+addresses = ["invoices@example.org"]
+password_hash = "..."
+
+[accounts.rules]
+allow_from = ["billing.example.net", "ap@supplier.example.com"]
+deny_to = ["*.blocked.example.net"]
+```
+
+| List | Meaning |
+|---|---|
+| `allow_from` | Envelope senders accepted for mail addressed to the account or alias. Empty means everybody. A sender on it must also have passed SPF or DKIM, or be a local account that signed in. |
+| `deny_from` | Envelope senders refused for mail addressed to the account or alias. Wins over `allow_from`. |
+| `allow_to` | Recipients the account may send to over SMTP submission. Empty means every recipient. Accounts only. |
+| `deny_to` | Recipients the account may not send to. Wins over `allow_to`. Accounts only. |
+
+Entries have the shapes of the [`[[antispam_scope]]`](#antispam_scope) lists
+below: `user@example.com` (that address), `example.com` (that domain and not its
+subdomains) and `*.example.com` (every subdomain). They are stored lower case,
+with a Unicode domain as its A-label. A list holds up to 4096 entries. An empty
+list is not written, so an account that never had rules keeps a file with no new
+key, and a release that does not know the lists ignores them in
+`accounts.toml`.
+
+The lists apply to every sender, a local one included, and an alias with rules
+applies them in addition to the rules of each member account: mail to the alias
+is refused when the alias or any member refuses the sender. The null sender
+`<>` is on no list, so it is refused by a non-empty `allow_from`. An entry names
+the address as written in the envelope: `ana@example.org` does not match
+`ana+tag@example.org`.
+
+A refusal is a permanent `550 5.7.1` before any data: `sender not accepted for
+this recipient` at `RCPT TO`, `sending to ADDRESS is not allowed for this
+account` for a recipient the account may not write to, and `sender not verified
+for this recipient` at the end of the message when the sender is on an
+`allow_from` list and neither SPF nor DKIM passed for it (that is only known
+after the message arrived, and the refusal then covers the whole message).
+Nothing is stored and no bounce is sent. Mail from a relay in `[smtp]
+trusted_networks` is never verified, so a recipient with an `allow_from` list
+refuses it. Each refusal writes a log line with the pseudonym of the account
+(see "Logs and account names" in the security guide) and no address.
+
+The lists are checked by the SMTP server, on port 25 and on submission.
+`POST /api/v1/send` and JMAP `EmailSubmission/set` do not check them yet.
+
+`senders.deny` and `senders.deny_recipients` of an `[[antispam_scope]]` entry
+with `account` take the same entries as `deny_from` and `deny_to`, and are
+retired in their favour for a dynamic account. Both keys stay valid in this
+release and keep their effect: the configuration file is the operator's, so the
+server does not edit it. `epistle config-check` names, for each entry that uses
+one, the command that sets the list in the account, and the server writes the
+number of such entries to the log when it starts. The two pairs differ in one
+respect: `senders.deny` refuses only mail that comes from outside, so an
+account of this server that signed in is not refused by it, while `deny_from`
+applies to every sender. `deny_recipients` and `deny_to` act alike. Entries of a
+domain, tenant or server scope are not affected, a static account keeps the keys
+because it has no lists of its own, and `senders.allow` is a different list (it
+favours a verified sender and refuses nobody).
+
 ### `[[antispam_scope]]`
 
 Antispam settings for one tenant, one domain or one account, on top of the
@@ -2714,8 +2785,8 @@ max_attachment_bytes = 5000000
 |---|---|
 | `tenant` / `domain` / `account` | The target, exactly one. A tenant is the `name` of a `[[tenant]]`; a domain must be in `domains`; an account is a name from any source (the file, the API, a directory), and a name that does not exist has no effect. |
 | `senders.allow` | Envelope senders favoured when this server verified them. See "Allow lists never override authentication". |
-| `senders.deny` | Envelope senders refused at `RCPT TO` with `550 5.7.1 sender not accepted for this recipient`, before any data, so nothing is stored and no bounce goes to a forged address. |
-| `senders.deny_recipients` | Recipients an authenticated account may not write to, refused at `RCPT TO` with `550 5.7.1 sending to this recipient is not allowed`, with no queue entry. Unlike `[[transport]] kind = "fail"` it covers subdomains and answers at once. |
+| `senders.deny` | Envelope senders refused at `RCPT TO` with `550 5.7.1 sender not accepted for this recipient`, before any data, so nothing is stored and no bounce goes to a forged address. In an entry with `account` for a dynamic account, the key is retired in favour of `epistle account deny-from` (see [Rules of an account or an alias](#rules-of-an-account-or-an-alias)); it still applies, and `epistle config-check` names the command. For a static account the key stays, as the account has no lists of its own. |
+| `senders.deny_recipients` | Recipients an authenticated account may not write to, refused at `RCPT TO` with `550 5.7.1 sending to this recipient is not allowed`, with no queue entry. Unlike `[[transport]] kind = "fail"` it covers subdomains and answers at once. In an entry with `account` for a dynamic account, the key is retired in favour of `epistle account deny-to`; it still applies, and `epistle config-check` names the command. For a static account the key stays. |
 | `bayes_junk_at`, `bayes_reject_at` | The junk and reject thresholds of the `[antispam]` section for the mail of this scope. Absent keeps the next wider scope's value. A reject threshold below the junk one in the same entry is refused at load; after resolution it is raised to the junk one, so the rejected band stays inside the junked one. |
 | `greylist_delay_secs` | Greylisting for this scope, in seconds (at most 86400). `0` turns it off here even when the server greylists; a number turns it on here even when the server does not (the greylist store is then built at start). |
 | `first_time_sender_delay_secs` | The wait of a sender never seen before (at most 300, the connection waits it out). Needs `[database]` like the server-wide key. |

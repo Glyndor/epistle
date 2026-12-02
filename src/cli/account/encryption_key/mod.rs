@@ -28,6 +28,11 @@ pub(super) fn show_json(
 	match serde_json::from_slice::<serde_json::Value>(&plain) {
 		Ok(serde_json::Value::Object(mut view)) => {
 			view.insert("encryption_key".into(), key.into());
+			// The lists appear when the account has rules, so an account
+			// without them keeps the object it always had.
+			if let Some(rules) = store.rules(name).filter(|rules| !rules.is_empty()) {
+				view.insert("rules".into(), super::rules::rules_json(&rules));
+			}
 			crate::cli::json_out::print(out, &serde_json::Value::Object(view))
 		}
 		_ => match out.write_all(&plain) {

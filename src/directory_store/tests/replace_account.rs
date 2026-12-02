@@ -13,6 +13,7 @@ fn store(dir: &std::path::Path) -> AccountStore {
 	)
 	.expect("open store")
 	.with_aliases(vec![crate::config::Alias {
+		rules: Default::default(),
 		address: "team@example.org".to_string(),
 		members: vec!["bob@example.org".to_string()],
 		senders: Vec::new(),

@@ -621,6 +621,42 @@ instead of being read as whichever primitive the verifier happened to use.
   person will read; keep it short and human, because the alternative is a
   real person hitting a wall.
 
+### Allow and deny lists of an account or an alias
+
+An account can limit who writes to it and to whom it writes
+(`epistle account allow-from`, `allow-to`, `deny-from`, `deny-to`), and an alias
+can limit who writes to it (`epistle alias rules`). The lists are checked when
+the SMTP server accepts the message, before anything is stored, and a refusal is
+a permanent `550 5.7.1` with no bounce, so a forged sender gets no backscatter
+and a stolen credential cannot mail the world from the domain's reputation.
+
+- **The sender is a claim.** An envelope sender on `allow_from` is accepted only
+  when this server verified it: a local account signed in, or SPF passed for its
+  domain, or a DKIM signature of the same organization did. That is known after
+  the message arrived, so it is decided at the end of the message, with the
+  reply `550 5.7.1 sender not verified for this recipient`, for the whole
+  message. Without a DNS resolver (`[dns]`), and for a relay in
+  `[smtp] trusted_networks`, nothing is verified, so such a recipient accepts
+  mail only from local accounts.
+- **The lists apply to everybody**, local accounts included, and an empty allow
+  list allows everybody. A deny entry wins over an allow entry. The null sender
+  is on no list.
+- **An alias adds to its members.** Mail to an alias is refused when the alias
+  or any member account refuses the sender.
+- **The server's own sending is not covered**: forwards, Sieve redirects,
+  vacation replies and delivery notices are not messages submitted by the
+  account. `POST /api/v1/send` and JMAP `EmailSubmission/set` do not check the
+  lists yet; SMTP submission does.
+- **Nothing leaves the log but a pseudonym.** A refusal logs the account's
+  `acct-` pseudonym and, for a refused recipient, its domain; never an address.
+
+The lists are held in `accounts.toml` and `address-aliases.toml` and are edited
+by commands, so a change needs no restart. An `[[antispam_scope]]` entry for an
+account with `senders.deny` or `senders.deny_recipients` is the same kind of
+list in the configuration file and keeps working (`senders.deny` does not
+refuse accounts of this server that sign in, which `deny_from` does); see
+[the configuration reference](configuration.md#rules-of-an-account-or-an-alias).
+
 ## Data at rest
 
 epistle does not encrypt the data volume itself, and its own message

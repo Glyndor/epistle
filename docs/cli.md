@@ -31,7 +31,7 @@ forward). Policy refusals exited `2` before they had their own code.
 
 | Resource | Actions | Older flat form (hidden, still works) |
 |---|---|---|
-| `account` | `list`, `show`, `add`, `remove`, `purge-trace`, `password`, `enable`, `disable`, `address add\|remove`, `quota`, `protocols`, `set`, `save-sent`, `find-log-id` | `accounts`, `account-add`, `account-remove` |
+| `account` | `list`, `show`, `add`, `remove`, `purge-trace`, `password`, `enable`, `disable`, `address add\|remove`, `quota`, `protocols`, `set`, `save-sent`, `allow-from`, `allow-to`, `deny-from`, `deny-to`, `rules clear`, `find-log-id` | `accounts`, `account-add`, `account-remove` |
 | `account forward` | `list`, `add`, `remove` | |
 | `account catch-all` | `list`, `add`, `remove` | |
 | `account 2fa` | `show`, `disable` | |
@@ -1180,6 +1180,27 @@ cannot route to; the API takes only accounts of this server.
 `enable` and `disable` write `<data_dir>/aliases.json` and do not touch the
 alias file. `--dry-run` prints the diff of the alias file without writing.
 
+### Who may write to an alias
+
+```sh
+epistle alias rules allow-from team@example.org example.org partner@example.net
+epistle alias rules deny-from team@example.org '*.spam.example.net'
+epistle alias rules allow-from team@example.org partner@example.net --remove
+epistle alias rules clear team@example.org [--list allow-from|deny-from]
+```
+
+An alias has the two lists about senders, `allow-from` and `deny-from`, with
+the entries and the meaning described for `epistle account allow-from`: an
+empty `allow-from` accepts everybody, a sender on a non-empty one must also
+have passed SPF or DKIM, a `deny-from` entry wins, and a refusal is a `550
+5.7.1` at `RCPT TO`. They apply besides the lists of each member account, so
+mail to the alias is refused when the alias or any of its members refuses the
+sender. An alias does not send mail, so it has no `allow-to` or `deny-to`.
+`show` prints the lists once the alias has any, and `--dry-run` prints the diff
+of the alias file. The rules are written to `<data_dir>/address-aliases.toml`
+with the alias; a release that predates them refuses a file in which an alias
+has rules, so clear them (`rules clear`) before going back to such a release.
+
 ## Antispam (`epistle antispam`)
 
 ```sh
@@ -2110,7 +2131,12 @@ Only `epistle init` turns one into the other: it derives the name from the addre
 | `epistle account set N --default-class CLASS` | The [mail class](evidence.md) granted to the account's mail when neither the request nor the credential names one: `transactional`, `marketing`, `personal`, or `none` to clear it. |
 | `epistle account set N [--send on\|off] [--receive on\|off]` | Turn sending and receiving on or off for the account, independent of `disable` (sign-in) and of `protocols`. Both are on by default, and a switch left out keeps its state. `--default-class` does not combine with them. Dynamic accounts only; a static one carries `send` and `receive` keys in the configuration. `show` and `list --json` report both. |
 | `epistle account save-sent N on\|off` | Save a copy of every message the account sends into its `Sent` folder. Default on; `off` is the per-account opt-out. The app-password override (`app-password create --save-sent`) wins when set. |
-| `epistle account show N [--json]` | Public view: log id (the pseudonym of the account identifier, `acct-` and 32 hex characters; the name-derived form of 12 until the account has one), the account identifier (`id`, or `unset` until the server has given one), addresses, disabled, send, receive, quota, protocols, and the at-rest key that protects its new mail (owner and key id, with the reason when a tenant account stays on the server key). Works for static accounts. Never a secret. |
+| `epistle account allow-from N ENTRY... [--remove] [--dry-run]` | Accept mail to the account only from these envelope senders. `ENTRY` is an address (`user@example.com`), a domain (`example.com`, that domain only) or its subdomains (`*.example.com`), in any case. An empty list accepts everybody. A sender on the list must also have passed SPF or DKIM, or be a local account that signed in. A sender that is not on the list is refused at `RCPT TO` with `550 5.7.1`, before any data, so nothing is stored and no bounce is sent. The lists apply to every sender, local ones included, and to the null sender `<>`, which is on no list. `--remove` takes entries off, `--dry-run` prints the lists the command would leave and writes nothing. Dynamic accounts only. |
+| `epistle account allow-to N ENTRY... [--remove] [--dry-run]` | Let the account send only to these recipients over SMTP submission. A recipient that is not on the list is refused at `RCPT TO` with `550 5.7.1` naming the recipient, so the message never reaches the queue. An empty list allows every recipient. |
+| `epistle account deny-from N ENTRY... [--remove] [--dry-run]` | Refuse mail to the account from these envelope senders, with the same reply. A deny entry wins over an allow entry. Same entries as `allow-from`, and the same as `senders.deny` of an account `[[antispam_scope]]`, which it replaces; unlike that key, it also refuses accounts of this server that sign in. |
+| `epistle account deny-to N ENTRY... [--remove] [--dry-run]` | Forbid the account to send to these recipients. Same effect as `senders.deny_recipients` of an account `[[antispam_scope]]`, which it replaces. |
+| `epistle account rules clear N [--list allow-from\|allow-to\|deny-from\|deny-to] [--dry-run]` | Empty the four lists of the account, or only the one named. |
+| `epistle account show N [--json]` | Public view: log id (the pseudonym of the account identifier, `acct-` and 32 hex characters; the name-derived form of 12 until the account has one), the account identifier (`id`, or `unset` until the server has given one), addresses, disabled, send, receive, quota, protocols, and the at-rest key that protects its new mail (owner and key id, with the reason when a tenant account stays on the server key), and `allow_from`, `allow_to`, `deny_from` and `deny_to` (as arrays under `rules` with `--json`) when the account has any. Works for static accounts. Never a secret. |
 | `epistle account find-log-id acct-…` | Map a log pseudonym back to its account. Takes both forms: `acct-` and 32 hex characters (derived from the account identifier) is looked up in the identifier registry and also finds an account that was removed, printed as `name (removed)` and listed under `removed` in `--json` (`accounts` holds only the ones that still exist); `acct-` and 12 hex characters (derived from the name, as older releases wrote it) is matched against the account names and addresses. A pseudonym that matches nothing prints nothing and exits 2. |
 | `epistle account forward list\|add\|remove N [ADDR]` | Also send the account's mail to `ADDR`. Refuses the account's own addresses, an invalid address, and any forward while neither `srs_secret` nor an `[[srs_domain]]` is set (without SRS the copy fails SPF at the next hop). |
 | `epistle account catch-all list\|add\|remove N [DOMAIN]` | Deliver mail for unknown users of `DOMAIN` to the account. `DOMAIN` must be a configured domain (not an alias) that no other account catches. |

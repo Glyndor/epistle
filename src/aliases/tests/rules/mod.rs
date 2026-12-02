@@ -7,6 +7,7 @@ use crate::aliases::edit::{self, NewAlias, rules::MAX_MEMBERS};
 use crate::aliases::{AliasError, Change, Origin};
 use crate::config::Config;
 
+mod lists;
 mod members;
 mod reach;
 mod roles;

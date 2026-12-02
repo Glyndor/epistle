@@ -5,6 +5,7 @@ use crate::config::Alias;
 
 fn alias(address: &str, members: &[&str]) -> Alias {
 	Alias {
+		rules: Default::default(),
 		address: address.to_string(),
 		members: members.iter().map(|member| member.to_string()).collect(),
 		senders: Vec::new(),
@@ -62,4 +63,37 @@ fn an_alias_is_found_in_any_case() {
 	};
 	assert!(file.alias("TEAM@Example.ORG").is_some());
 	assert!(file.alias("other@example.org").is_none());
+}
+
+#[test]
+fn rules_are_written_only_when_there_are_some_and_read_back() {
+	let plain = AliasesFile {
+		seed_digest: String::new(),
+		aliases: vec![alias("team@example.org", &["alice@example.org"])],
+	};
+	let text = plain.render().expect("renders");
+	assert!(!text.contains("rules"), "{text}");
+	assert!(!text.contains("allow_from"), "{text}");
+
+	let mut with_rules = plain.clone();
+	with_rules.aliases[0].rules.allow_from = vec!["partner.example".to_string()];
+	let text = with_rules.render().expect("renders");
+	assert!(text.contains("allow_from"), "{text}");
+	assert_eq!(AliasesFile::parse(&text).expect("parses"), with_rules);
+}
+
+#[test]
+fn the_digest_of_the_seed_ignores_empty_rules_and_sees_a_rule() {
+	let team = alias("team@example.org", &["alice@example.org"]);
+	let same = alias("TEAM@example.org", &["alice@example.org"]);
+	assert_eq!(
+		crate::aliases::overlay::digest(std::slice::from_ref(&team)),
+		crate::aliases::overlay::digest(std::slice::from_ref(&same))
+	);
+	let mut ruled = team.clone();
+	ruled.rules.deny_from = vec!["example.net".to_string()];
+	assert_ne!(
+		crate::aliases::overlay::digest(std::slice::from_ref(&team)),
+		crate::aliases::overlay::digest(std::slice::from_ref(&ruled))
+	);
 }

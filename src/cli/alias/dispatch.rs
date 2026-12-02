@@ -164,6 +164,13 @@ pub(super) fn execute(path: &Path, action: AliasCli, dry_run: bool, json: bool) 
 			}
 			change(&config, edit, verb, mode, &mut out, &mut err)
 		}
+		AliasCli::Rules(args) => {
+			let (address, edit, verb) = super::rules::change_of(args.action);
+			if find_alias(&config, &address).is_none() {
+				return refused(format!("alias {address} not found"));
+			}
+			change(&config, edit, verb, mode, &mut out, &mut err)
+		}
 		AliasCli::Enable { address } => {
 			set_enabled(&config, &address, true, json, &mut out, &mut err)
 		}

@@ -47,6 +47,7 @@ pub(super) fn ws_state(
 	);
 	store
 		.add(crate::directory_store::DynamicAccount {
+			rules: Default::default(),
 			id: None,
 			reset: None,
 			rehashed: None,

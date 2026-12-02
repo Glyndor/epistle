@@ -17,6 +17,7 @@ mod attachments;
 mod checks;
 mod favoured;
 mod refusals;
+mod rules;
 mod thresholds;
 
 /// A scorer that finds every message spam, with a corpus it trusts.

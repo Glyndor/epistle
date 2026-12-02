@@ -138,6 +138,11 @@ impl Server {
 		// Who the server itself verified: a logged-in session, or
 		// this hop's SPF or DKIM pass. Never read from the headers.
 		message.sender_verified = session.authenticated().is_some() || sender_passed;
+		// A recipient that lists the senders it accepts wants them verified.
+		if let Some(refusal) = self.sender_unverified(&message) {
+			self.refuse(peer, stream, &refusal).await?;
+			return Ok(());
+		}
 		// A sender a list favours, once this server verified it: skips the
 		// score-based screens below and nothing else.
 		let favoured = self.sender_favoured(&message);

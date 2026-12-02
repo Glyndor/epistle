@@ -8,7 +8,7 @@ use crate::antispam::scopes::Target;
 
 impl Session {
 	/// The reverse path of the open transaction.
-	fn envelope_sender(&self) -> Option<&str> {
+	pub(super) fn envelope_sender(&self) -> Option<&str> {
 		match &self.state {
 			State::ReceivingRecipients { reverse_path, .. }
 			| State::ReceivingData { reverse_path, .. } => Some(reverse_path),

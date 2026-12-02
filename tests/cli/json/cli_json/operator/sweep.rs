@@ -54,6 +54,38 @@ const SKIPPED: &[(&str, &str)] = &[
 		"takes the store exclusively and deletes what a removed account left; src/cli/account/purge_trace/tests.rs",
 	),
 	(
+		"account allow-from",
+		"edits the lists of a dynamic account, which the sweep has none of; src/cli/account/rules/tests/mod.rs",
+	),
+	(
+		"account allow-to",
+		"edits the lists of a dynamic account, which the sweep has none of; src/cli/account/rules/tests/mod.rs",
+	),
+	(
+		"account deny-from",
+		"edits the lists of a dynamic account, which the sweep has none of; src/cli/account/rules/tests/mod.rs",
+	),
+	(
+		"account deny-to",
+		"edits the lists of a dynamic account, which the sweep has none of; src/cli/account/rules/tests/mod.rs",
+	),
+	(
+		"account rules clear",
+		"edits the lists of a dynamic account, which the sweep has none of; src/cli/account/rules/tests/mod.rs",
+	),
+	(
+		"alias rules allow-from",
+		"edits the lists of a multi-target alias, which the sweep has none of; src/cli/alias/tests/rules.rs",
+	),
+	(
+		"alias rules clear",
+		"edits the lists of a multi-target alias, which the sweep has none of; src/cli/alias/tests/rules.rs",
+	),
+	(
+		"alias rules deny-from",
+		"edits the lists of a multi-target alias, which the sweep has none of; src/cli/alias/tests/rules.rs",
+	),
+	(
 		"deliverability test",
 		"sends mail and reads the network's DNS; src/cli/deliverability/tests",
 	),

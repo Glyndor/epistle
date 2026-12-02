@@ -105,6 +105,12 @@ pub struct Directory {
 	/// Accounts whose receiving is switched off: mail addressed to them
 	/// resolves like an address that does not exist (lowercased).
 	receive_off: HashSet<String>,
+	/// The rules of the accounts that have any: who may write to them and to
+	/// whom they may write (account name lowercased).
+	account_rules: HashMap<String, crate::address_rules::Compiled>,
+	/// The rules of the multi-target aliases that have any, keyed like
+	/// `aliases`.
+	alias_rules: HashMap<String, crate::address_rules::Compiled>,
 	/// SCRAM credentials per account name, for SCRAM-SHA-256 authentication.
 	scram: HashMap<String, super::scram::ScramStored>,
 	/// Base32 TOTP secret per account name, for two-factor auth (RFC 6238).
@@ -231,6 +237,8 @@ impl Directory {
 			send_off_domains: HashSet::new(),
 			send_off: HashSet::new(),
 			receive_off: HashSet::new(),
+			account_rules: HashMap::new(),
+			alias_rules: HashMap::new(),
 			scram: HashMap::new(),
 			totp: HashMap::new(),
 			disabled: HashSet::new(),
@@ -430,6 +438,7 @@ mod switches;
 mod limits;
 
 mod resolve;
+mod rules;
 
 mod list_fields;
 

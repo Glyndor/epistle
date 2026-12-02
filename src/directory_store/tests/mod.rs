@@ -13,6 +13,7 @@ pub(super) mod protocols_and_reload;
 pub(super) mod rebuild_race;
 pub(super) mod reload_race;
 pub(super) mod replace_account;
+pub(super) mod rules;
 pub(super) mod scoped_password_reset;
 pub(super) mod swap_guard;
 pub(super) mod switches;

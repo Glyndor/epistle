@@ -18,6 +18,7 @@ fn state_with_carol(dir: &std::path::Path) -> ApiState {
 	state
 		.store()
 		.add(crate::directory_store::DynamicAccount {
+			rules: Default::default(),
 			id: None,
 			send: None,
 			receive: None,
@@ -421,6 +422,7 @@ async fn an_account_replaced_while_the_body_arrives_is_not_written_to() {
 		state
 			.store()
 			.add(crate::directory_store::DynamicAccount {
+				rules: Default::default(),
 				id: None,
 				send: None,
 				receive: None,

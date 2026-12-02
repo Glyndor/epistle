@@ -37,6 +37,7 @@ fn es_state(dir: &std::path::Path) -> crate::api::ApiState {
 	state
 		.store()
 		.add(crate::directory_store::DynamicAccount {
+			rules: Default::default(),
 			id: None,
 			reset: None,
 			rehashed: None,

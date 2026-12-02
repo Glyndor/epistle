@@ -8,6 +8,7 @@ use super::*;
 
 fn alias(list_id: Option<&str>) -> Alias {
 	Alias {
+		rules: Default::default(),
 		address: "team@example.org".to_string(),
 		members: vec!["alice@example.org".to_string()],
 		senders: Vec::new(),
