@@ -1,6 +1,8 @@
 //! The `config` check: the configuration file loads, as `config-check` does,
 //! and the running server is not older than the file ("restart pending").
 
+mod orphans;
+
 use super::Ctx;
 use super::clock::epoch;
 use super::report::{AreaReport, Item, Level};
@@ -95,6 +97,10 @@ pub(super) async fn check(ctx: &Ctx) -> AreaReport {
 		summary.push_str("; ");
 		summary.push_str(line);
 		items.push(Item::new("adjusted value", Level::Warn, line.clone()));
+	}
+	if let Some(line) = orphans::check(ctx, config, &mut items).await {
+		summary.push_str("; ");
+		summary.push_str(&line);
 	}
 	AreaReport::from_items(items, summary)
 }

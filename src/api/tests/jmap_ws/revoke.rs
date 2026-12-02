@@ -23,23 +23,6 @@ pub(super) fn ws_state(
 	ApiState,
 	std::sync::Arc<crate::directory_store::AccountStore>,
 ) {
-	let mut key_store = crate::api::ApiKeyStore::open(dir).expect("open key store");
-	for (label, secret, account) in [("ann-key", ANN, "ann"), ("carol-key", CAROL, "carol")] {
-		key_store
-			.add(crate::api::api_keys::ApiKey {
-				grants: Vec::new(),
-				label: label.to_string(),
-				hash: crate::api::api_keys::sha256_hash(secret),
-				expires_at: None,
-				ip_cidr: None,
-				scopes: vec!["read".to_string(), "write".to_string()],
-				domains: Vec::new(),
-				account: Some(account.to_string()),
-				auto_submitted: false,
-			})
-			.expect("add key");
-	}
-	drop(key_store);
 	let domains = vec!["example.org".to_string()];
 	let store = std::sync::Arc::new(
 		crate::directory_store::AccountStore::open(
@@ -83,6 +66,24 @@ pub(super) fn ws_state(
 			save_sent: None,
 		})
 		.expect("add carol");
+	// The keys are bound to the names, so they come after the accounts.
+	let mut key_store = crate::api::ApiKeyStore::open(dir).expect("open key store");
+	for (label, secret, account) in [("ann-key", ANN, "ann"), ("carol-key", CAROL, "carol")] {
+		key_store
+			.add(crate::api::api_keys::ApiKey {
+				grants: Vec::new(),
+				label: label.to_string(),
+				hash: crate::api::api_keys::sha256_hash(secret),
+				expires_at: None,
+				ip_cidr: None,
+				scopes: vec!["read".to_string(), "write".to_string()],
+				domains: Vec::new(),
+				account: Some(account.to_string()),
+				auto_submitted: false,
+			})
+			.expect("add key");
+	}
+	drop(key_store);
 	let state = ApiState::new(
 		&crate::smtp::auth::tests::base::hash(TOKEN.as_str()),
 		dir.to_path_buf(),

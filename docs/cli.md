@@ -31,7 +31,7 @@ forward). Policy refusals exited `2` before they had their own code.
 
 | Resource | Actions | Older flat form (hidden, still works) |
 |---|---|---|
-| `account` | `list`, `show`, `add`, `remove`, `password`, `enable`, `disable`, `address add\|remove`, `quota`, `protocols`, `set`, `save-sent`, `find-log-id` | `accounts`, `account-add`, `account-remove` |
+| `account` | `list`, `show`, `add`, `remove`, `purge-trace`, `password`, `enable`, `disable`, `address add\|remove`, `quota`, `protocols`, `set`, `save-sent`, `find-log-id` | `accounts`, `account-add`, `account-remove` |
 | `account forward` | `list`, `add`, `remove` | |
 | `account catch-all` | `list`, `add`, `remove` | |
 | `account 2fa` | `show`, `disable` | |
@@ -158,7 +158,7 @@ a static one with the hint to edit the config file. `relay add
 --password-stdin` and `webhook set --secret-stdin` also read with echo off on
 a terminal. Echo comes back when the read ends, Ctrl-C included.
 
-**Destructive commands.** `account remove`, `account 2fa disable`,
+**Destructive commands.** `account remove`, `account purge-trace`, `account 2fa disable`,
 `app-password revoke`, `app-password rotate`, `relay disable`, `api-key revoke`, `archive purge`, `domain remove`, `domain disable`, `domain alias remove`,
 `alias remove`, `masked remove`, `queue remove`, `dns publish`, `dns publish --undo`,
 `dns lockdown`, `dns lockdown --undo`, `dkim cleanup`, `learning reset`,
@@ -347,7 +347,7 @@ after 5 s. `--config` defaults to `/etc/epistle/mail.toml`.
 
 | Area | `ok` | `warn` | `fail` |
 |---|---|---|---|
-| `config` | file loads | restart pending: `mail.toml` is newer than the `mail` container's start (needs the compose stack; skipped with a note otherwise) | does not load |
+| `config` | file loads | restart pending: `mail.toml` is newer than the `mail` container's start (needs the compose stack; skipped with a note otherwise); a directory under `<data_dir>/accounts/` with files in it belongs to no account of any origin (`mail.toml`, `accounts.toml`, the SQL directory, LDAP): the finding names it and the command that deletes it, `epistle account purge-trace NAME`; an origin that cannot be read is a warning too, and no directory is named | does not load |
 | `ports` | the same check as `epistle probe`: every enabled listener answers on loopback with its greeting (SMTP `220`, IMAP `* OK`, POP3 `+OK`, ManageSieve `OK`, HTTP status line), and TLS listeners present the configured certificate | no listeners | a listener refuses, is silent, greets wrongly or presents another certificate, or `podup ps` does not list a running `mail` container (during a restart, for example) |
 | `tls` | 21 days or more left, hostname in the certificate, the TLSA record (when DNSSEC publishes one) matches it | under 21 days, under 14 days with nothing renewing it (no `[acme]`), the certificates container is down or does not settle (a split stack renews in it), a certificates container the compose file does not name is still running, the TLSA lookup failed | under 7 days, expired, or hostname not in the certificate; unreadable file; a TLSA record that does not match the certificate in use |
 | `dns` | published records match | a lookup was inconclusive, a public address is listed in a DNS blocklist or its blocklist lookup failed (`[own_ip_blocklist]`), or `dkim-rotation.json` is unreadable and the server signs with the last good state in `dkim-rotation.json.bak` | a record is missing, or the published DKIM `p=` is not the public key of the key actually signing (the rotation state in `<data_dir>/dkim-rotation.json` when present, else `[dkim] key_file`) |
@@ -2098,6 +2098,7 @@ Only `epistle init` turns one into the other: it derives the name from the addre
 | `epistle account add N --address a@b [--address …] [--display-name TEXT]` | Create a dynamic account. On a terminal the password is asked twice with echo off; piped, it is read from stdin (one line). |
 | `epistle account set-name N TEXT` | Set the person's name used as sender name (JMAP identity, `/api/v1/send` From), kept as written; `""` clears it. |
 | `epistle account remove N --queue discard\|drain [--yes\|-y]` | Remove the account and everything it owns: mailbox, masked addresses, app passwords, per-account suppression, queued mail (`discard` drops it, `drain` leaves it for delivery). Prints the counts removed. Asks first. Refused while a removal of the same account is running, from this command or in the server; one that stopped half way is finished by running the command again. |
+| `epistle account purge-trace N [--yes\|-y]` | Delete what a name left behind after its account went away (cut from `mail.toml`, dropped from the SQL or LDAP directory): `accounts/N`, `blobs/accounts/N`, the correspondent markers, the per-account suppression list, and the app passwords and API keys bound to N, so a new account of that name starts with none of them. An empty directory is not a trace. `account add` and the API refuse a name that still has any of these, and say which; this is the way to clear it, or choose another name. `N` is taken as written (no lowercasing), so a SQL or LDAP name such as `J_Smith` or `john.doe` can be purged; put `--` before a name that starts with `-`. Refused while any account of any origin holds the name (`Alice` holds `alice`), and when an origin cannot be read, so a name is never purged on a guess. **Needs the server stopped**: it takes the store exclusively, so no account can be created while it runs, and says so when the server or another offline write holds it. Asks first. |
 | `epistle account password N` | Change the password (asked twice with echo off, or one line from stdin). The account is checked before anything is read. |
 | `epistle account disable N` / `enable N` | A disabled account keeps its mailbox but rejects authentication like an unknown login. |
 | `epistle account address add\|remove N a@b` | Add or remove a delivery address. The last address cannot be removed. `add` is refused when the address would put the account in a [tenant](configuration.md#tenant) that already holds its `max_accounts`. |
@@ -2320,7 +2321,7 @@ not exist is refused.
 
 ## Authentication bans
 
-With the container stack, `ban` and `account remove` also run inside `mail`
+With the container stack, `ban`, `account remove` and `account purge-trace` also run inside `mail` (`purge-trace` then needs that container stopped)
 when the configured database socket directory is absent on the host. Credentials
 stay in the mounted config and password file, never in the exec arguments.
 

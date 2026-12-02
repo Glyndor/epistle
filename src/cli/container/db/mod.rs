@@ -19,7 +19,9 @@ fn database_config(command: &Command) -> Option<&Path> {
 		}
 		| Command::Account {
 			config,
-			action: crate::cli::account::Subcommand::Remove { .. },
+			action:
+				crate::cli::account::Subcommand::Remove { .. }
+				| crate::cli::account::Subcommand::PurgeTrace { .. },
 			..
 		}
 		| Command::Legacy(crate::cli::legacy::Legacy::AccountRemove { config, .. }) => Some(config),

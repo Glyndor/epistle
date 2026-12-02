@@ -88,12 +88,6 @@ fn key(
 /// domain, with the gate in front of the blob store.
 fn world() -> World {
 	let dir = tempfile::tempdir().expect("tempdir");
-	let mut keys = crate::api::ApiKeyStore::open(dir.path()).expect("key store");
-	keys.add(key("bound", BOUND, &[], Some("carol")))
-		.expect("add bound");
-	keys.add(key("confined", CONFINED, &["example.org"], None))
-		.expect("add confined");
-	drop(keys);
 	let domains = vec!["example.org".to_string(), "other.example".to_string()];
 	let store = Arc::new(
 		AccountStore::open(
@@ -112,6 +106,13 @@ fn world() -> World {
 			..DynamicAccount::default()
 		})
 		.expect("add carol");
+	// The key is bound to the name, so it comes after the account.
+	let mut keys = crate::api::ApiKeyStore::open(dir.path()).expect("key store");
+	keys.add(key("bound", BOUND, &[], Some("carol")))
+		.expect("add bound");
+	keys.add(key("confined", CONFINED, &["example.org"], None))
+		.expect("add confined");
+	drop(keys);
 	let state = ApiState::new(
 		&crate::smtp::auth::tests::base::hash(super::super::base::TOKEN.as_str()),
 		dir.path().to_path_buf(),

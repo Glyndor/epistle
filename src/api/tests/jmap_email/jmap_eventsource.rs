@@ -33,14 +33,6 @@ fn key(label: &str, secret: &str, scopes: &[&str], account: &str) -> crate::api:
 /// `alice` (static) and `carol` (dynamic), a read/write key bound to each and
 /// a send-only key bound to alice.
 fn es_state(dir: &std::path::Path) -> crate::api::ApiState {
-	let mut keys = crate::api::ApiKeyStore::open(dir).expect("open key store");
-	keys.add(key("alice", ALICE, &["read", "write"], "alice"))
-		.expect("add key");
-	keys.add(key("carol", CAROL, &["read", "write"], "carol"))
-		.expect("add key");
-	keys.add(key("sender", SENDER, &["send"], "alice"))
-		.expect("add key");
-	drop(keys);
 	let state = test_state(dir, 0);
 	state
 		.store()
@@ -64,6 +56,18 @@ fn es_state(dir: &std::path::Path) -> crate::api::ApiState {
 			save_sent: None,
 		})
 		.expect("add carol");
+	// The keys are bound to the names, so they come after the accounts.
+	let mut keys = crate::api::ApiKeyStore::open(dir).expect("open key store");
+	keys.add(key("alice", ALICE, &["read", "write"], "alice"))
+		.expect("add key");
+	keys.add(key("carol", CAROL, &["read", "write"], "carol"))
+		.expect("add key");
+	keys.add(key("sender", SENDER, &["send"], "alice"))
+		.expect("add key");
+	drop(keys);
+	// The state read the keys when it was made: hand it these.
+	let text = std::fs::read_to_string(dir.join("api_keys.toml")).expect("key file");
+	state.api_keys().reload_from(&text).expect("reload keys");
 	for account in ["alice", "carol"] {
 		std::fs::create_dir_all(dir.join("accounts").join(account)).expect("mkdir");
 	}

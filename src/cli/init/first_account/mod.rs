@@ -275,6 +275,9 @@ pub(super) fn create(
 ) -> Result<(), ApplyError> {
 	let fail = |why: String| ApplyError::FirstAccount(why);
 	let config = Config::load(config_path).map_err(|error| fail(error.to_string()))?;
+	// An offline writer like `account add`: `account purge-trace` excludes it.
+	let _lease = crate::storage::lock::FileLock::store_shared(&config.data_dir)
+		.map_err(|error| fail(error.to_string()))?;
 	let store = AccountStore::open(
 		&config.data_dir,
 		config.domains.clone(),

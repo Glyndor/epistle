@@ -1338,7 +1338,10 @@ paths:
         key's domains, name available, tenant `max_accounts`, password policy
         (12 to 64 printable ASCII characters, not in the bundled breach
         list), then the store (duplicate name or address, unknown domain,
-        malformed name). Answers `200`, not `201`.
+        malformed name, or a name that still has data on disk from an
+        account that no longer exists, which is `400 invalid_input` naming
+        what is left; `epistle account purge-trace` clears it). Answers
+        `200`, not `201`.
       x-epistle-scope: [manage:write]
       requestBody:
         required: true
