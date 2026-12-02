@@ -10,7 +10,7 @@
 //! * **Opaque.** The bytes carry no meaning to a reader. A version 7 UUID does
 //!   begin with a creation time, so the identifier is not a way to hide when
 //!   an account was made.
-//! * **Immutable.** Renaming, editing or re-reading an account keeps it.
+//! * **Immutable.** Editing or re-reading an account keeps it.
 //! * **Never reused.** When an account goes away its identifier is retired in
 //!   the registry, and a later account with the same name receives a new one.
 //!
@@ -26,7 +26,8 @@
 //!
 //! 1. the `id` field of the account's row in `accounts.toml`;
 //! 2. the marker file `accounts/<name>/account.id`, which holds the identifier
-//!    and a newline and is created together with the account;
+//!    and a newline. It is written when the account has a directory, which the
+//!    first delivery of mail makes; creating an account does not make one;
 //! 3. an entry in `<data_dir>/account-ids.toml`, the registry, which also holds
 //!    the tombstones of retired identifiers.
 //!
@@ -35,14 +36,26 @@
 //!
 //! # Which copy wins
 //!
-//! An identifier counts only when the registry and the marker name the same
-//! one, the registry has no tombstone for it and `accounts.toml`, when it has
-//! the field, agrees. In every other case the account gets a new identifier,
-//! the old ones are retired and the server logs a warning that names the
-//! account by its log pseudonym. This pass runs when `serve` starts and again
-//! on every creation, under the lock of `accounts.toml`, so an account removed
-//! while an older release was running, or one whose directory was put back
-//! from a copy, cannot take back the identifier of its former owner.
+//! An identifier counts when the registry names one for the account, the
+//! marker does not name a different one, the registry has no tombstone for it
+//! and `accounts.toml`, when its row has the field, agrees. A marker that is
+//! absent does not retire the identifier as long as the row carries the same
+//! one; without the row and without the marker nothing shows that the account
+//! is the one the registry knew. In every other case the account gets a new
+//! identifier, the old ones are retired (never one the registry lists for
+//! another account) and the server logs a warning that names the account by
+//! its log pseudonym. This pass runs when `serve` starts and again on every
+//! creation, under the lock of `accounts.toml`, so an account removed while an
+//! older release was running, or one whose directory was put back from a copy,
+//! cannot take back the identifier of its former owner.
+//!
+//! # Order of the writes
+//!
+//! The registry is written first, then `accounts.toml` (by the store, right
+//! after), and the marker last, as a best effort. A failure between them never
+//! leaves a copy that the next start reads as a different account: a registry
+//! entry whose account was not written is retired at the next start, and a
+//! marker that could not be written is tried again.
 //!
 //! Nothing reads the identifier yet apart from `epistle account show` and the
 //! account listing of the API.
@@ -54,7 +67,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use uuid::Uuid;
 
 mod assign;
-mod marker;
+pub(in crate::directory_store) mod marker;
 mod reconcile;
 mod registry;
 mod startup;
@@ -129,14 +142,15 @@ impl<'de> Deserialize<'de> for AccountId {
 	}
 }
 
-/// Reads the optional `id` of an `accounts.toml` row. A string that is not an
-/// identifier reads as no identifier, so a hand edit cannot keep the store
-/// from opening; the startup pass then gives the account a valid one.
+/// Reads the optional `id` of an `accounts.toml` row. A value that is not an
+/// identifier reads as no identifier, whatever its type (a string that is
+/// not a UUID, a number, a list), so a hand edit cannot keep the store from
+/// opening; the startup pass then gives the account a valid one.
 pub(in crate::directory_store) fn lenient<'de, D: Deserializer<'de>>(
 	deserializer: D,
 ) -> Result<Option<AccountId>, D::Error> {
-	let text = Option::<String>::deserialize(deserializer)?;
-	Ok(text.and_then(|text| text.parse().ok()))
+	let value = Option::<toml::Value>::deserialize(deserializer)?;
+	Ok(value.and_then(|value| value.as_str().and_then(|text| text.parse().ok())))
 }
 
 #[cfg(test)]

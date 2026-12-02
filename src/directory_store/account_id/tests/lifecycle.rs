@@ -2,7 +2,7 @@
 
 use std::os::unix::fs::PermissionsExt;
 
-use super::fixtures::{dynamic, marker_text, open, registry, retired, with_bob};
+use super::fixtures::{dynamic, make_directory, marker_text, open, registry, retired, with_bob};
 use crate::directory_store::account_id::registry::Source;
 use crate::directory_store::{AccountId, StoreError};
 
@@ -133,4 +133,45 @@ fn a_registry_that_cannot_be_read_refuses_the_add() {
 	assert!(matches!(refused, Err(StoreError::Io(_))), "{refused:?}");
 	assert!(store.dynamic("bob").is_none());
 	assert!(!dir.path().join("accounts/bob").exists());
+}
+
+#[test]
+fn creating_an_account_does_not_make_its_mailbox_directory() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let store = open(dir.path(), &[]);
+	store.add(dynamic("bob")).expect("add");
+	let id = store.account_id("bob").expect("identifier");
+	assert!(!dir.path().join("accounts/bob").exists());
+	assert_eq!(
+		registry(dir.path())
+			.live(Source::Dynamic, "bob")
+			.map(|e| e.id),
+		Some(id)
+	);
+}
+
+#[test]
+fn an_account_is_created_when_there_is_no_directory_to_hold_a_marker() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let store = open(dir.path(), &[]);
+	// A file where the account directory would be: no marker can go there.
+	std::fs::create_dir_all(dir.path().join("accounts")).expect("accounts");
+	std::fs::write(dir.path().join("accounts/bob"), "not a directory").expect("file");
+	store
+		.add(dynamic("bob"))
+		.expect("the account is created anyway");
+	assert!(store.account_id("bob").is_some());
+}
+
+#[test]
+fn a_directory_that_appears_later_gets_its_marker_at_the_next_start() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let store = open(dir.path(), &[]);
+	store.add(dynamic("bob")).expect("add");
+	let id = store.account_id("bob").expect("identifier");
+	make_directory(dir.path(), "bob");
+	let summary = store.assign_account_ids().expect("assign");
+	assert_eq!((summary.markers, summary.replaced), (1, 0));
+	assert_eq!(store.account_id("bob"), Some(id));
+	assert_eq!(marker_text(dir.path(), "bob"), format!("{id}\n"));
 }

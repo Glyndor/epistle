@@ -110,6 +110,11 @@ impl AccountStore {
 			if !authorize(account) {
 				return Err(StoreError::NotFound(name.to_string()));
 			}
+			// Found out before anything is destroyed: the removal retires the
+			// account's identifier at its end and cannot do it with a
+			// registry that cannot be read. Asked after `authorize`, so a
+			// caller that may not touch the account learns nothing.
+			self.check_account_id_registry()?;
 			addresses.clone_from(&account.addresses);
 			state.removals.insert(name.to_string(), token.clone());
 			Ok(())

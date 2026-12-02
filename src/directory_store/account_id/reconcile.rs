@@ -1,9 +1,11 @@
 //! The rule that decides which identifier an account holds.
 //!
-//! An identifier counts only when the registry and the marker name the same
-//! one, the registry has no tombstone for it and the row in `accounts.toml`,
-//! when it has the field, agrees. In every other case the account gets a new
-//! identifier and every identifier seen for it is retired.
+//! An identifier counts when the registry names one for the account, the
+//! marker does not name a different one, and the row in `accounts.toml`, when
+//! it has the field, agrees. An absent marker is tolerated when the row
+//! carries the identifier. In every other case the account gets a new
+//! identifier and the identifiers seen for it are retired, but never one the
+//! registry lists for another account.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -29,12 +31,20 @@ enum Verdict {
 
 /// Judge one dynamic account. `live` is the registry's entry for the name,
 /// which [`Registry::live`] already withholds when its identifier is retired.
+/// The marker corroborates: one that names another identifier, or is not an
+/// identifier, disagrees; one that is absent counts only when the row carries
+/// the identifier, because without the row and the marker nothing shows that
+/// the account is the one the registry knew.
 fn judge(copy: Option<AccountId>, marker: Marker, live: Option<AccountId>) -> Verdict {
-	if let (Some(live), Some(on_disk)) = (live, marker.id())
-		&& live == on_disk
-		&& copy.is_none_or(|copy| copy == live)
-	{
-		return Verdict::Keep(live);
+	if let Some(live) = live {
+		let marker_agrees = match marker {
+			Marker::Valid(on_disk) => on_disk == live,
+			Marker::Absent => copy == Some(live),
+			Marker::Unreadable => false,
+		};
+		if marker_agrees && copy.is_none_or(|copy| copy == live) {
+			return Verdict::Keep(live);
+		}
 	}
 	let mut seen: Vec<AccountId> = Vec::new();
 	for id in [copy, marker.id(), live].into_iter().flatten() {
@@ -46,21 +56,31 @@ fn judge(copy: Option<AccountId>, marker: Marker, live: Option<AccountId>) -> Ve
 	Verdict::Replace { seen, first }
 }
 
+/// What a pass decided.
+pub(super) struct Outcome {
+	/// What changed.
+	pub(super) summary: IdSummary,
+	/// The identifier of each static account.
+	pub(super) statics: HashMap<String, AccountId>,
+	/// The markers to write once the registry and `accounts.toml` hold the
+	/// identifiers: an account name and its identifier.
+	pub(super) markers: Vec<(String, AccountId)>,
+}
+
 /// Give every account the identifier the rule allows. `dynamic` is the
 /// content of `accounts.toml`, changed in place; `registry` is changed in
-/// place and the caller writes it. With `dry_run` no marker is written, so
-/// the caller can tell whether anything would change without touching the
-/// disk. Returns what changed and the identifier of each static account.
+/// place. Nothing is written: the caller saves the registry, lets the store
+/// write `accounts.toml`, and then writes the markers.
 pub(super) fn run(
 	data_dir: &Path,
 	dynamic: &mut [DynamicAccount],
 	static_names: &[String],
 	registry: &mut Registry,
-	dry_run: bool,
-) -> (IdSummary, HashMap<String, AccountId>) {
+) -> Outcome {
 	let now = registry::now();
 	let mut summary = IdSummary::default();
 	let mut keep: HashSet<AccountId> = HashSet::new();
+	let mut markers = Vec::new();
 	registry.dedupe();
 	for account in dynamic.iter_mut() {
 		let marker = marker::read(data_dir, &account.name);
@@ -73,27 +93,22 @@ pub(super) fn run(
 					account.id = Some(id);
 					summary.restored += 1;
 				}
+				// A mailbox that has appeared since gets its marker.
+				if marker == Marker::Absent && marker::has_directory(data_dir, &account.name) {
+					summary.markers += 1;
+					markers.push((account.name.clone(), id));
+				}
 				keep.insert(id);
 			}
 			Verdict::Replace { seen, first } => {
 				let id = AccountId::new();
-				if !dry_run && let Err(error) = marker::install(data_dir, &account.name, id) {
-					// Without the marker the identifier would not hold at the
-					// next start, so the account keeps what it had.
-					tracing::warn!(
-						account = %crate::log_id::account(&account.name),
-						%error,
-						"cannot write the account identifier marker; the account keeps its identifier for now"
-					);
-					keep.extend(live);
-					continue;
-				}
 				for old in &seen {
-					registry.retire(*old, &account.name, &now);
+					registry.retire_owned(Source::Dynamic, &account.name, *old, &now);
 				}
 				registry.insert(id, &account.name, Source::Dynamic, &now);
 				account.id = Some(id);
 				keep.insert(id);
+				markers.push((account.name.clone(), id));
 				if first {
 					summary.assigned += 1;
 				} else {
@@ -127,5 +142,9 @@ pub(super) fn run(
 	// An entry for an account that is gone, or that holds another
 	// identifier now, is retired: a later account of that name starts new.
 	summary.retired = registry.retire_unlisted(&keep, &now);
-	(summary, statics)
+	Outcome {
+		summary,
+		statics,
+		markers,
+	}
 }

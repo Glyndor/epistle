@@ -71,10 +71,16 @@ impl Registry {
 	/// Read the registry at `path`. A file that is not there is an empty
 	/// registry; one that cannot be understood is an error, because
 	/// treating it as empty would hand out identifiers that were retired.
+	///
+	/// The parser's message is not carried: it quotes the offending line, and
+	/// this file holds account names, which must not reach a log.
 	pub(super) fn load(path: &Path) -> std::io::Result<Self> {
 		match std::fs::read_to_string(path) {
-			Ok(text) => toml::from_str(&text).map_err(|error| {
-				std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{FILE}: {error}"))
+			Ok(text) => toml::from_str(&text).map_err(|_| {
+				std::io::Error::new(
+					std::io::ErrorKind::InvalidData,
+					format!("{FILE} cannot be parsed; repair or remove it"),
+				)
 			}),
 			Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
 			Err(error) => Err(error),
@@ -122,6 +128,19 @@ impl Registry {
 				name: name.to_string(),
 				deleted_at: now.to_string(),
 			});
+		}
+	}
+
+	/// Retire `id`, seen in a copy that belongs to the account `name` from
+	/// `source`, unless the registry lists it for another account: a copy
+	/// that holds somebody else's identifier must not retire it.
+	pub(super) fn retire_owned(&mut self, source: Source, name: &str, id: AccountId, now: &str) {
+		let elsewhere = self
+			.accounts
+			.iter()
+			.any(|entry| entry.id == id && (entry.source != source || entry.name != name));
+		if !elsewhere {
+			self.retire(id, name, now);
 		}
 	}
 

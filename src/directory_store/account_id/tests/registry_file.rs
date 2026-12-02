@@ -80,6 +80,10 @@ fn a_file_that_cannot_be_understood_is_an_error_not_an_empty_registry() {
 	std::fs::write(&path, "[[account]]\nid = \"nope\"\n").expect("write");
 	let error = Registry::load(&path).expect_err("must not read as empty");
 	assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+	// The message names the file and never quotes it: the file holds account
+	// names, which must not reach a log.
+	assert!(error.to_string().contains("account-ids.toml"), "{error}");
+	assert!(!error.to_string().contains("nope"), "{error}");
 }
 
 #[test]
@@ -94,4 +98,19 @@ fn retiring_twice_keeps_one_tombstone_and_a_retired_entry_is_not_live() {
 	// A listing that still names a retired identifier does not make it live.
 	registry.insert(id, "bob", Source::Dynamic, NOW);
 	assert!(registry.live(Source::Dynamic, "bob").is_none());
+}
+
+#[test]
+fn a_copy_cannot_retire_the_identifier_of_another_account() {
+	let mut registry = Registry::default();
+	let alice = AccountId::new();
+	registry.insert(alice, "alice", Source::Dynamic, NOW);
+	registry.retire_owned(Source::Dynamic, "bob", alice, NOW);
+	assert_eq!(
+		registry.live(Source::Dynamic, "alice").map(|e| e.id),
+		Some(alice)
+	);
+	assert!(!registry.is_tombstoned(alice));
+	registry.retire_owned(Source::Dynamic, "alice", alice, NOW);
+	assert!(registry.is_tombstoned(alice));
 }

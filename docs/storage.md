@@ -41,8 +41,12 @@ lists it as the optional field `id`. Nothing else reads it yet.
 It is kept in three places for an account made through the API or the CLI:
 
 - the `id` field of its row in `accounts.toml`;
-- the marker file `accounts/<name>/account.id`, created at `0600` with the
-  account and holding the identifier and a newline;
+- the marker file `accounts/<name>/account.id`, at `0600`, holding the
+  identifier and a newline. It is written when the account has a directory,
+  which the first delivery of mail makes: creating an account does not make
+  its directory, and a mailbox that has never received mail has no marker.
+  The start of `serve` writes the marker of a directory that has appeared
+  since;
 - an entry in `data_dir/account-ids.toml`, the registry, which also holds a
   tombstone (`id`, `name`, `deleted_at`) for every identifier that was retired.
   It is written through a staging file and a rename, at `0600`, under the lock
@@ -50,17 +54,32 @@ It is kept in three places for an account made through the API or the CLI:
 
 An account declared in `mail.toml` has only the registry entry.
 
-An identifier counts only when the registry and the marker name the same one,
-the registry has no tombstone for it, and `accounts.toml`, when its row has the
-field, agrees. When they do not, or one is missing for an account that already
-existed, the account gets a new identifier, the old ones are retired and the
+An identifier counts when the registry names one for the account, the marker
+does not name a different one, and `accounts.toml`, when its row has the field,
+agrees. A marker that is absent does not retire the identifier as long as the
+row carries it. In every other case the account gets a new identifier, the old
+ones are retired (never one the registry lists for another account) and the
 server logs a warning that names the account by its log pseudonym. The check
 runs when `serve` starts and whenever an account is created. Removing an
 account retires its identifier, so an account created later with the same name
 never inherits it; an older release that removes or recreates an account while
 it runs gets the same treatment at the next start. A release that rewrites
-`accounts.toml` without the field loses nothing: the marker and the registry
-give it back.
+`accounts.toml` without the field loses nothing as long as the marker and the
+registry agree: they give it back.
+
+The registry is written first, then `accounts.toml`, then the marker, so a
+failure between them never leaves a copy that the next start reads as a
+different account.
+
+A registry that cannot be parsed is not treated as empty, because that would
+hand out identifiers that were retired. The server logs the file and starts
+anyway, but accounts can be neither created nor removed until the file is
+repaired or removed; removing it issues every identifier again. A backup of the
+file is worth keeping with the rest of the data directory. The log never
+quotes the file, which holds account names.
+
+The identifier is not exposed through SCIM, which keeps the account name as its
+`id`.
 
 ## Envelope encryption
 

@@ -267,6 +267,11 @@ impl AccountStore {
 	/// Remove a dynamic account. Static accounts cannot be removed here.
 	pub fn remove(&self, name: &str) -> Result<(), StoreError> {
 		self.mutate_store(|state| {
+			// Refused before anything is written: the identifier is retired
+			// below, and a refusal after that would leave it retired.
+			if state.removals.contains_key(name) {
+				return Err(StoreError::BeingRemoved(name.to_string()));
+			}
 			let held = state
 				.accounts
 				.iter()

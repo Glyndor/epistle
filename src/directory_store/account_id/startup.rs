@@ -4,10 +4,11 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use super::marker;
 use super::registry::{self, Registry, Source};
 use super::{AccountId, reconcile};
 use crate::config::Account;
-use crate::directory_store::{AccountStore, StoreError};
+use crate::directory_store::{AccountStore, DynamicAccount, DynamicFile, StoreError};
 
 /// What [`AccountStore::assign_account_ids`] changed.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -21,12 +22,15 @@ pub struct IdSummary {
 	/// Accounts whose `accounts.toml` row was given back the identifier the
 	/// registry and the marker agree on.
 	pub restored: usize,
+	/// Accounts whose marker file was written because they have a mailbox
+	/// directory and no marker.
+	pub markers: usize,
 }
 
 impl IdSummary {
 	/// Whether the pass changed anything.
 	pub fn changed(&self) -> bool {
-		self.assigned + self.replaced + self.retired + self.restored > 0
+		self.assigned + self.replaced + self.retired + self.restored + self.markers > 0
 	}
 }
 
@@ -71,13 +75,15 @@ impl AccountStore {
 	}
 
 	/// Give every static and dynamic account an identifier that holds: keep
-	/// the one the registry, the marker file of the account and its row in
-	/// `accounts.toml` agree on, replace any other and retire what it
-	/// replaces, and retire the registry entries of accounts that are gone.
+	/// the one the registry names for it when its marker file and its row in
+	/// `accounts.toml` do not say otherwise, replace any other and retire what
+	/// it replaces, and retire the registry entries of accounts that are gone.
 	///
 	/// A store that is already in order is not written. Otherwise the pass
-	/// runs under the lock of `accounts.toml`, with one write of the registry
-	/// and one of `accounts.toml`. An error leaves the accounts as they were.
+	/// runs under the lock of `accounts.toml`: the registry is written first,
+	/// then `accounts.toml`, and the markers last. An error before the
+	/// registry is written leaves everything as it was; after it, the next
+	/// pass repairs what is left.
 	pub fn assign_account_ids(&self) -> Result<IdSummary, StoreError> {
 		let data_dir = self.data_dir().to_path_buf();
 		let registry_path = registry::path(&data_dir);
@@ -87,34 +93,40 @@ impl AccountStore {
 			.map(|account| account.name.clone())
 			.collect();
 		// Look first, without the lock and without writing, so a start with
-		// nothing to do leaves `accounts.toml` alone.
-		let mut accounts = self.dynamic_accounts();
+		// nothing to do leaves `accounts.toml` alone. The file is read, not
+		// the in-memory mirror, which a write by another process can leave
+		// older than the file.
+		let mut accounts = self.accounts_on_disk()?;
 		let mut registry = Registry::load(&registry_path)?;
-		let (summary, ids) =
-			reconcile::run(&data_dir, &mut accounts, &statics, &mut registry, true);
-		if !summary.changed() {
-			*self.static_ids.write().expect("store lock") = ids;
-			return Ok(summary);
+		let looked = reconcile::run(&data_dir, &mut accounts, &statics, &mut registry);
+		if !looked.summary.changed() {
+			*self.static_ids.write().expect("store lock") = looked.statics;
+			return Ok(looked.summary);
 		}
 		let mut done = IdSummary::default();
 		let mut ids = HashMap::new();
 		self.mutate_store(|state| {
 			let mut registry = Registry::load(&registry_path)?;
-			let (summary, held) = reconcile::run(
-				&data_dir,
-				&mut state.accounts,
-				&statics,
-				&mut registry,
-				false,
-			);
-			if summary.changed() {
+			let outcome = reconcile::run(&data_dir, &mut state.accounts, &statics, &mut registry);
+			if outcome.summary.changed() {
 				registry.save(&registry_path)?;
+				marker::install_all(&data_dir, &outcome.markers);
 			}
-			done = summary;
-			ids = held;
+			done = outcome.summary;
+			ids = outcome.statics;
 			Ok(())
 		})?;
 		*self.static_ids.write().expect("store lock") = ids;
 		Ok(done)
+	}
+
+	/// The dynamic accounts as `accounts.toml` holds them now.
+	fn accounts_on_disk(&self) -> Result<Vec<DynamicAccount>, StoreError> {
+		let text = crate::directory_store::reload_api::read_state(&self.path)?;
+		// The parser's message quotes the line it stopped at, which holds an
+		// account name: it is not carried into an error that reaches a log.
+		let file: DynamicFile = toml::from_str(&text)
+			.map_err(|_| StoreError::Invalid("accounts.toml cannot be parsed".to_string()))?;
+		Ok(crate::directory_store::normalize::file(file).accounts)
 	}
 }

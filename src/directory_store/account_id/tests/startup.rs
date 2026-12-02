@@ -1,7 +1,9 @@
 //! The pass `serve` runs at startup: which identifier an account ends up
 //! with when the copies agree, disagree or are missing.
 
-use super::fixtures::{marker_text, open, registry, retired, with_bob, write_marker};
+use super::fixtures::{
+	dynamic, make_directory, marker_text, open, registry, retired, with_bob, write_marker,
+};
 use crate::directory_store::AccountId;
 use crate::directory_store::account_id::registry::Source;
 
@@ -12,6 +14,7 @@ const OLD_ROW: &str = "[[accounts]]\nname = \"bob\"\naddresses = [\"bob@example.
 fn an_account_from_before_the_identifier_gets_its_first_one() {
 	let dir = tempfile::tempdir().expect("tempdir");
 	std::fs::write(dir.path().join("accounts.toml"), OLD_ROW).expect("old file");
+	make_directory(dir.path(), "bob");
 	let store = open(dir.path(), &["postmaster"]);
 	assert_eq!(store.account_id("bob"), None);
 
@@ -34,6 +37,7 @@ fn an_account_from_before_the_identifier_gets_its_first_one() {
 fn a_second_start_changes_nothing() {
 	let dir = tempfile::tempdir().expect("tempdir");
 	std::fs::write(dir.path().join("accounts.toml"), OLD_ROW).expect("old file");
+	make_directory(dir.path(), "bob");
 	let first = open(dir.path(), &["postmaster"]);
 	first.assign_account_ids().expect("first start");
 	let (bob, postmaster) = (first.account_id("bob"), first.account_id("postmaster"));
@@ -54,17 +58,67 @@ fn a_second_start_changes_nothing() {
 }
 
 #[test]
-fn a_missing_marker_gets_a_new_identifier_and_retires_the_old() {
+fn a_missing_marker_keeps_the_identifier_when_the_registry_and_the_row_agree() {
 	let dir = tempfile::tempdir().expect("tempdir");
 	let (store, old) = with_bob(dir.path());
 	std::fs::remove_file(dir.path().join("accounts/bob/account.id")).expect("remove marker");
 
 	let summary = store.assign_account_ids().expect("assign");
-	assert_eq!((summary.assigned, summary.replaced), (0, 1));
+	assert_eq!(
+		(summary.assigned, summary.replaced, summary.markers),
+		(0, 0, 1)
+	);
+	assert_eq!(store.account_id("bob"), Some(old));
+	assert!(!retired(dir.path(), old));
+	assert_eq!(marker_text(dir.path(), "bob"), format!("{old}\n"));
+}
+
+#[test]
+fn a_missing_marker_and_a_row_without_the_field_get_a_new_identifier() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let (store, old) = with_bob(dir.path());
+	drop(store);
+	// An older release removed the account, with its directory, and made it
+	// again: the row has no identifier and there is no marker.
+	std::fs::remove_file(dir.path().join("accounts/bob/account.id")).expect("remove marker");
+	let file = dir.path().join("accounts.toml");
+	let text = std::fs::read_to_string(&file).expect("file");
+	let stripped: String = text
+		.lines()
+		.filter(|line| !line.starts_with("id = "))
+		.map(|line| format!("{line}\n"))
+		.collect();
+	std::fs::write(&file, stripped).expect("rewrite");
+
+	let store = open(dir.path(), &[]);
+	let summary = store.assign_account_ids().expect("assign");
+	assert_eq!(summary.replaced, 1);
 	let new = store.account_id("bob").expect("new identifier");
 	assert_ne!(new, old);
-	assert!(retired(dir.path(), old) && !retired(dir.path(), new));
-	assert_eq!(marker_text(dir.path(), "bob"), format!("{new}\n"));
+	assert!(retired(dir.path(), old));
+}
+
+#[test]
+fn a_copy_that_holds_another_accounts_identifier_does_not_retire_it() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let store = open(dir.path(), &[]);
+	make_directory(dir.path(), "alice");
+	make_directory(dir.path(), "bob");
+	store.add(dynamic("alice")).expect("add alice");
+	store.add(dynamic("bob")).expect("add bob");
+	let alice = store.account_id("alice").expect("alice");
+	let bob = store.account_id("bob").expect("bob");
+	write_marker(dir.path(), "bob", &format!("{alice}\n"));
+
+	for _ in 0..2 {
+		store.assign_account_ids().expect("assign");
+		assert_eq!(store.account_id("alice"), Some(alice));
+		assert!(!retired(dir.path(), alice));
+		assert_eq!(marker_text(dir.path(), "alice"), format!("{alice}\n"));
+	}
+	let new = store.account_id("bob").expect("bob");
+	assert!(new != bob && new != alice);
+	assert!(retired(dir.path(), bob));
 }
 
 #[test]

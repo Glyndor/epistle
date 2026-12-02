@@ -64,10 +64,17 @@ pub(super) fn write_marker(dir: &Path, name: &str, text: &str) {
 	std::fs::write(dir.join("accounts").join(name).join("account.id"), text).expect("write marker");
 }
 
-/// A dynamic account `bob`, added to a fresh store; returns the store and
-/// the identifier it was given.
+/// Make the directory of the account `name`, as the first delivery of mail
+/// does.
+pub(super) fn make_directory(dir: &Path, name: &str) {
+	std::fs::create_dir_all(dir.join("accounts").join(name)).expect("account directory");
+}
+
+/// A dynamic account `bob` with a mailbox directory, added to a fresh store;
+/// returns the store and the identifier it was given.
 pub(super) fn with_bob(dir: &Path) -> (AccountStore, AccountId) {
 	let store = open(dir, &[]);
+	make_directory(dir, "bob");
 	store.add(dynamic("bob")).expect("add bob");
 	let id = store.account_id("bob").expect("bob has an identifier");
 	(store, id)

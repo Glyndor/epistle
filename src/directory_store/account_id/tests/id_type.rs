@@ -75,3 +75,12 @@ fn a_row_without_an_identifier_is_written_without_the_key() {
 	let text = toml::to_string(&account).expect("serialize");
 	assert!(!text.lines().any(|line| line.starts_with("id ")), "{text}");
 }
+
+#[test]
+fn a_row_with_a_value_of_another_type_still_reads() {
+	for value in ["7", "true", "[]", "{ value = \"invalid\" }"] {
+		let account: DynamicAccount =
+			toml::from_str(&format!("id = {value}\n{ROW}")).expect("a hand edit");
+		assert_eq!(account.id, None, "{value}");
+	}
+}
