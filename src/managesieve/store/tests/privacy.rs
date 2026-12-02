@@ -38,8 +38,7 @@ fn captured(prepare: impl FnOnce(&std::path::Path)) -> Vec<String> {
 	std::fs::create_dir_all(&sieve).expect("mkdir");
 	prepare(&sieve);
 	ScriptStore::new(dir.path(), ACCOUNT).list().expect("list");
-	let taken = lines.0.lock().expect("lines").clone();
-	taken
+	lines.0.lock().expect("lines").clone()
 }
 
 fn assert_private(lines: &[String]) {
