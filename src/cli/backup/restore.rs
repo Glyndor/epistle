@@ -301,6 +301,7 @@ pub(in crate::cli) fn refuse_unsafe_targets(
 fn data_dir_has_accounts(data_dir: &Path) -> Result<(), String> {
 	for relative in [
 		"accounts.toml",
+		"account-ids.toml",
 		"masked.json",
 		"queue.toml",
 		"bayes.json",
