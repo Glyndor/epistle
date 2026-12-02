@@ -43,13 +43,46 @@ impl SwitchHost for StackHost<'_> {
 		.map(|regenerated| regenerated.text)
 	}
 
+	fn refresh_certs_config(&mut self) -> Result<bool, String> {
+		use crate::cli::init::certs_config;
+		let text = self.compose_text()?;
+		let Some(mail_config) = certs_config::mail_config_if_split(&text)? else {
+			return Ok(false);
+		};
+		match certs_config::write(&self.config.data_dir, &mail_config)? {
+			Some(line) => {
+				self.log(&line);
+				Ok(true)
+			}
+			None => Ok(false),
+		}
+	}
+
 	fn place_keys(&mut self, on: bool) -> Result<Vec<String>, String> {
 		crate::cli::init::host_secrets::acme::place(&self.config.data_dir, on)
 	}
 
 	fn write_compose(&mut self, text: &str) -> Result<(), String> {
+		use crate::cli::init::certs_config;
+		let config = self.config;
+		// The compose file with `certs` mounts the directory of its own
+		// configuration, and podup refuses a bind whose source is missing, so
+		// the file is there before the compose file names it and goes after
+		// the compose file stops naming it.
+		let split = certs_config::mail_config_if_split(text)?;
+		if let Some(mail_config) = &split
+			&& let Some(line) = certs_config::write(&config.data_dir, mail_config)?
+		{
+			self.log(&line);
+		}
 		crate::storage::write_secret(self.compose, text.as_bytes())
-			.map_err(|error| format!("cannot write {}: {error}", self.compose.display()))
+			.map_err(|error| format!("cannot write {}: {error}", self.compose.display()))?;
+		if split.is_none()
+			&& let Some(line) = certs_config::remove(&config.data_dir)?
+		{
+			self.log(&line);
+		}
+		Ok(())
 	}
 
 	fn podup(&mut self, step: &[&str]) -> Result<(), String> {
@@ -157,6 +190,9 @@ pub(in crate::cli) fn preflight(config: &Config) -> Result<(), String> {
 	// The `[acme]` section the container renews with.
 	let _acme = crate::cli::serve::certs_requirements(config)?;
 	dns_credential(config)?;
+	// The compose file mounts each provider file at the path it has on the
+	// host; a relative one is refused here, before `mail` is stopped.
+	crate::cli::init::certs_config::check_paths(config)?;
 	account_key(config)?;
 	Ok(())
 }

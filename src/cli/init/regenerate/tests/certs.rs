@@ -57,3 +57,41 @@ fn the_shared_pair_directory_is_not_taken_for_a_token() {
 	);
 	assert!(!off.text.contains("/var/lib/epistle/acme"), "{}", off.text);
 }
+
+/// A token the operator changed in the configuration replaces the one the
+/// compose file carried: the old mount and the old variable are gone.
+#[test]
+fn a_token_changed_in_the_configuration_replaces_the_one_in_the_compose_file() {
+	let dir = tempfile::tempdir().unwrap();
+	let mut old = answers(true);
+	old.config_path = dir.path().join("mail.toml");
+	let written = render_for(&old, true).expect("render");
+	assert!(written.contains("/secure/dns/token") && written.contains("EPI_DNS_TOKEN"));
+	let listeners = listeners_to_write(&answers(true)).expect("listeners");
+
+	// A file to another file.
+	std::fs::write(
+		&old.config_path,
+		"[dns]\nprovider = 'cloudflare'\nzone = 'example.org'\ntoken_file = '/secure/other/token'\n",
+	)
+	.unwrap();
+	let moved = regenerate(&old.data_dir, &listeners, &written).expect("regenerate");
+	assert!(moved.text.contains("/secure/other/token"), "{}", moved.text);
+	assert!(!moved.text.contains("/secure/dns/token"), "{}", moved.text);
+	assert!(!moved.text.contains("EPI_DNS_TOKEN"), "{}", moved.text);
+
+	// A file to a variable.
+	std::fs::write(
+		&old.config_path,
+		"[dns]\nprovider = 'cloudflare'\nzone = 'example.org'\ntoken_env = 'NEW_DNS_TOKEN'\n",
+	)
+	.unwrap();
+	let swapped = regenerate(&old.data_dir, &listeners, &written).expect("regenerate");
+	assert!(swapped.text.contains("NEW_DNS_TOKEN"), "{}", swapped.text);
+	assert!(
+		!swapped.text.contains("/secure/dns/token"),
+		"{}",
+		swapped.text
+	);
+	assert!(!swapped.text.contains("EPI_DNS_TOKEN"), "{}", swapped.text);
+}

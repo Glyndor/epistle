@@ -19,6 +19,7 @@ use serde_json::Value;
 const PAIR_DIR: &str = "/var/lib/epistle/acme";
 const TLSA_DIR: &str = "/var/lib/epistle/dns-tlsa";
 const COMPOSE_DIR: &str = "/var/lib/epistle/compose";
+const CERTS_CONFIG_DIR: &str = "/var/lib/epistle/certs-config";
 const HANDOFF_DIR: &str = "/var/lib/epistle/dns-handoff";
 
 /// A bind mount at its own path: (source, target, read-only).
@@ -78,6 +79,7 @@ fn the_split_layout_mounts_exactly_what_each_service_needs() {
 			mount(PAIR_DIR, true),
 			mount(TLSA_DIR, true),
 			mount(COMPOSE_DIR, true),
+			mount(CERTS_CONFIG_DIR, true),
 			mount(HANDOFF_DIR, false),
 			mount("/usr/bin/epistle", true),
 		]
@@ -85,7 +87,7 @@ fn the_split_layout_mounts_exactly_what_each_service_needs() {
 	assert_eq!(
 		binds(&value["services"]["certs"]),
 		[
-			mount("/etc/epistle", true),
+			mount(CERTS_CONFIG_DIR, true),
 			mount(PAIR_DIR, false),
 			mount(TLSA_DIR, false),
 			mount(HANDOFF_DIR, false),
@@ -129,6 +131,17 @@ fn the_paths_certs_owns_are_writable_only_in_certs() {
 		!certs.iter().any(|(source, ..)| source == COMPOSE_DIR),
 		"certs does not need the compose directory"
 	);
+	// The configuration `certs` starts with is read by `certs` and cannot be
+	// written by either container: `mail` must not change what the process
+	// that holds the credential renews with.
+	for (name, mounts) in [("mail", &mail), ("certs", &certs)] {
+		assert!(
+			mounts
+				.iter()
+				.any(|(source, _, read_only)| source == CERTS_CONFIG_DIR && *read_only),
+			"{name} must mount the certs configuration read-only"
+		);
+	}
 	// The account key: a secret in `certs`, nothing in `mail`.
 	let account_key = |service: &Value| {
 		service["secrets"]
@@ -156,7 +169,12 @@ fn no_later_mount_shadows_the_paths_certs_owns() {
 	let value = render(&split_answers("/secure/dns/token"), true);
 	let mail = binds(&value["services"]["mail"]);
 	let certs = binds(&value["services"]["certs"]);
-	for (path, read_only) in [(PAIR_DIR, true), (TLSA_DIR, true), (COMPOSE_DIR, true)] {
+	for (path, read_only) in [
+		(PAIR_DIR, true),
+		(TLSA_DIR, true),
+		(COMPOSE_DIR, true),
+		(CERTS_CONFIG_DIR, true),
+	] {
 		let (target, last_is_read_only) = last_reaching(&mail, path);
 		assert_eq!(
 			target, path,

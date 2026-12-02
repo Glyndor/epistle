@@ -65,7 +65,7 @@ pub(super) fn unset_of(zone: &str) -> DnsCli {
 }
 
 /// The `set` command for the given provider, with the given token flags.
-fn action_of(provider: &str, token_flags: &[&str]) -> DnsCli {
+pub(super) fn action_of(provider: &str, token_flags: &[&str]) -> DnsCli {
 	let mut full = vec![
 		"epistle",
 		"dns",

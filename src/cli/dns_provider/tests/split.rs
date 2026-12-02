@@ -204,3 +204,133 @@ fn the_override_that_hands_the_token_back_to_mail_is_named() {
 		"the override that hands the credential back to mail has to be named: {printed}"
 	);
 }
+
+const OLD_KEY: &str = "/etc/epistle/dns/old.json";
+const NEW_KEY: &str = "/etc/epistle/dns/new.json";
+const SHARED_KEY: &str = "/etc/epistle/dns/shared.json";
+
+/// A split stack whose `certs` service mounts `files` read-only at their own
+/// paths, the way the generated compose file carries a provider's files.
+fn certs_mounting(
+	body: &str,
+	files: &[&str],
+) -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+	let (dir, path, compose) = split_stack_with(body, &[]);
+	let mut document: serde_json::Value =
+		serde_json::from_str(&std::fs::read_to_string(&compose).unwrap()).unwrap();
+	document["services"]["certs"]["volumes"] = files
+		.iter()
+		.map(|file| {
+			serde_json::json!({
+				"type": "bind", "source": file, "target": file,
+				"read_only": true, "bind": {"selinux": "Z"}
+			})
+		})
+		.collect();
+	std::fs::write(&compose, document.to_string()).unwrap();
+	(dir, path, compose)
+}
+
+fn gcloud_body(key: &str) -> String {
+	format!(
+		"hostname = 'mail.example.org'\ndata_dir = {{data:?}}\n[dns]\nprovider = 'gcloud'\nzone = 'example.org'\ntoken_file = '{TOKEN}'\ncredentials_file = '{key}'\n"
+	)
+}
+
+fn run(path: &std::path::Path, action: DnsCli) {
+	let (mut out, mut status) = (Vec::new(), Vec::new());
+	let result = execute_with(path, action, false, false, &mut out, &mut status, |_, _| {
+		ExitCode::SUCCESS
+	});
+	assert_eq!(result.unwrap(), ExitCode::SUCCESS);
+}
+
+/// Moving a Google Cloud key to another path moves its mount: the new file
+/// is mounted in `certs` only, and the old one goes.
+#[test]
+fn a_new_credentials_file_replaces_the_old_mount_in_certs_only() {
+	let (_dir, path, compose) = certs_mounting(&gcloud_body(OLD_KEY), &[TOKEN, OLD_KEY]);
+	run(
+		&path,
+		super::write::action_of(
+			"gcloud",
+			&["--token-file", TOKEN, "--credentials-file", NEW_KEY],
+		),
+	);
+	assert!(mounted_by(&compose, "certs", NEW_KEY));
+	assert!(mounted_by(&compose, "certs", TOKEN));
+	assert!(!mounted_by(&compose, "certs", OLD_KEY));
+	assert!(!mounted_by(&compose, "mail", NEW_KEY));
+}
+
+/// Switching to a provider with no key file drops the mount of the old one.
+#[test]
+fn changing_the_provider_drops_the_credentials_file_mount() {
+	let (_dir, path, compose) = certs_mounting(&gcloud_body(OLD_KEY), &[TOKEN, OLD_KEY]);
+	run(&path, action(&["--token-file", TOKEN]));
+	assert!(mounted_by(&compose, "certs", TOKEN));
+	assert!(!mounted_by(&compose, "certs", OLD_KEY));
+}
+
+/// Removing the only zone takes its files out of the container.
+#[test]
+fn unsetting_the_zone_drops_its_credentials_file_mount() {
+	let (_dir, path, compose) = certs_mounting(&gcloud_body(OLD_KEY), &[TOKEN, OLD_KEY]);
+	run(&path, unset_of("example.org"));
+	assert!(!mounted_by(&compose, "certs", OLD_KEY));
+	assert!(!mounted_by(&compose, "certs", TOKEN));
+}
+
+/// A key file two zones share stays mounted while one of them reads it.
+#[test]
+fn a_credentials_file_another_zone_reads_stays_mounted() {
+	let body = format!(
+		"hostname = 'mail.example.org'\ndata_dir = {{data:?}}\n\
+		 [[dns]]\nprovider = 'gcloud'\nzone = 'example.org'\ntoken_file = '{TOKEN}'\ncredentials_file = '{SHARED_KEY}'\n\
+		 [[dns]]\nprovider = 'gcloud'\nzone = 'example.net'\ntoken_file = '{TOKEN}'\ncredentials_file = '{SHARED_KEY}'\n"
+	);
+	let (_dir, path, compose) = certs_mounting(&body, &[TOKEN, SHARED_KEY]);
+	run(&path, unset_of("example.org"));
+	assert!(mounted_by(&compose, "certs", SHARED_KEY));
+	assert!(mounted_by(&compose, "certs", TOKEN));
+	run(&path, unset_of("example.net"));
+	assert!(!mounted_by(&compose, "certs", SHARED_KEY));
+}
+
+/// The configuration and the compose file are current but the file `certs`
+/// starts with is missing or stale: the command writes it and recreates the
+/// container, and run again, with all three current, does nothing.
+#[test]
+fn a_stale_certs_configuration_is_repaired_and_the_container_recreated() {
+	let body = format!(
+		"hostname = 'mail.example.org'\ndata_dir = {{data:?}}\n[dns]\nprovider = 'cloudflare'\nzone = 'example.org'\ntoken_file = '{TOKEN}'\n"
+	);
+	let (_dir, path, _compose) = certs_mounting(&body, &[TOKEN]);
+	let run_once = || {
+		let (mut out, mut status) = (Vec::new(), Vec::new());
+		let mut reached = None;
+		let result = execute_with(
+			&path,
+			action(&["--token-file", TOKEN]),
+			false,
+			false,
+			&mut out,
+			&mut status,
+			|_, action| {
+				reached = Some(action);
+				ExitCode::SUCCESS
+			},
+		);
+		assert_eq!(result.unwrap(), ExitCode::SUCCESS);
+		reached
+	};
+	let first = run_once();
+	assert!(
+		matches!(&first, Some(StackAction::Recreate { service }) if service == "certs"),
+		"the missing file is a change to apply: {first:?}"
+	);
+	assert!(
+		run_once().is_none(),
+		"everything current, nothing to recreate"
+	);
+}

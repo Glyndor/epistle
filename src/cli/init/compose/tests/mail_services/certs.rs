@@ -57,6 +57,7 @@ fn mail_reads_the_pair_read_only_and_runs_the_mail_role() {
 		"/var/lib/epistle/acme",
 		"/var/lib/epistle/dns-tlsa",
 		"/var/lib/epistle/compose",
+		"/var/lib/epistle/certs-config",
 	] {
 		assert!(
 			mounts(&value, "mail").contains(&bind(dir, true)),
@@ -89,13 +90,20 @@ fn certs_holds_the_credential_the_key_and_writes_the_pair() {
 		json!([
 			"serve",
 			"--config",
-			"/etc/epistle/mail.toml",
+			"/var/lib/epistle/certs-config/mail.toml",
 			"--role",
 			"certs"
 		])
 	);
 	assert_eq!(certs["environment"]["EPI_DNS_TOKEN"], "${EPI_DNS_TOKEN}");
 	let volumes = mounts(&value, "certs");
+	// Its own configuration, read-only, and not the directory `mail` reads
+	// its own from: that one holds the password and token hashes.
+	assert!(volumes.contains(&bind("/var/lib/epistle/certs-config", true)));
+	assert!(
+		!volumes.contains(&bind("/etc/epistle", true)),
+		"certs must not mount the configuration directory of mail: {volumes:?}"
+	);
 	assert!(volumes.contains(&bind("/secure/dns/token", true)));
 	assert!(volumes.contains(&bind("/var/lib/epistle/acme", false)));
 	assert!(volumes.contains(&bind("/var/lib/epistle/dns-tlsa", false)));

@@ -1,5 +1,7 @@
 //! Coordinate one credential change across the generated stack.
 
+use std::path::Path;
+
 use crate::cli::config_edit::Companion;
 use crate::config::Config;
 
@@ -37,6 +39,7 @@ pub(in crate::cli::dns_provider) fn with_token(
 	config: &Config,
 	zone: &str,
 	source: Option<TokenSource<'_>>,
+	credentials: Option<&Path>,
 	dropped: &[&str],
 ) -> Result<TokenChange, String> {
 	let path = crate::cli::init::compose_file_path(&config.data_dir);
@@ -80,7 +83,16 @@ pub(in crate::cli::dns_provider) fn with_token(
 			!others
 				.iter()
 				.any(|dns| dns.token_file.as_deref() == Some(*file))
+				&& !others
+					.iter()
+					.any(|dns| dns.credentials_file.as_deref() == Some(*file))
 		});
+	// The provider file the zone read before (`credentials_file`) and the one
+	// the change puts in its place. A file another zone still reads, through
+	// either key, stays where it is.
+	let previous_credentials = previous
+		.and_then(|dns| dns.credentials_file.as_deref())
+		.filter(|file| Some(*file) != credentials);
 	// The file the change puts in place, when the credential is a file.
 	let source_file = match source {
 		Some(TokenSource::File(file)) => Some(file),
@@ -89,6 +101,7 @@ pub(in crate::cli::dns_provider) fn with_token(
 	// The mount the compose file carries is the one the change replaces. A
 	// configuration that names a file the compose file does not mount has
 	// nothing to replace, and nothing to take away.
+	let credentials_mounted = credentials.and_then(|file| mount_index(&document, holder, file));
 	let mounted = previous_file.and_then(|file| mount_index(&document, holder, file));
 	let already = source_file.and_then(|file| mount_index(&document, holder, file));
 	let carried = previous_file.filter(|_| mounted.is_some());
@@ -101,6 +114,7 @@ pub(in crate::cli::dns_provider) fn with_token(
 	// which one the change touched.
 	let holder_before = document["services"][holder].clone();
 	let other_before = other.map(|other| document["services"][other].clone());
+	let mut credential_lines: Vec<String> = Vec::new();
 	// The credential goes to the service that holds it.
 	{
 		let service = service_mut(&mut document, holder)?;
@@ -115,6 +129,26 @@ pub(in crate::cli::dns_provider) fn with_token(
 			environment.insert(name.to_string(), format!("${{{name}}}").into());
 		}
 		set_mount(service, holder, source_file, mounted, already)?;
+		if let Some(old) = previous_credentials
+			&& !still_read(&others, old, source_file)
+			&& remove_mount(service, old)
+		{
+			credential_lines.push(format!(
+				"{}: {holder} no longer mounts {}",
+				path.display(),
+				old.display()
+			));
+		}
+		if let Some(file) = credentials
+			&& credentials_mounted.is_none()
+		{
+			set_mount(service, holder, Some(file), None, None)?;
+			credential_lines.push(format!(
+				"{}: {holder} mounts {} read-only",
+				path.display(),
+				file.display()
+			));
+		}
 	}
 	// The service the split took the credential away from does not keep it:
 	// a container that still mounts the token is a container the operator
@@ -123,7 +157,15 @@ pub(in crate::cli::dns_provider) fn with_token(
 	if let Some(other) = other {
 		let service = service_mut(&mut document, other)?;
 		drop_environment(service, dropped);
-		for file in [previous_file, source_file].into_iter().flatten() {
+		for file in [
+			previous_file,
+			source_file,
+			previous_credentials,
+			credentials,
+		]
+		.into_iter()
+		.flatten()
+		{
 			if remove_mount(service, file) {
 				removed.push(file);
 			}
@@ -132,7 +174,15 @@ pub(in crate::cli::dns_provider) fn with_token(
 	// The credential the override could hand back to `mail`: the path it
 	// travels as and the variable it is read from.
 	let mut needles: Vec<String> = Vec::new();
-	for file in [previous_file, source_file].into_iter().flatten() {
+	for file in [
+		previous_file,
+		source_file,
+		previous_credentials,
+		credentials,
+	]
+	.into_iter()
+	.flatten()
+	{
 		needles.push(file.display().to_string());
 	}
 	for name in dropped {
@@ -177,6 +227,7 @@ pub(in crate::cli::dns_provider) fn with_token(
 		changed.push(other);
 	}
 	let mut lines = holder_lines(&path, holder, carried, forwarded, source);
+	lines.extend(credential_lines);
 	if let Some(other) = other {
 		lines.extend(other_lines(&path, other, &removed, &other_forwarded));
 	}
@@ -193,4 +244,13 @@ pub(in crate::cli::dns_provider) fn with_token(
 		warnings,
 		service: Some(holder),
 	})
+}
+
+/// Whether a zone left in the configuration, or the token file the change
+/// puts in place, still reads `file`.
+fn still_read(others: &[&crate::config::Dns], file: &Path, source_file: Option<&Path>) -> bool {
+	source_file == Some(file)
+		|| others.iter().any(|dns| {
+			dns.token_file.as_deref() == Some(file) || dns.credentials_file.as_deref() == Some(file)
+		})
 }

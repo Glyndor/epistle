@@ -295,6 +295,9 @@ pub(in crate::cli) trait SwitchHost {
 	fn render(&mut self, existing: &str, on: bool) -> Result<String, String>;
 	/// Put the account key where the layout `on` reads it.
 	fn place_keys(&mut self, on: bool) -> Result<Vec<String>, String>;
+	/// Write the configuration `certs` starts with again from the one `mail`
+	/// serves; whether the file was missing or stale, so it changed.
+	fn refresh_certs_config(&mut self) -> Result<bool, String>;
 	/// Replace the compose file.
 	fn write_compose(&mut self, text: &str) -> Result<(), String>;
 	/// Run one podup step against the compose file on disk.
@@ -352,6 +355,13 @@ pub(in crate::cli) fn switch(host: &mut impl SwitchHost, on: bool) -> Result<Swi
 			host.log(&line);
 		}
 		if on {
+			// A file that is missing or stale is a container that cannot start
+			// or starts with what it read before: it is written again, and
+			// the container that reads it only at start is restarted.
+			if host.refresh_certs_config()? {
+				host.podup(&["restart", "certs"])?;
+				host.wait_ready("certs")?;
+			}
 			retire(host)?;
 		}
 		return Ok(Switched::AlreadyThere);

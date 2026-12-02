@@ -4,11 +4,16 @@
 //! --role certs`: ACME renewal with `dns-01` and the TLSA refresh, no
 //! listener and no published port. It shares one directory with `mail`,
 //! `<data_dir>/acme`, which it writes and `mail` mounts read-only, and it
-//! mounts nothing else of data_dir but the TLSA retry state it owns.
+//! mounts nothing else of data_dir but the TLSA retry state it owns, the
+//! hand-off directory and the configuration of its own. It does not mount
+//! the configuration directory of `mail`: the file it reads is the minimal
+//! one epistle writes (`super::super::certs_config`), with no account and no
+//! password or token hash in it.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use super::super::certs_config;
 use super::{
 	Answers, ComposeService, DATABASE_SECRET_MODE, HOST_EPISTLE_PATH, SecretMount, VolumeMount,
 	add_dns_credentials, drop_all, serve_command,
@@ -69,12 +74,15 @@ pub(in crate::cli::init) fn handoff_dir(data_dir: &Path) -> PathBuf {
 ///   can neither replace the certificate nor ask for an order;
 /// - the TLSA retry state, which `certs` publishes and withdraws from;
 /// - the generated compose file, which says which container holds the DNS
-///   credential and the account key and which `stack update` renders again.
+///   credential and the account key and which `stack update` renders again;
+/// - the configuration `certs` is started with, which says which zone it
+///   writes and which provider holds the credential.
 pub(super) fn read_only_in_mail(data_dir: &Path) -> Vec<VolumeMount> {
 	[
 		pair_dir(data_dir),
 		tlsa_state_dir(data_dir),
 		compose_dir(data_dir),
+		certs_config::dir(data_dir),
 	]
 	.iter()
 	.map(|dir| VolumeMount::bind(dir, dir, true))
@@ -94,11 +102,13 @@ impl ComposeService {
 	/// no route to the host, with no port published; the root file system
 	/// read-only and every capability dropped.
 	pub(in crate::cli::init::compose) fn new_certs(image: &str, answers: &Answers) -> Self {
-		let config_path = &answers.config_path;
 		let data_dir = &answers.data_dir;
-		let config_dir = config_path.parent().unwrap_or_else(|| Path::new("/"));
+		// Its own configuration, read-only: not the directory `mail` reads
+		// its own from, which holds the password and token hashes.
+		let config_dir = certs_config::dir(data_dir);
+		let config_path = certs_config::file(data_dir);
 		let mut volumes = vec![
-			VolumeMount::bind(config_dir, config_dir, true),
+			VolumeMount::bind(&config_dir, &config_dir, true),
 			VolumeMount::bind(&pair_dir(data_dir), &pair_dir(data_dir), false),
 			VolumeMount::bind(&tlsa_state_dir(data_dir), &tlsa_state_dir(data_dir), false),
 			// The hand-off: the mail container asks this one to write the
@@ -122,7 +132,7 @@ impl ComposeService {
 				.image
 				.is_none()
 				.then(|| vec![HOST_EPISTLE_PATH.to_string()]),
-			command: Some(serve_command(config_path, Some("certs"))),
+			command: Some(serve_command(&config_path, Some("certs"))),
 			network_mode: Some(CERTS_NETWORK_MODE.to_string()),
 			user: Some("65532:65532".to_string()),
 			userns_mode: Some("keep-id:uid=65532,gid=65532".to_string()),

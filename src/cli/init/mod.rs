@@ -34,6 +34,7 @@ mod turned_on;
 pub use answers::Answers;
 pub(crate) use apply::prepare_keys_for_update;
 pub(crate) use compose::MAIL_STOP_GRACE_SECS;
+pub(crate) use compose::certs_config;
 pub use compose::compose_file_path;
 pub(crate) use compose::panel_package::MANIFEST as PANEL_MANIFEST;
 pub(crate) use compose::panel_secrets::LABEL as PANEL_KEY_LABEL;

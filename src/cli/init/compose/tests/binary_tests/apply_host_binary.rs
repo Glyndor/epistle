@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use super::*;
 use crate::cli::init::answers::{Mode, Services as AnswersServices};
 
-fn answers_with_image(image: Option<&str>) -> Answers {
+pub(super) fn answers_with_image(image: Option<&str>) -> Answers {
 	let mut answers = Answers {
 		mode: Mode::Manual,
 		hostname: "mail.example.org".to_string(),
