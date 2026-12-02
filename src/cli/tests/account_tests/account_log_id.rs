@@ -57,7 +57,7 @@ fn find_log_id_maps_a_pseudonym_back_to_its_account() {
 	let store = store_with(dir.path(), &["bob", "carol"]);
 	let mut out = Vec::new();
 	let code =
-		account::find_log_id_with_store(&store, &crate::log_id::account("carol"), &mut out, false);
+		account::find_log_id_with_store(&store, &crate::log_id::legacy("carol"), &mut out, false);
 	assert_eq!(code, ExitCode::SUCCESS);
 	assert_eq!(String::from_utf8(out).expect("utf8"), "carol\n");
 }
@@ -69,7 +69,7 @@ fn find_log_id_matches_a_login_that_was_an_address() {
 	let mut out = Vec::new();
 	let code = account::find_log_id_with_store(
 		&store,
-		&crate::log_id::account("bob@example.org"),
+		&crate::log_id::legacy("bob@example.org"),
 		&mut out,
 		false,
 	);
