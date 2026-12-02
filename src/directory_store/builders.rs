@@ -7,7 +7,7 @@ use std::sync::{Arc, RwLock};
 use super::{
 	Account, AccountStore, AliasStore, AppPasswordStore, DirectoryHandle, DynamicFile, LdapAccount,
 	LdapAuthenticator, MaskedAddressStore, NoopScramUpgrader, Policy, ScramUpgrader, SqlAccount,
-	StoreError, normalize, with_safe_names,
+	StoreError, normalize, warn_case_duplicates, with_safe_names,
 };
 
 use crate::smtp::directory::Directory;
@@ -132,6 +132,7 @@ impl AccountStore {
 	/// accounts keep precedence on conflict.
 	pub fn set_sql_accounts(&self, accounts: Vec<SqlAccount>) {
 		let accounts = with_safe_names(accounts, "sql", |account| &account.name);
+		let accounts = warn_case_duplicates(accounts, "sql", |account| &account.name);
 		*self.sql_accounts.write().expect("store lock") = accounts;
 		self.rebuild_directory();
 	}
@@ -177,6 +178,7 @@ impl AccountStore {
 	/// keep precedence on conflict.
 	pub fn set_ldap_accounts(&self, accounts: Vec<LdapAccount>) {
 		let accounts = with_safe_names(accounts, "ldap", |account| &account.name);
+		let accounts = warn_case_duplicates(accounts, "ldap", |account| &account.name);
 		*self.ldap_accounts.write().expect("store lock") = accounts;
 		self.rebuild_directory();
 	}

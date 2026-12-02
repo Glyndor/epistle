@@ -286,6 +286,39 @@ async fn removing_an_account_drops_its_pair_rows_and_nobody_elses() {
 }
 
 #[tokio::test]
+async fn removing_an_account_does_not_touch_the_pairs_of_a_name_that_differs_by_an_underscore() {
+	let Some((_pool, store, _serial)) = connect().await else {
+		return;
+	};
+	let tag = uuid::Uuid::now_v7().simple().to_string();
+	let doomed = format!("gone_x{}", &tag[..12]);
+	let kept = format!("gonex{}", &tag[..12]);
+	let doomed_pair = format!("pair:{doomed}|203.0.113.5");
+	let doomed_account = format!("account:{doomed}");
+	let kept_pair = format!("pair:{kept}|203.0.113.5");
+	let t = now();
+	for subject in [&doomed_pair, &doomed_account, &kept_pair] {
+		let failures = if subject.starts_with("account:") {
+			20
+		} else {
+			5
+		};
+		for _ in 0..failures {
+			store.record_failure(subject, "imaps", t).await;
+		}
+		assert!(store.is_banned(subject, t).await.is_some());
+	}
+	store.remove_account(&doomed).await;
+	assert!(store.is_banned(&doomed_pair, t).await.is_none());
+	assert!(store.is_banned(&doomed_account, t).await.is_none());
+	assert!(
+		store.is_banned(&kept_pair, t).await.is_some(),
+		"the underscore must not act as a wildcard over another account's pair"
+	);
+	clean_after(&store, &kept_pair).await;
+}
+
+#[tokio::test]
 async fn unbanning_an_ipv6_address_lifts_the_slash_64_it_is_counted_under() {
 	let Some((_pool, store, _serial)) = connect().await else {
 		return;
