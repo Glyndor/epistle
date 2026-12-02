@@ -96,6 +96,7 @@ impl ApiState {
 			.account_views()
 			.into_iter()
 			.map(|(name, addresses, dynamic)| AccountView {
+				id: self.inner.store.account_id(&name),
 				display_name: self.inner.store.display_name(&name),
 				name,
 				addresses,

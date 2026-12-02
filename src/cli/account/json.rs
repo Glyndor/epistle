@@ -74,6 +74,7 @@ pub(crate) fn show(store: &AccountStore, name: &str, out: &mut impl std::io::Wri
 		json!({
 			"name": account.name,
 			"log_id": crate::log_id::account(&account.name),
+			"id": account.id,
 			"source": "dynamic",
 			"display_name": account.display_name,
 			"addresses": account.addresses,
@@ -90,6 +91,7 @@ pub(crate) fn show(store: &AccountStore, name: &str, out: &mut impl std::io::Wri
 		json!({
 			"name": account.name,
 			"log_id": crate::log_id::account(&account.name),
+			"id": store.account_id(name),
 			"source": "static",
 			"display_name": account.display_name,
 			"addresses": account.addresses,

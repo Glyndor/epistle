@@ -30,6 +30,38 @@ owned by the owner of the spool root are touched. If any path cannot be
 checked or fixed, the server refuses to start rather than run on a spool
 other users may read.
 
+## Account identifier
+
+Every account made through the API or the CLI, and every account declared in
+`mail.toml`, holds an internal identifier: a UUID version 7 given once and never
+reused. It is opaque, it is not a secret or a credential, and nobody is asked
+for it. `epistle account show` prints it as `id`, and `GET /api/v1/accounts`
+lists it as the optional field `id`. Nothing else reads it yet.
+
+It is kept in three places for an account made through the API or the CLI:
+
+- the `id` field of its row in `accounts.toml`;
+- the marker file `accounts/<name>/account.id`, created at `0600` with the
+  account and holding the identifier and a newline;
+- an entry in `data_dir/account-ids.toml`, the registry, which also holds a
+  tombstone (`id`, `name`, `deleted_at`) for every identifier that was retired.
+  It is written through a staging file and a rename, at `0600`, under the lock
+  of `accounts.toml`.
+
+An account declared in `mail.toml` has only the registry entry.
+
+An identifier counts only when the registry and the marker name the same one,
+the registry has no tombstone for it, and `accounts.toml`, when its row has the
+field, agrees. When they do not, or one is missing for an account that already
+existed, the account gets a new identifier, the old ones are retired and the
+server logs a warning that names the account by its log pseudonym. The check
+runs when `serve` starts and whenever an account is created. Removing an
+account retires its identifier, so an account created later with the same name
+never inherits it; an older release that removes or recreates an account while
+it runs gets the same treatment at the next start. A release that rewrites
+`accounts.toml` without the field loses nothing: the marker and the registry
+give it back.
+
 ## Envelope encryption
 
 With `encrypt_at_rest = true` the envelope is sealed like the body, with

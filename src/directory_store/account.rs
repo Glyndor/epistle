@@ -12,6 +12,17 @@ use crate::password::Policy;
 /// (`AccountStore::add` requires a password hash and an address).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DynamicAccount {
+	/// The account's internal identifier, given when it is created and kept
+	/// for as long as it exists (see [`super::AccountId`]). `None` on rows
+	/// written before the field existed and on rows an older release rewrote;
+	/// `serve` gives those one at its next start. Never set by a caller of
+	/// `AccountStore::add`, which issues a new one.
+	#[serde(
+		default,
+		skip_serializing_if = "Option::is_none",
+		deserialize_with = "super::account_id::lenient"
+	)]
+	pub id: Option<super::AccountId>,
 	/// Account login name (the local part used by IMAP/SMTP AUTH, without
 	/// the `@domain`). Lowercase ASCII, no leading hyphen; validated by
 	/// `AccountStore::add`.
@@ -130,6 +141,7 @@ impl DynamicAccount {
 			None
 		};
 		Ok(DynamicAccount {
+			id: None,
 			name,
 			addresses,
 			password_hash,

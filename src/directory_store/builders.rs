@@ -34,6 +34,10 @@ impl AccountStore {
 		let app_passwords = RwLock::new(AppPasswordStore::open(data_dir)?.entries().collect());
 
 		let masked = MaskedAddressStore::open(data_dir)?;
+		let static_ids = RwLock::new(super::account_id::static_ids_on_disk(
+			data_dir,
+			&static_accounts,
+		));
 
 		let store = AccountStore {
 			path,
@@ -46,6 +50,7 @@ impl AccountStore {
 			aliases: RwLock::new(Vec::new()),
 			app_passwords,
 			dynamic: RwLock::new(dynamic.accounts),
+			static_ids,
 			sql_accounts: RwLock::new(Vec::new()),
 			ldap_accounts: RwLock::new(Vec::new()),
 			ldap_auth: None,

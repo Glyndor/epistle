@@ -13,7 +13,7 @@ pub(super) fn open_account_store(config: &Config) -> std::io::Result<AccountStor
 	if let Some(notice) = masked_off_notice(config.masked_addresses_max) {
 		tracing::warn!("{notice}");
 	}
-	Ok(AccountStore::open(
+	let store = AccountStore::open(
 		&config.data_dir,
 		config.domains.clone(),
 		config.domain_aliases.clone(),
@@ -27,7 +27,26 @@ pub(super) fn open_account_store(config: &Config) -> std::io::Result<AccountStor
 	.with_domain_submission_limits(config.domain_submission_limits.clone())
 	.with_aliases(config.alias.clone())
 	.with_masked_max(config.masked_addresses_max)
-	.with_limits(crate::limits::Limits::shared(config)))
+	.with_limits(crate::limits::Limits::shared(config));
+	log_account_ids(&store);
+	Ok(store)
+}
+
+/// Give every account its identifier (see [`crate::directory_store::AccountId`]).
+/// Nothing reads the identifier yet, so a failure is logged and the server
+/// starts anyway; the pass runs again at the next start.
+fn log_account_ids(store: &AccountStore) {
+	match store.assign_account_ids() {
+		Ok(summary) if summary.changed() => tracing::info!(
+			assigned = summary.assigned,
+			replaced = summary.replaced,
+			retired = summary.retired,
+			restored = summary.restored,
+			"account identifiers updated"
+		),
+		Ok(_) => {}
+		Err(error) => tracing::error!(%error, "cannot assign the account identifiers"),
+	}
 }
 
 /// What to tell the operator when `masked_addresses_max` is 0. An older

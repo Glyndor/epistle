@@ -243,9 +243,11 @@ async fn forgetting_the_corpus_failing_aborts_account_removal() {
 	)
 	.await
 	.expect("retry without a bayes store must succeed");
+	// What the aborted call left in the account directory is its identifier
+	// marker: the file and the directory itself.
 	assert_eq!(
-		retry.mailbox_files, 0,
-		"the retry must not error on the absent mailbox"
+		retry.mailbox_files, 2,
+		"the retry removes the marker file and the directory without error"
 	);
 	assert_eq!(retry.masked_addresses, 0);
 	assert_eq!(retry.app_passwords, 0);

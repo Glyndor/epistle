@@ -40,6 +40,8 @@ pub mod ldap;
 pub use ldap::{LdapAccount, LdapAuthenticator, LdapBusy, load_ldap_accounts};
 
 mod account;
+mod account_id;
+pub use account_id::{AccountId, IdSummary};
 mod address_edit;
 mod build;
 mod builders;
@@ -135,6 +137,9 @@ pub struct AccountStore {
 	/// without a server restart.
 	app_passwords: RwLock<Vec<(String, AppPassword)>>,
 	dynamic: RwLock<Vec<DynamicAccount>>,
+	/// The identifier of each static account, from the registry. Filled when
+	/// the store opens and again by [`AccountStore::assign_account_ids`].
+	static_ids: RwLock<std::collections::HashMap<String, AccountId>>,
 	/// Accounts loaded from the SQL directory backend, refreshed periodically.
 	/// Static config and dynamic accounts take precedence over these on a name
 	/// or address conflict.
@@ -293,6 +298,8 @@ impl AccountStore {
 			let mut fresh = replace(&state.accounts[slot])
 				.ok_or_else(|| StoreError::NotFound(name.to_string()))?;
 			fresh.name = name.to_string();
+			// The identifier is the account's, not the replacement's.
+			fresh.id = state.accounts[slot].id;
 			credential_reset::carry(&state.accounts[slot], &mut fresh, new_password);
 			normalize::account(&mut fresh);
 			// A name the account already has stays: refusing it here would

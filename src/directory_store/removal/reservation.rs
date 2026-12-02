@@ -124,11 +124,19 @@ impl AccountStore {
 			if state.removals.get(name).map(String::as_str) != Some(token) {
 				return Err(StoreError::BeingRemoved(name.to_string()));
 			}
+			let held = state
+				.accounts
+				.iter()
+				.find(|account| account.name == name)
+				.and_then(|account| account.id);
 			let before = state.accounts.len();
 			state.accounts.retain(|account| account.name != name);
 			if state.accounts.len() == before {
 				return Err(StoreError::NotFound(name.to_string()));
 			}
+			// The identifier is retired in the same critical section, so a
+			// name taken again after this removal starts with a new one.
+			self.retire_account_id(name, held)?;
 			state.removals.remove(name);
 			Ok(())
 		})
