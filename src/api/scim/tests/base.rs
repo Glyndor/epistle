@@ -58,6 +58,7 @@ pub(in super::super) fn build_state() -> (tempfile::TempDir, ApiState) {
 		domains: Vec::new(),
 		account: None,
 		auto_submitted: false,
+		account_id: None,
 	})
 	.expect("add scim key");
 	keys.add(ApiKey {
@@ -70,6 +71,7 @@ pub(in super::super) fn build_state() -> (tempfile::TempDir, ApiState) {
 		domains: Vec::new(),
 		account: None,
 		auto_submitted: false,
+		account_id: None,
 	})
 	.expect("add read key");
 	drop(keys);

@@ -82,6 +82,9 @@ pub struct Principal {
 	configured: bool,
 	/// When the key expires, when it does.
 	expires_at: Option<u64>,
+	/// The identifier the account held when the key was made, for a key bound
+	/// to an account that had one. `None` otherwise.
+	account_id: Option<crate::directory_store::AccountId>,
 }
 
 impl std::fmt::Debug for Principal {
@@ -129,6 +132,7 @@ impl Principal {
 			ip_cidr: None,
 			expires_at: None,
 			configured: false,
+			account_id: None,
 		}
 	}
 	/// The reach of the configured static token: every scope, every account,
@@ -144,6 +148,7 @@ impl Principal {
 			ip_cidr: None,
 			expires_at: None,
 			configured: true,
+			account_id: None,
 		}
 	}
 
@@ -160,6 +165,7 @@ impl Principal {
 			ip_cidr: None,
 			expires_at: None,
 			configured: false,
+			account_id: None,
 		}
 	}
 
@@ -194,6 +200,7 @@ impl Principal {
 			ip_cidr: key.ip_cidr.as_deref().and_then(crate::cidr::Cidr::parse),
 			expires_at: key.expires_at,
 			configured: false,
+			account_id: key.account_id,
 		}
 	}
 
@@ -318,6 +325,12 @@ impl Principal {
 	/// The account the credential is bound to, if any.
 	pub fn bound_account(&self) -> Option<&str> {
 		self.account.as_deref()
+	}
+
+	/// The identifier the bound account held when the key was made, when the
+	/// key records one.
+	pub(crate) fn bound_account_id(&self) -> Option<crate::directory_store::AccountId> {
+		self.account_id
 	}
 
 	/// The credential that authenticated, when the principal came from a

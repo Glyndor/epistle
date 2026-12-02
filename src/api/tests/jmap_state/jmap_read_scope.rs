@@ -30,6 +30,7 @@ fn app(dir: &std::path::Path) -> axum::Router {
 				domains: Vec::new(),
 				account: Some("alice".to_string()),
 				auto_submitted: false,
+				account_id: None,
 			})
 			.expect("add key");
 	}

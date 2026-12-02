@@ -2,6 +2,7 @@
 //! which identifier an account holds.
 
 mod fixtures;
+mod holder;
 mod id_type;
 mod lifecycle;
 mod registry_file;

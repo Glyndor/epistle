@@ -115,6 +115,7 @@ pub(crate) fn gate_directory_with_app_passwords() -> (Directory, &'static str, &
 		expires_at,
 		ip_cidr: ip_cidr.map(str::to_string),
 		save_sent: None,
+		account_id: None,
 	};
 	let directory = gate_directory().with_app_passwords([
 		(

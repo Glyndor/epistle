@@ -384,6 +384,7 @@ async fn losing_the_send_scope_while_the_body_arrives_refuses_the_send() {
 				domains: Vec::new(),
 				account: Some("carol".to_string()),
 				auto_submitted: false,
+				account_id: None,
 			})
 			.expect("add key");
 		let text = std::fs::read_to_string(dir.path().join("api_keys.toml")).expect("key file");

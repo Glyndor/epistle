@@ -206,6 +206,7 @@ fn verify_key(secret: &str, domains: Vec<String>) -> super::api_keys::ApiKey {
 		domains,
 		account: None,
 		auto_submitted: false,
+		account_id: None,
 	}
 }
 

@@ -25,7 +25,8 @@ impl AccountStore {
 	}
 
 	/// Create a new masked address for `account` in `domain`. The per-account
-	/// limit is enforced; the random suffix comes from the CSPRNG.
+	/// limit is enforced; the random suffix comes from the CSPRNG. The identifier
+	/// the account holds, when it has one, is recorded beside its name.
 	pub fn add_masked(
 		&self,
 		account: &str,
@@ -33,11 +34,12 @@ impl AccountStore {
 		domain: &str,
 		now: u64,
 	) -> Result<MaskedAddress, StoreError> {
+		let owner_id = self.account_id(&account.to_ascii_lowercase());
 		let entry = self
 			.masked
 			.write()
 			.expect("masked lock")
-			.add(account, label, domain, now)?;
+			.add_owned(account, owner_id, label, domain, now)?;
 		self.rebuild_directory();
 		Ok(entry)
 	}

@@ -15,6 +15,7 @@ fn key_with(scopes: &[&str], grants: &[&str]) -> ApiKey {
 		domains: Vec::new(),
 		account: None,
 		auto_submitted: false,
+		account_id: None,
 	}
 }
 

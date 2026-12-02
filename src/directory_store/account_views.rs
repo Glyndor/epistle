@@ -38,6 +38,19 @@ impl HeldAccounts<'_> {
 			})
 	}
 
+	/// The identifier of the account `name`, static or dynamic, as
+	/// `accounts.toml` has it now; `None` when the account has none yet.
+	pub fn id_of(&self, name: &str) -> Option<super::AccountId> {
+		if self.store.is_static(name) {
+			return self.store.account_id(name);
+		}
+		self.file
+			.accounts
+			.iter()
+			.find(|account| account.name == name)
+			.and_then(|account| account.id)
+	}
+
 	/// Whether a removal of the account `name` has reserved it and has not
 	/// ended, also one that stopped half way and waits to be run again. What
 	/// is bound to the name from then on would outlive the account.

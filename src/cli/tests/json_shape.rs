@@ -180,6 +180,7 @@ fn app_password_list_json() {
 				expires_at: Some(99),
 				ip_cidr: None,
 				save_sent: None,
+				account_id: None,
 			},
 		)
 		.expect("add");

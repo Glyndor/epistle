@@ -85,6 +85,7 @@ fn build(delay_secs: u32, scopes: &[&str], confined: bool) -> Rig {
 			domains: Vec::new(),
 			account: Some(name.trim_end_matches("-read").to_string()),
 			auto_submitted: false,
+			account_id: None,
 		})
 		.expect("add key");
 	}
@@ -100,6 +101,7 @@ fn build(delay_secs: u32, scopes: &[&str], confined: bool) -> Rig {
 				domains: vec!["example.org".to_string()],
 				account: Some(name.to_string()),
 				auto_submitted: false,
+				account_id: None,
 			})
 			.expect("add key");
 		}

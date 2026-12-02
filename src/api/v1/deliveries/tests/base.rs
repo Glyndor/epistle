@@ -114,6 +114,7 @@ async fn an_account_bound_key_only_sees_its_own_records() {
 			domains: Vec::new(),
 			account: Some("alice".into()),
 			auto_submitted: false,
+			account_id: None,
 		})
 		.expect("add key");
 	let app = router(state_with_log(dir.path()));

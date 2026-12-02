@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::storage::locked::{EditError, edit};
 
-use super::StoreError;
+use super::{AccountId, StoreError, same_holder};
 
 /// A single masked email address entry as persisted in `masked.json`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -32,6 +32,17 @@ pub struct MaskedAddress {
 	pub address: String,
 	/// Owning account name (lowercased).
 	pub account: String,
+	/// The identifier the owning account held when the address was made,
+	/// written beside the name. Absent for an address made before the
+	/// identifier existed, for an account that has none and for an account of
+	/// an external directory. A release that does not know the field ignores
+	/// it, so a rollback still reads the file.
+	#[serde(
+		default,
+		skip_serializing_if = "Option::is_none",
+		deserialize_with = "crate::directory_store::lenient_id"
+	)]
+	pub owner_id: Option<AccountId>,
 	/// Human-readable label (the user-supplied part, slugified).
 	pub label: String,
 	/// Creation time as epoch seconds.
@@ -120,6 +131,23 @@ impl MaskedAddressStore {
 			.map(|entry| entry.address.clone())
 	}
 
+	/// [`Self::entries`] without the addresses of an earlier holder of the
+	/// name: one whose `owner_id` differs from the identifier `current` gives
+	/// for its account is not served, so an account made again under the same
+	/// name does not take the addresses of the one that went. An address
+	/// without an `owner_id`, or an account `current` knows no identifier of,
+	/// is served as before.
+	pub fn entries_held(
+		&self,
+		current: impl Fn(&str) -> Option<AccountId>,
+	) -> Vec<(String, String)> {
+		self.entries
+			.values()
+			.filter(|entry| entry.enabled && same_holder(entry.owner_id, current(&entry.account)))
+			.map(|entry| (entry.address.clone(), entry.account.clone()))
+			.collect()
+	}
+
 	/// Every `(address, account)`, enabled or not.
 	pub(crate) fn all(&self) -> impl Iterator<Item = (String, String)> + '_ {
 		self.entries
@@ -171,6 +199,19 @@ impl MaskedAddressStore {
 		domain: &str,
 		now: u64,
 	) -> Result<MaskedAddress, StoreError> {
+		self.add_owned(account, None, label, domain, now)
+	}
+
+	/// [`Self::add`] that also records `owner_id`, the identifier the account
+	/// holds, beside its name.
+	pub fn add_owned(
+		&mut self,
+		account: &str,
+		owner_id: Option<AccountId>,
+		label: &str,
+		domain: &str,
+		now: u64,
+	) -> Result<MaskedAddress, StoreError> {
 		if account.is_empty() {
 			return Err(StoreError::Invalid("account is empty".to_string()));
 		}
@@ -215,9 +256,9 @@ impl MaskedAddressStore {
 						max: max_per_account,
 					});
 				}
-				let mut entry = Self::fresh_entry(&account, &slug, &label, domain, now)?;
+				let mut entry = Self::fresh_entry(&account, owner_id, &slug, &label, domain, now)?;
 				if state.addresses.contains_key(&entry.address) {
-					entry = Self::fresh_entry(&account, &slug, &label, domain, now)?;
+					entry = Self::fresh_entry(&account, owner_id, &slug, &label, domain, now)?;
 					if state.addresses.contains_key(&entry.address) {
 						return Err(StoreError::Invalid(
 							"cannot generate a unique masked address".to_string(),
@@ -245,6 +286,7 @@ impl MaskedAddressStore {
 	/// immutable for the CSPRNG.
 	fn fresh_entry(
 		account: &str,
+		owner_id: Option<AccountId>,
 		slug: &str,
 		label: &str,
 		domain: &str,
@@ -255,6 +297,7 @@ impl MaskedAddressStore {
 		Ok(MaskedAddress {
 			address,
 			account: account.to_string(),
+			owner_id,
 			label: label.trim().to_string(),
 			created_at: now,
 			enabled: true,

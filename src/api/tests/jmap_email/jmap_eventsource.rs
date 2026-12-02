@@ -27,6 +27,7 @@ fn key(label: &str, secret: &str, scopes: &[&str], account: &str) -> crate::api:
 		domains: Vec::new(),
 		account: Some(account.to_string()),
 		auto_submitted: false,
+		account_id: None,
 	}
 }
 

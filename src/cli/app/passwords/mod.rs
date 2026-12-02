@@ -147,9 +147,10 @@ pub(in crate::cli) fn create(
 	{
 		return crate::cli::exit::refused(crate::cidr::Cidr::refusal(spec));
 	}
-	if let Err(code) = ensure_known_dynamic_account(config, account) {
-		return code;
-	}
+	let account_id = match ensure_known_dynamic_account(config, account) {
+		Ok(account_id) => account_id,
+		Err(code) => return code,
+	};
 	let secret = match crate::cli::generate_secret() {
 		Some(secret) => secret,
 		None => {
@@ -195,6 +196,7 @@ pub(in crate::cli) fn create(
 		expires_at,
 		ip_cidr,
 		save_sent,
+		account_id,
 	};
 	let gate = match AccountStore::gate_from_config(config, account) {
 		Ok(gate) => gate,
@@ -226,8 +228,12 @@ pub(in crate::cli) fn create(
 /// `data_dir`) would otherwise produce an orphan credential that a
 /// later account with the same name inherits. Static accounts are
 /// not dynamic, so we reject them too: `AppPasswordStore` would not
-/// be able to attribute the credential to them anyway.
-fn ensure_known_dynamic_account(config: &Config, account: &str) -> Result<(), ExitCode> {
+/// be able to attribute the credential to them anyway. Answers the identifier
+/// the account holds, if it has one yet, for the credential to record.
+fn ensure_known_dynamic_account(
+	config: &Config,
+	account: &str,
+) -> Result<Option<crate::directory_store::AccountId>, ExitCode> {
 	let store = AccountStore::open(
 		&config.data_dir,
 		config.domains.clone(),
@@ -248,7 +254,7 @@ fn ensure_known_dynamic_account(config: &Config, account: &str) -> Result<(), Ex
 			"no such account: {account}"
 		)));
 	};
-	Ok(())
+	Ok(store.account_id(account))
 }
 
 /// The first address of `account` from the account store's view, or

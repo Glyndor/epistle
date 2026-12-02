@@ -130,6 +130,7 @@ async fn read_scope_is_rejected_on_masked_mutators() {
 			domains: Vec::new(),
 			account: None,
 			auto_submitted: false,
+			account_id: None,
 		})
 		.expect("add");
 	drop(key_store);

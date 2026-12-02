@@ -18,6 +18,7 @@ fn key(label: &str, secret: &str) -> ApiKey {
 		domains: Vec::new(),
 		account: None,
 		auto_submitted: false,
+		account_id: None,
 	}
 }
 

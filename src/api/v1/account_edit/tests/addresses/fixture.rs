@@ -50,6 +50,7 @@ pub(super) fn key(
 		domains: domains.iter().map(|domain| (*domain).to_string()).collect(),
 		account: account.map(str::to_string),
 		auto_submitted: false,
+		account_id: None,
 	}
 }
 

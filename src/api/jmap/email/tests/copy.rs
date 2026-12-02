@@ -18,6 +18,7 @@ fn state(dir: &std::path::Path, token: &str) -> ApiState {
 		domains: vec!["example.org".into()],
 		account: None,
 		auto_submitted: false,
+		account_id: None,
 	})
 	.expect("key");
 	drop(keys);

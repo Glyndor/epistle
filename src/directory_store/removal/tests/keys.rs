@@ -15,6 +15,7 @@ fn key(label: &str, account: Option<&str>) -> ApiKey {
 		domains: Vec::new(),
 		account: account.map(str::to_string),
 		auto_submitted: false,
+		account_id: None,
 	}
 }
 

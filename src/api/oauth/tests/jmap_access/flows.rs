@@ -117,6 +117,7 @@ async fn static_and_api_key_authentication_keep_working_with_oauth_enabled() {
 			domains: Vec::new(),
 			account: None,
 			auto_submitted: false,
+			account_id: None,
 		})
 		.unwrap();
 	use base64::Engine;

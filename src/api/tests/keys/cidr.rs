@@ -45,6 +45,7 @@ fn state_with_cidr_key(dir: &std::path::Path) -> crate::api::ApiState {
 		domains: Vec::new(),
 		account: None,
 		auto_submitted: false,
+		account_id: None,
 	};
 	// Force `add` to validate the CIDR at registration time so a typo
 	// in the test fixture surfaces here, not deep in the request

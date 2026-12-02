@@ -79,6 +79,19 @@ impl AccountStore {
 	/// at its next start), and for an account of an external directory.
 	pub fn account_id(&self, name: &str) -> Option<AccountId> {
 		if self.is_static(name) {
+			return self.account_id_in(&[], name);
+		}
+		self.account_id_in(&self.dynamic.read().expect("store lock"), name)
+	}
+
+	/// [`Self::account_id`] over `dynamic`, the rows a caller already holds
+	/// the lock of, which a second read of the same lock would wait on.
+	pub(in crate::directory_store) fn account_id_in(
+		&self,
+		dynamic: &[DynamicAccount],
+		name: &str,
+	) -> Option<AccountId> {
+		if self.is_static(name) {
 			return self
 				.static_ids
 				.read()
@@ -86,9 +99,7 @@ impl AccountStore {
 				.get(name)
 				.copied();
 		}
-		self.dynamic
-			.read()
-			.expect("store lock")
+		dynamic
 			.iter()
 			.find(|account| account.name == name)
 			.and_then(|account| account.id)

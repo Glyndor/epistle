@@ -193,6 +193,7 @@ fn two_reachable_tenants() -> (tempfile::TempDir, ApiState, Arc<AccountStore>) {
 		domains: domains.clone(),
 		account: None,
 		auto_submitted: false,
+		account_id: None,
 	})
 	.expect("add key");
 	drop(keys);

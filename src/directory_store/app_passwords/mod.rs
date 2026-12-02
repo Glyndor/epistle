@@ -53,6 +53,17 @@ pub struct AppPassword {
 	/// pollute Sent).
 	#[serde(default)]
 	pub save_sent: Option<bool>,
+	/// The identifier the account held when the credential was made, written
+	/// beside the account name its table is keyed by. Absent for a credential
+	/// made before the identifier existed, for an account that has none and
+	/// for an account of an external directory. A release that does not know
+	/// the field ignores it, so a rollback still reads the file.
+	#[serde(
+		default,
+		skip_serializing_if = "Option::is_none",
+		deserialize_with = "crate::directory_store::lenient_id"
+	)]
+	pub account_id: Option<crate::directory_store::AccountId>,
 }
 
 impl AppPassword {

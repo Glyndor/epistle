@@ -38,6 +38,7 @@ fn two_tenant_state(dir: &std::path::Path) -> (Router, String) {
 			domains: vec!["a.example".to_string()],
 			account: None,
 			auto_submitted: false,
+			account_id: None,
 		})
 		.expect("add key");
 	drop(key_store);
@@ -95,6 +96,7 @@ fn single_account_key_state(dir: &std::path::Path) -> (Router, String) {
 			domains: Vec::new(),
 			account: Some("ann".to_string()),
 			auto_submitted: false,
+			account_id: None,
 		})
 		.expect("add key");
 	drop(key_store);

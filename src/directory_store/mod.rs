@@ -42,8 +42,9 @@ pub use ldap::{LdapAccount, LdapAuthenticator, LdapBusy, load_ldap_accounts};
 
 mod account;
 mod account_id;
+pub use account_id::{AccountId, IdMatch, IdSummary, current_id, same_holder, same_owner, stored_id};
 pub(crate) use account_id::sql_account_ids;
-pub use account_id::{AccountId, IdMatch, IdSummary, current_id, same_owner, stored_id};
+pub(crate) use account_id::lenient as lenient_id;
 mod address_edit;
 mod build;
 mod builders;
@@ -419,8 +420,7 @@ impl AccountStore {
 			.masked
 			.read()
 			.expect("masked lock")
-			.entries()
-			.collect::<Vec<_>>();
+			.entries_held(|name| self.account_id_in(&dynamic, name));
 		let hosted = self.hosted.read().expect("hosted lock").clone();
 		let mut dir = Directory::new(hosted.domains, address_accounts)
 			.with_password_hashes(hashes)
@@ -446,6 +446,9 @@ impl AccountStore {
 					.read()
 					.expect("app-passwords lock")
 					.iter()
+					.filter(|(name, app)| {
+						same_holder(app.account_id, self.account_id_in(&dynamic, name))
+					})
 					.cloned(),
 			)
 			.with_ldap(self.ldap_auth.clone())
