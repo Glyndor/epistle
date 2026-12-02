@@ -24,11 +24,13 @@ async fn backfill_is_bounded_resumable_and_idempotent() {
 	sqlx::query("INSERT INTO bayes_token (id, scope, token) SELECT gen_random_uuid(), $1, n::text FROM generate_series(1, 2001) n")
         .bind(&name).execute(&pool).await.unwrap();
 	for table in ["bayes_corpus", "bayes_learning"] {
-		sqlx::query(&format!("INSERT INTO {table} (scope) VALUES ($1)"))
-			.bind(&name)
-			.execute(&pool)
-			.await
-			.unwrap();
+		sqlx::query(sqlx::AssertSqlSafe(format!(
+			"INSERT INTO {table} (scope) VALUES ($1)"
+		)))
+		.bind(&name)
+		.execute(&pool)
+		.await
+		.unwrap();
 	}
 	sqlx::query(
 		"INSERT INTO bayes_learned (scope, digest, spam, tokens) VALUES ($1, 'old', true, 1)",
@@ -117,19 +119,21 @@ async fn backfill_is_bounded_resumable_and_idempotent() {
 		("auth_failure", "subject", &subject, 1),
 		("auth_ban", "subject", &subject, 1),
 	] {
-		let count: i64 = sqlx::query_scalar(&format!(
+		let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
 			"SELECT count(*) FROM {table} WHERE {column} = $1 AND account_id = $2"
-		))
+		)))
 		.bind(key)
 		.bind(id)
 		.fetch_one(&pool)
 		.await
 		.unwrap();
 		assert_eq!(count, expected, "{table}");
-		sqlx::query(&format!("DELETE FROM {table} WHERE {column} = $1"))
-			.bind(key)
-			.execute(&pool)
-			.await
-			.unwrap();
+		sqlx::query(sqlx::AssertSqlSafe(format!(
+			"DELETE FROM {table} WHERE {column} = $1"
+		)))
+		.bind(key)
+		.execute(&pool)
+		.await
+		.unwrap();
 	}
 }

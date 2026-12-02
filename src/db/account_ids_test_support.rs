@@ -24,16 +24,18 @@ pub(crate) async fn fixture() -> Option<(PgPool, tempfile::TempDir, String, uuid
 
 pub(crate) async fn check(pool: &PgPool, table: &str, column: &str, key: &str, id: uuid::Uuid) {
 	let sql = format!("SELECT count(*) FROM {table} WHERE {column} = $1 AND account_id = $2");
-	let count: i64 = sqlx::query_scalar(&sql)
+	let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
 		.bind(key)
 		.bind(id)
 		.fetch_one(pool)
 		.await
 		.unwrap();
 	assert!(count > 0, "{table} must hold the identifier");
-	sqlx::query(&format!("DELETE FROM {table} WHERE {column} = $1"))
-		.bind(key)
-		.execute(pool)
-		.await
-		.unwrap();
+	sqlx::query(sqlx::AssertSqlSafe(format!(
+		"DELETE FROM {table} WHERE {column} = $1"
+	)))
+	.bind(key)
+	.execute(pool)
+	.await
+	.unwrap();
 }

@@ -136,7 +136,7 @@ pub async fn backfill_batch(pool: &PgPool, ids: &AccountIds) -> Result<u64, sqlx
 				"UPDATE {table} SET account_id = $2 WHERE account_id IS NULL AND ctid IN \
                 (SELECT ctid FROM {table} WHERE account_id IS NULL AND {column} = $1 LIMIT 1000)"
 			);
-			let rows = sqlx::query(&sql)
+			let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
 				.bind(&key)
 				.bind(id)
 				.execute(pool)
