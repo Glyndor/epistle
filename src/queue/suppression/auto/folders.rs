@@ -17,21 +17,30 @@ fn lasting(entry: &Suppressed) -> (u64, bool) {
 	(end, !entry.automatic)
 }
 
-/// The marker at `path`, with its text. A file that is not there is `None`;
-/// one that cannot be read, or that holds no entry, is an error.
-fn read_marker(path: &Path) -> io::Result<Option<(String, Suppressed)>> {
+/// What a marker file holds.
+enum Marker {
+	/// There is no such file.
+	Absent,
+	/// The file is there and holds no entry: empty, cut short or not text.
+	Unreadable,
+	/// The text of the file and the entry it holds.
+	Entry(String, Suppressed),
+}
+
+/// The marker at `path`. A file that is not there is `Absent`; one that is
+/// there and holds no entry is `Unreadable`; only a failure to read it
+/// (permissions, disk) is an error.
+fn read_marker(path: &Path) -> io::Result<Marker> {
 	let text = match std::fs::read_to_string(path) {
 		Ok(text) => text,
-		Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+		Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Marker::Absent),
+		Err(error) if error.kind() == io::ErrorKind::InvalidData => return Ok(Marker::Unreadable),
 		Err(error) => return Err(error),
 	};
-	let entry = parse_marker(&text).ok_or_else(|| {
-		io::Error::new(
-			io::ErrorKind::InvalidData,
-			"a suppression marker is not a readable entry",
-		)
-	})?;
-	Ok(Some((text, entry)))
+	Ok(match parse_marker(&text) {
+		Some(entry) => Marker::Entry(text, entry),
+		None => Marker::Unreadable,
+	})
 }
 
 /// Write into the folder `into` every marker of the folder `from` that it
@@ -39,7 +48,10 @@ fn read_marker(path: &Path) -> io::Result<Option<(String, Suppressed)>> {
 /// entry added by hand beats an automatic one with the same end. Each marker
 /// is written whole in one rename and `from` is not touched, so an error
 /// leaves nothing half done and the call can be repeated. A marker that
-/// cannot be read or written stops it.
+/// holds no entry is left where it is, in `from`, and logged by its file
+/// name: it does not stop the merge, and the folder `from`, which the caller
+/// retires to `orphans/`, keeps it for the operator. A marker that cannot be
+/// read for another reason, or written, stops the merge.
 pub(super) fn merge_markers(data_dir: &Path, from: &Path, into: &Path) -> io::Result<()> {
 	for entry in crate::util::fs_walk::rooted::read_dir(data_dir, from)? {
 		let entry = entry?;
@@ -51,13 +63,24 @@ pub(super) fn merge_markers(data_dir: &Path, from: &Path, into: &Path) -> io::Re
 		if staging || !entry.file_type()?.is_file() {
 			continue;
 		}
-		let Some((text, incoming)) = read_marker(&entry.path())? else {
+		let Marker::Entry(text, incoming) = read_marker(&entry.path())? else {
+			tracing::warn!(
+				marker = ?entry.file_name(),
+				"a suppression marker holds no entry and was left out of the merge"
+			);
 			continue;
 		};
 		let target = into.join(entry.file_name());
 		let replaces = match read_marker(&target)? {
-			None => true,
-			Some((_, existing)) => lasting(&incoming) > lasting(&existing),
+			Marker::Absent => true,
+			Marker::Entry(_, existing) => lasting(&incoming) > lasting(&existing),
+			Marker::Unreadable => {
+				tracing::warn!(
+					marker = ?entry.file_name(),
+					"a suppression marker of the destination holds no entry and was not replaced"
+				);
+				false
+			}
 		};
 		if replaces {
 			write_marker(&target, text)?;

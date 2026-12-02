@@ -79,24 +79,39 @@ fn an_address_in_both_keeps_the_entry_that_blocks_longer() {
 }
 
 #[test]
-fn a_marker_that_cannot_be_read_stops_the_publication_and_it_can_be_repeated() {
+fn a_marker_that_holds_no_entry_does_not_stop_the_publication() {
 	let dir = tempfile::tempdir().expect("tempdir");
 	let (list, rules, old, new) = both(dir.path());
 	put(&old, TARGET, &manual(TARGET));
 	std::fs::write(old.join(digest_name(OTHER)), "").expect("broken marker");
 	std::fs::create_dir_all(&new).expect("new folder");
 	list.publish_tenants(&rules)
-		.expect_err("a broken marker stops it");
-	assert!(old.is_dir(), "the old folder was not retired");
-	assert!(!orphans(&list).exists(), "nothing was moved away");
-	assert!(
-		!list.dir.join("tenants").join("map").exists(),
-		"success was not declared: no map was written"
-	);
-	// The operator repairs the marker and starts again.
-	std::fs::remove_file(old.join(digest_name(OTHER))).expect("remove");
-	list.publish_tenants(&rules).expect("publish again");
+		.expect("a broken marker does not stop it");
 	assert_eq!(list.list_for_tenant("acme"), [TARGET]);
 	assert!(list.is_blocked("bob@a.example", TARGET, NOW));
-	assert!(!old.exists());
+	assert!(!old.exists(), "the old folder was retired");
+	let kept = orphans(&list).join(digest_name("acme"));
+	assert!(
+		kept.join(digest_name(OTHER)).is_file(),
+		"the broken marker stays in orphans for the operator"
+	);
+	assert!(kept.join(digest_name(TARGET)).is_file());
+	assert!(list.dir.join("tenants").join("map").is_file());
+}
+
+#[test]
+fn a_marker_that_is_not_text_does_not_stop_the_publication() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let (list, rules, old, new) = both(dir.path());
+	put(&old, TARGET, &manual(TARGET));
+	std::fs::write(old.join(digest_name(OTHER)), b"\xff\xfe\x00").expect("broken marker");
+	std::fs::create_dir_all(&new).expect("new folder");
+	list.publish_tenants(&rules).expect("publish");
+	assert_eq!(list.list_for_tenant("acme"), [TARGET]);
+	assert!(
+		orphans(&list)
+			.join(digest_name("acme"))
+			.join(digest_name(OTHER))
+			.is_file()
+	);
 }

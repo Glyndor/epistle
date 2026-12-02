@@ -204,9 +204,12 @@ identifier's, when the identifier's folder does not exist yet, and writes the
 new `map`. When both folders exist, the entries the identifier's folder lacks
 are written into it; for an address held by both, the entry that blocks longer
 stays, and one added by hand beats an automatic one. The old folder then goes to
-`orphans/` under its old name. A marker that cannot be read or written stops
-the start with an error and leaves both folders as they were, so the start can
-be repeated once it is repaired; no entry is dropped. A folder that no tenant
+`orphans/` under its old name. A marker that holds no entry (empty, cut short
+or not text) does not stop the start: it is logged by its file name and stays in
+the old folder, which goes to `orphans/` for the operator. A marker that cannot
+be read for another reason (permissions, disk) or written stops the start with
+an error and leaves both folders as they were, so the start can be repeated
+once it is repaired; no entry is dropped. A folder that no tenant
 claims goes to `orphans/` under its old name. Two names that differ only in
 case shared one such folder; the config now refuses such names.
 
@@ -214,7 +217,11 @@ case shared one such folder; the config now refuses such names.
 older binary in place, with `mail` stopped: each folder named by identifier
 moves to the digest of the tenant's current name (joined to it when it exists),
 and `map` is rewritten as `domain<TAB>lower-case name`. If that fails, the
-rollback stops and the binary is not changed. It can be run again, and the
+rollback stops and the binary is not changed. It also stops, before it moves
+any folder or touches `map`, when `map` names an identifier the registry does
+not hold: the domain would otherwise leave its tenant's scope and the older
+release would let mail through to the addresses that tenant blocks. It can be
+run again, and the
 first start of this release moves the folders back to their identifiers. A
 release that does not know the identifiers and starts on the new layout without
 this step moves the folders named by identifier to `orphans/`, which is a move,

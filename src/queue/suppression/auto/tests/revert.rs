@@ -3,7 +3,7 @@
 
 use super::ids::{ACME, NOW, OTHER, SOLO, TARGET, id_of, orphans, start};
 use super::*;
-use crate::tenant_ids::TenantIds;
+use crate::tenant_ids::{TenantId, TenantIds};
 
 const RENAMED: &str = "[[tenant]]\nname = 'acme-corp'\ndomains = ['a.example']\n";
 
@@ -84,4 +84,31 @@ fn a_map_in_the_old_form_and_no_tenants_are_left_as_they_are() {
 		std::fs::read_to_string(tenants.join("map")).expect("map"),
 		"a.example\tacme\n"
 	);
+}
+
+#[test]
+fn a_map_naming_an_identifier_the_registry_lacks_stops_the_rollback_untouched() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let list = SuppressionList::open(dir.path()).expect("open");
+	let rules = start(dir.path(), &format!("{ACME}{SOLO}"));
+	list.publish_tenants(&rules).expect("publish");
+	list.record_bounce(&rules, "alice@a.example", TARGET, "550", NOW)
+		.expect("record");
+	let map = list.dir.join("tenants").join("map");
+	let text = format!(
+		"a.example\t{}\nc.example\t{}\n",
+		id_of(dir.path(), "acme"),
+		TenantId::new()
+	);
+	std::fs::write(&map, &text).expect("map");
+	let error = list
+		.restore_name_layout()
+		.expect_err("an identifier nobody holds stops the rollback");
+	assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+	assert!(error.to_string().contains("c.example"));
+	assert_eq!(std::fs::read_to_string(&map).expect("map"), text);
+	let acme = list.dir.join("tenants").join(id_of(dir.path(), "acme"));
+	assert!(acme.is_dir(), "no folder was moved");
+	assert!(!list.dir.join("tenants").join(digest_name("acme")).exists());
+	assert!(!old_path(&list, "acme", TARGET).exists());
 }

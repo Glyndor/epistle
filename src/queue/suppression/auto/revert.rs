@@ -20,9 +20,14 @@ impl SuppressionList {
 	/// its name and takes a folder named by identifier for a stranger's. It
 	/// can be run again after a failure, and the first start of the newer
 	/// release undoes it (see [`SuppressionList::publish_tenants`]). Names
-	/// come from the registry of the data directory; nothing is deleted.
+	/// come from the registry of the data directory; nothing is deleted. A
+	/// map that names an identifier the registry does not hold stops it
+	/// before anything is moved.
 	pub fn restore_name_layout(&self) -> io::Result<()> {
 		let names = TenantIds::live_names(&self.data_dir)?;
+		// Everything that can fail on what is read comes before the first
+		// move, so a refusal leaves the folders and the map as they were.
+		let named = self.map_by_name(&names)?;
 		for (id, name) in &names {
 			let from = self.tenant_dir(*id);
 			if !std::fs::symlink_metadata(&from).is_ok_and(|meta| meta.is_dir()) {
@@ -36,9 +41,21 @@ impl SuppressionList {
 				std::fs::rename(&from, &to)?;
 			}
 		}
+		match named {
+			Some(named) => self.replace_map(named),
+			None => Ok(()),
+		}
+	}
+
+	/// The text of `tenants/map` naming each tenant instead of giving its
+	/// identifier, or none when there is no map. A line whose identifier
+	/// `names` does not hold is an error: dropping it would take the domain
+	/// out of its tenant's scope, and the older release would then let mail
+	/// through to the addresses that tenant blocks.
+	fn map_by_name(&self, names: &[(TenantId, String)]) -> io::Result<Option<String>> {
 		let text = match std::fs::read_to_string(self.membership_file()) {
 			Ok(text) => text,
-			Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+			Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
 			Err(error) => return Err(error),
 		};
 		let mut named = String::new();
@@ -46,12 +63,20 @@ impl SuppressionList {
 			let owner = match owner.parse::<TenantId>() {
 				Ok(id) => match names.iter().find(|(held, _)| *held == id) {
 					Some((_, name)) => name.to_ascii_lowercase(),
-					None => continue,
+					None => {
+						return Err(io::Error::new(
+							io::ErrorKind::InvalidData,
+							format!(
+								"the suppression map names the tenant {id} of {domain}, \
+								 and the registry does not hold it"
+							),
+						));
+					}
 				},
 				Err(_) => owner.to_string(),
 			};
 			let _ = writeln!(named, "{domain}\t{owner}");
 		}
-		self.replace_map(named)
+		Ok(Some(named))
 	}
 }
