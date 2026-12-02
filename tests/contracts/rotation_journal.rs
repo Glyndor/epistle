@@ -29,14 +29,14 @@ impl Server {
 		let dir = tempfile::tempdir().expect("temporary server");
 		let data = dir.path().canonicalize().expect("data dir");
 		let config = data.join("epistle.toml");
-		std::fs::write(
+		write_private(
 			&config,
 			format!(
 				"hostname = 'mail.example.org'\ndata_dir = {data:?}\ndomains = ['example.org']\n\n\
 				 [[listeners]]\nkind = 'smtp'\naddr = '0.0.0.0'\n"
-			),
-		)
-		.expect("write config");
+			)
+			.as_bytes(),
+		);
 		let keys = format!(
 			"[[keys]]\nlabel = \"ci\"\nhash = \"{hash}\"\nscopes = [\"read\"]\ndomains = []\n"
 		);
