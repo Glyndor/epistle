@@ -2,6 +2,8 @@
 //! display name. The name is a phrase in `To`, `Cc` and `Reply-To`, written
 //! the way `from_name` is, and never in `Bcc` or on the envelope.
 
+use super::super::base::{TOKEN, request_with_body, test_state_named};
+use super::router;
 use super::send_rich::{queued, send};
 use crate::storage::FsSpool;
 use axum::http::StatusCode;
@@ -200,6 +202,13 @@ async fn a_name_that_cannot_be_written_safely_is_refused_with_its_field() {
 }
 
 #[tokio::test]
+async fn from_name_with_a_reordering_character_is_refused() {
+	let body = refused(json!({"from_name": "Eve\u{202e}", "text": "x"})).await;
+	let message = body["error"]["message"].as_str().expect("message");
+	assert!(message.contains("from_name"), "{message}");
+}
+
+#[tokio::test]
 async fn a_name_of_128_characters_is_accepted() {
 	let name = "n".repeat(128);
 	let (_, raw) = sent(json!({"to": [named(&name, "ana@elsewhere.example")], "text": "x"})).await;
@@ -361,4 +370,29 @@ async fn the_signature_covers_the_header_that_carries_the_name() {
 		);
 	}
 	assert!(line(&raw, "To").contains("=?UTF-8?B?"));
+}
+
+/// A name already in the configuration still loads, and is left out of mail.
+#[tokio::test]
+async fn a_stored_reordering_name_is_left_out_of_from() {
+	for (stored, expected) in [
+		("Alice \u{202e}Doe", "From: alice@example.org"),
+		("Alice Doe", "From: Alice Doe <alice@example.org>"),
+	] {
+		let dir = tempfile::tempdir().expect("tempdir");
+		let app = router(test_state_named(dir.path(), 0, Some(stored)));
+		let request =
+			json!({"from": "alice@example.org", "to": ["bob@elsewhere.example"], "text": "x"});
+		let (status, body) = request_with_body(
+			&app,
+			"POST",
+			"/api/v1/send",
+			Some(TOKEN.as_str()),
+			Some(request),
+		)
+		.await;
+		assert_eq!(status, StatusCode::OK, "{body}");
+		let (_, raw) = queued(dir.path());
+		assert_eq!(line(&raw, "From"), expected, "{stored:?}");
+	}
 }

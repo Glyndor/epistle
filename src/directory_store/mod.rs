@@ -355,7 +355,11 @@ impl AccountStore {
 			fresh.name = name.to_string();
 			credential_reset::carry(&state.accounts[slot], &mut fresh, new_password);
 			normalize::account(&mut fresh);
-			fresh.display_name = display_name::stored(fresh.display_name.as_deref())?;
+			// A name the account already has stays: refusing it here would
+			// refuse every other change to the account.
+			if fresh.display_name != state.accounts[slot].display_name {
+				fresh.display_name = display_name::stored(fresh.display_name.as_deref())?;
+			}
 			// The same checks `add` runs, except for an address the account
 			// already holds: a replacement that keeps it is not claiming it.
 			let held: Vec<String> = state.accounts[slot]
@@ -439,6 +443,7 @@ impl AccountStore {
 		// so the saver falls back to the default ("on").
 		let save_sent = build::save_sent(&dynamic);
 		let forwards = build::forwards(&self.static_accounts, &dynamic);
+		let display_names = build::display_names(&self.static_accounts, &dynamic);
 		let disabled_lock = self.aliases_disabled.read().expect("aliases lock");
 		let held = self.aliases.read().expect("aliases lock");
 		let aliases = held.iter().map(|alias| {
@@ -465,6 +470,7 @@ impl AccountStore {
 		let hosted = self.hosted.read().expect("hosted lock").clone();
 		let mut dir = Directory::new(hosted.domains, address_accounts)
 			.with_password_hashes(hashes)
+			.with_display_names(display_names)
 			.with_catch_all(catch_all)
 			.with_domain_aliases(hosted.domain_aliases)
 			.with_disabled_domains(hosted.disabled)

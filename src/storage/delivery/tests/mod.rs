@@ -1,5 +1,6 @@
 pub use super::*;
 
+pub(super) mod alias;
 pub(super) mod base;
 pub(super) mod containment;
 pub(super) mod default_mailboxes;

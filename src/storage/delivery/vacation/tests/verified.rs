@@ -125,3 +125,76 @@ fn a_huge_to_header_costs_linear_time() {
 	assert!(sent.is_empty(), "no full own address in the header");
 	assert!(started.elapsed() < std::time::Duration::from_secs(5));
 }
+
+#[test]
+fn a_sieve_vacation_reply_carries_the_account_display_name() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let directory = crate::directory_store::DirectoryHandle::new(
+		crate::smtp::directory::Directory::new(
+			["example.org".to_string()],
+			[("alice@example.org".to_string(), "alice".to_string())],
+		)
+		.with_display_names([("alice".to_string(), "Alice Doe".to_string())]),
+	);
+	let d = super::super::super::LocalDelivery::new(dir.path(), directory).expect("delivery");
+	sieve(dir.path(), "vacation \"Away.\";");
+	let sent = replies(&d, "carol@example.net");
+	let reply = text(&sent[0]);
+	assert!(
+		reply.contains("From: Alice Doe <alice@example.org>"),
+		"{reply}"
+	);
+}
+
+/// A delivery whose `alice` has a name, a masked address and the domain's
+/// catch-all.
+fn named_delivery(dir: &std::path::Path) -> super::super::super::LocalDelivery {
+	let directory = crate::directory_store::DirectoryHandle::new(
+		crate::smtp::directory::Directory::new(
+			["example.org".to_string()],
+			[("alice@example.org".to_string(), "alice".to_string())],
+		)
+		.with_display_names([("alice".to_string(), "Alice Doe".to_string())])
+		.with_masked([("shop.abc1234@example.org".to_string(), "alice".to_string())])
+		.with_catch_all([("example.org".to_string(), "alice".to_string())]),
+	);
+	super::super::super::LocalDelivery::new(dir, directory).expect("delivery")
+}
+
+fn reply_from(dir: &std::path::Path, recipient: &str) -> String {
+	let d = named_delivery(dir);
+	let headers = format!("To: {recipient}\r\nSubject: hi");
+	let message = raw("carol@example.net", &[recipient], &headers, true);
+	let sent = d.deliver_routed(&message, None).expect("deliver").replies;
+	assert_eq!(sent.len(), 1, "{recipient} answers");
+	text(&sent[0])
+}
+
+#[test]
+fn a_reply_from_a_masked_or_catch_all_address_carries_no_display_name() {
+	for recipient in ["shop.abc1234@example.org", "unknown@example.org"] {
+		let dir = tempfile::tempdir().expect("tempdir");
+		enable(dir.path(), "Away.");
+		let reply = reply_from(dir.path(), recipient);
+		assert!(reply.contains(&format!("From: <{recipient}>")), "{reply}");
+		assert!(!reply.contains("Alice Doe"), "{reply}");
+	}
+	let dir = tempfile::tempdir().expect("tempdir");
+	enable(dir.path(), "Away.");
+	let reply = reply_from(dir.path(), "alice@example.org");
+	assert!(
+		reply.contains("From: Alice Doe <alice@example.org>"),
+		"control: {reply}"
+	);
+}
+
+#[test]
+fn a_script_that_answers_from_a_masked_address_does_not_name_the_account() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	sieve(
+		dir.path(),
+		"vacation :from \"shop.abc1234@example.org\" \"Away.\";",
+	);
+	let reply = reply_from(dir.path(), "shop.abc1234@example.org");
+	assert!(!reply.contains("Alice Doe"), "{reply}");
+}

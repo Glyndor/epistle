@@ -2585,12 +2585,33 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [addresses]
+                required: [addresses, entries]
                 properties:
                   addresses:
                     type: array
                     items:
                       type: string
+                  entries:
+                    type: array
+                    description: The same addresses, in the same order, with what each entry says.
+                    items:
+                      type: object
+                      required: [address, scope]
+                      properties:
+                        address:
+                          type: string
+                        scope:
+                          type: string
+                          enum: [account, tenant, server]
+                        since:
+                          type: string
+                          format: date-time
+                        reason:
+                          type: string
+                        until:
+                          type: string
+                          format: date-time
+                          description: Absent for an entry that does not expire.
                   next_cursor:
                     type: string
                     description: Present when more remain.
@@ -2640,7 +2661,7 @@ paths:
                 reason:
                   type: string
                   maxLength: 512
-                  description: Optional reason kept with the entry. The suppression listing returns addresses only.
+                  description: Optional reason kept with the entry. The suppression listing returns it with the entry.
       responses:
         "200":
           description: The normalized address now on the list.
@@ -2903,8 +2924,8 @@ paths:
             refused again: `virus_detected`, `attachment_refused`,
             `too_many_header_fields`, `marketing_refused` (marketing mail
             without a working one-click unsubscribe, or every recipient on a
-            suppression list). A missing or mistyped field is a `text/plain`
-            `422` instead.
+            suppression list). A missing or mistyped field, or one the request
+            does not have, is a `text/plain` `422` instead.
           content:
             application/json:
               schema:
@@ -5182,7 +5203,9 @@ components:
       enum: [transactional, marketing, personal]
     SendPart:
       type: object
+      description: An attachment or inline part. A field that is not listed here is refused with a plain text 422.
       required: [data]
+      additionalProperties: false
       properties:
         name:
           type: string
@@ -5223,11 +5246,13 @@ components:
     SendRequest:
       type: object
       required: [from, to]
+      additionalProperties: false
       description: |-
-        Fields the server does not know are ignored. Every value that ends
-        up on a header line, in every field below including the attachment
-        names and types, may not hold a control character other than a tab
-        and is at most 1000 bytes.
+        A field that is not listed here is refused with a plain text 422 that
+        names it, and nothing is sent. Every value that ends up on a header
+        line, in every field below including the attachment names and types,
+        may not hold a control character other than a tab and is at most 1000
+        bytes.
       properties:
         from:
           type: string
@@ -5295,6 +5320,10 @@ components:
           type: string
           enum: [high, normal, low]
           description: Writes `Importance` and `X-Priority`. Also accepted as `priority`. Case-insensitive.
+        priority:
+          type: string
+          enum: [high, normal, low]
+          description: Another name for `importance`; send only one of the two.
         list_unsubscribe:
           type: array
           maxItems: 4

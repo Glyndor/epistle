@@ -322,6 +322,8 @@ impl SuppressionList {
 
 	/// Remove the automatic entries whose lifetime ended and the bounce counts
 	/// that fell out of the window, at most `cap` of them, and return how many.
+	/// An automatic entry written while there was no lifetime gets one counted
+	/// from its own date, when there is one now.
 	/// The caller owns the clock: this deletes, so `now` must be one the time
 	/// reference believes.
 	pub fn sweep_expired(&self, rules: &Rules, now: u64, cap: usize) -> usize {
@@ -350,13 +352,38 @@ impl SuppressionList {
 				if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
 					continue;
 				}
-				let expired = std::fs::read_to_string(entry.path())
+				let path = entry.path();
+				let Some(parsed) = std::fs::read_to_string(&path)
 					.ok()
 					.as_deref()
 					.and_then(parse_marker)
-					.is_some_and(|parsed| parsed.automatic && !parsed.active_at(now));
-				if expired && remove_marker(&entry.path()).is_ok() {
-					removed += 1;
+					.filter(|parsed| parsed.automatic)
+				else {
+					continue;
+				};
+				let end = parsed.until.or_else(|| {
+					parsed
+						.since
+						.filter(|_| rules.window_secs > 0)
+						.map(|since| since.saturating_add(rules.window_secs))
+				});
+				let Some(end) = end else {
+					continue;
+				};
+				if now >= end {
+					if remove_marker(&path).is_ok() {
+						removed += 1;
+					}
+				} else if parsed.until.is_none()
+					&& let Some(since) = parsed.since
+				{
+					// Not counted: nothing is removed, and the next pass
+					// finds the end written.
+					let reason = parsed.reason.as_deref().unwrap_or_default();
+					let _ = self.write_automatic(
+						&path,
+						&automatic_marker(&parsed.address, reason, since, end),
+					);
 				}
 			}
 		}

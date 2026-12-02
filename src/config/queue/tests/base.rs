@@ -112,3 +112,10 @@ fn provider_pause_defaults_parses_and_rejects_out_of_range() {
 		);
 	}
 }
+
+#[test]
+fn automatic_suppressions_expire_after_90_days_unless_set() {
+	assert_eq!(Queue::default().suppression_days, 90);
+	assert_eq!(with_queue("").queue.suppression_days, 90);
+	assert_eq!(with_queue("suppression_days = 0").queue.suppression_days, 0);
+}

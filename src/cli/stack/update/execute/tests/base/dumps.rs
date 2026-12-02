@@ -20,6 +20,7 @@ fn the_database_is_dumped_before_anything_changes() {
 			"podup restart mail",
 			"harden",
 			"healthy mail",
+			"version mail",
 			"status",
 			"discard",
 			"images ghcr.io/glyndor/epistle:0.12.5"
@@ -59,6 +60,7 @@ fn a_stack_without_its_own_database_is_not_dumped() {
 			"podup up -d",
 			"podup restart mail",
 			"healthy mail",
+			"version mail",
 			"status",
 			"images ghcr.io/glyndor/epistle:0.12.5"
 		]

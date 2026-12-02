@@ -66,10 +66,12 @@ impl LocalDelivery {
 			.from
 			.as_deref()
 			.filter(|from| self.owns(account, delivered_to, from));
+		let from_name = self.shown_name(account, from.unwrap_or(delivered_to));
 		let vacation = Vacation {
 			reason: &request.reason,
 			subject: request.subject.as_deref(),
 			from,
+			from_name: from_name.as_deref(),
 			user_address: delivered_to,
 			html_body: None,
 		};
@@ -87,10 +89,12 @@ impl LocalDelivery {
 		if !setting.is_enabled {
 			return None;
 		}
+		let from_name = self.shown_name(account, delivered_to);
 		let vacation = Vacation {
 			reason: setting.text_body.as_deref().unwrap_or(""),
 			subject: setting.subject.as_deref(),
 			from: None,
+			from_name: from_name.as_deref(),
 			user_address: delivered_to,
 			html_body: setting.html_body.as_deref(),
 		};
@@ -163,6 +167,19 @@ impl LocalDelivery {
 		own.push(delivered_to.to_string());
 		own.iter()
 			.any(|address| names(&fields, &address.to_ascii_lowercase()))
+	}
+
+	/// The account's display name, for a reply that leaves from `address`.
+	/// Only an address listed on the account carries it: a masked address
+	/// and a user the catch-all took must not say who is behind them.
+	fn shown_name(&self, account: &str, address: &str) -> Option<String> {
+		let directory = self.directory.current();
+		directory
+			.addresses_for(account)
+			.iter()
+			.any(|own| own.eq_ignore_ascii_case(address))
+			.then(|| directory.display_name(account).map(str::to_string))
+			.flatten()
 	}
 
 	/// Whether `address` is one of the account's own: an answer to it would

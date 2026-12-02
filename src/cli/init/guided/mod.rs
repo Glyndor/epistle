@@ -175,7 +175,7 @@ fn first_account<R: BufRead, W: Write>(
 			"",
 			"Alice Liddell",
 			|raw| {
-				crate::directory_store::display_name::validate(raw)?;
+				crate::directory_store::display_name::validate_new(raw)?;
 				Ok((!raw.is_empty()).then(|| raw.to_string()))
 			},
 		)?;

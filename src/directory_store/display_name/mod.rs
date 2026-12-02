@@ -28,10 +28,36 @@ pub fn validate(raw: &str) -> Result<Option<String>, String> {
 	Ok(Some(trimmed.to_string()))
 }
 
+/// [`validate`] for a name an account is given. It also refuses the
+/// characters that reorder the text around them, which let a name read as
+/// another one. Not asked of recipients, whose names are somebody else's, nor
+/// of a configuration that already loads.
+pub fn validate_new(raw: &str) -> Result<Option<String>, String> {
+	let shown = validate(raw)?;
+	let reorders = shown.as_deref().is_some_and(|shown| {
+		shown.chars().any(|c| {
+			crate::util::validation::is_bidi_or_invisible(c) || matches!(c, '\u{2028}' | '\u{2029}')
+		})
+	});
+	if reorders {
+		return Err(
+			"the display name must not contain bidirectional formatting or line separator characters"
+				.into(),
+		);
+	}
+	Ok(shown)
+}
+
+/// `raw` when mail may carry it on the account's behalf. A name read from a
+/// file was not necessarily checked on the way in.
+pub fn publishable(raw: &str) -> Option<String> {
+	validate_new(raw).ok().flatten()
+}
+
 /// [`validate`] for a store write, as a [`super::StoreError`].
 pub(super) fn stored(raw: Option<&str>) -> Result<Option<String>, super::StoreError> {
 	match raw {
-		Some(raw) => validate(raw).map_err(super::StoreError::Invalid),
+		Some(raw) => validate_new(raw).map_err(super::StoreError::Invalid),
 		None => Ok(None),
 	}
 }
@@ -45,7 +71,7 @@ impl super::AccountStore {
 		name: &str,
 		raw: &str,
 	) -> Result<Option<String>, super::StoreError> {
-		let display_name = validate(raw).map_err(super::StoreError::Invalid)?;
+		let display_name = validate_new(raw).map_err(super::StoreError::Invalid)?;
 		self.mutate_store(|state| {
 			let target = state
 				.accounts

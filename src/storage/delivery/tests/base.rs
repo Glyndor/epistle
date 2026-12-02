@@ -209,6 +209,7 @@ fn final_delivery_admission_includes_the_stored_trace_headers() {
 	let bytes = super::super::trace::final_copy(
 		&message.reverse_path,
 		&message.recipients[0],
+		&[],
 		&message.data,
 	)
 	.len() as u64;

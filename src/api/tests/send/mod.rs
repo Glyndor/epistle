@@ -16,6 +16,7 @@ pub(super) mod send_message_id;
 pub(super) mod send_names;
 pub(super) mod send_names_jmap;
 pub(super) mod send_principal;
+mod send_unknown_fields;
 pub(super) use class::send_class;
 
 pub(super) mod rich;

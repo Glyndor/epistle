@@ -29,7 +29,7 @@ A rule is one of three kinds:
 | Masked address label | `directory_store::masked` (must hold a letter or a digit; it is slugified into the address) | Habit | `epistle masked`, API v1 masked addresses |
 | Sieve script name | `managesieve::store::is_valid_name` (`MAX_NAME_BYTES`, NFC, no slash, backslash, control or bidirectional character) | Safety plus Standard (RFC 5804, RFC 5198) | ManageSieve, JMAP `SieveScript` |
 | Mailbox name | `util::mailbox_path::valid_folder` (`DELIMITER`, `MAX_DEPTH`, `MAX_DISK_NAME_LEN`) | Safety (it becomes a directory) plus Standard (RFC 3501 modified UTF-7 on the wire) | IMAP `CREATE`, `RENAME`, `SUBSCRIBE`, JMAP `Mailbox/set`, API v1 mailboxes |
-| Display name | `directory_store::display_name::validate` | Safety (header and log injection) | `epistle account`, `epistle init`, `[[accounts]]`, the store, API v1 `send` |
+| Display name | `directory_store::display_name::validate_new` (a name an account is given), `validate` (recipients and `[[accounts]]`) | Safety (header and log injection) | `epistle account`, `epistle init`, `[[accounts]]`, the store, API v1 `send`, vacation replies |
 | Password | `password::Policy` | Safety | `epistle account`, the management API, SCIM, `epistle init` |
 | Network range | `cidr::Cidr::parse` (an address or a block; a zero prefix is refused where it would trust or ban everyone) | Standard (RFC 4632, RFC 4291) | API key and app password `--ip-cidr`, `trusted_proxies`, `epistle ban`, the per-IP limits |
 | Memory size | `util::validation::is_memory_size_shape` and `parse_memory_size` (a whole number of `k`, `m` or `g`) | Habit (the compose file spelling) | `epistle stack resources`, `[resources]` in the init answers, the SMTP memory budget |

@@ -14,7 +14,7 @@ use crate::api::state::{ApiState, MatchedAuth};
 
 use super::scope::{require_manage_unless_bound, require_unconfined};
 use crate::api::api_keys::Scope;
-use crate::queue::SuppressionList;
+use crate::queue::{Suppressed as Entry, SuppressionList};
 use crate::suppression::AddError;
 
 /// Hard ceiling on page size: list endpoints are never unbounded.
@@ -34,9 +34,35 @@ pub struct ListParams {
 #[derive(Serialize)]
 pub struct SuppressionPage {
 	addresses: Vec<String>,
+	/// The same addresses, in the same order, with what each entry says.
+	entries: Vec<SuppressionEntry>,
 	/// Pass as `after` to fetch the next page; absent on the last page.
 	#[serde(skip_serializing_if = "Option::is_none")]
 	next_cursor: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct SuppressionEntry {
+	address: String,
+	/// `account`, `tenant` or `server`.
+	scope: &'static str,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	since: Option<String>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	reason: Option<String>,
+	/// Absent for an entry that does not expire.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	until: Option<String>,
+}
+
+fn row(entry: &Entry, scope: &'static str) -> SuppressionEntry {
+	SuppressionEntry {
+		address: entry.address.clone(),
+		scope,
+		since: entry.since.map(crate::clock::rfc3339),
+		reason: entry.reason.clone(),
+		until: entry.until.map(crate::clock::rfc3339),
+	}
 }
 
 fn open(state: &ApiState) -> Result<SuppressionList, ApiError> {
@@ -87,15 +113,18 @@ fn account_scope(
 	Ok(AccountScope { keys })
 }
 
-fn account_addresses(suppression: &SuppressionList, scope: &AccountScope) -> Vec<String> {
-	let mut addresses = scope
+/// One entry per address across the account's keys: the one that blocks
+/// longest.
+fn account_entries(suppression: &SuppressionList, scope: &AccountScope) -> Vec<Entry> {
+	let mut entries = scope
 		.keys
 		.iter()
-		.flat_map(|account| suppression.list_for(account))
+		.flat_map(|account| suppression.entries_for(account))
 		.collect::<Vec<_>>();
-	addresses.sort();
-	addresses.dedup();
-	addresses
+	let end = |entry: &Entry| entry.until.unwrap_or(u64::MAX);
+	entries.sort_by(|a, b| a.address.cmp(&b.address).then_with(|| end(b).cmp(&end(a))));
+	entries.dedup_by(|next, kept| next.address == kept.address);
+	entries
 }
 
 /// List suppressed addresses (global, or per-account with `?account=`).
@@ -129,23 +158,30 @@ pub async fn list(
 		));
 	}
 	let suppression = open(&state)?;
-	let all = match (&scope, &params.tenant) {
-		(Some(scope), _) => account_addresses(&suppression, scope),
-		(None, Some(tenant)) => suppression.list_for_tenant(tenant),
-		(None, None) => suppression.list(),
+	let (all, scope_name) = match (&scope, &params.tenant) {
+		(Some(scope), _) => (account_entries(&suppression, scope), "account"),
+		(None, Some(tenant)) => (suppression.entries_for_tenant(tenant), "tenant"),
+		(None, None) => (suppression.entries(), "server"),
 	};
 	let start = match &params.after {
-		Some(cursor) => all.partition_point(|a| a <= cursor),
+		Some(cursor) => all.partition_point(|entry| &entry.address <= cursor),
 		None => 0,
 	};
-	let page: Vec<String> = all.iter().skip(start).take(limit).cloned().collect();
-	let next_cursor = if start + page.len() < all.len() {
-		page.last().cloned()
+	let entries: Vec<SuppressionEntry> = all
+		.iter()
+		.skip(start)
+		.take(limit)
+		.map(|entry| row(entry, scope_name))
+		.collect();
+	let addresses: Vec<String> = entries.iter().map(|entry| entry.address.clone()).collect();
+	let next_cursor = if start + entries.len() < all.len() {
+		addresses.last().cloned()
 	} else {
 		None
 	};
 	Ok(Json(SuppressionPage {
-		addresses: page,
+		addresses,
+		entries,
 		next_cursor,
 	}))
 }

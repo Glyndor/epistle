@@ -216,6 +216,31 @@ pub(super) fn totp(
 		.collect()
 }
 
+/// The display name of every account that has one. A dynamic account stands
+/// in front of a static one with the same name, as in
+/// `AccountStore::display_name`.
+pub(super) fn display_names(
+	static_accounts: &[Account],
+	dynamic: &[DynamicAccount],
+) -> Vec<(String, String)> {
+	static_accounts
+		.iter()
+		.filter(|account| !dynamic.iter().any(|other| other.name == account.name))
+		.map(|account| (&account.name, &account.display_name))
+		.chain(
+			dynamic
+				.iter()
+				.map(|account| (&account.name, &account.display_name)),
+		)
+		.filter_map(|(name, shown)| {
+			Some((
+				name.clone(),
+				super::display_name::publishable(shown.as_deref()?)?,
+			))
+		})
+		.collect()
+}
+
 /// Per-account storage quota (bytes) for every dynamic account that
 /// carries one. `None` is omitted so the rebuilt directory falls back to
 /// the domain quota and the server default, the same chain

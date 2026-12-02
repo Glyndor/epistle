@@ -1,3 +1,16 @@
+epistle (0.17.0) unstable; urgency=medium
+
+  * Breaking: `POST /api/v1/send` answers `422` for a request field the server does not know; 0.16.0 ignored it. A client that sends an extra field has to remove it.
+  * A message that reaches an account through an alias carries one `X-Epistle-Alias` field per alias the envelope named, so a program that reads a shared mailbox can tell which alias a message came through even when `To` does not carry it (a forward, a `Bcc`). The server writes it from the envelope recipient and removes any such field the message came with; `Delivered-To` still names the member's address.
+  * Failure and delay reports of the queue are explained in plain language.
+  * Automatic suppressions expire after 90 days and are shown.
+  * A display name that reorders the text around it is refused, and a vacation reply writes the account's display name.
+  * `stack update` restarts and checks only the services that mount the host binary, and verifies the version they run.
+  * `epistle status` warns when moving or disabling JMAP leaves the panel without webmail, and when the API listener the panel calls is disabled or moved.
+  * The end of the `read` and `write` API key scopes moves from 0.17.0 to 0.18.0: `stack update` refuses a stack that still has one from 0.18.0. Nothing is refused or revoked in 0.17.0.
+
+ -- Glyndor <packages@glyndor.net>  Tue, 01 Dec 2026 23:45:00 +0000
+
 epistle (0.16.0) unstable; urgency=medium
 
   * Breaking: going back to 0.15.0 with an API key that holds the new `key` scope leaves every labelled key unusable, because 0.15.0 refuses the whole `api_keys.toml`. Revoke those keys with 0.16.0 before rolling back.

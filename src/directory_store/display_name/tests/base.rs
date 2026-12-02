@@ -99,3 +99,105 @@ fn set_display_name_sets_and_clears() {
 		Err(StoreError::Invalid(_))
 	));
 }
+
+#[test]
+fn the_directory_follows_the_display_names() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let store = store(dir.path());
+	store.add(bob(Some("Bob Dynamic"))).expect("add");
+	let shown = |name: &str| {
+		store
+			.handle()
+			.current()
+			.display_name(name)
+			.map(str::to_string)
+	};
+	assert_eq!(shown("bob").as_deref(), Some("Bob Dynamic"));
+	assert_eq!(shown("carol").as_deref(), Some("Carol Static"));
+	store.set_display_name("bob", "Robert").expect("set");
+	assert_eq!(shown("bob").as_deref(), Some("Robert"));
+	store.set_display_name("bob", "").expect("clear");
+	assert_eq!(shown("bob"), None);
+}
+
+#[test]
+fn a_stored_name_that_would_not_pass_is_not_published() {
+	for hostile in [
+		"Eve\r\nBcc: x@example.org",
+		"Eve \u{202e}gnp",
+		"Eve\u{2028}two",
+	] {
+		let dir = tempfile::tempdir().expect("tempdir");
+		let carol = Account {
+			send: None,
+			receive: None,
+			name: "carol".to_string(),
+			addresses: vec!["carol@example.org".to_string()],
+			password_hash: None,
+			catch_all: Vec::new(),
+			quota_bytes: None,
+			forward: Vec::new(),
+			forward_keep_local: true,
+			allowed_protocols: None,
+			display_name: Some(hostile.to_string()),
+		};
+		let store = AccountStore::open(
+			dir.path(),
+			vec!["example.org".to_string()],
+			std::collections::HashMap::new(),
+			vec![carol],
+		)
+		.expect("open");
+		store.add(bob(Some("Bob"))).expect("add");
+		let directory = store.handle().current();
+		assert_eq!(directory.display_name("carol"), None, "{hostile:?}");
+		assert_eq!(directory.display_name("bob"), Some("Bob"), "control");
+	}
+}
+
+#[test]
+fn a_name_that_reorders_text_is_refused_when_given_but_not_by_the_loose_rule() {
+	use super::super::{publishable, validate, validate_new};
+	for hostile in [
+		"Eve \u{202e}gnp",
+		"Eve\u{200f}",
+		"Eve\u{2028}two",
+		"\u{2066}Eve",
+	] {
+		assert!(validate_new(hostile).is_err(), "{hostile:?}");
+		assert_eq!(publishable(hostile), None, "{hostile:?}");
+	}
+	assert!(validate("Eve\u{200f}").is_ok(), "recipients keep it");
+	assert_eq!(publishable("  Eve  ").as_deref(), Some("Eve"));
+
+	let dir = tempfile::tempdir().expect("tempdir");
+	let store = store(dir.path());
+	assert!(store.add(bob(Some("Bob\u{202e}"))).is_err());
+	store.add(bob(Some("Bob"))).expect("add");
+	assert!(store.set_display_name("bob", "Bob\u{202e}").is_err());
+	assert_eq!(store.display_name("bob").as_deref(), Some("Bob"));
+}
+
+/// A name stored before the rule must not block other changes to its account.
+#[test]
+fn an_account_with_such_a_stored_name_can_still_be_replaced() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	store(dir.path()).add(bob(Some("Bob Marker"))).expect("add");
+	let file = dir.path().join("accounts.toml");
+	let text = std::fs::read_to_string(&file).expect("read");
+	let hostile = text.replace("Bob Marker", "Bob\u{202e}Marker");
+	assert_ne!(text, hostile, "the fixture must differ");
+	std::fs::write(&file, hostile).expect("write");
+
+	let store = store(dir.path());
+	let kept = store.dynamic("bob").expect("bob");
+	store
+		.replace_account("bob", kept.clone(), None)
+		.expect("the name it already has is not asked again");
+	let changed = DynamicAccount {
+		display_name: Some("Other\u{202e}".to_string()),
+		..kept
+	};
+	assert!(store.replace_account("bob", changed, None).is_err());
+	assert_eq!(store.handle().current().display_name("bob"), None);
+}

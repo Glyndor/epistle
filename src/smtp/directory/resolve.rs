@@ -215,6 +215,38 @@ impl Directory {
 		Some(normalize(&format!("{}@{}", &local[..cut], domain)))
 	}
 
+	/// The canonical address (lowercased) of the alias a recipient was
+	/// named by when it is a multi-target alias, which the copy of each
+	/// member records in `X-Epistle-Alias`; `None` for an account, a masked
+	/// address, a sub-address or a catch-all, whose copy already names the
+	/// address in `Delivered-To`, and `None` for a `postmaster` the server
+	/// routed to another domain's postmaster, which the envelope did not
+	/// name as an alias at all.
+	pub fn alias_address(&self, address: &Address) -> Option<String> {
+		// `postmaster` is routed to the first hosted domain that has one
+		// (RFC 5321 section 4.5.1). The envelope named a special address,
+		// not an alias, so the copy records no alias.
+		let routed = self.routed(address);
+		if routed != *address {
+			return None;
+		}
+		if !matches!(self.resolve(&routed), Resolution::Alias(_)) {
+			return None;
+		}
+		// The address the directory keys the alias by, with the domain
+		// alias already resolved: mail to `team@alias.example` reaches the
+		// alias `team@example.org`, and a program that looks the alias up
+		// by the address `/api/v1/aliases` lists finds nothing under the
+		// spelling the envelope used.
+		let domain = self
+			.domain_aliases
+			.get(routed.domain())
+			.map(String::as_str)
+			.unwrap_or(routed.domain());
+		let key = normalize(&format!("{}@{domain}", routed.local_part()));
+		self.aliases.contains_key(&key).then_some(key)
+	}
+
 	/// The accounts `address` delivers to, each with the address its copy
 	/// is delivered as: a member's own address for a multi-target alias,
 	/// `address` itself (lowercased) for everything else that resolves to

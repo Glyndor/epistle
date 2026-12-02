@@ -57,7 +57,7 @@ fn plan_operation(state: &ApiState, op: &PatchOperation) -> Result<Step, ScimErr
 		// replaces its value, which must not spare it the check.
 		("replace", Some("displayName")) | ("add", Some("displayName")) => {
 			let raw = op.value.as_str().unwrap_or_default();
-			crate::directory_store::display_name::validate(raw).map_err(ScimError::invalid)?;
+			crate::directory_store::display_name::validate_new(raw).map_err(ScimError::invalid)?;
 			Ok(Step::DisplayName(raw.to_string()))
 		}
 		("replace", Some(path)) | ("add", Some(path)) => Err(ScimError::invalid(format!(

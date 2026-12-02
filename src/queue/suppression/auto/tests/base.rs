@@ -120,7 +120,7 @@ fn an_entry_stops_blocking_when_its_lifetime_ends_and_is_swept_after() {
 #[test]
 fn an_entry_with_no_lifetime_lasts_for_ever_as_it_always_did() {
 	let (_dir, list) = list();
-	let rules = rules("");
+	let rules = rules("suppression_days = 0\n");
 	list.record_bounce(&rules, "alice@a.example", TARGET, "550", NOW)
 		.expect("record");
 	assert_eq!(
@@ -322,4 +322,73 @@ fn removing_an_account_removes_its_bounce_counts() {
 	assert!(counts.is_dir());
 	list.remove_all_for("alice@a.example").expect("remove");
 	assert!(!counts.exists());
+}
+
+#[test]
+fn a_bounce_expires_after_90_days_by_default() {
+	let (_dir, list) = list();
+	let rules = rules("");
+	assert!(
+		list.record_bounce(&rules, "alice@a.example", TARGET, "550", NOW)
+			.expect("record")
+	);
+	let until = NOW + 90 * DAY;
+	assert_eq!(
+		list.entry_for("alice@a.example", TARGET)
+			.expect("entry")
+			.until,
+		Some(until)
+	);
+	assert!(list.is_blocked("alice@a.example", TARGET, until - 1));
+	assert!(!list.is_blocked("alice@a.example", TARGET, until));
+}
+
+#[test]
+fn an_entry_written_without_an_end_gets_one_from_its_own_date() {
+	// One store per case, so each case starts empty.
+	let (_d1, first) = list();
+	let (_d2, second) = list();
+	let (_d3, third) = list();
+	let (_d4, fourth) = list();
+	let no_lifetime = rules("suppression_days = 0\n");
+	let by_default = rules("");
+	let at = 1_000_000;
+
+	// The first sweep with the default lifetime writes the end from the
+	// entry's own date and removes nothing yet.
+	first
+		.record_bounce(&no_lifetime, "alice@a.example", TARGET, "550", at)
+		.expect("record");
+	assert_eq!(first.sweep_expired(&by_default, at + DAY, 100), 0);
+	let entry = first.entry_for("alice@a.example", TARGET).expect("entry");
+	assert_eq!(entry.since, Some(at));
+	assert_eq!(entry.until, Some(at + 90 * DAY));
+	assert_eq!(entry.reason.as_deref(), Some("550"));
+	assert!(entry.automatic);
+	// The next sweep past that end removes it, and the tenant entry the
+	// same bounce wrote under the default scope.
+	assert_eq!(first.sweep_expired(&by_default, at + 90 * DAY, 100), 2);
+	assert!(first.entry_for("alice@a.example", TARGET).is_none());
+
+	// Written without an end and swept once, long after: removed at once.
+	second
+		.record_bounce(&no_lifetime, "alice@a.example", TARGET, "550", at)
+		.expect("record");
+	// Account and tenant entries, both past their end.
+	assert_eq!(second.sweep_expired(&by_default, at + 100 * DAY, 100), 2);
+	assert!(second.entry_for("alice@a.example", TARGET).is_none());
+
+	// Control: with no lifetime the sweep leaves the entry alone.
+	third
+		.record_bounce(&no_lifetime, "alice@a.example", TARGET, "550", at)
+		.expect("record");
+	assert_eq!(third.sweep_expired(&no_lifetime, at + 100 * DAY, 100), 0);
+	assert!(third.entry_for("alice@a.example", TARGET).is_some());
+
+	// Control: an entry added by hand is not changed by the default sweep.
+	fourth.suppress_for_because("alice@a.example", TARGET, "kept by alice", at);
+	assert_eq!(fourth.sweep_expired(&by_default, at + 100 * DAY, 100), 0);
+	let entry = fourth.entry_for("alice@a.example", TARGET).expect("entry");
+	assert!(!entry.automatic);
+	assert_eq!(entry.until, None);
 }

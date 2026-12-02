@@ -110,6 +110,7 @@ fn a_delay_warning_has_the_documented_headers() {
 		"mail.example.org",
 		"sender@example.net",
 		&recipients,
+		None,
 		ORIGINAL,
 		now(),
 		true,
@@ -126,6 +127,7 @@ fn a_vacation_reply_has_the_documented_headers() {
 		reason: "I am away.",
 		subject: None,
 		from: None,
+		from_name: None,
 		user_address: "me@example.org",
 		html_body: None,
 	};
@@ -214,6 +216,7 @@ fn system_auto_response_suppress_is_independent_of_auto_submitted() {
 				"mail.example.org",
 				"sender@example.net",
 				&[ReportRecipient::new("rcpt@example.org", "451 later")],
+				None,
 				ORIGINAL,
 				now(),
 				config.system_auto_submitted,

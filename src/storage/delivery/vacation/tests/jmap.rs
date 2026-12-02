@@ -84,6 +84,32 @@ fn enabled_setting_sends_a_reply() {
 }
 
 #[test]
+fn the_reply_carries_the_account_display_name() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let directory = DirectoryHandle::new(
+		crate::smtp::directory::Directory::new(
+			["example.org".to_string()],
+			[("alice@example.org".to_string(), "alice".to_string())],
+		)
+		.with_display_names([("alice".to_string(), "Alice Doe".to_string())]),
+	);
+	let d = super::LocalDelivery::new(dir.path(), directory).expect("delivery");
+	let reply = d
+		.jmap_vacation_reply(
+			"alice",
+			"alice@example.org",
+			&message("bob@example.net", "Subject: hi"),
+			&enabled_setting(),
+		)
+		.expect("reply");
+	let body = String::from_utf8(reply.data).expect("ascii");
+	assert!(
+		body.contains("From: Alice Doe <alice@example.org>"),
+		"{body}"
+	);
+}
+
+#[test]
 fn enabled_setting_includes_three_levels_in_window() {
 	let dir = tempfile::tempdir().expect("tempdir");
 	let d = delivery(dir.path());
