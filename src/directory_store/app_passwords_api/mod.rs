@@ -68,7 +68,7 @@ impl AccountStore {
 
 	/// Replace the in-memory mirror with `entries`: everything the file
 	/// holds after the write, and nothing else.
-	fn replace_app_passwords(&self, entries: &[(String, AppPassword)]) {
+	pub(super) fn replace_app_passwords(&self, entries: &[(String, AppPassword)]) {
 		let mut in_memory = self.app_passwords.write().expect("app-passwords lock");
 		in_memory.clear();
 		in_memory.extend(entries.iter().cloned());

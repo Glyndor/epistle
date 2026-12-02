@@ -309,7 +309,7 @@ paths:
         keyed by area (`config`, `ports`, `tls`, `dns`, `db`, `api_keys`,
         `antivirus`, `antispam`, `queue`, `disk`, `spool`, `storage_keys`,
         `subid`, `boot`, `warmup`, `resources`, `clock`, `evidence`,
-        `deliverability`), each with `status` (`ok`, `warn`, `fail`), a
+        `deliverability`, `argon2`), each with `status` (`ok`, `warn`, `fail`), a
         `detail` and its `items`. The answer is `200` whatever the areas find:
         the command's exit code has no HTTP counterpart. The areas run against
         the configuration the server runs with, each is cut off after 60

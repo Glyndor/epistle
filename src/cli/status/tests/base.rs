@@ -172,7 +172,8 @@ fn status_covers_every_area_in_a_stable_order() {
 			"resources",
 			"clock",
 			"evidence",
-			"deliverability"
+			"deliverability",
+			"argon2"
 		]
 	);
 }

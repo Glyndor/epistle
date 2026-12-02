@@ -247,6 +247,33 @@ impl AppPasswordStore {
 		})
 	}
 
+	/// Replace the hash of an app password with `fresh` when it still holds
+	/// `verified`, the hash a sign-in just checked. Anything else (the
+	/// secret was rotated, the credential removed) is `Invalid`/`NotFound`
+	/// and writes nothing. `commit` sees the post-write entries under the
+	/// file's lock, like [`Self::add_within_and_commit`].
+	pub(crate) fn rehash_and_commit(
+		&mut self,
+		account: &str,
+		label: &str,
+		verified: &str,
+		fresh: String,
+		commit: impl FnOnce(&[(String, AppPassword)]),
+	) -> Result<(), StoreError> {
+		let account = account.to_ascii_lowercase();
+		self.edit_committed(
+			|state| {
+				let app = find_mut(state, &account, label)?;
+				if app.hash != verified {
+					return Err(StoreError::Invalid("app password rehash: no change".into()));
+				}
+				app.hash = fresh;
+				Ok(())
+			},
+			commit,
+		)
+	}
+
 	/// Give an app password a new label, keeping its secret and settings.
 	/// `NotFound` if `label` is absent, `Duplicate` if `new_label` is taken.
 	pub fn rename(

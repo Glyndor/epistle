@@ -21,6 +21,8 @@ use serde::{Deserialize, Serialize};
 use super::credential_reset::hash_digest;
 use super::{AccountStore, DynamicAccount, StoreError};
 
+mod app;
+
 #[cfg(test)]
 mod tests;
 
