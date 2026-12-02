@@ -47,6 +47,18 @@ fn b_and_q_words_decode_in_the_three_charsets() {
 }
 
 #[test]
+fn windows_1252_and_iso_8859_15_words_decode() {
+	assert_eq!(
+		decode("=?windows-1252?Q?Caf=E9_=80_=93_=92?="),
+		"Caf\u{e9} \u{20ac} \u{201c} \u{2019}"
+	);
+	assert_eq!(decode("=?iso-8859-15?Q?=A4_caf=E9?="), "\u{20ac} caf\u{e9}");
+	assert_eq!(decode("=?cp1252?B?QmFuZGXxYQ==?="), "Bande\u{f1}a");
+	// A charset outside the list is still left exactly as it arrived.
+	assert_eq!(decode("=?koi8-r?Q?abc?="), "=?koi8-r?Q?abc?=");
+}
+
+#[test]
 fn charset_and_encoding_names_are_case_insensitive() {
 	assert_eq!(decode("=?utf-8?q?=c3=a1?="), "\u{e1}");
 	assert_eq!(decode("=?Iso-8859-1?b?QW5kcuk=?="), "Andr\u{e9}");
