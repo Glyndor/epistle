@@ -141,6 +141,10 @@ fn account_remove_asks_with_what_it_destroys() {
 /// mail. A spool opened without the key could read no entry and kept it all.
 #[test]
 fn account_remove_discards_sealed_queued_mail() {
+	// The name is this test's own: other tests of the process publish an
+	// identifier for `alice`, and a queued message written under it would
+	// then belong to an earlier holder of the name.
+	const SEALED_NAME: &str = "cli-sealed-queue";
 	let keys = tempfile::tempdir().expect("key dir");
 	let key_file = keys.path().join("mail.key");
 	std::fs::write(
@@ -155,8 +159,8 @@ fn account_remove_discards_sealed_queued_mail() {
 	let config = load(cfg.path());
 	store(&config)
 		.add(DynamicAccount {
-			name: NAME.to_string(),
-			addresses: vec![format!("{NAME}@example.org")],
+			name: SEALED_NAME.to_string(),
+			addresses: vec![format!("{SEALED_NAME}@example.org")],
 			password_hash: hash(fixture_password()),
 			..DynamicAccount::default()
 		})
@@ -167,7 +171,7 @@ fn account_remove_discards_sealed_queued_mail() {
 		.expect("spool")
 		.store(
 			&AcceptedMessage {
-				reverse_path: format!("{NAME}@example.org"),
+				reverse_path: format!("{SEALED_NAME}@example.org"),
 				recipients: vec!["bob@remote.example".to_string()],
 				data: b"Subject: hello\r\n\r\nbody\r\n".to_vec(),
 				require_tls: false,
@@ -176,12 +180,18 @@ fn account_remove_discards_sealed_queued_mail() {
 				sender_verified: false,
 				no_dsn: Vec::new(),
 			},
-			Some(NAME),
+			Some(SEALED_NAME),
 			&BTreeMap::new(),
 		)
 		.expect("store");
 
-	let code = accounts::remove(&config, NAME, QueuePolicy::Discard, true, &mut Vec::new());
+	let code = accounts::remove(
+		&config,
+		SEALED_NAME,
+		QueuePolicy::Discard,
+		true,
+		&mut Vec::new(),
+	);
 	assert_eq!(code, ExitCode::SUCCESS);
 	assert!(
 		!dir.path()

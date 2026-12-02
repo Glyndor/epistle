@@ -94,6 +94,9 @@ fn account_remove_requires_queue() {
 /// satellites, queued mail per the policy) is gone.
 #[test]
 fn account_remove_drops_account_and_reports_counts_to_stdout() {
+	// The name is this test's own: other tests of the process publish an
+	// identifier for `alice`, and a queued message written under it would
+	// then belong to an earlier holder of the name.
 	let dir = tempfile::tempdir().expect("tempdir");
 	let cfg = config_at(dir.path());
 
@@ -108,8 +111,8 @@ fn account_remove_drops_account_and_reports_counts_to_stdout() {
 	);
 	store
 		.add(crate::directory_store::DynamicAccount {
-			name: "alice".to_string(),
-			addresses: vec!["alice@example.org".to_string()],
+			name: "cli-rm-counts".to_string(),
+			addresses: vec!["cli-rm-counts@example.org".to_string()],
 			password_hash: "$argon2id$placeholder".to_string(),
 			scram: None,
 			totp_secret: None,
@@ -118,9 +121,9 @@ fn account_remove_drops_account_and_reports_counts_to_stdout() {
 			allowed_protocols: None,
 			..crate::directory_store::DynamicAccount::default()
 		})
-		.expect("add alice");
+		.expect("add cli-rm-counts");
 
-	let inbox = dir.path().join("accounts/alice/new");
+	let inbox = dir.path().join("accounts/cli-rm-counts/new");
 	std::fs::create_dir_all(&inbox).expect("mkdir");
 	std::fs::write(inbox.join("a.eml"), b"Subject: hi\r\n\r\nbody\r\n").expect("write");
 
@@ -128,23 +131,23 @@ fn account_remove_drops_account_and_reports_counts_to_stdout() {
 		.masked_handle()
 		.write()
 		.expect("masked")
-		.add("alice", "thing", "example.org", 1)
+		.add("cli-rm-counts", "thing", "example.org", 1)
 		.expect("add mask");
 
 	let spool = crate::storage::FsSpool::open(dir.path()).expect("spool");
 	spool
 		.store(
 			&crate::smtp::session::AcceptedMessage {
-				reverse_path: "alice@example.org".to_string(),
+				reverse_path: "cli-rm-counts@example.org".to_string(),
 				recipients: vec!["bob@elsewhere.example".to_string()],
-				data: b"Subject: from-alice\r\n\r\nbody\r\n".to_vec(),
+				data: b"Subject: from-cli-rm-counts\r\n\r\nbody\r\n".to_vec(),
 				require_tls: false,
 				mailbox: None,
 				tlsrpt_verified: false,
 				sender_verified: false,
 				no_dsn: Vec::new(),
 			},
-			Some("alice"),
+			Some("cli-rm-counts"),
 			&std::collections::BTreeMap::new(),
 		)
 		.expect("store");
@@ -153,12 +156,18 @@ fn account_remove_drops_account_and_reports_counts_to_stdout() {
 	let config = crate::config::Config::load(cfg_path).expect("load config");
 	let mut out = Vec::new();
 	assert_eq!(
-		accounts::remove(&config, "alice", QueuePolicy::Discard, true, &mut out),
+		accounts::remove(
+			&config,
+			"cli-rm-counts",
+			QueuePolicy::Discard,
+			true,
+			&mut out
+		),
 		ExitCode::SUCCESS
 	);
 	let text = String::from_utf8(out).expect("utf8");
 	for needle in [
-		"removed account alice",
+		"removed account cli-rm-counts",
 		"mailbox_files:",
 		"masked_addresses: 1",
 		"queued_messages_discarded: 1",
@@ -179,10 +188,15 @@ fn account_remove_drops_account_and_reports_counts_to_stdout() {
 	)
 	.expect("reopen");
 	assert!(
-		reread.dynamic("alice").is_none(),
+		reread.dynamic("cli-rm-counts").is_none(),
 		"the account row was removed"
 	);
-	assert!(!dir.path().join("accounts/alice").join("new/a.eml").exists());
+	assert!(
+		!dir.path()
+			.join("accounts/cli-rm-counts")
+			.join("new/a.eml")
+			.exists()
+	);
 	assert!(spool.list().expect("list").is_empty());
 }
 

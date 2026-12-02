@@ -14,7 +14,7 @@ use crate::storage::{FsSpool, MessageCrypto, SplitDelivery};
 pub(super) const ANN: &str = "ann";
 pub(super) const BOB: &str = "bob";
 /// An account whose identifier a test may change, which no other does.
-pub(super) const EVE: &str = "eve";
+pub(super) const EVE: &str = "undo-rest-eve";
 
 pub(super) fn secret(account: &str) -> String {
 	format!("{account}-secret")
