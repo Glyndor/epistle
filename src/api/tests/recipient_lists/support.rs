@@ -42,20 +42,6 @@ pub(super) fn app_with(
 	scopes: Option<std::sync::Arc<crate::antispam::scopes::Scopes>>,
 	others: Vec<(&str, AddressRules)>,
 ) -> Router {
-	let mut keys = crate::api::ApiKeyStore::open(dir).expect("open key store");
-	keys.add(crate::api::api_keys::ApiKey {
-		grants: Vec::new(),
-		label: "bob-only".to_string(),
-		hash: crate::api::api_keys::sha256_hash(&secret()),
-		expires_at: None,
-		ip_cidr: None,
-		scopes: ["read", "write", "send"].map(str::to_string).to_vec(),
-		domains: Vec::new(),
-		account: Some(ACCOUNT.to_string()),
-		auto_submitted: false,
-	})
-	.expect("add key");
-	drop(keys);
 	let domains = vec!["example.org".to_string()];
 	let store = std::sync::Arc::new(
 		crate::directory_store::AccountStore::open(
@@ -79,6 +65,21 @@ pub(super) fn app_with(
 			})
 			.expect("add account");
 	}
+	// The key is bound to the name, so it comes after the account.
+	let mut keys = crate::api::ApiKeyStore::open(dir).expect("open key store");
+	keys.add(crate::api::api_keys::ApiKey {
+		grants: Vec::new(),
+		label: "bob-only".to_string(),
+		hash: crate::api::api_keys::sha256_hash(&secret()),
+		expires_at: None,
+		ip_cidr: None,
+		scopes: ["read", "write", "send"].map(str::to_string).to_vec(),
+		domains: Vec::new(),
+		account: Some(ACCOUNT.to_string()),
+		auto_submitted: false,
+	})
+	.expect("add key");
+	drop(keys);
 	let mut state = crate::api::ApiState::new(
 		&crate::smtp::auth::tests::base::hash(TOKEN.as_str()),
 		dir.to_path_buf(),
