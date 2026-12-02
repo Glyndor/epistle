@@ -92,7 +92,6 @@ fn app_password(label: &str) -> crate::directory_store::AppPassword {
 		ip_cidr: None,
 		save_sent: None,
 		account_id: None,
-		account_id: None,
 	}
 }
 
@@ -107,7 +106,6 @@ fn api_key(label: &str, account: Option<&str>) -> crate::api::api_keys::ApiKey {
 		domains: Vec::new(),
 		account: account.map(str::to_string),
 		auto_submitted: false,
-		account_id: None,
 		account_id: None,
 	}
 }
