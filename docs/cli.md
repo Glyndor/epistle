@@ -2057,7 +2057,9 @@ and the server serves it within a minute through the same code as the scheduled
 rotation, removing the file on success. A cleanup removes only what is still
 unused when the server serves it. A request survives a failed publication or issuance (the reason is in
 `dkim-rotate.error` or `acme/renew.error` and in `show`), and a stopped server
-serves it at its next start. DKIM signing switches in process as soon as the
+serves it at its next start. A scheduled certificate renewal that fails leaves
+its reason in `acme/renew.error` too, until a renewal succeeds or nothing is due.
+DKIM signing switches in process as soon as the
 new TXT records are published, so no restart is needed. A forced DKIM rotation
 retires an older previous selector first, since the state holds only one.
 

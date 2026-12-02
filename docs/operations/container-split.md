@@ -187,8 +187,8 @@ and `REACHED` on the last is the state the container is meant to give.
   both, so a container that exits at start and comes straight back is not
   reported as renewing. It reads the renewal's own traces too: the reason the
   last attempt gave under `<data_dir>/acme/renew.error`, and a pair on disk
-  older than the window in which it had to be renewed, which is what a failed
-  scheduled renewal leaves behind. The `renewal` item names the container that
+  older than the window in which it had to be renewed. A scheduled renewal that
+  fails records its reason in the same file. The `renewal` item names the container that
   renews the certificate, so it is not reported as renewed while that
   container is down, and a container the compose file does not name but that
   runs is reported: it may still hold the DNS credential and the account key.
