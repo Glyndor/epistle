@@ -55,6 +55,7 @@ pub(super) fn spawn_queue_worker(
 	webhook: Option<&Arc<crate::webhook::Webhook>>,
 	warmup: Arc<crate::queue::warmup::Warmup>,
 	evidence: Arc<crate::evidence::service::EvidenceService>,
+	tenant_ids: &crate::tenant_ids::TenantIds,
 ) -> std::io::Result<()> {
 	let connector = Arc::new(crate::queue::MxConnector::from_system()?);
 	let mta_sts = Arc::new(crate::mtasts::PolicyStore::new(Box::new(
@@ -63,7 +64,7 @@ pub(super) fn spawn_queue_worker(
 		})?,
 	)));
 	let suppression = crate::queue::SuppressionList::open(&config.data_dir)?;
-	let suppression_rules = crate::queue::SuppressionRules::from_config(config);
+	let suppression_rules = crate::queue::SuppressionRules::with_ids(config, tenant_ids);
 	// The tenant scope trusts this map: publish what the configuration says now.
 	suppression.publish_tenants(&suppression_rules)?;
 	let mut worker = crate::queue::Worker::new(

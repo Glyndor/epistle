@@ -282,11 +282,20 @@ fn a_tenant_that_is_gone_keeps_its_entries_in_orphans_and_another_tenants_stay()
 	list.publish_tenants(&after).expect("publish");
 	assert!(list.list_for_tenant("acme").is_empty());
 	assert_eq!(
-		orphan_files(&list, &digest_name("acme")),
+		orphan_files(&list, &folder_of(&list, "acme")),
 		[digest_name(TARGET)],
 		"the entries are kept, not lost"
 	);
 	assert_eq!(list.list_for_tenant("solo"), [TARGET]);
+}
+
+/// The folder of the tenant `name` under `tenants/`: its identifier. No
+/// registry is written in these tests, so the identifier is the one its
+/// name derives, the same on every call.
+fn folder_of(list: &SuppressionList, name: &str) -> String {
+	crate::tenant_ids::TenantIds::id_of_name(&list.data_dir, name)
+		.expect("identifier")
+		.to_string()
 }
 
 /// The marker files inside a retired tenant directory, by file name.
@@ -311,17 +320,21 @@ fn a_tenant_that_is_gone_is_moved_to_orphans_with_its_content() {
 	let after = rules_with("[[tenant]]\nname = 'solo'\ndomains = ['c.example']\n", "");
 	list.publish_tenants(&after).expect("publish");
 	assert_eq!(
-		orphan_files(&list, &digest_name("acme")),
+		orphan_files(&list, &folder_of(&list, "acme")),
 		[digest_name(TARGET)]
 	);
 	assert!(
-		!list.dir.join("tenants").join(digest_name("acme")).exists(),
+		!list
+			.dir
+			.join("tenants")
+			.join(folder_of(&list, "acme"))
+			.exists(),
 		"the directory was moved, not copied"
 	);
 	// A later publish leaves the retired directory alone.
 	list.publish_tenants(&after).expect("publish");
 	assert_eq!(
-		orphan_files(&list, &digest_name("acme")),
+		orphan_files(&list, &folder_of(&list, "acme")),
 		[digest_name(TARGET)]
 	);
 }
@@ -340,7 +353,7 @@ fn a_second_retirement_to_the_same_name_does_not_overwrite_the_first() {
 	list.record_bounce(&both, "alice@a.example", "other@remote.example", "550", NOW)
 		.expect("record");
 	list.publish_tenants(&only_solo).expect("publish");
-	let name = digest_name("acme");
+	let name = folder_of(&list, "acme");
 	assert_eq!(orphan_files(&list, &name), [digest_name(TARGET)]);
 	assert_eq!(
 		orphan_files(&list, &format!("{name}.1")),
@@ -360,7 +373,10 @@ fn a_move_that_fails_leaves_the_directory_where_it_was() {
 	let after = rules_with("[[tenant]]\nname = 'solo'\ndomains = ['c.example']\n", "");
 	list.publish_tenants(&after).expect("publish");
 	assert!(
-		list.dir.join("tenants").join(digest_name("acme")).exists(),
+		list.dir
+			.join("tenants")
+			.join(folder_of(&list, "acme"))
+			.exists(),
 		"the directory stays where it was"
 	);
 }

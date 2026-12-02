@@ -21,7 +21,12 @@ fn build_smtp_shared_state(
 	config: &Config,
 	metrics: &Arc<Metrics>,
 ) -> std::io::Result<SmtpSharedState> {
-	build_smtp_shared_state_with(config, metrics, memory_fit::ContainerLimit::fallback())
+	build_smtp_shared_state_with(
+		config,
+		metrics,
+		memory_fit::ContainerLimit::fallback(),
+		&TenantIds::derived(&config.tenants),
+	)
 }
 
 #[test]
@@ -33,9 +38,13 @@ fn an_unset_budget_follows_the_container_limit_and_a_set_one_does_not() {
 		source: memory_fit::LimitSource::Cgroup,
 	};
 	let budget = |settings: &str| {
-		let state =
-			build_smtp_shared_state_with(&build_config(dir.path(), settings), &metrics, two_gib)
-				.expect("state");
+		let state = build_smtp_shared_state_with(
+			&build_config(dir.path(), settings),
+			&metrics,
+			two_gib,
+			&TenantIds::default(),
+		)
+		.expect("state");
 		let budget = state.memory_budget.expect("budget present");
 		(budget.cap(), budget.client_share())
 	};

@@ -152,6 +152,62 @@ the API key is refused, as for an account that does not exist. A record or an
 account without an identifier is read by name, as before. Records are not
 rewritten to add the field.
 
+## Tenant identifier
+
+Every named `[[tenant]]` holds an internal identifier: a UUID version 7 that the
+server gives to the name the first time `serve` starts with it, and never
+changes. It is opaque, it is not a secret or a credential, and nobody is asked
+for it. The aggregate storage cap, the submission limiter and the suppression
+list of a tenant are kept by it, so reordering the `[[tenant]]` blocks changes
+nothing about who is charged for what.
+
+It lives in `data_dir/tenant-ids.toml`, not in `mail.toml`. The file has one
+`[[tenant]]` row per tenant (`id`, `name`, `created_at`) and one `[[tombstone]]`
+row (`id`, `name`, `deleted_at`) for every identifier that was retired. It is
+written through a staging file and a rename, at `0600`, under the lock file
+`.tenant-ids.lock`, and only when something changed.
+
+- A name the file lists keeps its identifier, wherever its block sits in
+  `mail.toml`.
+- A name it does not list gets a new identifier.
+- A tenant that is no longer in `mail.toml` is retired: its row becomes a
+  tombstone, and the identifier is never given again. A tenant that comes back
+  under the same name gets a new identifier.
+- `epistle storage tenant-ids rename OLD NEW` gives the row of `OLD` the name
+  `NEW` and keeps the identifier. Without it, a new name is a new tenant.
+- A tenant without a `name` is not written down. It has an identifier made from
+  its position in the file for one run, for the limits that live in memory.
+
+A file that cannot be parsed is not treated as empty, because that would hand
+out new identifiers and move every suppression list to `orphans/`. The server
+logs the problem and does not start until the file is repaired. Removing the
+file gives every tenant a new identifier at the next start and moves every list
+to `orphans/`. The error does not quote the file, which holds tenant names.
+
+### Suppression lists of tenants
+
+The suppression list of a tenant is kept under
+`suppression/tenants/<identifier>/`, one marker file per address. The file
+`suppression/tenants/map` holds one `domain<TAB>identifier` line per domain of a
+named tenant, and is rewritten whenever the server starts: a domain that left a
+tenant stops reaching that tenant's list at once.
+
+When a tenant leaves `mail.toml`, or is renamed without the command above, its
+folder is moved to `suppression/tenants/orphans/<identifier>` (with a numeric
+suffix when that name is taken). Nothing is deleted, and the folder can be
+removed by hand.
+
+A release before the identifiers kept the list under
+`suppression/tenants/<SHA-256 of the lower-case name>/`, with `map` naming the
+tenant instead. The first start of this release moves that folder to the
+identifier's, when the identifier's folder does not exist yet, and writes the
+new `map`. A folder it cannot move, or that no tenant claims, goes to `orphans/`
+under its old name. Two names that differ only in case shared one such folder;
+the config now refuses such names. A release that does not know the identifiers
+and starts on this layout moves the folders named by identifier to `orphans/`,
+which is a move, not a delete: move them back by hand if you go back to this
+release.
+
 ## Envelope encryption
 
 With `encrypt_at_rest = true` the envelope is sealed like the body, with
