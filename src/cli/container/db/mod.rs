@@ -50,7 +50,7 @@ fn database_socket(config: &Config) -> Result<Option<PathBuf>, String> {
 	}
 	let options = sqlx::postgres::PgConnectOptions::from_str(&database.url)
 		.map_err(|_| "cannot parse the configured PostgreSQL URL".to_string())?;
-	Ok(options.get_socket().map(Path::to_path_buf))
+	Ok(options.get_socket().map(|socket| socket.to_path_buf()))
 }
 
 /// `podup exec` of the mail container's epistle with `args`, when the
