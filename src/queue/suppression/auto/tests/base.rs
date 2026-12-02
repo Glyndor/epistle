@@ -269,7 +269,7 @@ fn a_domain_that_leaves_every_tenant_has_no_tenant_scope() {
 }
 
 #[test]
-fn a_tenant_that_is_gone_loses_its_entries_and_another_tenants_stay() {
+fn a_tenant_that_is_gone_keeps_its_entries_in_orphans_and_another_tenants_stay() {
 	let (_dir, list) = list();
 	let before = rules("");
 	list.publish_tenants(&before).expect("publish");
@@ -281,7 +281,88 @@ fn a_tenant_that_is_gone_loses_its_entries_and_another_tenants_stay() {
 	let after = rules_with("[[tenant]]\nname = 'solo'\ndomains = ['c.example']\n", "");
 	list.publish_tenants(&after).expect("publish");
 	assert!(list.list_for_tenant("acme").is_empty());
+	assert_eq!(
+		orphan_files(&list, &digest_name("acme")),
+		[digest_name(TARGET)],
+		"the entries are kept, not lost"
+	);
 	assert_eq!(list.list_for_tenant("solo"), [TARGET]);
+}
+
+/// The marker files inside a retired tenant directory, by file name.
+fn orphan_files(list: &SuppressionList, dir_name: &str) -> Vec<String> {
+	let path = list.dir.join("tenants").join(ORPHANS).join(dir_name);
+	let mut names: Vec<String> = std::fs::read_dir(path)
+		.expect("orphan directory")
+		.flatten()
+		.map(|entry| entry.file_name().to_string_lossy().into_owned())
+		.collect();
+	names.sort();
+	names
+}
+
+#[test]
+fn a_tenant_that_is_gone_is_moved_to_orphans_with_its_content() {
+	let (_dir, list) = list();
+	let before = rules("");
+	list.publish_tenants(&before).expect("publish");
+	list.record_bounce(&before, "alice@a.example", TARGET, "550", NOW)
+		.expect("record");
+	let after = rules_with("[[tenant]]\nname = 'solo'\ndomains = ['c.example']\n", "");
+	list.publish_tenants(&after).expect("publish");
+	assert_eq!(
+		orphan_files(&list, &digest_name("acme")),
+		[digest_name(TARGET)]
+	);
+	assert!(
+		!list.dir.join("tenants").join(digest_name("acme")).exists(),
+		"the directory was moved, not copied"
+	);
+	// A later publish leaves the retired directory alone.
+	list.publish_tenants(&after).expect("publish");
+	assert_eq!(
+		orphan_files(&list, &digest_name("acme")),
+		[digest_name(TARGET)]
+	);
+}
+
+#[test]
+fn a_second_retirement_to_the_same_name_does_not_overwrite_the_first() {
+	let (_dir, list) = list();
+	let both = rules("");
+	let only_solo = rules_with("[[tenant]]\nname = 'solo'\ndomains = ['c.example']\n", "");
+	list.publish_tenants(&both).expect("publish");
+	list.record_bounce(&both, "alice@a.example", TARGET, "550", NOW)
+		.expect("record");
+	list.publish_tenants(&only_solo).expect("publish");
+	// The tenant comes back, bounces another address, and goes again.
+	list.publish_tenants(&both).expect("publish");
+	list.record_bounce(&both, "alice@a.example", "other@remote.example", "550", NOW)
+		.expect("record");
+	list.publish_tenants(&only_solo).expect("publish");
+	let name = digest_name("acme");
+	assert_eq!(orphan_files(&list, &name), [digest_name(TARGET)]);
+	assert_eq!(
+		orphan_files(&list, &format!("{name}.1")),
+		[digest_name("other@remote.example")]
+	);
+}
+
+#[test]
+fn a_move_that_fails_leaves_the_directory_where_it_was() {
+	let (_dir, list) = list();
+	let before = rules("");
+	list.publish_tenants(&before).expect("publish");
+	list.record_bounce(&before, "alice@a.example", TARGET, "550", NOW)
+		.expect("record");
+	// `orphans` is a file, not a directory: the move cannot happen.
+	std::fs::write(list.dir.join("tenants").join(ORPHANS), "not a directory").expect("write");
+	let after = rules_with("[[tenant]]\nname = 'solo'\ndomains = ['c.example']\n", "");
+	list.publish_tenants(&after).expect("publish");
+	assert!(
+		list.dir.join("tenants").join(digest_name("acme")).exists(),
+		"the directory stays where it was"
+	);
 }
 
 #[test]
