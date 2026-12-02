@@ -1,7 +1,7 @@
 //! The mod-sequence counter of a mailbox only goes up, one step for each caller,
 //! however many callers there are at the same moment.
 
-use super::super::next_counter;
+use super::super::{next_counter, read_counter};
 use std::collections::HashSet;
 use std::sync::{Arc, Barrier};
 
@@ -54,4 +54,23 @@ fn the_root_is_the_data_dir_so_a_linked_account_is_refused() {
 		std::fs::read_to_string(outside.path().join(".modseqctr")).expect("read"),
 		"41"
 	);
+}
+
+#[test]
+fn a_lock_that_cannot_be_taken_refuses_the_call_and_keeps_the_counter() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	assert_eq!(next_counter(dir.path(), dir.path()).expect("first"), 2);
+	// A directory in the lock's place cannot be opened as the lock file.
+	std::fs::remove_file(dir.path().join(".modseq_lock")).expect("remove");
+	std::fs::create_dir(dir.path().join(".modseq_lock")).expect("mkdir");
+	next_counter(dir.path(), dir.path()).expect_err("no lock, no modseq");
+	assert_eq!(read_counter(dir.path(), dir.path()), 2);
+}
+
+#[test]
+fn an_exhausted_counter_is_an_error_and_does_not_wrap() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	std::fs::write(dir.path().join(".modseqctr"), u64::MAX.to_string()).expect("counter");
+	next_counter(dir.path(), dir.path()).expect_err("exhausted");
+	assert_eq!(read_counter(dir.path(), dir.path()), u64::MAX);
 }
