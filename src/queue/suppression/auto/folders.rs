@@ -49,8 +49,10 @@ fn read_marker(path: &Path) -> io::Result<Marker> {
 /// is written whole in one rename and `from` is not touched, so an error
 /// leaves nothing half done and the call can be repeated. A marker that
 /// holds no entry is left where it is, in `from`, and logged by its file
-/// name: it does not stop the merge, and the folder `from`, which the caller
-/// retires to `orphans/`, keeps it for the operator. A marker that cannot be
+/// name: it does not stop the merge, its bytes are copied over when the
+/// destination has no marker for that address (a lookup of it is refused, so
+/// the address stays blocked), and the folder `from`, which the caller retires
+/// to `orphans/`, keeps the original for the operator. A marker that cannot be
 /// read for another reason, or written, stops the merge.
 pub(super) fn merge_markers(data_dir: &Path, from: &Path, into: &Path) -> io::Result<()> {
 	for entry in crate::util::fs_walk::rooted::read_dir(data_dir, from)? {
@@ -63,14 +65,20 @@ pub(super) fn merge_markers(data_dir: &Path, from: &Path, into: &Path) -> io::Re
 		if staging || !entry.file_type()?.is_file() {
 			continue;
 		}
+		let target = into.join(entry.file_name());
 		let Marker::Entry(text, incoming) = read_marker(&entry.path())? else {
+			// Its bytes go over as they are when the destination has nothing
+			// for the address: a lookup of an unreadable marker is refused, so
+			// the address stays blocked and the folder can still be retired.
 			tracing::warn!(
 				marker = ?entry.file_name(),
-				"a suppression marker holds no entry and was left out of the merge"
+				"a suppression marker holds no entry and was copied as it is"
 			);
+			if matches!(read_marker(&target)?, Marker::Absent) {
+				write_marker(&target, std::fs::read(entry.path())?)?;
+			}
 			continue;
 		};
-		let target = into.join(entry.file_name());
 		let replaces = match read_marker(&target)? {
 			Marker::Absent => true,
 			Marker::Entry(_, existing) => lasting(&incoming) > lasting(&existing),

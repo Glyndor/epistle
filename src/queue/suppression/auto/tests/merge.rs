@@ -97,6 +97,10 @@ fn a_marker_that_holds_no_entry_does_not_stop_the_publication() {
 	);
 	assert!(kept.join(digest_name(TARGET)).is_file());
 	assert!(list.dir.join("tenants").join("map").is_file());
+	assert!(
+		list.try_is_blocked("bob@a.example", OTHER, NOW).is_err(),
+		"the address of the broken marker is still refused, not let through"
+	);
 }
 
 #[test]
@@ -108,6 +112,10 @@ fn a_marker_that_is_not_text_does_not_stop_the_publication() {
 	std::fs::create_dir_all(&new).expect("new folder");
 	list.publish_tenants(&rules).expect("publish");
 	assert_eq!(list.list_for_tenant("acme"), [TARGET]);
+	assert!(
+		list.try_is_blocked("bob@a.example", OTHER, NOW).is_err(),
+		"the address of the marker that is not text is still refused"
+	);
 	assert!(
 		orphans(&list)
 			.join(digest_name("acme"))
