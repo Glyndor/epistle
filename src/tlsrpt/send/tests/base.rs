@@ -307,3 +307,69 @@ async fn a_rua_that_is_not_a_plain_mailbox_is_not_mailed() {
 	pass(dir.path(), &dns, &sink, &Poster::default()).await;
 	assert!(sink.messages().is_empty());
 }
+
+/// The `Message-ID` header of a queued message, without the angle brackets.
+fn message_id_of(data: &[u8]) -> String {
+	let text = String::from_utf8_lossy(data);
+	let line = text
+		.lines()
+		.find(|line| line.starts_with("Message-ID: <"))
+		.expect("Message-ID header");
+	line["Message-ID: <".len()..]
+		.strip_suffix('>')
+		.expect("closing bracket")
+		.to_string()
+}
+
+#[tokio::test]
+async fn the_report_id_is_a_v7_uuid_that_the_header_and_the_json_share() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	journal(dir.path(), "remote.example", &[TlsOutcome::Success]);
+	let dns = dns(&[(
+		"remote.example",
+		"v=TLSRPTv1; rua=mailto:one@remote.example,mailto:two@remote.example",
+	)]);
+	let sink = MemorySink::new();
+	pass(dir.path(), &dns, &sink, &Poster::default()).await;
+	let messages = sink.messages();
+	assert_eq!(messages.len(), 2, "one message per mailto rua");
+	let ids: Vec<String> = messages
+		.iter()
+		.map(|message| {
+			let report = attached_report(&message.data);
+			let id = report["report-id"].as_str().expect("report-id").to_string();
+			let uuid = uuid::Uuid::parse_str(&id).expect("the report id is a UUID");
+			assert_eq!(uuid.get_version_num(), 7, "{id}");
+			assert_eq!(
+				message_id_of(&message.data),
+				format!("{id}@mail.sender.example")
+			);
+			id
+		})
+		.collect();
+	assert_eq!(ids[0], ids[1], "every destination of one report shares it");
+}
+
+#[tokio::test]
+async fn the_same_day_reported_again_gets_another_report_id() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let dns = dns(&[(
+		"remote.example",
+		"v=TLSRPTv1; rua=mailto:tlsrpt@remote.example",
+	)]);
+	let sink = MemorySink::new();
+	for _ in 0..2 {
+		// The same day and domain again, as after a restore of the journal.
+		journal(dir.path(), "remote.example", &[FAILED]);
+		pass(dir.path(), &dns, &sink, &Poster::default()).await;
+	}
+	let messages = sink.messages();
+	assert_eq!(messages.len(), 2);
+	let first = attached_report(&messages[0].data)["report-id"].clone();
+	let second = attached_report(&messages[1].data)["report-id"].clone();
+	assert_ne!(first, second);
+	assert_ne!(
+		message_id_of(&messages[0].data),
+		message_id_of(&messages[1].data)
+	);
+}

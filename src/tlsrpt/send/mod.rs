@@ -161,7 +161,9 @@ async fn deliver(
 	let start = day_start(day);
 	let end = start + 86_400;
 	let hostname = sender.hostname;
-	let report_id = format!("{day}.{domain}@{hostname}");
+	// One identifier per emitted report, shared by every destination of it.
+	// The domain, the day and the host stay in their own fields.
+	let report_id = uuid::Uuid::now_v7().to_string();
 	let contact = format!("postmaster@{hostname}");
 	let gzip = build_report(hostname, &contact, &report_id, start, end, journal);
 	for uri in rua {
@@ -173,7 +175,7 @@ async fn deliver(
 				continue;
 			};
 			let mut data = format!(
-				"Date: {}\r\nMessage-ID: <{report_id}>\r\n",
+				"Date: {}\r\nMessage-ID: <{report_id}@{hostname}>\r\n",
 				crate::clock::rfc5322(SystemTime::now())
 			)
 			.into_bytes();
