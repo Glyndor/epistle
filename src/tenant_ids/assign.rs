@@ -118,6 +118,19 @@ impl TenantIds {
 			.map_or_else(|| TenantId::derived_named(name), |entry| entry.id))
 	}
 
+	/// The identifier and the name of every tenant that holds one now, read
+	/// from the registry of `data_dir`, in the order it lists them. An error
+	/// is a registry that cannot be read.
+	pub fn live_names(data_dir: &Path) -> io::Result<Vec<(TenantId, String)>> {
+		let registry = Registry::load(&registry::path(data_dir))?;
+		Ok(registry
+			.tenants
+			.iter()
+			.filter(|entry| !registry.is_tombstoned(entry.id))
+			.map(|entry| (entry.id, entry.name.clone()))
+			.collect())
+	}
+
 	/// Rename the tenant `from` to `to` in the registry and keep its
 	/// identifier, so what is kept by identifier (its suppression list, its
 	/// counters) stays with it. Returns the identifier. With `dry_run` it

@@ -179,6 +179,15 @@ fn prepare_api_keys(data_dir: &Path) -> Result<(), String> {
 		.map_err(|error| format!("cannot prepare API keys for rollback: {error}"))
 }
 
+/// The suppression lists of the tenants in the layout 0.14.0 reads: by the
+/// digest of the tenant's name, not by identifier. 0.14.0 finds nothing under
+/// an identifier and would move that folder away, which stops the blocks.
+fn prepare_suppression(data_dir: &Path) -> Result<(), String> {
+	crate::queue::SuppressionList::open(data_dir)
+		.and_then(|list| list.restore_name_layout())
+		.map_err(|error| format!("cannot prepare the suppression lists for rollback: {error}"))
+}
+
 pub(super) fn restore(config: &Config, compose: &Path, podup: &str) -> Result<String, String> {
 	if crate::cli::stack::run_sequence(podup, compose, &[&["stop", "mail"]]) != ExitCode::SUCCESS {
 		return Err("cannot stop mail".into());
@@ -186,6 +195,7 @@ pub(super) fn restore(config: &Config, compose: &Path, podup: &str) -> Result<St
 	// Before anything else that could end in the old binary being put back: no
 	// key may be read there as more than it holds. A failure stops the rollback.
 	prepare_api_keys(&config.data_dir)?;
+	prepare_suppression(&config.data_dir)?;
 	let has_db = crate::cli::regular::read::read(compose)
 		.ok()
 		.and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())

@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use super::super::DIR_MODE;
 use super::super::{Suppressed, SuppressionList, digest_name, make_dir, read_entries};
 use super::super::{remove_marker, write_marker};
+use super::folders::merge_markers;
 use super::{ORPHANS, RuleTenant, Rules};
 use crate::tenant_ids::{TenantId, TenantIds};
 
@@ -20,25 +21,43 @@ impl SuppressionList {
 
 	/// The folder an older release kept the entries of a tenant in: the
 	/// SHA-256 of its lower-case name.
-	fn digest_dir(&self, name: &str) -> PathBuf {
+	pub(super) fn digest_dir(&self, name: &str) -> PathBuf {
 		self.dir.join("tenants").join(digest_name(name))
 	}
 
-	fn membership_file(&self) -> PathBuf {
+	pub(super) fn membership_file(&self) -> PathBuf {
 		self.dir.join("tenants").join("map")
 	}
 
 	/// The tenant `domain` belongs to according to the last
-	/// [`SuppressionList::publish_tenants`]; none when it is not listed, or
-	/// when the map is the older kind, which named the tenant instead of
-	/// giving its identifier.
-	pub(super) fn tenant_of_domain(&self, domain: &str) -> Option<TenantId> {
-		std::fs::read_to_string(self.membership_file())
-			.ok()?
+	/// [`SuppressionList::publish_tenants`]; none when it is not listed, when
+	/// there is no map yet, or when the map is the older kind, which named
+	/// the tenant instead of giving its identifier. A map that exists and
+	/// cannot be read is an error, not "no tenant".
+	pub(super) fn try_tenant_of_domain(&self, domain: &str) -> io::Result<Option<TenantId>> {
+		let text = match std::fs::read_to_string(self.membership_file()) {
+			Ok(text) => text,
+			Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+			Err(error) => return Err(error),
+		};
+		Ok(text
 			.lines()
 			.filter_map(|line| line.split_once('\t'))
 			.find(|(listed, _)| *listed == domain)
-			.and_then(|(_, tenant)| tenant.parse().ok())
+			.and_then(|(_, tenant)| tenant.parse().ok()))
+	}
+
+	/// Replace the map with `text`, in one rename, so a reader sees the old
+	/// map or the new one.
+	pub(super) fn replace_map(&self, text: String) -> io::Result<()> {
+		let staged = self
+			.dir
+			.join("tenants")
+			.join(format!("map.{}.tmp", std::process::id()));
+		write_marker(&staged, text)?;
+		std::fs::rename(&staged, self.membership_file()).inspect_err(|_| {
+			let _ = std::fs::remove_file(&staged);
+		})
 	}
 
 	/// Record which tenant owns which domain, from the configuration, and
@@ -48,13 +67,15 @@ impl SuppressionList {
 	/// once.
 	///
 	/// A folder an older release kept under the digest of a tenant's name is
-	/// first moved to the folder of the tenant's identifier, when that one
-	/// does not exist yet; one that cannot be moved, or that no tenant claims,
-	/// goes to `tenants/orphans/` with the rest. Nothing is deleted.
+	/// first moved to the folder of the tenant's identifier, or, when that one
+	/// exists already, its entries are added to it; one that no tenant claims
+	/// goes to `tenants/orphans/` with the rest. An entry that cannot be read or
+	/// added stops the publication with an error, and the old folder stays
+	/// where it is. Nothing is deleted.
 	pub fn publish_tenants(&self, rules: &Rules) -> io::Result<()> {
 		make_dir(&self.dir.join("tenants"))?;
 		for tenant in &rules.tenants {
-			self.adopt_digest_dir(tenant);
+			self.adopt_digest_dir(tenant)?;
 		}
 		let text: String = rules
 			.tenants
@@ -66,14 +87,7 @@ impl SuppressionList {
 					.map(move |domain| format!("{domain}\t{}\n", tenant.id))
 			})
 			.collect();
-		let staged = self
-			.dir
-			.join("tenants")
-			.join(format!("map.{}.tmp", std::process::id()));
-		write_marker(&staged, text)?;
-		std::fs::rename(&staged, self.membership_file()).inspect_err(|_| {
-			let _ = std::fs::remove_file(&staged);
-		})?;
+		self.replace_map(text)?;
 		let kept: Vec<String> = rules
 			.tenants
 			.iter()
@@ -94,29 +108,36 @@ impl SuppressionList {
 		Ok(())
 	}
 
-	/// Move the folder an older release kept for `tenant` to the folder of
-	/// its identifier. Nothing happens when there is no such folder or the new
-	/// one exists already; a move that fails leaves the folder where it is,
-	/// and [`SuppressionList::publish_tenants`] then retires it to
-	/// `tenants/orphans/`.
-	fn adopt_digest_dir(&self, tenant: &RuleTenant) {
+	/// Bring the folder an older release kept for `tenant` to the folder of
+	/// its identifier. Nothing happens when there is no such folder. When the
+	/// identifier's folder does not exist the old one is moved there; when it
+	/// does, every entry of the old one that the new one lacks is written
+	/// into it, and where both hold the address the one that blocks longer
+	/// stays (an entry added by hand over an automatic one). The old folder
+	/// stays in place for [`SuppressionList::publish_tenants`] to retire to
+	/// `tenants/orphans/` once this has succeeded. An error leaves both folders as they were
+	/// and can be retried.
+	fn adopt_digest_dir(&self, tenant: &RuleTenant) -> io::Result<()> {
 		let old = self.digest_dir(&tenant.name);
 		let new = self.tenant_dir(tenant.id);
 		let is_dir = std::fs::symlink_metadata(&old).is_ok_and(|meta| meta.is_dir());
-		if !is_dir || new.exists() {
-			return;
+		if !is_dir {
+			return Ok(());
 		}
-		match std::fs::rename(&old, &new) {
-			Ok(()) => tracing::info!(
+		if new.exists() {
+			merge_markers(&self.data_dir, &old, &new)?;
+			tracing::info!(
 				tenant_id = %tenant.id,
-				"moved the suppression list of a tenant to the folder of its identifier"
-			),
-			Err(error) => tracing::warn!(
-				tenant_id = %tenant.id,
-				%error,
-				"could not move the suppression list of a tenant to the folder of its identifier"
-			),
+				"added the suppression list of a tenant to the folder of its identifier"
+			);
+			return Ok(());
 		}
+		std::fs::rename(&old, &new)?;
+		tracing::info!(
+			tenant_id = %tenant.id,
+			"moved the suppression list of a tenant to the folder of its identifier"
+		);
+		Ok(())
 	}
 
 	/// Move the directory of a tenant that left the configuration into
@@ -126,7 +147,7 @@ impl SuppressionList {
 	/// cannot take the same one. Nothing is deleted and nothing is
 	/// overwritten; a move that fails leaves the directory where it is and is
 	/// logged by that name only.
-	fn retire_tenant_dir(&self, path: &Path) {
+	pub(super) fn retire_tenant_dir(&self, path: &Path) {
 		let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
 			return;
 		};

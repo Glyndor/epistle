@@ -5,16 +5,16 @@
 use super::*;
 use crate::tenant_ids::TenantIds;
 
-const NOW: u64 = 1_800_000_000;
-const TARGET: &str = "gone@remote.example";
-const OTHER: &str = "other@remote.example";
+pub(super) const NOW: u64 = 1_800_000_000;
+pub(super) const TARGET: &str = "gone@remote.example";
+pub(super) const OTHER: &str = "other@remote.example";
 
-const ACME: &str = "[[tenant]]\nname = 'acme'\ndomains = ['a.example']\n";
-const SOLO: &str = "[[tenant]]\nname = 'solo'\ndomains = ['c.example']\n";
+pub(super) const ACME: &str = "[[tenant]]\nname = 'acme'\ndomains = ['a.example']\n";
+pub(super) const SOLO: &str = "[[tenant]]\nname = 'solo'\ndomains = ['c.example']\n";
 
 /// Assign the identifiers of the tenants in `tenants` in `dir`, as `serve`
 /// does at start, and give the rules built with them.
-fn start(dir: &std::path::Path, tenants: &str) -> Rules {
+pub(super) fn start(dir: &std::path::Path, tenants: &str) -> Rules {
 	let text = format!(
 		"hostname = 'mail.example.org'\ndata_dir = {dir:?}\ndomains = ['a.example', 'b.example', 'c.example']\n{tenants}"
 	);
@@ -24,13 +24,13 @@ fn start(dir: &std::path::Path, tenants: &str) -> Rules {
 	Rules::with_ids(&config, &ids)
 }
 
-fn id_of(dir: &std::path::Path, name: &str) -> String {
+pub(super) fn id_of(dir: &std::path::Path, name: &str) -> String {
 	TenantIds::id_of_name(dir, name)
 		.expect("identifier")
 		.to_string()
 }
 
-fn orphans(list: &SuppressionList) -> PathBuf {
+pub(super) fn orphans(list: &SuppressionList) -> PathBuf {
 	list.dir.join("tenants").join(ORPHANS)
 }
 
@@ -159,14 +159,15 @@ fn a_folder_kept_under_the_digest_of_the_name_moves_to_the_identifier() {
 }
 
 #[test]
-fn an_old_folder_that_cannot_be_moved_goes_to_orphans() {
+fn an_old_folder_next_to_the_identifiers_folder_is_added_to_it_and_goes_to_orphans() {
 	let dir = tempfile::tempdir().expect("tempdir");
 	let list = SuppressionList::open(dir.path()).expect("open");
 	let tenants = list.dir.join("tenants");
 	let old = tenants.join(digest_name("acme"));
 	old_entry(&old);
 	let rules = start(dir.path(), ACME);
-	// The identifier's folder is there already: the old one is not put over it.
+	// The identifier's folder is there already: the old one is not put over
+	// it; its entries are added to it.
 	let new = tenants.join(id_of(dir.path(), "acme"));
 	std::fs::create_dir_all(&new).expect("new folder");
 	list.publish_tenants(&rules).expect("publish");
@@ -175,5 +176,6 @@ fn an_old_folder_that_cannot_be_moved_goes_to_orphans() {
 		orphans(&list).join(digest_name("acme")).is_dir(),
 		"the old folder is kept in orphans"
 	);
-	assert!(new.is_dir(), "the identifier's folder is untouched");
+	assert!(new.is_dir(), "the identifier's folder is kept");
+	assert_eq!(list.list_for_tenant("acme"), [TARGET], "the block survived");
 }

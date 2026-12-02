@@ -241,7 +241,11 @@ fn submit_email(
 		state.directory_snapshot().as_deref(),
 	)
 	.map_err(|refusal| Refusal {
-		kind: "forbiddenToSend",
+		kind: if refusal.is_temporary() {
+			"serverFail"
+		} else {
+			"forbiddenToSend"
+		},
 		description: Some(refusal.message().to_string()),
 	})?;
 	if queued.recipients.is_empty() {

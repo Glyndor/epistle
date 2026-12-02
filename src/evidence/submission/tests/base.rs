@@ -381,3 +381,28 @@ fn the_rest_submission_refuses_a_body_with_a_loose_cr_or_a_nul() {
 		assert_eq!(submitted.data, before);
 	}
 }
+
+#[test]
+fn a_suppression_list_that_cannot_be_read_refuses_the_marketing_submission_for_later() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	crate::queue::SuppressionList::open(dir.path()).expect("list");
+	// The map of the tenants is a directory: it exists and cannot be read.
+	std::fs::create_dir_all(dir.path().join("suppression/tenants/map")).expect("map");
+	let mut submitted = message(ONE_CLICK, &["kept@example.net", "gone@example.net"]);
+	let refusal = prepare(
+		&mut submitted,
+		marketing(),
+		Some(dir.path()),
+		&Policy::default(),
+		None,
+	)
+	.expect_err("the lists cannot be checked");
+	assert_eq!(refusal, MarketingRefusal::SuppressionUnavailable);
+	assert!(refusal.is_temporary());
+	assert_eq!(refusal.smtp_reply().code(), 451);
+	assert_eq!(
+		submitted.recipients,
+		vec!["kept@example.net", "gone@example.net"],
+		"no recipient was passed on unchecked"
+	);
+}

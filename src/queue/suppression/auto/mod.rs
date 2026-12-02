@@ -34,6 +34,8 @@ use super::{
 use crate::config::{Config, SuppressionScope};
 use crate::tenant_ids::{TenantId, TenantIds};
 
+mod folders;
+mod revert;
 mod tenants;
 
 /// The folder under `tenants/` that keeps the lists of tenants no longer in
@@ -142,6 +144,24 @@ pub enum Origin {
 	Account,
 }
 
+/// The marker at `path` when it still blocks at `now`. A file that is not
+/// there is `None`; one that cannot be read, or that holds no entry, is an
+/// error.
+fn read_active(path: &std::path::Path, now: u64) -> io::Result<Option<Suppressed>> {
+	let text = match std::fs::read_to_string(path) {
+		Ok(text) => text,
+		Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+		Err(error) => return Err(error),
+	};
+	let entry = parse_marker(&text).ok_or_else(|| {
+		io::Error::new(
+			io::ErrorKind::InvalidData,
+			"a suppression marker is not a readable entry",
+		)
+	})?;
+	Ok(Some(entry).filter(|entry| entry.active_at(now)))
+}
+
 fn domain_of(sender: &str) -> Option<String> {
 	sender
 		.rsplit_once('@')
@@ -172,37 +192,64 @@ impl SuppressionList {
 	/// list it is in: the shared list, the sender's tenant (through its
 	/// domain) or the sender's account. An entry past its lifetime does not
 	/// block, whatever is still on disk.
-	pub fn blocking(&self, sender: &str, address: &str, now: u64) -> Option<(Origin, Suppressed)> {
+	///
+	/// Only a marker or a map that is not there means "not suppressed". A
+	/// list that cannot be read, or a marker that is not an entry, is an
+	/// error: the caller must not send on the strength of an answer it could
+	/// not get.
+	pub fn try_blocking(
+		&self,
+		sender: &str,
+		address: &str,
+		now: u64,
+	) -> io::Result<Option<(Origin, Suppressed)>> {
 		let file = digest_name(address);
-		let read = |path: PathBuf| {
-			std::fs::read_to_string(path)
-				.ok()
-				.as_deref()
-				.and_then(parse_marker)
-				.filter(|entry| entry.active_at(now))
-		};
-		if let Some(entry) = read(self.path(address)) {
-			return Some((Origin::Server, entry));
+		if let Some(entry) = read_active(&self.path(address), now)? {
+			return Ok(Some((Origin::Server, entry)));
 		}
-		if let Some(entry) = domain_of(sender)
-			.and_then(|domain| self.tenant_of_domain(&domain))
-			.and_then(|tenant| read(self.tenant_dir(tenant).join(&file)))
+		if let Some(domain) = domain_of(sender)
+			&& let Some(tenant) = self.try_tenant_of_domain(&domain)?
+			&& let Some(entry) = read_active(&self.tenant_dir(tenant).join(&file), now)?
 		{
-			return Some((Origin::Tenant, entry));
+			return Ok(Some((Origin::Tenant, entry)));
 		}
 		if !sender.is_empty()
-			&& let Some(entry) = read(self.account_dir(sender).join(&file))
+			&& let Some(entry) = read_active(&self.account_dir(sender).join(&file), now)?
 		{
-			return Some((Origin::Account, entry));
+			return Ok(Some((Origin::Account, entry)));
 		}
-		None
+		Ok(None)
 	}
 
-	/// Whether mail from `sender` to `address` is stopped at `now`. The one
-	/// answer every sending path uses, so the scopes and the lifetime cannot
-	/// differ between them.
+	/// Whether mail from `sender` to `address` is stopped at `now`; an error
+	/// when the lists cannot be checked (see [`SuppressionList::try_blocking`]).
+	/// The one answer every sending path uses, so the scopes and the lifetime
+	/// cannot differ between them.
+	pub fn try_is_blocked(&self, sender: &str, address: &str, now: u64) -> io::Result<bool> {
+		self.try_blocking(sender, address, now)
+			.map(|found| found.is_some())
+	}
+
+	/// Whether mail to `address` is stopped for any of `senders` at `now`; an
+	/// error as soon as one of the lists cannot be checked.
+	pub fn try_is_blocked_for<S: AsRef<str>>(
+		&self,
+		senders: &[S],
+		address: &str,
+		now: u64,
+	) -> io::Result<bool> {
+		for sender in senders {
+			if self.try_is_blocked(sender.as_ref(), address, now)? {
+				return Ok(true);
+			}
+		}
+		Ok(false)
+	}
+
+	/// [`SuppressionList::try_is_blocked`] for a caller that cannot carry an
+	/// error: a list that cannot be checked counts as blocking.
 	pub fn is_blocked(&self, sender: &str, address: &str, now: u64) -> bool {
-		self.blocking(sender, address, now).is_some()
+		self.try_is_blocked(sender, address, now).unwrap_or(true)
 	}
 
 	/// Record a permanent bounce of mail from `sender` to `address`, with the

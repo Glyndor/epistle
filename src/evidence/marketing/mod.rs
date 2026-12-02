@@ -33,6 +33,10 @@ pub enum MarketingRefusal {
 	TooManyHeaderFields,
 	/// The message carries a NUL or a bare carriage return.
 	AmbiguousLineFraming,
+	/// The suppression lists cannot be read now, so I cannot tell which
+	/// recipients are blocked. Not the sender's fault: the same message may
+	/// be accepted later.
+	SuppressionUnavailable,
 }
 
 impl MarketingRefusal {
@@ -65,12 +69,25 @@ impl MarketingRefusal {
 			Self::MalformedHeaderLine => {
 				"submission header lines must follow RFC 5322 field and folding syntax"
 			}
+			Self::SuppressionUnavailable => {
+				"I cannot check the suppression lists right now, so I did not accept the message; retry later"
+			}
 		}
 	}
 
+	/// Whether the same message may be accepted later: the refusal comes from
+	/// the server, not from the message.
+	pub fn is_temporary(self) -> bool {
+		matches!(self, Self::SuppressionUnavailable)
+	}
+
 	/// The SMTP reply refusing the message: permanent, the same message
-	/// would be refused again.
+	/// would be refused again, except when the server could not check the
+	/// suppression lists, which is a temporary failure.
 	pub fn smtp_reply(self) -> crate::smtp::reply::Reply {
+		if self.is_temporary() {
+			return crate::smtp::reply::Reply::single(451, &format!("4.3.0 {}", self.message()));
+		}
 		crate::smtp::reply::Reply::single(550, &format!("5.7.1 {}", self.message()))
 	}
 }

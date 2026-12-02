@@ -329,7 +329,13 @@ pub async fn send(
 		state.identification(),
 		state.directory_snapshot().as_deref(),
 	)
-	.map_err(|refusal| ApiError::marketing_refused(refusal.message()))?;
+	.map_err(|refusal| {
+		if refusal.is_temporary() {
+			ApiError::unavailable(refusal.message())
+		} else {
+			ApiError::marketing_refused(refusal.message())
+		}
+	})?;
 	if message.recipients.is_empty() {
 		return Err(ApiError::marketing_refused(
 			"every recipient is on the suppression list",
