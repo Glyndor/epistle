@@ -178,3 +178,178 @@ fn a_directory_that_cannot_be_synced_means_the_key_is_not_reported_installed() {
 	let outcome = install_new_with(&path, "pem", |_| Err(std::io::Error::other("no")));
 	assert!(outcome.is_err(), "{outcome:?}");
 }
+
+#[test]
+fn archives_never_replace_existing_destinations_even_when_they_are_empty() {
+	let dir = tempfile::tempdir().expect("dir");
+	let removed = dir.path().join("keys/dkim/removed");
+	std::fs::create_dir_all(&removed).unwrap();
+	let timestamp = crate::clock::rfc3339(NOW).replace(['-', ':'], "");
+	let occupied = removed.join(format!("example.org-{timestamp}"));
+	std::fs::create_dir(&occupied).unwrap();
+	let (first, _) = ensure(dir.path(), "example.org", true, NOW, &[]).unwrap();
+	let first_public = public(&first.key_file);
+	archive(dir.path(), "example.org", &[], NOW).unwrap();
+	assert_eq!(std::fs::read_dir(&occupied).unwrap().count(), 0);
+	let first_archive = removed.join(format!("example.org-{timestamp}-1"));
+	assert_eq!(public(&first_archive.join("ed25519.pem")), first_public);
+	let history = std::fs::read_to_string(first_archive.join("selectors")).unwrap();
+	assert!(history.lines().any(|selector| selector == first.selector));
+	assert!(
+		history
+			.lines()
+			.any(|selector| selector == first.rsa.as_ref().unwrap().0)
+	);
+	#[cfg(unix)]
+	{
+		use std::os::unix::fs::PermissionsExt;
+		let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+		assert_eq!(mode(&first_archive), 0o700);
+		assert_eq!(mode(&first_archive.join("ed25519.pem")), 0o600);
+		assert_eq!(mode(&first_archive.join("selectors")), 0o600);
+		assert_eq!(mode(&removed), 0o700);
+	}
+
+	let (second, _) = ensure(dir.path(), "example.org", true, NOW, &[]).unwrap();
+	assert_ne!(second.selector, first.selector);
+	assert_ne!(
+		second.rsa.as_ref().unwrap().0,
+		first.rsa.as_ref().unwrap().0
+	);
+	let second_public = public(&second.key_file);
+	assert_ne!(second_public, first_public);
+	archive(dir.path(), "example.org", &[], NOW).unwrap();
+	assert_eq!(public(&first_archive.join("ed25519.pem")), first_public);
+	assert_eq!(
+		public(&removed.join(format!("example.org-{timestamp}-2/ed25519.pem"))),
+		second_public
+	);
+}
+
+#[cfg(unix)]
+#[test]
+fn archiving_a_symlink_does_not_write_outside_the_data_directory() {
+	let data = tempfile::tempdir().unwrap();
+	let outside = tempfile::tempdir().unwrap();
+	let source = key_dir(data.path(), "example.org").unwrap();
+	std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+	std::os::unix::fs::symlink(outside.path(), &source).unwrap();
+	assert!(archive(data.path(), "example.org", &["old".into()], NOW).is_err());
+	assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn archives_of_a_domain_with_a_longer_name_do_not_reserve_this_domains_selectors() {
+	let dir = tempfile::tempdir().unwrap();
+	let (keys, _) = ensure(dir.path(), "a.example-x", false, NOW, &[]).unwrap();
+	archive(dir.path(), "a.example-x", &[], NOW).unwrap();
+	assert!(
+		with_archived_selectors(dir.path(), "a.example", &[])
+			.unwrap()
+			.is_empty()
+	);
+	assert_eq!(
+		with_archived_selectors(dir.path(), "a.example-x", &[]).unwrap(),
+		vec![keys.selector]
+	);
+}
+
+#[test]
+fn a_leftover_without_selectors_reports_the_manual_recovery_path() {
+	let dir = tempfile::tempdir().unwrap();
+	let source = key_dir(dir.path(), "example.org").unwrap();
+	std::fs::create_dir_all(&source).unwrap();
+	let error = archive(dir.path(), "example.org", &[], NOW).unwrap_err();
+	assert!(source.join("retired").is_file());
+	assert!(error.contains(&source.display().to_string()));
+	assert!(error.contains("move it by hand to keys/dkim/removed/"));
+}
+
+#[test]
+fn archiving_merges_history_and_all_rotation_selectors() {
+	use crate::dkim::rotate::{Pending, Previous, RotationState, RsaKey};
+	let dir = tempfile::tempdir().unwrap();
+	let (keys, _) = ensure(dir.path(), "example.org", false, NOW, &[]).unwrap();
+	let source = keys.key_file.parent().unwrap();
+	let rsa = |selector: &str| {
+		Some(RsaKey {
+			selector: selector.into(),
+			key_file: "rsa.pem".into(),
+		})
+	};
+	let state = RotationState {
+		selector: "current".into(),
+		rsa: rsa("current-rsa"),
+		previous: Some(Previous {
+			selector: "previous".into(),
+			key_file: "previous.pem".into(),
+			retire_at: NOW,
+			rsa: rsa("previous-rsa"),
+		}),
+		pending: Some(Pending {
+			selector: "pending".into(),
+			key_file: "pending.pem".into(),
+			domains: vec!["example.org".into()],
+			started_at: NOW,
+			withdrawing: None,
+			rsa: rsa("pending-rsa"),
+		}),
+		..RotationState::default()
+	};
+	std::fs::write(
+		source.join("rotation.json"),
+		serde_json::to_vec(&state).unwrap(),
+	)
+	.unwrap();
+	std::fs::write(
+		source.join("selectors"),
+		format!("{}\nhistory\nhistory\nown20000x2", keys.selector),
+	)
+	.unwrap();
+	archive(dir.path(), "example.org", &["state-selector".into()], NOW).unwrap();
+	let reserved = with_archived_selectors(dir.path(), "example.org", &[]).unwrap();
+	for selector in [
+		&keys.selector,
+		"history",
+		"state-selector",
+		"current",
+		"current-rsa",
+		"previous",
+		"previous-rsa",
+		"pending",
+		"pending-rsa",
+	] {
+		assert!(reserved.iter().any(|found| found == selector), "{selector}");
+	}
+	assert_eq!(reserved.len(), 10);
+	let entry = crate::config::DkimDomain {
+		name: "example.org".into(),
+		selector: "configured".into(),
+		key_file: keys.key_file,
+		rsa_selector: None,
+		rsa_key_file: None,
+	};
+	let selected = crate::dkim::domain_rotate::next_selectors(
+		dir.path(),
+		&entry,
+		None,
+		&["own20000".into()],
+		false,
+		NOW,
+	)
+	.unwrap();
+	assert_eq!(selected.0, "own20000x3");
+}
+
+#[test]
+fn retired_keys_without_selectors_name_the_archive_and_the_recovery() {
+	let dir = tempfile::tempdir().unwrap();
+	let archive = dir
+		.path()
+		.join("keys/dkim/removed/example.org-20260101T000000Z");
+	std::fs::create_dir_all(&archive).unwrap();
+	std::fs::write(archive.join("ed25519.pem"), "retired key").unwrap();
+	let error = with_archived_selectors(dir.path(), "example.org", &[]).unwrap_err();
+	assert!(error.contains(&archive.display().to_string()), "{error}");
+	assert!(error.contains("selectors"), "{error}");
+}

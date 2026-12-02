@@ -169,6 +169,16 @@ pub(crate) fn metadata(root: &Path, path: &Path) -> io::Result<Metadata> {
 	std::fs::metadata(checked)
 }
 
+/// Create one directory under `root`, returning false when its name is taken.
+pub(crate) fn create_dir(root: &Path, path: &Path) -> io::Result<bool> {
+	let (_, path) = leaf(root, path)?;
+	match std::fs::create_dir(path) {
+		Ok(()) => Ok(true),
+		Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+		Err(error) => Err(error),
+	}
+}
+
 /// Create the directory `path` and the missing ones above it, all under
 /// `root`. Each name that is created is one plain name joined to a directory
 /// that was resolved and checked, and the created directory is resolved and
@@ -208,4 +218,34 @@ pub(crate) fn create_dir_all(root: &Path, path: &Path) -> io::Result<()> {
 		checked = resolved;
 	}
 	Ok(())
+}
+
+/// Write private bytes durably before the rename, then sync the parent so
+/// a later read cannot trust an empty file left by a power failure.
+pub(crate) fn write_secret(root: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
+	let (parent, leaf) = leaf(root, path)?;
+	let name = leaf
+		.file_name()
+		.and_then(|name| name.to_str())
+		.ok_or_else(escapes_root)?;
+	let staging = contained_child(&parent, &format!("{name}.{}.tmp", Uuid::now_v7()))?;
+	let mut options = OpenOptions::new();
+	options.write(true).create_new(true);
+	#[cfg(unix)]
+	{
+		use std::os::unix::fs::OpenOptionsExt;
+		options.mode(0o600);
+	}
+	let mut file = options.open(&staging)?;
+	let staged = file.write_all(bytes).and_then(|()| file.sync_all());
+	drop(file);
+	if let Err(error) = staged {
+		let _ = std::fs::remove_file(&staging);
+		return Err(error);
+	}
+	if let Err(error) = std::fs::rename(&staging, &leaf) {
+		let _ = std::fs::remove_file(&staging);
+		return Err(error);
+	}
+	File::open(parent)?.sync_all()
 }

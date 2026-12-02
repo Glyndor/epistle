@@ -6,6 +6,7 @@
 //! hold back the others, since each domain has its own state and records.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::DnsWrite;
 use crate::config::Config;
@@ -81,6 +82,7 @@ pub fn spawn_domain_rotations(
 	signers: &[crate::dkim::DomainSigner],
 	webhook: Option<Arc<crate::webhook::Webhook>>,
 	write: &DnsWrite,
+	live: &Arc<crate::editable::LiveConfig>,
 ) {
 	let Some(dkim) = &config.dkim else {
 		return;
@@ -177,13 +179,25 @@ pub fn spawn_domain_rotations(
 			Some(webhook) => rotator.with_webhook(Arc::clone(webhook)),
 			None => rotator,
 		};
-		tokio::spawn(run(rotator));
+		let stop = Arc::new(AtomicBool::new(false));
+		let watched = Arc::clone(&stop);
+		let name = domain.clone();
+		live.on_change(move |config| {
+			if !config
+				.domains
+				.iter()
+				.any(|domain| domain.eq_ignore_ascii_case(&name))
+			{
+				watched.store(true, Ordering::SeqCst);
+			}
+		});
+		tokio::spawn(run(rotator, stop));
 	}
 }
 
 /// Wake every minute so an operator's request is served promptly; the
 /// scheduled tick runs every hour.
-async fn run(rotator: crate::dkim::domain_rotate::DomainRotator) {
+async fn run(rotator: crate::dkim::domain_rotate::DomainRotator, stop: Arc<AtomicBool>) {
 	let mut ticker = tokio::time::interval(std::time::Duration::from_secs(60));
 	let mut minutes: u64 = 0;
 	loop {
@@ -194,6 +208,10 @@ async fn run(rotator: crate::dkim::domain_rotate::DomainRotator) {
 			.duration_since(std::time::UNIX_EPOCH)
 			.map(|d| d.as_secs())
 			.unwrap_or(0);
+		if stop.load(Ordering::SeqCst) {
+			tracing::info!(domain = %rotator.domain(), "the domain is no longer hosted; its rotation stops");
+			return;
+		}
 		if let Err(error) = rotator.cycle(now, auto_due).await {
 			tracing::warn!(domain = %rotator.domain(), %error, "DKIM rotation tick of the domain failed");
 		}

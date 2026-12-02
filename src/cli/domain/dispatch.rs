@@ -249,7 +249,12 @@ fn confirmed(
 	let mut out = std::io::stdout().lock();
 	let mut err = super::style::stderr();
 	match commit_state(config, &change, commit_line, mode, &mut out, &mut err) {
-		Ok((code, _)) => Outcome::Code(code),
+		Ok((code, done)) => {
+			if let Some(note) = super::writers::archive_note(&done.archived) {
+				super::style::warn_to(&mut err, note);
+			}
+			Outcome::Code(code)
+		}
 		Err(error) => from_edit(error, true),
 	}
 }

@@ -87,7 +87,21 @@ pub(super) fn world() -> World {
 }
 
 pub(super) fn world_with(extra: &str) -> World {
+	world_at(tempfile::tempdir().expect("tempdir"), extra)
+}
+
+pub(super) fn world_with_dkim() -> World {
 	let dir = tempfile::tempdir().expect("tempdir");
+	let key_file = dir.path().join("default.pem");
+	let (pem, _) = crate::dkim::generate_key().expect("key");
+	std::fs::write(&key_file, pem).expect("write key");
+	world_at(
+		dir,
+		&format!("[dkim]\nselector = 's1'\nkey_file = {key_file:?}\n"),
+	)
+}
+
+fn world_at(dir: tempfile::TempDir, extra: &str) -> World {
 	let data_dir = dir.path().canonicalize().expect("canonical");
 	let path = data_dir.join("mail.toml");
 	// The server refuses a configuration file others can read.

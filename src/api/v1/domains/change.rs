@@ -12,6 +12,8 @@ use crate::domain::state::{Change, Committed, EditError};
 #[derive(Debug, Serialize)]
 pub struct Changed {
 	pub changed: bool,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub archived: Option<String>,
 	pub domain: String,
 	/// The write is durable; the watcher applies it to the running server.
 	pub reload: &'static str,
@@ -19,8 +21,18 @@ pub struct Changed {
 
 impl Changed {
 	pub(super) fn of(done: &Committed, domain: String) -> Self {
+		// The reason carries a path of the server; the client is told only
+		// that the keys were not archived, and the operator reads the rest in
+		// the log.
+		if let Some(detail) = &done.archived {
+			tracing::warn!(%detail, "the DKIM keys of a removed domain were not archived");
+		}
 		Self {
 			changed: done.changed,
+			archived: done
+				.archived
+				.as_ref()
+				.map(|_| "the DKIM keys were not archived; the server log says why".to_string()),
 			domain,
 			reload: if done.changed { "watcher" } else { "none" },
 		}

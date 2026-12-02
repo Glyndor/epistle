@@ -4357,6 +4357,9 @@ components:
       type: object
       required: [changed, domain, reload]
       properties:
+        archived:
+          type: string
+          description: Present only when removed domain DKIM keys could not be archived; the server log holds the reason and server paths, never the response.
         changed:
           type: boolean
         domain:

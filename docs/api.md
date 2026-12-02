@@ -1007,7 +1007,10 @@ domains but any request naming `quota` or `submission_rate`, even a null that
 clears one, is `403 forbidden`; an empty body is `400 invalid_input`.
 
 Every successful mutation returns `{"changed":true,"domain":"example.net",
-"reload":"watcher"}` (the target domain for alias routes). A no-op returns
+"reload":"watcher"}` (the target domain for alias routes). The optional
+`archived` field is absent unless the DKIM keys of a removed domain could not
+be archived; then it reports the failure. The reason, including server paths,
+is in the server log, never in the response. A no-op returns
 `changed: false` and `reload: "none"`, succeeds with `200`, and does not create
 or replace the state file. Already-hosted domains and existing aliases are
 CLI refusals, `409 conflict`, rather than no-ops. Domain-in-use and
