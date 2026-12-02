@@ -186,7 +186,6 @@ fn a_key_that_is_not_a_list_stops_the_store_from_opening() {
 		std::collections::HashMap::new(),
 		vec![static_account()],
 	)
-	.err()
-	.expect("a misspelt list would allow everybody, so the file is refused");
+	.expect_err("a misspelt list would allow everybody, so the file is refused");
 	assert!(error.to_string().contains("allow_form"), "{error}");
 }
