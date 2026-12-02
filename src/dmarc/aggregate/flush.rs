@@ -82,7 +82,10 @@ pub async fn flush_pending(sender: &Sender<'_>, today: &str) {
 
 			let (period_start, period_end) = day_period(&day);
 			let reporting = sender.reporting_domain;
-			let report_id = format!("{reporting}.{from_domain}.{period_start}");
+			// One identifier per emitted report, shared by every destination of
+			// it. It does not repeat the domain or the period: another instance,
+			// or a second pass over a restored day, must not reuse it.
+			let report_id = uuid::Uuid::now_v7().to_string();
 			let gz = build_xml(
 				sender.org_name,
 				sender.org_email,

@@ -379,11 +379,8 @@ async fn a_greylist_deferral_says_each_level_and_keeps_its_code() {
 fn reference_of(line: &str) -> Option<&str> {
 	let tail = line.strip_suffix(')')?;
 	let (_, reference) = tail.rsplit_once(" (ref ")?;
-	let hex = reference.len() == 6
-		&& reference
-			.bytes()
-			.all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
-	hex.then_some(reference)
+	let id = uuid::Uuid::parse_str(reference).ok()?;
+	(id.get_version_num() == 4 && reference == id.simple().to_string()).then_some(reference)
 }
 
 /// The refusal of an SPF failure with the reference on, the events logged
@@ -474,7 +471,7 @@ async fn the_reference_comes_from_no_counter_and_no_server_name() {
 		let reference = reference_of(&line).expect("a reference").to_string();
 		seen.insert(reference);
 	}
-	// Eight draws of 24 bits: a counter would give consecutive values, and
+	// Eight draws of 122 random bits: a counter would give consecutive values, and
 	// a value derived from the server or the client would give one.
 	assert!(seen.len() >= 7, "{seen:?}");
 }
