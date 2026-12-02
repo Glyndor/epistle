@@ -1,5 +1,7 @@
 //! RFC 8621 section 4.1.4 body selection, including nested alternatives.
 
+use std::collections::HashSet;
+
 use mail_parser::Message;
 use serde_json::Value;
 
@@ -126,10 +128,15 @@ pub(super) fn preview(message: &Message<'_>, text: &[&Value]) -> String {
 		.collect()
 }
 
+/// How many distinct content ids are collected from the HTML bodies, and how
+/// long one may be.
+const MAX_CIDS: usize = 4096;
+const MAX_CID_LEN: usize = 998;
+
 /// The content ids that the HTML bodies point at with a `cid:` URL.
-pub(super) fn referenced_cids(message: &Message<'_>, html: &[&Value]) -> Vec<String> {
+pub(super) fn referenced_cids(message: &Message<'_>, html: &[&Value]) -> HashSet<String> {
 	let parts: Vec<_> = message.root().parts().collect();
-	let mut cids = Vec::new();
+	let mut cids = HashSet::new();
 	for part in html {
 		let Some(text) = part["partId"]
 			.as_str()
@@ -142,14 +149,20 @@ pub(super) fn referenced_cids(message: &Message<'_>, html: &[&Value]) -> Vec<Str
 		// ASCII lowercasing keeps byte offsets, so `lower` indexes `text`.
 		let lower = text.to_ascii_lowercase();
 		for (start, _) in lower.match_indices("cid:") {
+			if cids.len() >= MAX_CIDS {
+				return cids;
+			}
 			let rest = &text[start + 4..];
-			let end = rest
+			// A content id is a message-id, so one longer than a line is not
+			// one; looking no further keeps a body made of `cid:` bounded.
+			let window = &rest[..rest.floor_char_boundary(MAX_CID_LEN + 1)];
+			let end = window
 				.find(|c: char| {
 					c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '(' | ')')
 				})
-				.unwrap_or(rest.len());
-			if end > 0 {
-				cids.push(rest[..end].to_string());
+				.unwrap_or(window.len());
+			if end > 0 && end <= MAX_CID_LEN {
+				cids.insert(rest[..end].to_string());
 			}
 		}
 	}
@@ -158,9 +171,6 @@ pub(super) fn referenced_cids(message: &Message<'_>, html: &[&Value]) -> Vec<Str
 
 /// Whether an entry of `attachments` makes `hasAttachment` true: not an
 /// `inline` part and not a picture the HTML body embeds through its `cid:`.
-pub(super) fn counts_as_attachment(part: &Value, cids: &[String]) -> bool {
-	part["disposition"] != "inline"
-		&& !part["cid"]
-			.as_str()
-			.is_some_and(|cid| cids.iter().any(|referenced| referenced == cid))
+pub(super) fn counts_as_attachment(part: &Value, cids: &HashSet<String>) -> bool {
+	part["disposition"] != "inline" && !part["cid"].as_str().is_some_and(|cid| cids.contains(cid))
 }
