@@ -19,6 +19,8 @@
 use std::io;
 use std::path::PathBuf;
 
+#[cfg(unix)]
+use super::DIR_MODE;
 use super::{
 	Suppressed, SuppressionList, digest_name, make_dir, parse_marker, read_entries, remove_marker,
 	write_marker,
@@ -192,9 +194,10 @@ impl SuppressionList {
 
 	/// Move the directory of a tenant that left the configuration into
 	/// `tenants/orphans/`, under its own name (the digest) or, when that is
-	/// taken, with a numeric suffix. Nothing is deleted and nothing is
-	/// overwritten; a move that fails leaves the directory where it is and is
-	/// logged by digest only.
+	/// taken, with a numeric suffix. The destination is reserved before the
+	/// move, so two starts at once cannot take the same one. Nothing is
+	/// deleted and nothing is overwritten; a move that fails leaves the
+	/// directory where it is and is logged by digest only.
 	fn retire_tenant_dir(&self, path: &std::path::Path) {
 		let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
 			return;
@@ -204,14 +207,43 @@ impl SuppressionList {
 			tracing::warn!(tenant_digest = name, %error, "could not keep the suppression list of a removed tenant");
 			return;
 		}
-		let mut target = orphans.join(name);
-		let mut suffix = 0u32;
-		while target.symlink_metadata().is_ok() {
+		// The destination is reserved with a directory of its own before the
+		// move: `create_dir` fails when the name is taken, so two starts at
+		// once cannot pick the same one. The reserved directory is empty and
+		// ours, and `rename` replaces an empty directory.
+		let mut suffix = 0u64;
+		let target = loop {
+			let candidate = if suffix == 0 {
+				orphans.join(name)
+			} else {
+				orphans.join(format!("{name}.{suffix}"))
+			};
 			suffix += 1;
-			target = orphans.join(format!("{name}.{suffix}"));
-		}
-		if let Err(error) = std::fs::rename(path, &target) {
-			tracing::warn!(tenant_digest = name, %error, "could not move the suppression list of a removed tenant");
+			let mut builder = std::fs::DirBuilder::new();
+			#[cfg(unix)]
+			std::os::unix::fs::DirBuilderExt::mode(&mut builder, DIR_MODE);
+			match builder.create(&candidate) {
+				Ok(()) => break candidate,
+				Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+				Err(error) => {
+					tracing::warn!(tenant_digest = name, %error, "could not keep the suppression list of a removed tenant");
+					return;
+				}
+			}
+		};
+		match std::fs::rename(path, &target) {
+			Ok(()) => {
+				tracing::info!(
+					tenant_digest = name,
+					kept = %format!("suppression/tenants/orphans/{}", target.file_name().and_then(|n| n.to_str()).unwrap_or(name)),
+					"kept the suppression list of a tenant that left the configuration"
+				);
+			}
+			Err(error) => {
+				// The reserved directory is ours and empty: take it away again.
+				let _ = std::fs::remove_dir(&target);
+				tracing::warn!(tenant_digest = name, %error, "could not move the suppression list of a removed tenant");
+			}
 		}
 	}
 

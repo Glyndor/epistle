@@ -88,6 +88,26 @@ fn tenant_names_that_differ_only_in_case_are_rejected_naming_both() {
 }
 
 #[test]
+fn tenant_names_that_differ_only_in_spacing_are_rejected_naming_both() {
+	let message = tenants_named(" acme", "acme")
+		.expect_err("names differing in spacing")
+		.to_string();
+	assert!(message.contains("\" acme\""), "{message}");
+	assert!(message.contains("\"acme\""), "{message}");
+	assert!(message.contains("differ only in case"), "{message}");
+}
+
+#[test]
+fn tenant_names_that_differ_only_in_unicode_case_are_rejected_naming_both() {
+	let message = tenants_named("Ärger", "ärger")
+		.expect_err("names differing in unicode case")
+		.to_string();
+	assert!(message.contains("\"Ärger\""), "{message}");
+	assert!(message.contains("\"ärger\""), "{message}");
+	assert!(message.contains("differ only in case"), "{message}");
+}
+
+#[test]
 fn tenant_names_that_differ_are_accepted() {
 	tenants_named("acme", "other").expect("distinct names load");
 }
