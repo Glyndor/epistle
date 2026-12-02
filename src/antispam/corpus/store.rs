@@ -33,6 +33,7 @@ pub fn new_tombstone_set() -> TombstoneSet {
 #[derive(Clone)]
 pub struct BayesStore {
 	pub(in crate::antispam) pool: PgPool,
+	pub(in crate::antispam) account_ids: crate::db::account_ids::AccountIds,
 	/// The keyed hash of tokens, built once from the instance key.
 	pub(in crate::antispam) mac: ring::hmac::Key,
 	/// Scopes whose removal is currently happening, or has just
@@ -63,6 +64,7 @@ impl BayesStore {
 		let key = load_or_create_key_file(data_dir, KEY_FILE)?;
 		Ok(BayesStore {
 			pool,
+			account_ids: crate::db::account_ids::AccountIds::new(data_dir),
 			mac: ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &key),
 			tombstones: new_tombstone_set(),
 			scope_lock: Arc::new(tokio::sync::Mutex::new(())),
@@ -77,6 +79,7 @@ impl BayesStore {
 	pub fn with_key(pool: PgPool, key: [u8; 32]) -> Self {
 		BayesStore {
 			pool,
+			account_ids: crate::db::account_ids::AccountIds::default(),
 			mac: ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &key),
 			tombstones: new_tombstone_set(),
 			scope_lock: Arc::new(tokio::sync::Mutex::new(())),
@@ -91,6 +94,7 @@ impl BayesStore {
 	pub(super) fn detached(&self) -> Self {
 		BayesStore {
 			pool: self.pool.clone(),
+			account_ids: self.account_ids.clone(),
 			mac: self.mac.clone(),
 			tombstones: self.tombstones.clone(),
 			scope_lock: self.scope_lock.clone(),

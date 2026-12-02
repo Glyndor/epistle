@@ -39,11 +39,14 @@ pub(super) fn pg_ban_admin(
 pub(super) fn pg_ban_store(
 	pool: &sqlx::PgPool,
 	metrics: &std::sync::Arc<crate::metrics::Metrics>,
-	policy: crate::antispam::bans::BanPolicy,
+	config: &Config,
 ) -> std::sync::Arc<dyn crate::antispam::bans::BanStore> {
-	std::sync::Arc::new(crate::antispam::bans::PgBanStore::with_policy(
-		pool.clone(),
-		Some(metrics.clone()),
-		policy,
-	))
+	std::sync::Arc::new(
+		crate::antispam::bans::PgBanStore::with_policy(
+			pool.clone(),
+			Some(metrics.clone()),
+			ban_policy_for(config),
+		)
+		.with_account_ids(&config.data_dir),
+	)
 }

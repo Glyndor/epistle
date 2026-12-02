@@ -41,23 +41,14 @@ async fn serve(
 		super::style::warn("no listeners configured, nothing to serve");
 		return Ok(());
 	}
-	let ldap_auth = tasks::build_ldap_authenticator(&config);
-	let crypto =
-		crate::storage::MessageCrypto::from_full_config(&config).map_err(std::io::Error::other)?;
-	let mut store = store::open_account_store(&config)?;
-	for collision in store.address_collisions() {
-		tracing::error!("{collision}");
-	}
-	if let Some(auth) = ldap_auth {
-		store = store.with_ldap_authenticator(auth);
-	}
+	let (mut store, crypto) = startup::open_runtime(&config)?;
 	let metrics = Arc::new(crate::metrics::Metrics::new());
 	crate::clock::check_drift(&metrics);
 	let reputation_pool = tasks::connect_database(&config, &metrics).await?;
 	store = store.with_metrics(metrics.clone());
 	let policy = ban_policy::ban_policy_for(&config);
 	if let Some(pool) = &reputation_pool {
-		store = store.with_ban_store(ban_policy::pg_ban_store(pool, &metrics, policy));
+		store = store.with_ban_store(ban_policy::pg_ban_store(pool, &metrics, &config));
 	}
 	let ban_admin = reputation_pool
 		.as_ref()
@@ -134,6 +125,11 @@ async fn serve(
 	let bayes = tasks::open_bayes(&config, &reputation_pool, &crypto, &metrics)?;
 	tasks::spawn_sql_directory(&config, &reputation_pool, Arc::clone(&account_store)).await?;
 	tasks::spawn_ldap_directory(&config, Arc::clone(&account_store)).await?;
+	if let Some(pool) = &reputation_pool {
+		crate::db::account_ids::backfill(pool, &config.data_dir)
+			.await
+			.map_err(std::io::Error::other)?;
+	}
 	let api_keys_set = startup::api_keys(&config);
 	let warmup = queue::open_warmup(&config, &metrics, webhook.as_ref());
 	let watcher = FileWatcher::new(config.data_dir.clone(), Arc::clone(&account_store))

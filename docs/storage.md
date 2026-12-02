@@ -203,3 +203,17 @@ The server writes version 1 for everything on the server key, so a downgrade
 keeps reading it. Only mail and blobs under a tenant key are version 2, and
 `epistle storage tenant-keys migrate --rollback` turns them back into version 1
 before a downgrade.
+
+## PostgreSQL account identifiers
+
+Migration `migrations/0010_account_ids.sql` adds nullable UUID `account_id` columns and
+non-unique indexes to the Bayes, authentication failure, ban and known-network
+tables. Names, ban subjects and primary keys remain unchanged; `directory_account`
+is not modified. New writes include the id when the local account registry knows
+it. Shared Bayes scopes and accounts without a known id retain NULL.
+
+When `serve` starts with a database, it fills missing ids from the live local
+registry in committed batches of at most 1000 rows. Progress logs contain only
+batch and row counters. Stopping and restarting resumes from remaining NULLs;
+existing ids are preserved. The pass runs before listeners start, and a backfill
+error stops startup. No separate operator command is required.
