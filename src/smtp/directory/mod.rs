@@ -158,6 +158,10 @@ pub struct Directory {
 	/// Masked addresses that are switched off (lowercased). Only
 	/// [`Directory::is_paused`] reads them: resolution treats them as unknown.
 	masked_paused: std::collections::HashSet<String>,
+	/// Masked addresses of an earlier holder of their account's name
+	/// (lowercased), enabled or not. They resolve as unknown, and not through
+	/// a sub-address or a catch-all to another account.
+	masked_rejected: std::collections::HashSet<String>,
 	/// Shared metrics handle for the audit counters (`auth_login_succeeded`
 	/// / `auth_login_failed`). `None` in tests that do not need the
 	/// counters — a `Directory::new(...)` without `with_metrics(...)` still
@@ -247,6 +251,7 @@ impl Directory {
 			ldap: None,
 			masked_by_address: HashMap::new(),
 			masked_paused: std::collections::HashSet::new(),
+			masked_rejected: std::collections::HashSet::new(),
 			metrics: None,
 			allowed_protocols: HashMap::new(),
 			ban_store: None,

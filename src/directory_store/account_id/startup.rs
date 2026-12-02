@@ -99,10 +99,25 @@ impl AccountStore {
 				.get(name)
 				.copied();
 		}
-		dynamic
+		// A record keeps the name in lowercase and an account may be written
+		// with capitals, so after the exact name the lookup ignores case.
+		let found = dynamic
 			.iter()
 			.find(|account| account.name == name)
-			.and_then(|account| account.id)
+			.or_else(|| {
+				dynamic
+					.iter()
+					.find(|account| account.name.eq_ignore_ascii_case(name))
+			});
+		if let Some(account) = found {
+			return account.id;
+		}
+		self.static_ids
+			.read()
+			.expect("store lock")
+			.iter()
+			.find(|(held, _)| held.eq_ignore_ascii_case(name))
+			.map(|(_, id)| *id)
 	}
 
 	/// Give every static and dynamic account an identifier that holds: keep

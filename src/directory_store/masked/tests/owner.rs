@@ -76,6 +76,79 @@ fn a_name_reused_by_another_account_does_not_inherit_the_address() {
 	assert_eq!(store.entries_held(|_| None).len(), 1);
 }
 
+#[test]
+fn the_rejected_addresses_are_those_of_an_earlier_holder_enabled_or_not() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let (earlier, now) = (AccountId::new(), AccountId::new());
+	let mut store = MaskedAddressStore::open(dir.path()).expect("open");
+	let off = store
+		.add_owned("alice", Some(earlier), "Off", "example.org", 1)
+		.expect("add");
+	store
+		.set_enabled_held("alice", Some(earlier), &off.address, false)
+		.expect("disable");
+	let on = store
+		.add_owned("alice", Some(earlier), "On", "example.org", 2)
+		.expect("add");
+	let legacy = store.add("alice", "Legacy", "example.org", 3).expect("add");
+	let mut rejected = store.rejected(|_| Some(now));
+	rejected.sort();
+	let mut expected = vec![off.address, on.address];
+	expected.sort();
+	assert_eq!(rejected, expected);
+	assert!(!store.rejected(|_| Some(now)).contains(&legacy.address));
+	assert!(store.rejected(|_| Some(earlier)).is_empty());
+	assert!(store.rejected(|_| None).is_empty());
+}
+
+#[test]
+fn a_later_holder_does_not_list_change_or_remove_the_addresses_of_an_earlier_one() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let (earlier, now) = (AccountId::new(), AccountId::new());
+	let mut store = MaskedAddressStore::open(dir.path()).expect("open");
+	let theirs = store
+		.add_owned("alice", Some(earlier), "Old", "example.org", 1)
+		.expect("add");
+	assert!(store.list_for_account_held("alice", Some(now)).is_empty());
+	assert_eq!(store.list_for_account_held("alice", Some(earlier)).len(), 1);
+	assert!(matches!(
+		store.set_enabled_held("alice", Some(now), &theirs.address, false),
+		Err(StoreError::NotFound(_))
+	));
+	assert!(matches!(
+		store.remove_held("alice", Some(now), &theirs.address),
+		Err(StoreError::NotFound(_))
+	));
+	assert_eq!(
+		store
+			.remove_all_for_account_held("alice", Some(now))
+			.expect("bulk"),
+		0
+	);
+	let kept = store.get(&theirs.address).expect("still there");
+	assert!(kept.enabled);
+	assert_eq!(kept.owner_id, Some(earlier));
+}
+
+#[test]
+fn the_addresses_of_an_earlier_holder_do_not_use_up_the_limit_of_the_next() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let (earlier, now) = (AccountId::new(), AccountId::new());
+	let mut store = MaskedAddressStore::open(dir.path())
+		.expect("open")
+		.with_max_per_account(1);
+	store
+		.add_owned("alice", Some(earlier), "Old", "example.org", 1)
+		.expect("add");
+	store
+		.add_owned("alice", Some(now), "New", "example.org", 2)
+		.expect("the earlier holder's address does not count");
+	assert!(matches!(
+		store.add_owned("alice", Some(now), "More", "example.org", 3),
+		Err(StoreError::LimitReached { max: 1 })
+	));
+}
+
 /// What the previous release reads: the same entry without the new field.
 #[derive(serde::Deserialize)]
 struct Previous {

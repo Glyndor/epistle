@@ -421,6 +421,11 @@ impl AccountStore {
 			.read()
 			.expect("masked lock")
 			.entries_held(|name| self.account_id_in(&dynamic, name));
+		let masked_rejected = self
+			.masked
+			.read()
+			.expect("masked lock")
+			.rejected(|name| self.account_id_in(&dynamic, name));
 		let hosted = self.hosted.read().expect("hosted lock").clone();
 		let mut dir = Directory::new(hosted.domains, address_accounts)
 			.with_password_hashes(hashes)
@@ -454,6 +459,7 @@ impl AccountStore {
 			.with_ldap(self.ldap_auth.clone())
 			.with_masked(masked)
 			.with_masked_paused(self.masked.read().expect("masked lock").paused())
+			.with_masked_rejected(masked_rejected)
 			.with_allowed_protocols(allowed_protocols)
 			.with_limits(Arc::clone(&self.limits));
 		if let Some(metrics) = self.metrics.clone() {

@@ -18,10 +18,11 @@ impl AccountStore {
 
 	/// Snapshot of an account's masked addresses for the API list view.
 	pub fn list_masked(&self, account: &str) -> Vec<MaskedAddressView> {
+		let current = self.account_id(account);
 		self.masked
 			.read()
 			.expect("masked lock")
-			.list_for_account(account)
+			.list_for_account_held(account, current)
 	}
 
 	/// Create a new masked address for `account` in `domain`. The per-account
@@ -34,7 +35,7 @@ impl AccountStore {
 		domain: &str,
 		now: u64,
 	) -> Result<MaskedAddress, StoreError> {
-		let owner_id = self.account_id(&account.to_ascii_lowercase());
+		let owner_id = self.account_id(account);
 		let entry = self
 			.masked
 			.write()
@@ -51,11 +52,12 @@ impl AccountStore {
 		address: &str,
 		enabled: bool,
 	) -> Result<bool, StoreError> {
+		let current = self.account_id(account);
 		let previous = self
 			.masked
 			.write()
 			.expect("masked lock")
-			.set_enabled(account, address, enabled)?;
+			.set_enabled_held(account, current, address, enabled)?;
 		self.rebuild_directory();
 		Ok(previous)
 	}
@@ -63,10 +65,11 @@ impl AccountStore {
 	/// Remove `address` owned by `account`. `NotFound` if absent or owned by
 	/// someone else.
 	pub fn remove_masked(&self, account: &str, address: &str) -> Result<(), StoreError> {
+		let current = self.account_id(account);
 		self.masked
 			.write()
 			.expect("masked lock")
-			.remove(account, address)?;
+			.remove_held(account, current, address)?;
 		self.rebuild_directory();
 		Ok(())
 	}
@@ -78,11 +81,12 @@ impl AccountStore {
 	/// time; the directory is rebuilt so the next resolution cycle stops
 	/// seeing the masks immediately.
 	pub fn remove_all_masked(&self, account: &str) -> Result<u32, StoreError> {
+		let current = self.account_id(account);
 		let removed = self
 			.masked
 			.write()
 			.expect("masked lock")
-			.remove_all_for_account(account)?;
+			.remove_all_for_account_held(account, current)?;
 		if removed > 0 {
 			self.rebuild_directory();
 		}

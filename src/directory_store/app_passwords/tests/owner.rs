@@ -112,3 +112,35 @@ fn a_previous_release_still_reads_the_file() {
 	let previous: Previous = toml::from_str(&text).expect("previous release reads it");
 	assert_eq!(previous.accounts["alice"].passwords.len(), 1);
 }
+
+#[test]
+fn the_listing_leaves_out_the_credentials_of_an_earlier_holder_of_the_name() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let (earlier, now) = (AccountId::new(), AccountId::new());
+	let mut store = AppPasswordStore::open(dir.path()).expect("open");
+	store
+		.add("alice", credential("old", Some(earlier)))
+		.expect("add earlier");
+	store
+		.add("alice", credential("new", Some(now)))
+		.expect("add current");
+	store
+		.add("alice", credential("legacy", None))
+		.expect("add legacy");
+	let labels = |current: Option<AccountId>| -> Vec<String> {
+		store
+			.list_held(|_| current)
+			.into_iter()
+			.map(|(_, label, ..)| label)
+			.collect()
+	};
+	assert_eq!(labels(Some(now)), ["legacy", "new"]);
+	assert_eq!(labels(None).len(), 3);
+	let held: Vec<&str> = store
+		.for_account_held("alice", Some(now))
+		.iter()
+		.map(|app| app.label.as_str())
+		.collect();
+	assert_eq!(held, ["new", "legacy"]);
+	assert_eq!(store.list().len(), 3);
+}

@@ -81,3 +81,47 @@ fn an_app_password_of_an_earlier_holder_of_the_name_does_not_sign_in() {
 	assert_eq!(signs_in("legacy-secret"), Some("bob".to_string()));
 	assert_eq!(signs_in("earlier-secret"), None);
 }
+
+#[test]
+fn a_masked_address_of_an_earlier_holder_does_not_fall_to_a_catch_all() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let (store, _) = with_bob(dir.path());
+	store
+		.add(DynamicAccount {
+			catch_all: vec!["example.org".to_string()],
+			..dynamic("carol", "carol@example.org")
+		})
+		.expect("add carol");
+	let stale = store
+		.masked_handle()
+		.write()
+		.expect("masked lock")
+		.add_owned("bob", Some(AccountId::new()), "old", "example.org", 1)
+		.expect("stale address");
+	store.reload_masked().expect("reload");
+	let handle = store.handle();
+	assert_eq!(resolves(&handle, &stale.address), Resolution::UnknownUser);
+	assert_eq!(
+		resolves(&handle, "nobody@example.org"),
+		Resolution::Account("carol".to_string())
+	);
+}
+
+#[test]
+fn a_later_holder_of_the_name_does_not_see_the_masked_addresses_of_an_earlier_one() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let (store, id) = with_bob(dir.path());
+	store
+		.masked_handle()
+		.write()
+		.expect("masked lock")
+		.add_owned("bob", Some(AccountId::new()), "old", "example.org", 1)
+		.expect("stale address");
+	let mine = store
+		.add_masked("bob", "shop", "example.org", 2)
+		.expect("mine");
+	assert_eq!(mine.owner_id, Some(id));
+	let listed = store.list_masked("bob");
+	assert_eq!(listed.len(), 1);
+	assert_eq!(listed[0].address, mine.address);
+}

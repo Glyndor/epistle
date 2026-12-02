@@ -5,5 +5,6 @@ mod fixtures;
 mod holder;
 mod id_type;
 mod lifecycle;
+mod lookup;
 mod registry_file;
 mod startup;

@@ -285,8 +285,22 @@ pub(in crate::cli) fn list(
 			return ExitCode::FAILURE;
 		}
 	};
+	// An app password written for an earlier holder of the name is not listed
+	// under the account that holds the name now.
+	let accounts = match AccountStore::open(
+		&config.data_dir,
+		config.domains.clone(),
+		config.domain_aliases.clone(),
+		config.accounts.clone(),
+	) {
+		Ok(accounts) => accounts,
+		Err(error) => {
+			crate::cli::style::error(format_args!("cannot open the account store: {error}"));
+			return ExitCode::FAILURE;
+		}
+	};
 	let rows = store
-		.list()
+		.list_held(|name| accounts.account_id(name))
 		.into_iter()
 		.filter(|(owner, ..)| account.is_none_or(|wanted| owner.eq_ignore_ascii_case(wanted)));
 	if json {

@@ -42,7 +42,7 @@ impl AccountStore {
 		let mut disk_store = AppPasswordStore::open(data_dir)?;
 		let gate = self.gate_of(account);
 		let app = AppPassword {
-			account_id: self.account_id(&account.to_ascii_lowercase()),
+			account_id: self.account_id(account),
 			..app
 		};
 		disk_store.add_within_and_commit(account, app, Some(&gate), |entries| {
