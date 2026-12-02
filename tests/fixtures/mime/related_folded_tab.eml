@@ -1,0 +1,36 @@
+From: Boletin <boletin@example.org>
+To: lector@example.net
+Subject: Boletin con logo
+Date: Thu, 05 Mar 2026 08:00:00 +0000
+Message-ID: <e5-related@example.org>
+MIME-Version: 1.0
+X-Folded-Note: uno
+	dos
+	tres
+Content-Type: multipart/related;
+	type="multipart/alternative";
+	boundary="_006_RELATED_"; start="<alt.root@example.org>"
+
+--_006_RELATED_
+Content-Type: multipart/alternative; boundary="_007_ALT_"
+Content-ID: <alt.root@example.org>
+
+--_007_ALT_
+Content-Type: text/plain; charset="utf-8"
+
+Boletin de marzo.
+--_007_ALT_
+Content-Type: text/html; charset="utf-8"
+
+<p>Boletin de marzo.</p><img src="cid:logo@example.org">
+--_007_ALT_--
+
+--_006_RELATED_
+Content-Type: image/png; name="logo.png"
+Content-Disposition: inline; filename="logo.png"
+Content-ID: <logo@example.org>
+Content-Transfer-Encoding: base64
+
+iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==
+
+--_006_RELATED_--
