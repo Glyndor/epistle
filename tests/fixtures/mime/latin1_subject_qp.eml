@@ -1,0 +1,30 @@
+From: Soporte Tecnico <soporte@example.org>
+To: Ana Vega <ana.vega@example.net>
+Subject: =?iso-8859-1?Q?Confirmaci=F3n_de_asignaci=F3n?=
+ =?iso-8859-1?Q?_del_art=EDculo_recibi=F3?=
+ =?iso-8859-1?Q?_por_Jos=E9?=
+Date: Tue, 03 Mar 2026 09:15:00 +0000
+Message-ID: <a1-latin1@example.org>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="----=_NextPart_000_0011_01DC0001.AAAA0001"
+
+------=_NextPart_000_0011_01DC0001.AAAA0001
+Content-Type: text/plain; charset="iso-8859-1"
+Content-Transfer-Encoding: quoted-printable
+
+Hola Jos=E9,
+
+Confirmamos que la asignaci=F3n se recibi=F3 correctamente. El art=EDculo
+sigue en revi=
+si=F3n.
+
+Un saludo.
+------=_NextPart_000_0011_01DC0001.AAAA0001
+Content-Type: text/html; charset="iso-8859-1"
+Content-Transfer-Encoding: quoted-printable
+
+<html><head><meta http-equiv=3D"Content-Type" content=3D"text/html; charset=
+=3Diso-8859-1"></head><body><p>Hola Jos=E9,</p><p>Confirmamos que la asigna=
+ci=F3n se recibi=F3 correctamente. El art=EDculo sigue en revisi=F3n.</p></=
+body></html>
+------=_NextPart_000_0011_01DC0001.AAAA0001--
