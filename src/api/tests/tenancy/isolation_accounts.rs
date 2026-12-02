@@ -222,36 +222,108 @@ async fn an_account_name_held_by_another_tenant_answers_like_an_unusable_one() {
 	);
 }
 
+fn create_body(name: &str, address: &str) -> Option<serde_json::Value> {
+	Some(json!({
+		"name": name,
+		"addresses": [address],
+		"password": "correct horse battery staple",
+	}))
+}
+
+/// What a key confined to `a.test` is answered when it creates `name`, next to
+/// the answer for a name that is not allowed at all.
+async fn unusable_and_answer(
+	app: &axum::Router,
+	name: &str,
+) -> (
+	(StatusCode, serde_json::Value),
+	(StatusCode, serde_json::Value),
+) {
+	let answer = request_with_body(
+		app,
+		"POST",
+		"/api/v1/accounts",
+		Some(tenant_key()),
+		create_body(name, "new@a.test"),
+	)
+	.await;
+	let invalid = request_with_body(
+		app,
+		"POST",
+		"/api/v1/accounts",
+		Some(tenant_key()),
+		create_body("Not A Name!", "new@a.test"),
+	)
+	.await;
+	(answer, invalid)
+}
+
 #[tokio::test]
-async fn a_name_held_by_another_tenant_in_other_capitals_answers_the_same() {
+async fn a_sql_account_of_another_tenant_in_other_capitals_answers_like_an_unusable_name() {
+	let world = world();
+	world
+		.store
+		.set_sql_accounts(vec![crate::directory_store::SqlAccount {
+			name: "CAROL-EXT".to_string(),
+			addresses: vec!["external@b.test".to_string()],
+			password_hash: None,
+		}]);
+	let app = router(world.state.clone());
+	let (answer, invalid) = unusable_and_answer(&app, "carol-ext").await;
+	assert_eq!(answer, invalid);
+}
+
+#[tokio::test]
+async fn an_ldap_account_of_another_tenant_in_other_capitals_answers_like_an_unusable_name() {
+	let world = world();
+	world
+		.store
+		.set_ldap_accounts(vec![crate::directory_store::LdapAccount {
+			name: "CAROL-EXT".to_string(),
+			addresses: vec!["external@b.test".to_string()],
+		}]);
+	let app = router(world.state.clone());
+	let (answer, invalid) = unusable_and_answer(&app, "carol-ext").await;
+	assert_eq!(answer, invalid);
+}
+
+#[tokio::test]
+async fn an_account_name_the_key_itself_holds_keeps_its_precise_answer() {
 	let world = world();
 	let app = router(world.state.clone());
-	let create = |name: &str| {
-		Some(json!({
-			"name": name,
-			"addresses": ["new@a.test"],
-			"password": "correct horse battery staple",
-		}))
-	};
-	let (held_status, held) = request_with_body(
+	let (status, body) = request_with_body(
 		&app,
 		"POST",
 		"/api/v1/accounts",
 		Some(tenant_key()),
-		create("carol"),
+		create_body("alice", "alice2@a.test"),
 	)
 	.await;
-	let (other_status, other) = request_with_body(
-		&app,
-		"POST",
-		"/api/v1/accounts",
-		Some(tenant_key()),
-		create("CAROL"),
+	assert_eq!(status, StatusCode::BAD_REQUEST);
+	assert!(body.to_string().contains("alice already exists"), "{body}");
+}
+
+#[tokio::test]
+async fn a_name_another_process_took_after_this_one_loaded_answers_like_an_unusable_name() {
+	let world = world();
+	// A second store over the same directory, as another process would be.
+	let other = crate::directory_store::AccountStore::open(
+		world.state.data_dir(),
+		vec!["a.test".to_string(), "b.test".to_string()],
+		std::collections::HashMap::new(),
+		Vec::new(),
 	)
-	.await;
-	assert_eq!(held_status, StatusCode::BAD_REQUEST);
-	assert_eq!(held_status, other_status);
-	assert_eq!(held, other);
+	.expect("second store");
+	other
+		.add(super::fixtures::account("late", "late@b.test"))
+		.expect("late");
+	assert!(
+		world.store.dynamic("late").is_none(),
+		"the server's own copy does not know the account yet"
+	);
+	let app = router(world.state.clone());
+	let (answer, invalid) = unusable_and_answer(&app, "late").await;
+	assert_eq!(answer, invalid);
 }
 
 #[tokio::test]

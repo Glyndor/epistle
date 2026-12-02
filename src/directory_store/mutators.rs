@@ -11,6 +11,90 @@ use crate::util::address::normalize;
 use super::{AccountChanges, AccountStore, DynamicAccount, NewPassword, StoreError};
 
 impl AccountStore {
+	/// Add a dynamic account. `password_hash` must already be argon2id.
+	pub fn add(&self, account: DynamicAccount) -> Result<(), StoreError> {
+		self.add_if(account, || true)
+	}
+
+	/// [`add`](Self::add) for a caller whose authority was decided before the
+	/// account was prepared: `authorize` is asked under the store's lock, and a
+	/// refusal answers like an account that does not exist.
+	pub fn add_if(
+		&self,
+		account: DynamicAccount,
+		authorize: impl FnOnce() -> bool,
+	) -> Result<(), StoreError> {
+		self.add_if_with_name_conflict(account, authorize, |name, _| {
+			StoreError::Duplicate(name.to_string())
+		})
+	}
+
+	/// [`add_if`](Self::add_if) for a caller that answers a taken name by who
+	/// holds it. `name_conflict` is given the name and the addresses of the
+	/// account that has the name, as they are under the store's lock, and
+	/// returns the error to refuse with.
+	pub fn add_if_with_name_conflict(
+		&self,
+		mut account: DynamicAccount,
+		authorize: impl FnOnce() -> bool,
+		name_conflict: impl FnOnce(&str, &[String]) -> StoreError,
+	) -> Result<(), StoreError> {
+		account.name = super::normalize::account_name(&account.name);
+		super::normalize::account(&mut account);
+		account.display_name = super::display_name::stored(account.display_name.as_deref())?;
+		self.mutate_store_hosted(|state| {
+			if !authorize() {
+				return Err(StoreError::NotFound(account.name.clone()));
+			}
+			super::validate_new_name(&account.name)?;
+			self.check_name_and_addresses(&account)?;
+			let holder = self
+				.static_accounts
+				.iter()
+				.map(|existing| (existing.name.clone(), existing.addresses.clone()))
+				.chain(
+					state
+						.accounts
+						.iter()
+						.map(|existing| (existing.name.clone(), existing.addresses.clone())),
+				)
+				.find(|(existing, _)| *existing == account.name)
+				.or_else(|| {
+					self.directory_account_views()
+						.into_iter()
+						.find(|(existing, _)| existing.eq_ignore_ascii_case(&account.name))
+				});
+			if let Some((known, addresses)) = holder {
+				return Err(name_conflict(&known, &addresses));
+			}
+			for raw in &account.addresses {
+				if self.address_taken(&state.accounts, None, raw) {
+					return Err(StoreError::Duplicate(raw.to_string()));
+				}
+			}
+			self.admit_addresses(&account.name, &account.addresses, account.addresses.len())?;
+			// The tenant's cap on accounts is counted here, under the lock,
+			// over the accounts the file holds now: the count and the
+			// insert are one step, so two writers cannot both take the last
+			// place.
+			self.admit_tenant_accounts(
+				&account.addresses,
+				self.static_accounts
+					.iter()
+					.map(|fixed| fixed.addresses.as_slice())
+					.chain(
+						state
+							.accounts
+							.iter()
+							.map(|dynamic| dynamic.addresses.as_slice()),
+					),
+			)?;
+			state.accounts.push(account);
+			Ok(())
+		})?;
+		Ok(())
+	}
+
 	/// Whether the named account comes from the static configuration. The
 	/// CLI uses this to refuse "edit the config" hints without first
 	/// attempting the mutation: the mutator returns `NotFound` either way,
@@ -125,16 +209,6 @@ impl AccountStore {
 		let mut all: Vec<String> = Vec::new();
 		all.extend(sql.iter().flat_map(|a| a.addresses.iter().cloned()));
 		all.extend(ldap.iter().flat_map(|a| a.addresses.iter().cloned()));
-		all.into_iter()
-	}
-
-	/// Every account name the SQL or LDAP backend loaded.
-	pub(super) fn directory_names(&self) -> impl Iterator<Item = String> {
-		let sql = self.sql_accounts.read().unwrap_or_else(|p| p.into_inner());
-		let ldap = self.ldap_accounts.read().unwrap_or_else(|p| p.into_inner());
-		let mut all: Vec<String> = Vec::new();
-		all.extend(sql.iter().map(|a| a.name.clone()));
-		all.extend(ldap.iter().map(|a| a.name.clone()));
 		all.into_iter()
 	}
 

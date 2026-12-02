@@ -5,25 +5,26 @@
 use crate::cli::status::report::{Item, Level};
 use crate::util::account_rule::has_uuid_shape;
 
-/// One warning per account, static or dynamic, named like a UUID. Nothing
-/// when there is none or the store cannot be read (the addresses item already
-/// says so).
+/// One warning per account, static or dynamic, named like a UUID. The static
+/// ones come from the configuration itself, so they are listed even when the
+/// store cannot be opened (the addresses item says so).
 pub(super) fn items(config: &crate::config::Config) -> Vec<Item> {
-	let Ok(store) = crate::directory_store::AccountStore::open(
+	let mut names: Vec<String> = config
+		.accounts
+		.iter()
+		.map(|account| account.name.clone())
+		.collect();
+	if let Ok(store) = crate::directory_store::AccountStore::open(
 		&config.data_dir,
 		config.domains.clone(),
 		config.domain_aliases.clone(),
 		config.accounts.clone(),
-	) else {
-		return Vec::new();
-	};
-	let mut names: Vec<String> = store
-		.account_views()
-		.into_iter()
-		.map(|(name, _, _)| name)
-		.filter(|name| has_uuid_shape(name))
-		.collect();
+	) {
+		names.extend(store.account_views().into_iter().map(|(name, _, _)| name));
+	}
+	names.retain(|name| has_uuid_shape(name));
 	names.sort();
+	names.dedup();
 	names
 		.into_iter()
 		.map(|name| {

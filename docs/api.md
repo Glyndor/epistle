@@ -879,6 +879,8 @@ carries `X-Accel-Buffering: no` for nginx.
 
 All of these use JSON, the `write` scope for changes and `read` for reads.
 Names are lowercase letters, digits and hyphens, up to 64 characters.
+New account names cannot have the UUID shape (8-4-4-4-12 hexadecimal digits).
+Existing UUID-shaped names remain valid.
 Passwords are 12 to 64 printable ASCII characters and not in the bundled
 breach list.
 
