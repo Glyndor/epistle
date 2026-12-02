@@ -3,7 +3,9 @@ use serde_json::json;
 
 use super::super::base::{TOKEN, request_with_body};
 use super::super::problem::base::{PROBLEM, call};
-use super::support::{ANN, BOB, confined_secret, queued, rig, rig_with_confined_keys, secret};
+use super::support::{
+	ANN, BOB, EVE, confined_secret, queued, released, rig, rig_with_confined_keys, secret,
+};
 
 fn message() -> serde_json::Value {
 	json!({
@@ -257,4 +259,39 @@ async fn a_key_confined_to_domains_cancels_what_is_inside_them() {
 	.await;
 	assert_eq!(status, StatusCode::OK, "{answer}");
 	assert_eq!(answer["canceled"], held["queued"]);
+}
+
+#[tokio::test]
+async fn a_name_that_changed_hands_is_not_told_that_an_earlier_send_went_out() {
+	let rig = rig(60, &[]);
+	let present = crate::directory_store::AccountId::new();
+	crate::log_id::set_for_tests(EVE, present);
+	let earlier = released(
+		rig.dir.path(),
+		EVE,
+		Some(crate::directory_store::AccountId::new()),
+	);
+	let own = released(rig.dir.path(), EVE, Some(present));
+	let legacy = released(rig.dir.path(), EVE, None);
+	let mut answers = Vec::new();
+	for id in [earlier, own, legacy] {
+		let (status, _) = request_with_body(
+			&rig.app,
+			"DELETE",
+			&format!("/api/v1/send/{id}"),
+			Some(&secret(EVE)),
+			None,
+		)
+		.await;
+		answers.push(status);
+	}
+	assert_eq!(
+		answers,
+		[
+			StatusCode::NOT_FOUND,
+			StatusCode::CONFLICT,
+			StatusCode::CONFLICT
+		],
+		"an account's own send and one from before identifiers are 'already sent'"
+	);
 }

@@ -86,6 +86,9 @@ enum Dir {
 	Pending,
 	Inflight,
 	Released,
+	/// Beside the record of a released submission: the identifier of the
+	/// account that made it, in a file of its own.
+	Holder,
 }
 
 impl Dir {
@@ -93,7 +96,7 @@ impl Dir {
 		match self {
 			Self::Pending => "pending",
 			Self::Inflight => "inflight",
-			Self::Released => "released",
+			Self::Released | Self::Holder => "released",
 		}
 	}
 
@@ -102,6 +105,7 @@ impl Dir {
 			Self::Pending => "held",
 			Self::Inflight => "held",
 			Self::Released => "done",
+			Self::Holder => "id",
 		}
 	}
 }
@@ -308,20 +312,33 @@ impl UndoStore {
 	}
 
 	/// The account that made `id`, which was released and is still recorded
-	/// as such.
-	pub fn released_account(&self, id: Uuid) -> std::io::Result<Option<String>> {
-		let Some((at, _)) = self
-			.names(Dir::Released)?
-			.into_iter()
-			.find(|(_, found)| *found == id)
-		else {
+	/// as such, with the identifier it held then. The identifier is `None`
+	/// for a record an older release wrote, for an account that had none and
+	/// for a file that does not hold one.
+	pub fn released_holder(
+		&self,
+		id: Uuid,
+	) -> std::io::Result<Option<(String, Option<AccountId>)>> {
+		let Some(name) = self.read_released(Dir::Released, id)? else {
 			return Ok(None);
 		};
-		let stored =
-			crate::util::fs_walk::rooted::read(&self.data_dir, self.file(Dir::Released, at, id)?)?;
-		String::from_utf8(self.open_bytes(id, &stored)?)
-			.map(Some)
-			.map_err(|error| std::io::Error::other(error.to_string()))
+		let account =
+			String::from_utf8(name).map_err(|error| std::io::Error::other(error.to_string()))?;
+		let stored = self
+			.read_released(Dir::Holder, id)?
+			.and_then(|bytes| String::from_utf8(bytes).ok())
+			.and_then(|text| text.parse().ok());
+		Ok(Some((account, stored)))
+	}
+
+	/// The contents of the record of the released submission `id` in `dir`
+	/// (the name or the identifier file), opened.
+	fn read_released(&self, dir: Dir, id: Uuid) -> std::io::Result<Option<Vec<u8>>> {
+		let Some((at, _)) = self.names(dir)?.into_iter().find(|(_, found)| *found == id) else {
+			return Ok(None);
+		};
+		let stored = crate::util::fs_walk::rooted::read(&self.data_dir, self.file(dir, at, id)?)?;
+		self.open_bytes(id, &stored).map(Some)
 	}
 
 	/// Take back every pending submission `account` made, under the lock
@@ -331,44 +348,57 @@ impl UndoStore {
 	/// discarded: mail it entrusted to the server must not leave after it is
 	/// gone. A file that cannot be read cannot be attributed to an account
 	/// and is left alone.
-	pub fn take_back_account(&self, account: &str) -> std::io::Result<TakenBack> {
+	pub fn take_back_account(
+		&self,
+		account: &str,
+		account_id: Option<AccountId>,
+	) -> std::io::Result<TakenBack> {
 		let _guard = self.lock()?;
 		let mut taken = TakenBack::default();
 		for (release_at, id) in self.names(Dir::Pending)? {
-			if self.owned_by(Dir::Pending, release_at, id, account)? {
+			if self.owned_by(Dir::Pending, (release_at, id), (account, account_id))? {
 				fs::remove_file(self.file(Dir::Pending, release_at, id)?)?;
 				taken.discarded += 1;
 			}
 		}
 		sync_dir(&self.dir(Dir::Pending))?;
-		taken.claimed = self.count_in(Dir::Inflight, account)?;
+		taken.claimed = self.count_in(Dir::Inflight, (account, account_id))?;
 		Ok(taken)
 	}
 
 	/// How many submissions `account` has held, pending or claimed: what a
 	/// removal that keeps the queue leaves behind.
-	pub fn held_by(&self, account: &str) -> std::io::Result<u32> {
+	pub fn held_by(&self, account: &str, account_id: Option<AccountId>) -> std::io::Result<u32> {
 		let _guard = self.lock()?;
+		let holder = (account, account_id);
 		Ok(self
-			.count_in(Dir::Pending, account)?
-			.saturating_add(self.count_in(Dir::Inflight, account)?))
+			.count_in(Dir::Pending, holder)?
+			.saturating_add(self.count_in(Dir::Inflight, holder)?))
 	}
 
-	fn count_in(&self, dir: Dir, account: &str) -> std::io::Result<u32> {
+	fn count_in(&self, dir: Dir, holder: (&str, Option<AccountId>)) -> std::io::Result<u32> {
 		let mut found = 0;
-		for (at, id) in self.names(dir)? {
-			if self.owned_by(dir, at, id, account)? {
+		for name in self.names(dir)? {
+			if self.owned_by(dir, name, holder)? {
 				found += 1;
 			}
 		}
 		Ok(found)
 	}
 
-	/// Whether the held submission `id` in `dir` was made by `account`.
-	/// One that vanished, or cannot be opened, is no one's.
-	fn owned_by(&self, dir: Dir, at: u64, id: Uuid, account: &str) -> std::io::Result<bool> {
+	/// Whether the held submission `(at, id)` in `dir` was made by the
+	/// account `holder` names: the same name, and not an earlier account of
+	/// that name, which is told apart when both carry an identifier. One that
+	/// vanished, or cannot be opened, is no one's.
+	fn owned_by(
+		&self,
+		dir: Dir,
+		(at, id): (u64, Uuid),
+		(account, account_id): (&str, Option<AccountId>),
+	) -> std::io::Result<bool> {
 		match self.load_in(dir, at, id) {
-			Ok(held) => Ok(held.account == account),
+			Ok(held) => Ok(held.account == account
+				&& crate::directory_store::same_owner(held.account_id, account_id)),
 			Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
 			Err(error) => {
 				tracing::warn!(%id, %error, "a held submission cannot be read and was not attributed");
@@ -442,8 +472,8 @@ impl UndoStore {
 				CancelError::NotFound
 			});
 		}
-		if let Some(account) = self.released_account(id)?
-			&& owns(&account, None)
+		if let Some((account, stored)) = self.released_holder(id)?
+			&& owns(&account, stored)
 		{
 			return Err(CancelError::AlreadySent);
 		}
@@ -454,6 +484,12 @@ impl UndoStore {
 	/// cancel then says "already sent" instead of "not found".
 	pub fn finish(&self, held: &Held, now: u64) -> std::io::Result<()> {
 		let _guard = self.lock()?;
+		// The identifier goes first: a record of the name with none beside it
+		// is what an older release wrote, and reads as the name alone.
+		if let Some(account_id) = held.account_id {
+			let sealed = self.seal(held.id, account_id.to_string().as_bytes())?;
+			crate::storage::write_secret(&self.file(Dir::Holder, now, held.id)?, &sealed)?;
+		}
 		let sealed = self.seal(held.id, held.account.as_bytes())?;
 		crate::storage::write_secret(&self.file(Dir::Released, now, held.id)?, &sealed)?;
 		match fs::remove_file(self.file(Dir::Inflight, held.release_at, held.id)?) {
@@ -466,9 +502,11 @@ impl UndoStore {
 	/// Forget the records of submissions released more than
 	/// [`RELEASED_KEPT_SECS`] ago.
 	pub fn prune(&self, now: u64) -> std::io::Result<()> {
-		for (at, id) in self.names(Dir::Released)? {
-			if now.saturating_sub(at) > RELEASED_KEPT_SECS {
-				let _ = fs::remove_file(self.file(Dir::Released, at, id)?);
+		for dir in [Dir::Released, Dir::Holder] {
+			for (at, id) in self.names(dir)? {
+				if now.saturating_sub(at) > RELEASED_KEPT_SECS {
+					let _ = fs::remove_file(self.file(dir, at, id)?);
+				}
 			}
 		}
 		Ok(())

@@ -103,7 +103,7 @@ impl FsSpool {
 
 	/// [`FsSpool::store_with`] writing `account_id` next to the account name
 	/// in the envelope. It is kept only when the entry has an account.
-	pub(super) fn store_stamped(
+	pub(crate) fn store_stamped(
 		&self,
 		message: &AcceptedMessage,
 		id: Uuid,

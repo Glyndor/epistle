@@ -93,3 +93,64 @@ fn the_account_that_made_it_and_an_unidentified_submission_still_cancel_by_name(
 		.cancel(before.id, Canceller::Account("undo-id-before"), 0)
 		.expect("a submission with no identifier belongs to the name");
 }
+
+#[test]
+fn taking_back_an_account_leaves_what_an_earlier_one_of_the_name_held() {
+	let rig = rig(ON);
+	let (earlier, present) = (AccountId::new(), AccountId::new());
+	let before = held_as("undo-id-take", Some(earlier));
+	let now = held_as("undo-id-take", Some(present));
+	let legacy = held_as("undo-id-take", None);
+	for held in [&before, &now, &legacy] {
+		rig.store.hold(held).expect("hold");
+	}
+	assert_eq!(
+		rig.store
+			.held_by("undo-id-take", Some(present))
+			.expect("held"),
+		2,
+		"the present account's and the one that predates identifiers"
+	);
+	let taken = rig
+		.store
+		.take_back_account("undo-id-take", Some(present))
+		.expect("take back");
+	assert_eq!((taken.discarded, taken.claimed), (2, 0));
+	let left = rig.store.pending().expect("pending");
+	assert_eq!(left.len(), 1);
+	assert_eq!(left[0].0.id, before.id, "the earlier account's stays");
+}
+
+fn queued_envelope_id(rig: &Rig, id: uuid::Uuid) -> Option<AccountId> {
+	crate::storage::FsSpool::open(rig.dir.path())
+		.expect("spool")
+		.load(id)
+		.expect("queued")
+		.envelope
+		.account_id
+}
+
+#[test]
+fn a_release_queues_under_the_identifier_the_submission_was_held_under() {
+	let rig = rig(ON);
+	let earlier = AccountId::new();
+	crate::log_id::set_for_tests("undo-id-moved", AccountId::new());
+	let mut held = held_as("undo-id-moved", Some(earlier));
+	held.message = message(&["carol@remote.example"]);
+	held.release_at = 10;
+	rig.store.hold(&held).expect("hold");
+	assert_eq!(rig.releaser.release_due(10).expect("pass").released, 1);
+	assert_eq!(queued_envelope_id(&rig, held.id), Some(earlier));
+}
+
+#[test]
+fn a_submission_held_without_an_identifier_is_not_given_one_when_released() {
+	let rig = rig(ON);
+	crate::log_id::set_for_tests("undo-id-legacy", AccountId::new());
+	let mut held = held_as("undo-id-legacy", None);
+	held.message = message(&["carol@remote.example"]);
+	held.release_at = 10;
+	rig.store.hold(&held).expect("hold");
+	assert_eq!(rig.releaser.release_due(10).expect("pass").released, 1);
+	assert_eq!(queued_envelope_id(&rig, held.id), None);
+}

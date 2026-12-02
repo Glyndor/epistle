@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use crate::directory_store::AccountId;
 use crate::smtp::session::AcceptedMessage;
-use crate::smtp::sink::Submission;
+use crate::smtp::sink::{Submission, SubmitterId};
 
 /// What is kept about a held submission besides the message bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,6 +118,7 @@ impl Held {
 			submission: Submission {
 				extra: meta.extra,
 				class: meta.class,
+				account_id: SubmitterId::Current,
 			},
 		})
 	}

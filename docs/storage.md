@@ -94,20 +94,31 @@ is written exactly as before.
 - The spool envelope (`spool/new/<id>.json`): `account_id` next to `account`.
 - A held submission of undo send (`undo/pending/`, `undo/inflight/`): `account_id`
   next to `account` in the metadata. The record of a released submission
-  (`undo/released/`) holds the name only.
+  (`undo/released/<epoch>-<id>.done`) holds the name only, as it always did; the
+  identifier is in a file beside it, `<epoch>-<id>.id`, which a release that
+  predates it does not read and leaves alone. Both go when the record is
+  forgotten after a day.
 - The delivery log (`deliverylog/<day>.jsonl`): `account_id` on the line of a
-  record that names an account. Readers parse the record as before and ignore
-  the key.
+  record that names an account. Readers that only show the record parse it as
+  before and ignore the key; `GET /api/v1/deliveries` reads it to decide whom
+  a record is handed to.
 - The vacation setting (`accounts/<name>/.vacation.json`): `account_id` beside
   the setting.
 
 The identifier written is the one the running server holds for the account at
-that moment. A command-line run, which does not publish identifiers, and an
+that moment, except where a record continues something written earlier: a
+delivery record, and the queue entry of a submission released from undo send,
+carry the identifier of the entry or hold they come from, which the account may
+no longer hold. A command-line run, which does not publish identifiers, and an
 account that has none yet write no field.
 
 Where a name read back could hand a record to a later account of the same name,
 the identifiers are compared: a held submission cannot be cancelled by an
-account whose identifier differs from the one stored, and a vacation setting
+account whose identifier differs from the one stored (nor learn that it was
+released), removing an account only discards or counts the queue entries and
+held submissions of the identifier it held, a restricted key of
+`GET /api/v1/deliveries` does not see the records of an earlier account of the
+name, and a vacation setting
 written for another identifier is not read (the disabled default applies, and
 the file stays). When either side has no identifier the name alone decides, as
 it did before. The operator can still cancel any held submission.

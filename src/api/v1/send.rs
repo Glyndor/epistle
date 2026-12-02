@@ -363,6 +363,7 @@ pub async fn send(
 	let submission = crate::smtp::sink::Submission {
 		extra,
 		class: prepared.class,
+		account_id: crate::smtp::sink::SubmitterId::Current,
 	};
 	let id = match state.submit(&account, message, &submission) {
 		Ok(id) => id,

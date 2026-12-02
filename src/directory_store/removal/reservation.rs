@@ -16,7 +16,7 @@
 
 use std::path::Path;
 
-use super::super::{AccountStore, DynamicAccount, DynamicFile, StoreError};
+use super::super::{AccountId, AccountStore, DynamicAccount, DynamicFile, StoreError};
 use crate::storage::lock::FileLock;
 use crate::util::path_component::DigestName;
 use crate::util::path_containment::contained;
@@ -30,6 +30,9 @@ pub(super) struct Reserved {
 	pub(super) token: String,
 	/// The addresses the account held when it was reserved.
 	pub(super) addresses: Vec<String>,
+	/// The identifier the account held when it was reserved, which tells its
+	/// queue from that of an earlier or later account of the same name.
+	pub(super) id: Option<AccountId>,
 }
 
 /// The accounts a write must leave where they are, each with its token, its
@@ -101,6 +104,7 @@ impl AccountStore {
 	) -> Result<Reserved, StoreError> {
 		let token = uuid::Uuid::now_v7().to_string();
 		let mut addresses = Vec::new();
+		let mut id = None;
 		self.mutate_store_except(Some(name), |state| {
 			let account = state
 				.accounts
@@ -116,10 +120,15 @@ impl AccountStore {
 			// caller that may not touch the account learns nothing.
 			self.check_account_id_registry()?;
 			addresses.clone_from(&account.addresses);
+			id = account.id;
 			state.removals.insert(name.to_string(), token.clone());
 			Ok(())
 		})?;
-		Ok(Reserved { token, addresses })
+		Ok(Reserved {
+			token,
+			addresses,
+			id,
+		})
 	}
 
 	/// Remove the account the removal named `token` holds, and its
