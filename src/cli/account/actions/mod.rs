@@ -13,7 +13,7 @@ use serde_json::json;
 
 use crate::cli::json_out::{Reload, Report};
 use crate::config::Protocol;
-use crate::directory_store::{AccountStore, DynamicAccount, StoreError};
+use crate::directory_store::{AccountId, AccountStore, DynamicAccount, StoreError};
 
 use super::style;
 use crate::cli::prompt;
@@ -25,6 +25,7 @@ use crate::cli::prompt;
 pub(crate) fn render(account: &DynamicAccount, out: &mut impl std::io::Write) {
 	let _ = writeln!(out, "name: {}", account.name);
 	let _ = writeln!(out, "log_id: {}", crate::log_id::account(&account.name));
+	let _ = writeln!(out, "id: {}", shown_id(account.id));
 	let _ = writeln!(out, "source: dynamic");
 	let _ = writeln!(
 		out,
@@ -81,6 +82,12 @@ fn render_targets(targets: &[String]) -> String {
 	} else {
 		targets.join(",")
 	}
+}
+
+/// The identifier for `account show`, or `unset` for an account that has none
+/// yet (`serve` gives it one at its next start).
+fn shown_id(id: Option<AccountId>) -> String {
+	id.map_or_else(|| "unset".to_string(), |id| id.to_string())
 }
 
 /// A display name for `account show`, or `unset`.
@@ -406,7 +413,7 @@ pub(crate) fn show_with_store(
 		return ExitCode::SUCCESS;
 	}
 	if let Some(account) = store.static_view(name) {
-		render_static(account, out);
+		render_static(account, store.account_id(name), out);
 		return ExitCode::SUCCESS;
 	}
 	crate::cli::exit::refused(format_args!("no such account: {name}"))
@@ -418,9 +425,14 @@ pub(crate) fn show_with_store(
 /// `disabled: no` by definition (the loader never sets it) and
 /// `two_factor: no` (TOTP is dynamic-only). The password hash is
 /// never printed (matches the dynamic viewer's contract).
-fn render_static(account: &crate::config::Account, out: &mut impl std::io::Write) {
+fn render_static(
+	account: &crate::config::Account,
+	id: Option<AccountId>,
+	out: &mut impl std::io::Write,
+) {
 	let _ = writeln!(out, "name: {}", account.name);
 	let _ = writeln!(out, "log_id: {}", crate::log_id::account(&account.name));
+	let _ = writeln!(out, "id: {}", shown_id(id));
 	let _ = writeln!(out, "source: static");
 	let _ = writeln!(
 		out,

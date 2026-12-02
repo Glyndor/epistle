@@ -110,6 +110,11 @@ impl AccountStore {
 			if !authorize(account) {
 				return Err(StoreError::NotFound(name.to_string()));
 			}
+			// Found out before anything is destroyed: the removal retires the
+			// account's identifier at its end and cannot do it with a
+			// registry that cannot be read. Asked after `authorize`, so a
+			// caller that may not touch the account learns nothing.
+			self.check_account_id_registry()?;
 			addresses.clone_from(&account.addresses);
 			state.removals.insert(name.to_string(), token.clone());
 			Ok(())
@@ -124,11 +129,19 @@ impl AccountStore {
 			if state.removals.get(name).map(String::as_str) != Some(token) {
 				return Err(StoreError::BeingRemoved(name.to_string()));
 			}
+			let held = state
+				.accounts
+				.iter()
+				.find(|account| account.name == name)
+				.and_then(|account| account.id);
 			let before = state.accounts.len();
 			state.accounts.retain(|account| account.name != name);
 			if state.accounts.len() == before {
 				return Err(StoreError::NotFound(name.to_string()));
 			}
+			// The identifier is retired in the same critical section, so a
+			// name taken again after this removal starts with a new one.
+			self.retire_account_id(name, held)?;
 			state.removals.remove(name);
 			Ok(())
 		})

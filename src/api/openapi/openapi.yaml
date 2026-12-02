@@ -5028,6 +5028,10 @@ components:
       type: object
       required: [name, display_name, addresses, dynamic]
       properties:
+        id:
+          type: string
+          format: uuid
+          description: The account's internal identifier, a UUID version 7 given once and never reused. Left out for an account that has none yet and for one of an external directory. Opaque; not a credential, and no request takes it.
         name:
           type: string
         display_name:

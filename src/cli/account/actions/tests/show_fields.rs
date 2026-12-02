@@ -43,6 +43,7 @@ fn show_dynamic_reports_forwards_catch_all_and_two_factor() {
 	let store = store(dir.path(), &config);
 	store
 		.add(DynamicAccount {
+			id: None,
 			reset: None,
 			rehashed: None,
 			send: None,
@@ -92,6 +93,7 @@ fn show_dynamic_two_factor_yes_when_totp_enrolled() {
 	let store = store(dir.path(), &config);
 	store
 		.add(DynamicAccount {
+			id: None,
 			reset: None,
 			rehashed: None,
 			send: None,

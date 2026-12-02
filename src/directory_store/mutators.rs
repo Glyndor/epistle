@@ -89,6 +89,9 @@ impl AccountStore {
 							.map(|dynamic| dynamic.addresses.as_slice()),
 					),
 			)?;
+			// Last, once nothing can refuse the account: the identifier, its
+			// marker and its registry entry are written under this lock.
+			self.issue_account_id(&mut account)?;
 			state.accounts.push(account);
 			Ok(())
 		})?;
@@ -264,11 +267,22 @@ impl AccountStore {
 	/// Remove a dynamic account. Static accounts cannot be removed here.
 	pub fn remove(&self, name: &str) -> Result<(), StoreError> {
 		self.mutate_store(|state| {
+			// Refused before anything is written: the identifier is retired
+			// below, and a refusal after that would leave it retired.
+			if state.removals.contains_key(name) {
+				return Err(StoreError::BeingRemoved(name.to_string()));
+			}
+			let held = state
+				.accounts
+				.iter()
+				.find(|account| account.name == name)
+				.and_then(|account| account.id);
 			let before = state.accounts.len();
 			state.accounts.retain(|account| account.name != name);
 			if state.accounts.len() == before {
 				return Err(StoreError::NotFound(name.to_string()));
 			}
+			self.retire_account_id(name, held)?;
 			Ok(())
 		})?;
 		Ok(())

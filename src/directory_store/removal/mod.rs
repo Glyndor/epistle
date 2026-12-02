@@ -152,9 +152,22 @@ fn walk_and_remove(dir: &Path, visited: &mut u64) -> std::io::Result<()> {
 		} else {
 			fs::remove_file(&path)?;
 		}
-		*visited += 1;
+		if !is_identifier_marker(&path) {
+			*visited += 1;
+		}
 	}
 	Ok(())
+}
+
+/// Whether `path` is the account's identifier marker, or the staging file
+/// its write leaves behind: neither is a file of the mailbox, so neither is
+/// counted among the files removed.
+fn is_identifier_marker(path: &Path) -> bool {
+	let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+		return false;
+	};
+	let marker = super::account_id::marker::FILE;
+	name == marker || (name.starts_with(&format!(".{marker}.")) && name.ends_with(".tmp"))
 }
 
 /// Walk the spool, decide which envelopes belong to the account, and either

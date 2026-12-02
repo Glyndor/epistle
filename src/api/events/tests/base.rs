@@ -289,6 +289,7 @@ pub(super) fn add_account(state: &ApiState, name: &str, address: &str) {
 	state
 		.store()
 		.add(DynamicAccount {
+			id: None,
 			reset: None,
 			rehashed: None,
 			send: None,
