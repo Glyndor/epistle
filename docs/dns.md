@@ -175,18 +175,36 @@ publishes the new records, waits until they resolve, and only then switches); `e
 
 `epistle domain add` normally creates its domain's keys under
 `<data_dir>/keys/dkim/<domain>/`. Removing the domain with `epistle domain
-remove` or `DELETE /api/v1/domains/<domain>` removes its key selectors from
-the hosted-domain state and moves the entire directory to
+remove` or `DELETE /api/v1/domains/<domain>`, or leaving it out of a
+`epistle domain import`, removes its key selectors from the hosted-domain
+state and moves the entire directory to
 `<data_dir>/keys/dkim/removed/<domain>-<YYYYMMDDTHHMMSSZ>` (UTC). A numeric
 suffix is added if that archive name already exists; existing archives are
-never replaced. These archives contain private keys and must stay private.
-Keep the archived `selectors` files: they reserve previously used selectors.
-Adding the domain again creates new keys and chooses unused `own<day>` /
-`ownrsa<day>` selectors, adding `x2`, `x3`, etc. as needed. Publish the new
-DNS records before sending mail. An archive failure logs a warning and does
-not prevent removal; a later add retries archiving any leftover directory
-and fails rather than reuse its key if that cannot be done. Explicit keys
-in `[[dkim.domain]]` remain managed by the configuration file.
+never replaced. Keys named by `[[dkim.domain]]` stay at the configured path
+and remain managed by the configuration file, including when the domain
+is removed and added again.
+
+Keep the archived `selectors` files: they reserve selectors of this domain,
+including its active, previous and pending rotation selectors. Existing
+history is merged without duplicates. Adding the domain again creates new
+keys and chooses unused `own<day>` / `ownrsa<day>` selectors, adding `x2`,
+`x3`, etc. as needed. Publish the new DNS records before sending mail.
+An archive failure does not prevent removal: it logs a warning and is also
+reported by the CLI and in the API's `archived` field (`null` means no failure).
+A later add retries a leftover directory marked `retired`. A key directory
+without that marker, or a leftover without selector history, requires manual
+intervention; the error names the directory and explains what to move to
+`keys/dkim/removed/`, preserving its `selectors` file, before trying again.
+An add never silently reuses an unclaimed key.
+
+Archives contain private keys, stay private, and are included in
+`epistle backup`. There is no automatic retention policy. Inspect the exact
+archive names for the domain and remove only archives you no longer need,
+for example `rm -rf -- <data_dir>/keys/dkim/removed/<domain>-<timestamp>`.
+Pruning loses those selector reservations: wait until their DNS records are
+withdrawn and old signatures no longer need them. Keep retention bounded:
+adding or planning a rotation scans the archive directory and reads this
+domain's selector history, deduplicating the reservations in memory.
 
 Multiple selectors at different names are normal (the Ed25519 + RSA
 pair), but two at the same selector name is the same configuration

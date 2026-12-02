@@ -15,6 +15,8 @@ use super::StateFile;
 pub struct Committed<S> {
 	/// Whether the state changed.
 	pub changed: bool,
+	/// A domain key archive failure, when the state was committed.
+	pub archived: Option<String>,
 	/// The state before the change.
 	pub before: S,
 	/// The state after it.
@@ -95,6 +97,7 @@ where
 	match result {
 		Ok(after) => Ok(Committed {
 			changed: true,
+			archived: None,
 			config: S::apply(config, &after),
 			before: before.unwrap_or_default(),
 			after,
@@ -104,6 +107,7 @@ where
 			let state = before.unwrap_or_default();
 			Ok(Committed {
 				changed: false,
+				archived: None,
 				config: S::apply(config, &state),
 				before: state.clone(),
 				after: state,
@@ -135,6 +139,7 @@ where
 	let after = next(config, &before, change)?;
 	Ok(Committed {
 		changed: after != before,
+		archived: None,
 		config: S::apply(config, &after),
 		before,
 		after,

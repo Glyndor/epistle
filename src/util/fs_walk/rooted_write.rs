@@ -135,10 +135,14 @@ pub(crate) fn write_atomic(root: &Path, path: &Path, bytes: &[u8]) -> io::Result
 		.and_then(|name| name.to_str())
 		.ok_or_else(escapes_root)?;
 	let staging = contained_child(&parent, &format!("{name}.{}.tmp", Uuid::now_v7()))?;
-	let mut file = OpenOptions::new()
-		.write(true)
-		.create_new(true)
-		.open(&staging)?;
+	let mut options = OpenOptions::new();
+	options.write(true).create_new(true);
+	#[cfg(unix)]
+	{
+		use std::os::unix::fs::OpenOptionsExt;
+		options.mode(0o600);
+	}
+	let mut file = options.open(&staging)?;
 	let written = file.write_all(bytes).and_then(|()| file.flush());
 	drop(file);
 	let moved = written.and_then(|()| std::fs::rename(&staging, &leaf));
@@ -167,6 +171,16 @@ pub(crate) fn remove_file(root: &Path, path: &Path) -> io::Result<()> {
 pub(crate) fn metadata(root: &Path, path: &Path) -> io::Result<Metadata> {
 	let checked = existing(root, path)?;
 	std::fs::metadata(checked)
+}
+
+/// Create one directory under `root`, returning false when its name is taken.
+pub(crate) fn create_dir(root: &Path, path: &Path) -> io::Result<bool> {
+	let (_, path) = leaf(root, path)?;
+	match std::fs::create_dir(path) {
+		Ok(()) => Ok(true),
+		Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+		Err(error) => Err(error),
+	}
 }
 
 /// Create the directory `path` and the missing ones above it, all under

@@ -48,20 +48,11 @@ pub fn key_dir(data_dir: &Path, domain: &str) -> Result<PathBuf, String> {
 }
 
 /// Serialize domain additions and removals across processes, including their
-/// key-directory changes. The lock is released when the file is dropped.
-pub fn lifecycle_lock(data_dir: &Path) -> Result<std::fs::File, String> {
-	let mut options = std::fs::OpenOptions::new();
-	options.read(true).write(true).create(true).truncate(false);
-	#[cfg(unix)]
-	{
-		use std::os::unix::fs::OpenOptionsExt;
-		options.mode(0o600);
-	}
-	let file = options
-		.open(data_dir.join(".dkim-lifecycle.lock"))
-		.map_err(|error| error.to_string())?;
-	file.lock().map_err(|error| error.to_string())?;
-	Ok(file)
+/// key-directory changes. Never acquire it while holding it or a state lock.
+/// The lock is released when the guard is dropped.
+pub(crate) fn lifecycle_lock(data_dir: &Path) -> Result<crate::storage::lock::FileLock, String> {
+	crate::storage::lock::FileLock::acquire(&data_dir.join(".dkim-lifecycle.lock"))
+		.map_err(|error| error.to_string())
 }
 
 /// Archive a removed domain's complete key directory without replacing an
@@ -73,20 +64,69 @@ pub fn archive(
 	now: u64,
 ) -> Result<(), String> {
 	let source = key_dir(data_dir, domain)?;
-	if !source.try_exists().map_err(|error| error.to_string())? {
-		return Ok(());
+	use crate::util::fs_walk::{rooted, rooted_write};
+	let metadata = match std::fs::symlink_metadata(&source) {
+		Ok(metadata) => metadata,
+		Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+		Err(error) => return Err(error.to_string()),
+	};
+	if metadata.file_type().is_symlink() || !metadata.is_dir() {
+		return Err(format!(
+			"{} is a link or not a directory; refusing to move it",
+			source.display()
+		));
 	}
-	if !selectors.is_empty() {
-		crate::storage::write_secret(&source.join("selectors"), selectors.join("\n").as_bytes())
-			.map_err(|error| error.to_string())?;
-		crate::storage::write_secret(&source.join("retired"), b"")
-			.map_err(|error| error.to_string())?;
+	rooted::check_directories(data_dir, &source).map_err(|error| error.to_string())?;
+	rooted_write::write_atomic(data_dir, &source.join("retired"), b"")
+		.map_err(|error| error.to_string())?;
+	let mut history = selectors.to_vec();
+	match rooted::read_to_string(data_dir, source.join("selectors")) {
+		Ok(text) => history.extend(text.lines().map(str::to_owned)),
+		Err(error) if error.kind() == std::io::ErrorKind::NotFound && !selectors.is_empty() => {}
+		Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+			return Err(format!(
+				"{} has no selectors history; move it by hand to keys/dkim/removed/ preserving its selectors file before adding the domain again",
+				source.display()
+			));
+		}
+		Err(error) => return Err(error.to_string()),
 	}
-	// A residual directory must carry its old selectors before it can move.
-	// Missing history must never cause a selector to be silently reused.
-	std::fs::read_to_string(source.join("selectors")).map_err(|error| error.to_string())?;
+	match rooted::read_to_string(data_dir, source.join("rotation.json")) {
+		Ok(text) => {
+			let state: super::rotate::RotationState =
+				serde_json::from_str(&text).map_err(|error| error.to_string())?;
+			history.push(state.selector);
+			history.extend(state.rsa.iter().map(|rsa| rsa.selector.clone()));
+			if let Some(previous) = state.previous {
+				history.push(previous.selector);
+				history.extend(previous.rsa.iter().map(|rsa| rsa.selector.clone()));
+			}
+			if let Some(pending) = state.pending {
+				history.push(pending.selector);
+				history.extend(pending.rsa.iter().map(|rsa| rsa.selector.clone()));
+			}
+		}
+		Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+		Err(error) => return Err(error.to_string()),
+	}
+	history.retain(|selector| !selector.is_empty());
+	history.sort_unstable();
+	history.dedup();
+	rooted_write::write_atomic(
+		data_dir,
+		&source.join("selectors"),
+		history.join("\n").as_bytes(),
+	)
+	.map_err(|error| error.to_string())?;
 	let removed = data_dir.join("keys/dkim/removed");
-	private_dir(&removed).map_err(|error| error.to_string())?;
+	rooted::check_directories(data_dir, &removed).map_err(|error| error.to_string())?;
+	rooted_write::create_dir_all(data_dir, &removed).map_err(|error| error.to_string())?;
+	#[cfg(unix)]
+	{
+		use std::os::unix::fs::PermissionsExt;
+		std::fs::set_permissions(&removed, std::fs::Permissions::from_mode(0o700))
+			.map_err(|error| error.to_string())?;
+	}
 	let timestamp = crate::clock::rfc3339(now).replace(['-', ':'], "");
 	let name = source
 		.file_name()
@@ -102,18 +142,11 @@ pub fn archive(
 		});
 		// Reserve the name atomically. On Unix rename can replace this empty
 		// directory, but no directory belonging to an earlier archive is used.
-		match std::fs::create_dir(&target) {
-			Ok(()) => {}
-			Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-				suffix += 1;
-				continue;
-			}
-			Err(error) => return Err(error.to_string()),
+		if !rooted_write::create_dir(data_dir, &target).map_err(|error| error.to_string())? {
+			suffix += 1;
+			continue;
 		}
-		if let Err(error) = std::fs::rename(&source, &target) {
-			let _ = std::fs::remove_dir(&target);
-			return Err(error.to_string());
-		}
+		rooted_write::rename(data_dir, &source, &target).map_err(|error| error.to_string())?;
 		sync_dir(&removed).map_err(|error| error.to_string())?;
 		sync_dir(source.parent().ok_or("missing DKIM key directory")?)
 			.map_err(|error| error.to_string())?;
@@ -123,7 +156,7 @@ pub fn archive(
 
 /// Include every selector kept with this domain's archived keys. Read errors
 /// fail closed: otherwise a new key could replace an old selector's DNS TXT.
-fn with_archived_selectors(
+pub(crate) fn with_archived_selectors(
 	data_dir: &Path,
 	domain: &str,
 	reserved: &[String],
@@ -135,20 +168,31 @@ fn with_archived_selectors(
 		.to_string_lossy();
 	let prefix = format!("{name}-");
 	let mut found = reserved.to_vec();
-	let entries = match std::fs::read_dir(data_dir.join("keys/dkim/removed")) {
+	let entries = match crate::util::fs_walk::rooted::read_dir(
+		data_dir,
+		data_dir.join("keys/dkim/removed"),
+	) {
 		Ok(entries) => entries,
 		Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(found),
 		Err(error) => return Err(error.to_string()),
 	};
 	for entry in entries {
 		let entry = entry.map_err(|error| error.to_string())?;
-		if entry.file_name().to_string_lossy().starts_with(&prefix) {
+		if entry
+			.file_name()
+			.to_string_lossy()
+			.strip_prefix(&prefix)
+			.is_some_and(archive_suffix)
+		{
 			let path = entry.path();
-			let text = match std::fs::read_to_string(path.join("selectors")) {
+			let text = match crate::util::fs_walk::rooted::read_to_string(
+				data_dir,
+				path.join("selectors"),
+			) {
 				Ok(text) => text,
 				Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
 					// An empty name reservation has no retired key or selector.
-					if std::fs::read_dir(&path)
+					if crate::util::fs_walk::rooted::read_dir(data_dir, &path)
 						.map_err(|error| error.to_string())?
 						.next()
 						.is_none()
@@ -162,7 +206,24 @@ fn with_archived_selectors(
 			found.extend(text.lines().map(str::to_owned));
 		}
 	}
+	found.sort_unstable();
+	found.dedup();
 	Ok(found)
+}
+
+fn archive_suffix(suffix: &str) -> bool {
+	let bytes = suffix.as_bytes();
+	bytes.len() >= 16
+		&& bytes[8] == b'T'
+		&& bytes[15] == b'Z'
+		&& bytes[..8]
+			.iter()
+			.chain(&bytes[9..15])
+			.all(u8::is_ascii_digit)
+		&& (bytes.len() == 16
+			|| (bytes.len() > 17
+				&& bytes[16] == b'-'
+				&& bytes[17..].iter().all(u8::is_ascii_digit)))
 }
 
 /// The day number a key file was made on, from its modification time.

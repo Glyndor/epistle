@@ -105,11 +105,14 @@ fn own_key(
 		// Only a removed domain's directory may be archived. An unmarked
 		// directory can belong to an addition still waiting to commit.
 		let dir = domain_keys::key_dir(&config.data_dir, name).map_err(EditError::Io)?;
-		if dir.join("ed25519.pem").exists() && !dir.join("retired").exists() {
-			return Err(EditError::Io(
-				"an unretired DKIM key directory already exists; refusing to reuse or replace it"
-					.into(),
-			));
+		let holds_key = dir.join("ed25519.pem").exists() || dir.join("rsa.pem").exists();
+		if holds_key && !dir.join("retired").exists() {
+			return Err(EditError::Io(format!(
+				"{} holds a DKIM key that no hosted domain claims; move it to \
+				 keys/dkim/removed/ by hand (keep its selectors file) or delete it, \
+				 then add the domain again",
+				dir.display()
+			)));
 		}
 		domain_keys::archive(&config.data_dir, name, &[], now).map_err(EditError::Io)?;
 		domain_keys::ensure(&config.data_dir, name, dual, now, &reserved).map_err(EditError::Io)?

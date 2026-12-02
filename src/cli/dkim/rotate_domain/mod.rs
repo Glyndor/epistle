@@ -60,8 +60,15 @@ pub(in crate::cli) fn preflight(
 	}
 	let mut reserved = dkim.kept_selectors();
 	reserved.extend(crate::dkim::domain_keys::reserved_selectors(config)?);
-	let (next, next_rsa) =
-		domain_rotate::next_selectors(entry, state.as_ref(), &reserved, active.rsa.is_some(), now);
+	let (next, next_rsa) = domain_rotate::next_selectors(
+		&config.data_dir,
+		entry,
+		state.as_ref(),
+		&reserved,
+		active.rsa.is_some(),
+		now,
+	)
+	.map_err(|error| error.to_string())?;
 	let rsa = active
 		.rsa
 		.map(|rsa| (rsa.selector, next_rsa.unwrap_or_default()));

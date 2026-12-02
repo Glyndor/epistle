@@ -179,7 +179,9 @@ pub(super) fn collect_files(root: &Path) -> std::io::Result<Vec<(String, u32, Ve
 			{
 				// The lease file a running command holds is not data: the restore would skip
 				// it anyway, and a copy records nothing but who was running.
-				if relative == Path::new(".store.lock") {
+				if relative == Path::new(".store.lock")
+					|| relative == Path::new(".dkim-lifecycle.lock")
+				{
 					continue;
 				}
 				if !archived_from_rotation(relative) {

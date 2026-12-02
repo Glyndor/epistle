@@ -47,8 +47,14 @@ impl DomainRotator {
 		// rotation's own files still go to the domain's key directory.
 		crate::dkim::domain_keys::private_dir(&self.dir)?;
 		let dual = self.signer.current().rsa_selector().is_some();
-		let (selector, rsa_selector) =
-			next_selectors(&self.entry, Some(state), &self.reserved, dual, now);
+		let (selector, rsa_selector) = next_selectors(
+			&self.data_dir,
+			&self.entry,
+			Some(state),
+			&self.reserved,
+			dual,
+			now,
+		)?;
 		let rsa = rsa_selector.map(|selector| RsaKey {
 			key_file: self.dir.join(format!("{selector}.pem")),
 			selector,

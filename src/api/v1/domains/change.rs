@@ -12,6 +12,7 @@ use crate::domain::state::{Change, Committed, EditError};
 #[derive(Debug, Serialize)]
 pub struct Changed {
 	pub changed: bool,
+	pub archived: Option<String>,
 	pub domain: String,
 	/// The write is durable; the watcher applies it to the running server.
 	pub reload: &'static str,
@@ -21,6 +22,7 @@ impl Changed {
 	pub(super) fn of(done: &Committed, domain: String) -> Self {
 		Self {
 			changed: done.changed,
+			archived: done.archived.clone(),
 			domain,
 			reload: if done.changed { "watcher" } else { "none" },
 		}

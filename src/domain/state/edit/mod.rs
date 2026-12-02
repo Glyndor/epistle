@@ -140,42 +140,85 @@ pub fn commit_checked(
 	change: &Change,
 	check: impl FnOnce(&Config, &DomainsFile) -> Result<(), EditError>,
 ) -> Result<Committed, EditError> {
-	let _lock = if matches!(change, Change::Remove { .. }) {
+	let _lock = if matches!(
+		change,
+		Change::Remove { .. } | Change::Add { .. } | Change::Import
+	) {
 		Some(crate::dkim::domain_keys::lifecycle_lock(&config.data_dir).map_err(EditError::Io)?)
 	} else {
 		None
 	};
-	let done = crate::editable::commit(config, |current: &Config, file: &mut DomainsFile| {
+	let mut done = crate::editable::commit(config, |current: &Config, file: &mut DomainsFile| {
 		check(current, file)?;
+		if let Change::Add {
+			dkim: Some(key), ..
+		} = change
+			&& (!key.key_file.exists()
+				|| key.rsa_key_file.as_ref().is_some_and(|file| !file.exists()))
+		{
+			return Err(EditError::Io(
+				"the DKIM key of the new domain is gone; it was removed while it was being added"
+					.into(),
+			));
+		}
 		rules::apply(current, file, change)
 	})
 	.map_err(refusal)?;
-	if done.changed
-		&& let Change::Remove { name } = change
-		&& let Some(domain) = done.before.domain(name)
-	{
-		let mut selectors = Vec::new();
-		if let Some(key) = &domain.dkim {
-			selectors.push(key.selector.clone());
-			selectors.extend(key.rsa_selector.clone());
+	if done.changed {
+		let removed = match change {
+			Change::Remove { name } => done
+				.before
+				.domain(name)
+				.map(|domain| vec![domain.name.clone()])
+				.unwrap_or_default(),
+			Change::Import => done
+				.before
+				.names()
+				.into_iter()
+				.filter(|name| done.after.domain(name).is_none())
+				.collect(),
+			_ => Vec::new(),
+		};
+		let mut failures = Vec::new();
+		for name in removed {
+			let Some(domain) = done.before.domain(&name) else {
+				continue;
+			};
+			if config
+				.domain_seed
+				.dkim_domains
+				.iter()
+				.any(|entry| entry.name.eq_ignore_ascii_case(&domain.name))
+			{
+				tracing::info!(domain = %domain.name, "the configuration file names this domain's DKIM key; it stays where it is");
+				continue;
+			}
+			let mut selectors = Vec::new();
+			if let Some(key) = &domain.dkim {
+				selectors.push(key.selector.clone());
+				selectors.extend(key.rsa_selector.clone());
+			}
+			if let Err(error) = crate::dkim::domain_keys::archive(
+				&config.data_dir,
+				&domain.name,
+				&selectors,
+				std::time::SystemTime::now()
+					.duration_since(std::time::UNIX_EPOCH)
+					.unwrap_or_default()
+					.as_secs(),
+			) {
+				tracing::warn!(%error, domain = %domain.name, "cannot archive removed domain DKIM keys");
+				failures.push(format!("the DKIM keys of {} were not archived: {error}; inspect {} and keys/dkim/removed/ before retrying", domain.name, config.data_dir.join("keys/dkim").join(&domain.name).display()));
+			}
 		}
-		if let Err(error) = crate::dkim::domain_keys::archive(
-			&config.data_dir,
-			&domain.name,
-			&selectors,
-			std::time::SystemTime::now()
-				.duration_since(std::time::UNIX_EPOCH)
-				.unwrap_or_default()
-				.as_secs(),
-		) {
-			tracing::warn!(%error, domain = %domain.name, "cannot archive removed domain DKIM keys");
-		}
+		done.archived = (!failures.is_empty()).then(|| failures.join("; "));
 	}
 	Ok(done)
 }
 
 /// What [`commit`] would do, without the lock and without writing: for a
-/// dry run.
+/// dry run. Unlike add preparation, this takes no lifecycle lock and does
+/// not promise a snapshot that remains current until commit.
 pub fn preview(config: &Config, change: &Change) -> Result<Committed, EditError> {
 	crate::editable::preview(config, |current: &Config, file: &mut DomainsFile| {
 		rules::apply(current, file, change)

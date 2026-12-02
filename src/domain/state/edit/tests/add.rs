@@ -146,7 +146,8 @@ fn a_key_whose_entry_never_reached_the_file_is_removed() {
 fn a_domain_the_configuration_file_already_keys_gets_no_second_key() {
 	let fixture = with_dkim("");
 	let (pem, _) = crate::dkim::generate_key().unwrap();
-	let own = fixture.data_dir.join("own.pem");
+	let own = fixture.data_dir.join("keys/dkim/old.example/ed25519.pem");
+	std::fs::create_dir_all(own.parent().unwrap()).unwrap();
 	std::fs::write(&own, pem).unwrap();
 	let default = fixture.data_dir.join("default.pem");
 	fixture.write_config(
@@ -163,6 +164,8 @@ fn a_domain_the_configuration_file_already_keys_gets_no_second_key() {
 		},
 	)
 	.unwrap();
+	assert!(own.is_file());
+	assert!(!fixture.data_dir.join("keys/dkim/removed").exists());
 	let again = added(&fixture, "old.example", Signing::OwnKey);
 	assert!(again.created.is_empty(), "the configured key is used again");
 	assert_eq!(
@@ -223,9 +226,12 @@ fn removing_and_recreating_a_domain_replaces_its_key_and_selector() {
 		"keep the entire directory"
 	);
 	let mut selectors = vec![old.selector.clone()];
-	for _ in 0..2 {
+	let history = std::fs::read_to_string(archives[0].join("selectors")).unwrap();
+	assert!(history.lines().any(|selector| selector == old.selector));
+	for suffix in 2..=3 {
 		let next = added(&fixture, "a.example", Signing::OwnKey);
 		let selector = next.selector.unwrap();
+		assert_eq!(selector, format!("{}x{suffix}", old.selector));
 		assert!(!selectors.contains(&selector));
 		selectors.push(selector);
 		let key = fixture
@@ -262,13 +268,16 @@ fn a_failed_archive_does_not_prevent_removal_or_reuse_the_leftover_key() {
 	let old_public = public(&old.key_file);
 	let removed = fixture.data_dir.join("keys/dkim/removed");
 	std::fs::write(&removed, "not a directory").unwrap();
-	commit(
+	let done = commit(
 		&fixture.load(),
 		&Change::Remove {
 			name: "a.example".into(),
 		},
 	)
 	.unwrap();
+	let warning = done.archived.expect("archive failure is reported");
+	assert!(warning.contains("a.example"));
+	assert!(warning.contains("were not archived"));
 	assert!(fixture.state().unwrap().domain("a.example").is_none());
 	assert!(old.key_file.exists());
 	assert!(
@@ -285,4 +294,112 @@ fn a_failed_archive_does_not_prevent_removal_or_reuse_the_leftover_key() {
 	let next = added(&fixture, "a.example", Signing::OwnKey);
 	assert_ne!(next.selector.as_ref(), Some(&old.selector));
 	assert_ne!(public(&old.key_file), old_public);
+}
+
+#[test]
+fn an_unretired_leftover_key_requires_manual_intervention() {
+	let fixture = with_dkim("");
+	let dir = fixture.data_dir.join("keys/dkim/a.example");
+	std::fs::create_dir_all(&dir).unwrap();
+	std::fs::write(dir.join("ed25519.pem"), "unclaimed key").unwrap();
+	let error = prepare(
+		&fixture.load(),
+		"a.example",
+		StoredRole::Full,
+		(Signing::OwnKey, false),
+		NOW,
+	)
+	.unwrap_err()
+	.to_string();
+	assert!(error.contains(&dir.display().to_string()));
+	assert!(error.contains("by hand (keep its selectors file)"));
+	assert!(!dir.join("retired").exists());
+}
+
+#[test]
+fn a_retired_leftover_is_archived_before_a_new_key_is_created() {
+	let fixture = with_dkim("");
+	let dir = fixture.data_dir.join("keys/dkim/a.example");
+	std::fs::create_dir_all(&dir).unwrap();
+	std::fs::write(dir.join("ed25519.pem"), "unclaimed key").unwrap();
+	std::fs::write(dir.join("selectors"), "old-selector").unwrap();
+	std::fs::write(dir.join("retired"), "").unwrap();
+	let prepared = prepare(
+		&fixture.load(),
+		"a.example",
+		StoredRole::Full,
+		(Signing::OwnKey, false),
+		NOW,
+	)
+	.unwrap();
+	assert_eq!(prepared.created, vec![dir.join("ed25519.pem")]);
+	let archive = std::fs::read_dir(fixture.data_dir.join("keys/dkim/removed"))
+		.unwrap()
+		.next()
+		.unwrap()
+		.unwrap()
+		.path();
+	assert_eq!(
+		std::fs::read_to_string(archive.join("ed25519.pem")).unwrap(),
+		"unclaimed key"
+	);
+	assert_ne!(
+		std::fs::read_to_string(dir.join("ed25519.pem")).unwrap(),
+		"unclaimed key"
+	);
+}
+
+#[test]
+fn importing_the_seed_archives_keys_of_domains_it_removes() {
+	let fixture = with_dkim("");
+	added(&fixture, "a.example", Signing::OwnKey);
+	let dir = fixture.data_dir.join("keys/dkim/a.example");
+	let done = commit(&fixture.load(), &Change::Import).unwrap();
+	assert!(done.changed);
+	assert!(done.archived.is_none());
+	assert!(done.after.domain("a.example").is_none());
+	assert!(!dir.exists());
+	assert_eq!(
+		std::fs::read_dir(fixture.data_dir.join("keys/dkim/removed"))
+			.unwrap()
+			.count(),
+		1
+	);
+}
+
+#[test]
+fn an_add_cannot_commit_a_key_moved_by_a_removal() {
+	let fixture = with_dkim("");
+	let prepared = added(&fixture, "a.example", Signing::OwnKey);
+	commit(
+		&fixture.load(),
+		&Change::Remove {
+			name: "a.example".into(),
+		},
+	)
+	.unwrap();
+	let error = commit(&fixture.load(), &prepared.change)
+		.unwrap_err()
+		.to_string();
+	assert!(error.contains("removed while it was being added"));
+	assert!(fixture.state().unwrap().domain("a.example").is_none());
+}
+
+#[test]
+fn disabling_and_enabling_a_domain_keeps_its_key_in_place() {
+	let fixture = with_dkim("");
+	let prepared = added(&fixture, "a.example", Signing::OwnKey);
+	for enabled in [false, true] {
+		let done = commit(
+			&fixture.load(),
+			&Change::SetEnabled {
+				name: "a.example".into(),
+				enabled,
+			},
+		)
+		.unwrap();
+		assert!(done.archived.is_none());
+		assert!(prepared.created.iter().all(|path| path.is_file()));
+		assert!(!fixture.data_dir.join("keys/dkim/removed").exists());
+	}
 }

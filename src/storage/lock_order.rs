@@ -1,5 +1,5 @@
 //! The order of the locks that are held while another one of them is taken,
-//! checked in tests: `domains.toml`, then `accounts.toml`, then
+//! checked in tests: DKIM lifecycle, `domains.toml`, then `accounts.toml`, then
 //! `api_keys.toml`, of one data directory. A thread that asks for one of them
 //! while it holds it or a later one panics, instead of leaving two threads to
 //! wait for each other one day.
@@ -8,7 +8,8 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
 /// The lock files, outermost first.
-const ORDER: [&str; 3] = [
+const ORDER: [&str; 4] = [
+	".dkim-lifecycle.lock",
 	".domains.toml.lock",
 	".accounts.toml.lock",
 	".api_keys.toml.lock",
