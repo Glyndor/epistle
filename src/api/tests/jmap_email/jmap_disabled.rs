@@ -50,6 +50,7 @@ fn state_with_carol(dir: &std::path::Path) -> ApiState {
 			domains: Vec::new(),
 			account: Some("carol".to_string()),
 			auto_submitted: false,
+			account_id: None,
 		})
 		.expect("add key");
 	drop(key_store);

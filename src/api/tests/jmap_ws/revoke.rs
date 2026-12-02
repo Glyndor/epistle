@@ -80,6 +80,7 @@ pub(super) fn ws_state(
 				domains: Vec::new(),
 				account: Some(account.to_string()),
 				auto_submitted: false,
+				account_id: None,
 			})
 			.expect("add key");
 	}
