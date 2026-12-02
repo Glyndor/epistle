@@ -14,7 +14,7 @@
 //! belongs to now is read, at the check, from `tenants/map`, which the server
 //! writes at start from its configuration ([`SuppressionList::publish_tenants`]);
 //! a domain it does not list has no tenant scope, and a tenant that is gone has
-//! its entries removed.
+//! its entries moved to `tenants/orphans/`, never deleted.
 
 use std::io;
 use std::path::PathBuf;
@@ -24,6 +24,10 @@ use super::{
 	write_marker,
 };
 use crate::config::{Config, SuppressionScope};
+
+/// The folder under `tenants/` that keeps the lists of tenants no longer in
+/// the configuration. No digest is named like this.
+const ORPHANS: &str = "orphans";
 
 /// What the operator chose for automatic suppression, from `[queue]`.
 #[derive(Debug, Clone)]
@@ -143,7 +147,8 @@ impl SuppressionList {
 	}
 
 	/// Record which tenant owns which domain, from the configuration, and
-	/// remove the entries of every tenant that no longer exists. The check
+	/// move the entries of every tenant that no longer exists to
+	/// `tenants/orphans/`, kept for the operator. The check
 	/// trusts this map, so a domain that left a tenant stops reaching that
 	/// tenant's entries at once.
 	pub fn publish_tenants(&self, rules: &Rules) -> io::Result<()> {
@@ -174,16 +179,40 @@ impl SuppressionList {
 			crate::util::fs_walk::rooted::read_dir(&self.data_dir, self.dir.join("tenants"))
 		{
 			for entry in entries.flatten() {
-				let gone = entry
-					.file_name()
-					.to_str()
-					.is_some_and(|name| !kept.iter().any(|digest| digest == name));
+				let gone = entry.file_name().to_str().is_some_and(|name| {
+					name != ORPHANS && !kept.iter().any(|digest| digest == name)
+				});
 				if gone && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-					let _ = std::fs::remove_dir_all(entry.path());
+					self.retire_tenant_dir(&entry.path());
 				}
 			}
 		}
 		Ok(())
+	}
+
+	/// Move the directory of a tenant that left the configuration into
+	/// `tenants/orphans/`, under its own name (the digest) or, when that is
+	/// taken, with a numeric suffix. Nothing is deleted and nothing is
+	/// overwritten; a move that fails leaves the directory where it is and is
+	/// logged by digest only.
+	fn retire_tenant_dir(&self, path: &std::path::Path) {
+		let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+			return;
+		};
+		let orphans = self.dir.join("tenants").join(ORPHANS);
+		if let Err(error) = make_dir(&orphans) {
+			tracing::warn!(tenant_digest = name, %error, "could not keep the suppression list of a removed tenant");
+			return;
+		}
+		let mut target = orphans.join(name);
+		let mut suffix = 0u32;
+		while target.symlink_metadata().is_ok() {
+			suffix += 1;
+			target = orphans.join(format!("{name}.{suffix}"));
+		}
+		if let Err(error) = std::fs::rename(path, &target) {
+			tracing::warn!(tenant_digest = name, %error, "could not move the suppression list of a removed tenant");
+		}
 	}
 
 	/// The bounce counts of one sender, one file per address.

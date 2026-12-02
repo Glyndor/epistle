@@ -41,18 +41,24 @@ impl Config {
 			.iter()
 			.map(|domain| domain.to_ascii_lowercase())
 			.collect();
-		let mut names_seen: HashSet<String> = HashSet::new();
+		// Keyed by the lower-case name, as the suppression directories are, so
+		// two names that differ only in case would share one list.
+		let mut names_seen: HashMap<String, String> = HashMap::new();
 		// The first tenant to claim a domain wins; every subsequent claim is
 		// rejected, naming both tenants in the message so the operator can
 		// disambiguate without flipping back through the file.
 		let mut domain_owner: HashMap<String, String> = HashMap::new();
 		for tenant in &self.tenants {
 			if let Some(name) = &tenant.name
-				&& !names_seen.insert(name.clone())
+				&& let Some(first) = names_seen.insert(name.to_ascii_lowercase(), name.clone())
 			{
-				return Err(ConfigError::Invalid(format!(
-					"[[tenant]] name \"{name}\" is declared more than once"
-				)));
+				return Err(ConfigError::Invalid(if first == *name {
+					format!("[[tenant]] name \"{name}\" is declared more than once")
+				} else {
+					format!(
+						"[[tenant]] names \"{first}\" and \"{name}\" differ only in case; tenant names are not case-sensitive"
+					)
+				}));
 			}
 			if tenant.encryption_key_file.is_some() && tenant.name.is_none() {
 				return Err(ConfigError::Invalid(
