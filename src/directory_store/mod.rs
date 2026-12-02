@@ -21,8 +21,8 @@ pub use app_passwords::{AppPassword, AppPasswordStore};
 pub mod aliases;
 pub mod masked;
 mod names;
-pub(crate) use names::validate_name;
 use names::with_safe_names;
+pub(crate) use names::{validate_name, validate_new_name};
 mod account_views;
 pub use account_views::HeldAccounts;
 mod app_passwords_api;
@@ -230,6 +230,7 @@ impl AccountStore {
 			..DynamicAccount::default()
 		};
 		normalize::account(&mut account);
+		validate_new_name(&account.name)?;
 		self.check_name_and_addresses(&account)
 	}
 
@@ -271,6 +272,7 @@ impl AccountStore {
 			if !authorize() {
 				return Err(StoreError::NotFound(account.name.clone()));
 			}
+			validate_new_name(&account.name)?;
 			self.check_name_and_addresses(&account)?;
 			let name_taken = self
 				.static_accounts

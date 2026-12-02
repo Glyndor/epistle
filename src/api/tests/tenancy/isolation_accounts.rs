@@ -221,3 +221,54 @@ async fn an_account_name_held_by_another_tenant_answers_like_an_unusable_one() {
 		"the answer must not say the name exists elsewhere"
 	);
 }
+
+#[tokio::test]
+async fn a_name_held_by_another_tenant_in_other_capitals_answers_the_same() {
+	let world = world();
+	let app = router(world.state.clone());
+	let create = |name: &str| {
+		Some(json!({
+			"name": name,
+			"addresses": ["new@a.test"],
+			"password": "correct horse battery staple",
+		}))
+	};
+	let (held_status, held) = request_with_body(
+		&app,
+		"POST",
+		"/api/v1/accounts",
+		Some(tenant_key()),
+		create("carol"),
+	)
+	.await;
+	let (other_status, other) = request_with_body(
+		&app,
+		"POST",
+		"/api/v1/accounts",
+		Some(tenant_key()),
+		create("CAROL"),
+	)
+	.await;
+	assert_eq!(held_status, StatusCode::BAD_REQUEST);
+	assert_eq!(held_status, other_status);
+	assert_eq!(held, other);
+}
+
+#[tokio::test]
+async fn an_account_name_shaped_like_a_uuid_is_refused() {
+	let world = world();
+	let app = router(world.state.clone());
+	let (status, _) = request_with_body(
+		&app,
+		"POST",
+		"/api/v1/accounts",
+		Some(TOKEN.as_str()),
+		Some(json!({
+			"name": "123e4567-e89b-42d3-a456-426614174000",
+			"addresses": ["new@a.test"],
+			"password": "correct horse battery staple",
+		})),
+	)
+	.await;
+	assert_eq!(status, StatusCode::BAD_REQUEST);
+}

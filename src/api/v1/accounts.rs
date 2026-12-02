@@ -132,7 +132,9 @@ pub async fn create(
 		.add_if(account, || {
 			Principal::still_reaches_addresses(&state, &auth, Scope::ManageWrite, &addresses)
 		})
-		.map_err(store_error)?;
+		.map_err(|error| {
+			super::scope::after_write(&state, &principal, &name, error, store_error)
+		})?;
 	Ok(Json(Created { created: name }))
 }
 

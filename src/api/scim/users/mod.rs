@@ -146,9 +146,10 @@ fn require_name_available(
 		return Ok(());
 	}
 	let held_outside = state.accounts().iter().any(|account| {
-		account.name == name && !principal.admits_account(&account.name, &account.addresses)
+		account.name.eq_ignore_ascii_case(name)
+			&& !principal.admits_account(&account.name, &account.addresses)
 	});
-	if held_outside || crate::directory_store::validate_name(name).is_err() {
+	if held_outside || crate::directory_store::validate_new_name(name).is_err() {
 		return Err(ScimError::invalid("userName is not available"));
 	}
 	Ok(())
@@ -398,7 +399,16 @@ pub async fn create_user(
 		.add_if(account, || {
 			Principal::still_reaches_addresses(&state, &auth, Scope::Scim, &addresses)
 		})
-		.map_err(store_to_scim)?;
+		.map_err(|error| {
+			// Another request can take the name between the check above and
+			// the write: the answer is then the one the check gives.
+			if matches!(&error, StoreError::Duplicate(what) if what.eq_ignore_ascii_case(&name))
+				&& require_name_available(&state, &principal, &name).is_err()
+			{
+				return ScimError::invalid("userName is not available");
+			}
+			store_to_scim(error)
+		})?;
 	// The account is on disk: the password it was born with and the state it
 	// was born in are on the audit line, exactly as the management route
 	// writes them.
