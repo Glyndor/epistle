@@ -61,7 +61,7 @@ pub(super) use forward_catch_all::{
 };
 pub(super) use log_id::find_log_id_with_store;
 pub(super) use parse::{parse_on_off, parse_protocol_list, parse_quota_size};
-pub use rules::RulesSubcommand;
+pub use rules::{EntriesArgs, RulesArgs, RulesSubcommand};
 use store_access::{init_log_id, open_store};
 pub(super) use store_access::{prepare, prepare_show};
 pub use subcommand::Subcommand;
