@@ -81,12 +81,24 @@ pub(crate) fn holds_data(path: &Path) -> std::io::Result<bool> {
 		return Ok(true);
 	}
 	for entry in fs::read_dir(path)? {
-		if holds_data(&entry?.path())? {
+		let entry = entry?;
+		// The marker of the identifier of the account is not its data: it
+		// says which account the folder belonged to, and a name that is
+		// created again gets a new identifier whether the marker is there or
+		// not.
+		if entry.file_name() == ID_MARKER && !entry.file_type()?.is_dir() {
+			continue;
+		}
+		if holds_data(&entry.path())? {
 			return Ok(true);
 		}
 	}
 	Ok(false)
 }
+
+/// The file inside an account folder that records the identifier of the
+/// account (see `account_id::marker`).
+const ID_MARKER: &str = "account.id";
 
 /// A store error as the I/O error the callers of this module deal in. A file
 /// that does not parse stops the caller: nothing is judged from half of it.
