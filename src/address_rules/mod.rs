@@ -113,6 +113,20 @@ pub fn canonical(text: &str) -> Result<String, EntryError> {
 	})
 }
 
+/// `entries` in their canonical form, each once, in the order they come. An
+/// entry that does not parse is kept as it is: its list stays a restriction.
+fn canonical_entries(entries: &[String]) -> Vec<String> {
+	let mut seen = std::collections::HashSet::with_capacity(entries.len());
+	let mut kept = Vec::with_capacity(entries.len());
+	for entry in entries {
+		let entry = canonical(entry).unwrap_or_else(|_| entry.clone());
+		if seen.insert(entry.clone()) {
+			kept.push(entry);
+		}
+	}
+	kept
+}
+
 impl AddressRules {
 	/// Whether no list has an entry.
 	pub fn is_empty(&self) -> bool {
@@ -139,7 +153,10 @@ impl AddressRules {
 	}
 
 	/// Add `entries` to `list`, in their canonical form and without
-	/// repeating one the list already has. Nothing is added when one entry
+	/// repeating one the list already has. An entry the list already holds
+	/// in another spelling (written by hand) counts as present, and the
+	/// list is rewritten with its entries in their canonical form. An entry
+	/// that does not parse is kept as it is. Nothing is added when one entry
 	/// is not an address or a domain, or when the list would pass
 	/// [`MAX_ENTRIES`]. Returns how many entries were new.
 	pub fn add(&mut self, list: RuleList, entries: &[String]) -> Result<usize, EntryError> {
@@ -148,10 +165,12 @@ impl AddressRules {
 			wanted.push(canonical(entry)?);
 		}
 		let target = self.list_mut(list);
-		let mut grown = target.clone();
+		let mut grown = canonical_entries(target);
+		let mut added = 0;
 		for entry in wanted {
 			if !grown.contains(&entry) {
 				grown.push(entry);
+				added += 1;
 			}
 		}
 		if grown.len() > MAX_ENTRIES {
@@ -160,13 +179,13 @@ impl AddressRules {
 				list.flag()
 			)));
 		}
-		let added = grown.len() - target.len();
 		*target = grown;
 		Ok(added)
 	}
 
-	/// Take `entries` off `list`. An entry the list does not have is
-	/// ignored. Returns how many entries were removed.
+	/// Take `entries` off `list`, whichever way the list spells them. An
+	/// entry the list does not have is ignored. Returns how many entries
+	/// were removed.
 	pub fn remove(&mut self, list: RuleList, entries: &[String]) -> Result<usize, EntryError> {
 		let mut unwanted = Vec::with_capacity(entries.len());
 		for entry in entries {
@@ -174,7 +193,10 @@ impl AddressRules {
 		}
 		let target = self.list_mut(list);
 		let before = target.len();
-		target.retain(|entry| !unwanted.contains(entry));
+		target.retain(|entry| {
+			let spelled = canonical(entry).unwrap_or_else(|_| entry.clone());
+			!unwanted.contains(&spelled)
+		});
 		Ok(before - target.len())
 	}
 

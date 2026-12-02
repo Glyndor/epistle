@@ -14,7 +14,8 @@ use super::Server;
 
 impl Server {
 	/// The scopes of each recipient of `message`: its domain and, when one
-	/// account owns the address, that account.
+	/// account owns the address, that account; for an alias, each member with
+	/// the domain of its own address as well.
 	fn recipient_targets(&self, message: &AcceptedMessage) -> Vec<Target> {
 		let directory = self.directory.current();
 		message
@@ -22,12 +23,8 @@ impl Server {
 			.iter()
 			.filter_map(|recipient| Address::parse(recipient).ok())
 			.flat_map(|address| {
-				let accounts = match directory.resolve(&address) {
-					Resolution::Account(account) => vec![account],
-					Resolution::Alias(members) => members,
-					_ => Vec::new(),
-				};
-				Target::of_recipient(address.domain(), &accounts)
+				let resolution = directory.resolve(&address);
+				directory.scope_targets(&address, &resolution)
 			})
 			.collect()
 	}

@@ -3,7 +3,10 @@
 use axum::http::StatusCode;
 
 use super::super::base::request_with_body;
-use super::support::{ACCOUNT, allow_partner, app, deny_blocked, secret};
+use super::support::{
+	ACCOUNT, SCOPE_DENY, allow_partner, allow_partner_senders, app, app_with, deny_blocked,
+	deny_bob, scopes, secret,
+};
 
 /// Store a message in bob's mailbox and submit it to `recipient`; the method
 /// response.
@@ -69,5 +72,47 @@ async fn an_allow_list_admits_only_what_it_names() {
 		"{refused}"
 	);
 	let admitted = submit(&app, dir.path(), "x@partner.example").await;
+	assert!(admitted["created"]["s1"]["id"].is_string(), "{admitted}");
+}
+
+#[tokio::test]
+async fn a_recipient_a_scope_denies_is_refused_as_on_smtp() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let app = app_with(
+		dir.path(),
+		Default::default(),
+		Some(scopes(SCOPE_DENY)),
+		Vec::new(),
+	);
+	let refused = submit(&app, dir.path(), "x@blocked.example").await;
+	assert_eq!(
+		refused["notCreated"]["s1"]["type"], "forbiddenToSend",
+		"{refused}"
+	);
+	let admitted = submit(&app, dir.path(), "x@other.example").await;
+	assert!(admitted["created"]["s1"]["id"].is_string(), "{admitted}");
+}
+
+#[tokio::test]
+async fn a_local_recipient_whose_lists_refuse_the_sender_is_refused() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let app = app_with(
+		dir.path(),
+		Default::default(),
+		None,
+		vec![
+			("carol", deny_bob()),
+			("dave", allow_partner_senders()),
+			("erin", Default::default()),
+		],
+	);
+	for refusing in ["carol@example.org", "dave@example.org"] {
+		let refused = submit(&app, dir.path(), refusing).await;
+		assert_eq!(
+			refused["notCreated"]["s1"]["type"], "forbiddenToSend",
+			"{refusing}: {refused}"
+		);
+	}
+	let admitted = submit(&app, dir.path(), "erin@example.org").await;
 	assert!(admitted["created"]["s1"]["id"].is_string(), "{admitted}");
 }

@@ -23,6 +23,7 @@ use std::collections::HashMap;
 mod checks;
 mod forwarding;
 mod numbers;
+mod recipients;
 
 use crate::antispam::attachments::policy::Overlay;
 use crate::antispam::sender_lists::Matcher;

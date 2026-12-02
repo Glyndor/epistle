@@ -16,6 +16,32 @@ pub(super) fn secret() -> String {
 
 /// The app, with `bob` holding `rules` and a key bound to him.
 pub(super) fn app(dir: &std::path::Path, rules: AddressRules) -> Router {
+	app_with(dir, rules, None, Vec::new())
+}
+
+/// The antispam scopes of a configuration for `example.org` with `extra`.
+pub(super) fn scopes(extra: &str) -> std::sync::Arc<crate::antispam::scopes::Scopes> {
+	use std::io::Write;
+	let mut file = tempfile::NamedTempFile::new().expect("config file");
+	writeln!(
+		file,
+		"hostname = \"mail.example.org\"\ndata_dir = \"/var/lib/mail\"\n\
+		 domains = [\"example.org\"]\n{extra}"
+	)
+	.expect("write config");
+	let config = crate::config::Config::load(file.path()).expect("config loads");
+	std::sync::Arc::new(crate::antispam::scopes::Scopes::from_config(&config))
+}
+
+/// The app with `bob` holding `rules` and a key bound to him, `scopes` held
+/// by the API, and one more account of `example.org` for each of `others`
+/// with the lists beside its name.
+pub(super) fn app_with(
+	dir: &std::path::Path,
+	rules: AddressRules,
+	scopes: Option<std::sync::Arc<crate::antispam::scopes::Scopes>>,
+	others: Vec<(&str, AddressRules)>,
+) -> Router {
 	let mut keys = crate::api::ApiKeyStore::open(dir).expect("open key store");
 	keys.add(crate::api::api_keys::ApiKey {
 		grants: Vec::new(),
@@ -40,27 +66,31 @@ pub(super) fn app(dir: &std::path::Path, rules: AddressRules) -> Router {
 		)
 		.expect("open store"),
 	);
-	store
-		.add(crate::directory_store::DynamicAccount {
-			name: ACCOUNT.to_string(),
-			addresses: vec![format!("{ACCOUNT}@example.org")],
-			password_hash: crate::smtp::auth::tests::base::hash(
-				crate::test_support::fixtures::password(),
-			),
-			rules,
-			..crate::directory_store::DynamicAccount::default()
-		})
-		.expect("add account");
-	router(
-		crate::api::ApiState::new(
-			&crate::smtp::auth::tests::base::hash(TOKEN.as_str()),
-			dir.to_path_buf(),
-			domains,
-			store.clone(),
-			FsSpool::open(dir).expect("open spool"),
-		)
-		.with_directory(store.handle()),
+	for (name, rules) in std::iter::once((ACCOUNT, rules)).chain(others) {
+		store
+			.add(crate::directory_store::DynamicAccount {
+				name: name.to_string(),
+				addresses: vec![format!("{name}@example.org")],
+				password_hash: crate::smtp::auth::tests::base::hash(
+					crate::test_support::fixtures::password(),
+				),
+				rules,
+				..crate::directory_store::DynamicAccount::default()
+			})
+			.expect("add account");
+	}
+	let mut state = crate::api::ApiState::new(
+		&crate::smtp::auth::tests::base::hash(TOKEN.as_str()),
+		dir.to_path_buf(),
+		domains,
+		store.clone(),
+		FsSpool::open(dir).expect("open spool"),
 	)
+	.with_directory(store.handle());
+	if let Some(scopes) = scopes {
+		state = state.with_scopes(scopes);
+	}
+	router(state)
 }
 
 /// Lists that forbid `blocked.example` and admit the rest.
@@ -78,3 +108,22 @@ pub(super) fn allow_partner() -> AddressRules {
 		..AddressRules::default()
 	}
 }
+
+/// Lists that refuse mail from `bob` and admit everybody else.
+pub(super) fn deny_bob() -> AddressRules {
+	AddressRules {
+		deny_from: vec![format!("{ACCOUNT}@example.org")],
+		..AddressRules::default()
+	}
+}
+
+/// Lists that accept only `partner.example` as a sender.
+pub(super) fn allow_partner_senders() -> AddressRules {
+	AddressRules {
+		allow_from: vec!["partner.example".to_string()],
+		..AddressRules::default()
+	}
+}
+
+/// A scope of `bob` whose `deny_recipients` names `blocked.example`.
+pub(super) const SCOPE_DENY: &str = "[[antispam_scope]]\naccount = \"bob\"\n[antispam_scope.senders]\ndeny_recipients = [\"blocked.example\"]\n";

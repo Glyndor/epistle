@@ -15,6 +15,7 @@ use crate::smtp::sink::MemorySink;
 
 mod attachments;
 mod checks;
+mod cross_domain;
 mod favoured;
 mod refusals;
 mod rules;

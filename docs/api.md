@@ -592,6 +592,11 @@ refuses the submission with the `forbiddenToSend` set error, whose description
 starts with `recipient_not_allowed:` and names the recipient. SMTP submission
 answers `550 5.7.1` at `RCPT TO` for the same recipient.
 
+The same code answers a recipient that a `deny_recipients` list of the
+account's scopes names, written as it is or as an alias or sub-address that
+reaches it, and a local recipient whose `allow_from` or `deny_from` list does
+not accept the sender.
+
 ### Dry run
 
 `"dry_run": true` runs the whole request through the checks of a real send and

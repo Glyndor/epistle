@@ -4,7 +4,6 @@
 //! stored and no bounce goes to a forged sender.
 
 use super::{Address, Reply, Resolution, Session, State};
-use crate::antispam::scopes::Target;
 
 impl Session {
 	/// The reverse path of the open transaction.
@@ -21,9 +20,12 @@ impl Session {
 	///
 	/// A client that has not authenticated is judged by the lists of the
 	/// recipient it writes to: a deny entry naming its envelope sender
-	/// refuses it. An authenticated account is judged by the lists of its
-	/// own scopes: a `deny_recipients` entry naming the recipient refuses
-	/// it. The null reverse path matches no entry.
+	/// refuses it, and for an alias the scopes of each member's own domain
+	/// count besides those of the alias. An authenticated account is judged by
+	/// the lists of its own scopes: a `deny_recipients` entry naming the
+	/// recipient refuses it, and so does one naming an address the recipient
+	/// reaches (a member of an alias, the base of a sub-address). The null
+	/// reverse path matches no entry.
 	pub(super) fn scope_refusal(
 		&self,
 		recipient: &Address,
@@ -38,48 +40,29 @@ impl Session {
 			_ => {}
 		}
 		match self.authenticated.as_deref() {
-			None => {
-				let accounts = match resolution {
-					Resolution::Account(account) => vec![account.clone()],
-					Resolution::Alias(members) => members.clone(),
-					_ => Vec::new(),
-				};
-				Target::of_recipient(recipient.domain(), &accounts)
-					.iter()
-					.any(|target| scopes.refuses_sender(sender, target))
-					.then(|| {
-						tracing::info!(%recipient, "refused at RCPT: the sender is on a deny list");
-						Reply::single(550, "5.7.1 sender not accepted for this recipient")
-					})
-			}
-			Some(account) => {
-				// The scopes of the account's own domains, from the
-				// directory: the envelope sender is the client's to write
-				// and decides nothing here.
-				let mut domains: Vec<String> = self
-					.directory
-					.addresses_for(account)
-					.iter()
-					.filter_map(|address| Some(address.rsplit_once('@')?.1.to_ascii_lowercase()))
-					.collect();
-				domains.sort();
-				domains.dedup();
-				if domains.is_empty() {
-					domains.push(String::new());
-				}
-				let recipient = recipient.to_string();
-				domains
-					.iter()
-					.map(|domain| Target {
-						domain: domain.clone(),
-						account: Some(account.to_string()),
-					})
-					.any(|target| scopes.refuses_recipient(&recipient, &target))
-					.then(|| {
-						tracing::info!(%recipient, %account, "refused at RCPT: the recipient is on a deny list");
-						Reply::single(550, "5.7.1 sending to this recipient is not allowed")
-					})
-			}
+			None => self
+				.directory
+				.scope_targets(recipient, resolution)
+				.iter()
+				.any(|target| scopes.refuses_sender(sender, target))
+				.then(|| {
+					tracing::info!(%recipient, "refused at RCPT: the sender is on a deny list");
+					Reply::single(550, "5.7.1 sender not accepted for this recipient")
+				}),
+			Some(account) => scopes
+				.refuses_destinations(
+					account,
+					&self.directory.addresses_for(account),
+					&self.directory.policy_destinations(recipient),
+				)
+				.then(|| {
+					tracing::info!(
+						%recipient,
+						account = %crate::log_id::account(account),
+						"refused at RCPT: the recipient is on a deny list"
+					);
+					Reply::single(550, "5.7.1 sending to this recipient is not allowed")
+				}),
 		}
 	}
 }

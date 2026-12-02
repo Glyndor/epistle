@@ -214,12 +214,13 @@ fn submit_email(
 		),
 	};
 	// The account writes only to the recipients its `allow_to` and `deny_to`
-	// lists admit, as on SMTP submission and `POST /api/v1/send`. The
+	// lists and the `deny_recipients` lists of its scopes admit, and only to
+	// those whose own lists accept the envelope sender (checked above to be
+	// the account's), as on SMTP submission and `POST /api/v1/send`. The
 	// description starts with the stable code `recipient_not_allowed`.
 	if let Some(recipient) = state
-		.directory_snapshot()
-		.as_deref()
-		.and_then(|directory| directory.refused_recipient(account, &recipients))
+		.refused_recipient(account, &recipients)
+		.or_else(|| state.recipient_refusing_sender(&mail_from, &recipients))
 	{
 		return Err(Refusal {
 			kind: "forbiddenToSend",

@@ -44,6 +44,32 @@ fn entries_are_stored_in_their_canonical_form_once() {
 }
 
 #[test]
+fn an_entry_written_by_hand_in_another_spelling_is_the_same_entry() {
+	let mut rules = AddressRules {
+		allow_from: strings(&["Partner@Example.NET", "partner@example.net", "not an entry"]),
+		..AddressRules::default()
+	};
+	let added = rules
+		.add(RuleList::AllowFrom, &strings(&["partner@example.net"]))
+		.expect("entries are valid");
+	assert_eq!(added, 0, "the list had it in capitals");
+	assert_eq!(
+		rules.allow_from,
+		strings(&["partner@example.net", "not an entry"]),
+		"the list is kept in its canonical form and an entry that does not parse stays"
+	);
+	rules.allow_from = strings(&["Partner@Example.NET", "example.org"]);
+	let removed = rules
+		.remove(RuleList::AllowFrom, &strings(&["partner@example.net"]))
+		.expect("entries are valid");
+	assert_eq!(
+		removed, 1,
+		"the entry is taken off in whichever spelling it is"
+	);
+	assert_eq!(rules.allow_from, strings(&["example.org"]));
+}
+
+#[test]
 fn an_entry_that_is_not_an_address_or_a_domain_changes_nothing() {
 	let mut rules = AddressRules::default();
 	rules

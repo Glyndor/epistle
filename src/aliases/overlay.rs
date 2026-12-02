@@ -77,6 +77,7 @@ impl Config {
 		let Some(file) = file else {
 			return Ok(());
 		};
+		self.aliases_from_state = true;
 		if !file.seed_digest.is_empty() && file.seed_digest != digest(&self.alias) {
 			self.adjusted.push(format!(
 				"the [[alias]] tables of the configuration file changed after {} was made \
@@ -107,6 +108,7 @@ impl Config {
 			next.alias_seed = Some(next.alias.clone());
 		}
 		next.alias = file.aliases.clone();
+		next.aliases_from_state = true;
 		next
 	}
 

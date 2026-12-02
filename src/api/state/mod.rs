@@ -136,6 +136,10 @@ struct Inner {
 	/// The outbound path SMTP submission uses (routing, DKIM, local
 	/// delivery); `None` sends straight to `spool`. See `outbound.rs`.
 	outbound: Option<Arc<dyn crate::smtp::sink::MessageSink>>,
+	/// The antispam scopes SMTP uses, so an account is held to the
+	/// `deny_recipients` lists of its scopes on every way it submits mail.
+	/// `None` applies none. See `recipient_policy.rs`.
+	scopes: Option<Arc<crate::antispam::scopes::Scopes>>,
 	/// Retention window in days for the per-recipient delivery log
 	/// (`<data_dir>/deliverylog/`). `0` (the default) disables the log;
 	/// the deliveries handler turns that into a `404` so the caller is
@@ -220,6 +224,8 @@ mod auth;
 mod bayes;
 
 mod outbound;
+
+mod recipient_policy;
 
 mod submission;
 

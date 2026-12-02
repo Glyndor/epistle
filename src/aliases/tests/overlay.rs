@@ -186,3 +186,32 @@ fn a_rule_of_the_state_file_that_does_not_load_is_noted_and_the_command_can_clea
 			.all(|note| !note.contains("alias rules clear"))
 	);
 }
+
+#[test]
+fn a_state_file_equal_to_the_configuration_file_is_still_the_state_file() {
+	let text = format!("{SEEDED}[alias.rules]\nallow_from = [\"not an address\"]\n");
+	let (_dir, file) = setup(&text);
+	// The configuration file's own tables are refused for a rule that does not load.
+	assert!(Config::load(&file).is_err());
+	// The state file holds exactly what the configuration file declares, so
+	// comparing the two says nothing about where the aliases came from.
+	let data = file
+		.parent()
+		.expect("dir")
+		.join("data")
+		.canonicalize()
+		.expect("canonical");
+	let state = AliasesFile::parse(&text).expect("parses");
+	std::fs::write(path(&data), state.render().expect("renders")).expect("state file");
+	let config =
+		Config::load(&file).expect("the server starts and the command that clears it runs");
+	assert!(config.aliases_from_state);
+	assert!(
+		config
+			.adjusted
+			.iter()
+			.any(|note| note.contains("alias rules clear")),
+		"{:?}",
+		config.adjusted
+	);
+}

@@ -2901,8 +2901,11 @@ paths:
             `forbidden_from`: the sender is not an address the credential may
             act for. `sending_off`: the account's send switch is off.
             `recipient_not_allowed`: a recipient is not admitted by the
-            account's `allow-to` list or is on its `deny-to` list. Also
-            `forbidden` when the bound account is disabled or gone.
+            account's `allow-to` list or is on its `deny-to` list, a
+            `deny_recipients` list of its scopes names it, or a local
+            recipient's `allow_from` or `deny_from` list does not accept the
+            sender. Also `forbidden` when the bound account is disabled or
+            gone.
           content:
             application/json:
               schema:

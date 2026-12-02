@@ -130,14 +130,11 @@ impl Config {
 		// Aliases laid over the configuration file by the state file are read
 		// with a note for a rule that does not load (see the overlay), so the
 		// server starts and `epistle alias rules clear` can run; the tables of
-		// the configuration file itself are refused.
-		let from_state = self
-			.alias_seed
-			.as_ref()
-			.is_some_and(|seed| *seed != self.alias);
+		// the configuration file itself are refused. Where the aliases came
+		// from decides it, not whether they differ from the file's.
 		for alias in &self.alias {
 			alias.validate().map_err(ConfigError::Invalid)?;
-			if !from_state {
+			if !self.aliases_from_state {
 				alias.validate_rules().map_err(ConfigError::Invalid)?;
 			}
 		}

@@ -650,9 +650,9 @@ and a stolen credential cannot mail the world from the domain's reputation.
 - **The server's own sending is not covered**: forwards, Sieve redirects,
   vacation replies and delivery notices are not messages submitted by the
   account. SMTP submission, `POST /api/v1/send` and JMAP `EmailSubmission/set`
-  check `allow_to` and `deny_to`; mail an account sends to a local account
-  through the API or JMAP is not yet judged by the recipient's `allow_from` and
-  `deny_from`, which apply when the message arrives over SMTP.
+  check `allow_to`, `deny_to` and the `deny_recipients` lists of the account's
+  scopes, and refuse a local recipient whose `allow_from` or `deny_from` do not
+  accept the sender, as `RCPT TO` does.
 - **A misspelt list name is refused**, not ignored: a key other than the four
   lists makes the file unreadable, because ignoring it would leave the list
   empty, and an empty list allows everybody.
