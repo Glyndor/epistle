@@ -125,3 +125,42 @@ pub(super) fn preview(message: &Message<'_>, text: &[&Value]) -> String {
 		.take(256)
 		.collect()
 }
+
+/// The content ids that the HTML bodies point at with a `cid:` URL.
+pub(super) fn referenced_cids(message: &Message<'_>, html: &[&Value]) -> Vec<String> {
+	let parts: Vec<_> = message.root().parts().collect();
+	let mut cids = Vec::new();
+	for part in html {
+		let Some(text) = part["partId"]
+			.as_str()
+			.and_then(|id| id.parse::<usize>().ok())
+			.and_then(|index| parts.get(index))
+			.and_then(|part| part.text())
+		else {
+			continue;
+		};
+		// ASCII lowercasing keeps byte offsets, so `lower` indexes `text`.
+		let lower = text.to_ascii_lowercase();
+		for (start, _) in lower.match_indices("cid:") {
+			let rest = &text[start + 4..];
+			let end = rest
+				.find(|c: char| {
+					c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '(' | ')')
+				})
+				.unwrap_or(rest.len());
+			if end > 0 {
+				cids.push(rest[..end].to_string());
+			}
+		}
+	}
+	cids
+}
+
+/// Whether an entry of `attachments` makes `hasAttachment` true: not an
+/// `inline` part and not a picture the HTML body embeds through its `cid:`.
+pub(super) fn counts_as_attachment(part: &Value, cids: &[String]) -> bool {
+	part["disposition"] != "inline"
+		&& !part["cid"]
+			.as_str()
+			.is_some_and(|cid| cids.iter().any(|referenced| referenced == cid))
+}
