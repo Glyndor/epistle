@@ -173,3 +173,17 @@ fn staging_file_is_kept_for_the_caller_when_the_write_succeeds() {
 		"the staging file must hold the exact bytes the caller passed in"
 	);
 }
+
+/// The suffix production draws is a UUID v7 in simple form and never the
+/// same twice, so no constant name can repeat a collision.
+#[test]
+fn the_staging_suffix_is_a_fresh_uuid_v7_each_time() {
+	use crate::cli::init::apply::apply_config_merge::staging_suffix;
+	let first = staging_suffix();
+	let second = staging_suffix();
+	assert_ne!(first, second);
+	assert_eq!(first.len(), 32, "{first}");
+	assert!(!first.contains('-'), "{first}");
+	let parsed = uuid::Uuid::parse_str(&first).unwrap();
+	assert_eq!(parsed.get_version_num(), 7);
+}

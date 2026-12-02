@@ -270,6 +270,32 @@ fn the_version_is_read_from_the_first_line_of_systemctl() {
 	assert_eq!(parse_version(""), None);
 }
 
+#[test]
+fn a_temporary_left_by_an_earlier_run_does_not_block_the_write() {
+	use super::super::{Host, Live};
+	let dir = tempfile::tempdir().unwrap();
+	let path = dir.path().join("dropin").join("10-epistle.conf");
+	std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+	// The name an earlier build gave its temporary: the file name, then a PID.
+	let abandoned = path
+		.parent()
+		.unwrap()
+		.join(format!(".10-epistle.conf.{}", std::process::id()));
+	std::fs::write(&abandoned, "left behind").unwrap();
+	Live.write(&path, "[Service]\n").unwrap();
+	assert_eq!(std::fs::read_to_string(&path).unwrap(), "[Service]\n");
+	assert_eq!(std::fs::read_to_string(&abandoned).unwrap(), "left behind");
+	// A second write publishes again and leaves no temporary of its own.
+	Live.write(&path, "[Service]\nRestart=on-failure\n")
+		.unwrap();
+	let mut names: Vec<String> = std::fs::read_dir(path.parent().unwrap())
+		.unwrap()
+		.map(|entry| entry.unwrap().file_name().into_string().unwrap())
+		.collect();
+	names.sort();
+	assert_eq!(names.len(), 2, "{names:?}");
+}
+
 const HOSTILE: &[&str] = &[
 	"/srv/x\nExecStartPre=/bin/true",
 	"/srv/x\rExecStartPre=/bin/true",

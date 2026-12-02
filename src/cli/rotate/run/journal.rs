@@ -12,8 +12,13 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-/// The journal format this build writes and reads.
-const VERSION: u32 = 1;
+/// The journal format this build writes. Format 2 gives every step its own
+/// id, which is what its new secret is kept under.
+const VERSION: u32 = 2;
+
+/// The first format, whose steps carry no id and whose secrets are kept under
+/// a name built from the step's kind, owner and item. It is still read.
+const LEGACY_VERSION: u32 = 1;
 
 /// File of the run in progress, inside the rotation directory.
 const CURRENT: &str = "journal.json";
@@ -104,6 +109,10 @@ impl Scope {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(in crate::cli::rotate) struct Step {
 	pub kind: Kind,
+	/// The identity of the step, which names its new secret in the secrets
+	/// file. Absent in a journal of format 1.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub id: Option<uuid::Uuid>,
 	/// What it rotates: the label, the domain; empty when there is one.
 	pub item: String,
 	/// The account an app password belongs to.
@@ -119,6 +128,7 @@ impl Step {
 	pub(in crate::cli::rotate) fn pending(kind: Kind, item: &str, owner: Option<&str>) -> Self {
 		Step {
 			kind,
+			id: Some(uuid::Uuid::now_v7()),
 			item: item.to_string(),
 			owner: owner.map(str::to_string),
 			state: State::Pending,
@@ -127,11 +137,19 @@ impl Step {
 	}
 
 	/// The name the secrets file keeps this step's new secret under.
+	///
+	/// A step with an id is kept under it. One from a journal of format 1 has
+	/// none and keeps the name built from its parts, which two different
+	/// steps can share when an owner or an item holds a `:`; [`Journal::load`]
+	/// refuses such a journal.
 	pub(in crate::cli::rotate) fn secret_key(&self) -> String {
 		let kind = serde_json::to_value(self.kind)
 			.ok()
 			.and_then(|value| value.as_str().map(str::to_string))
 			.unwrap_or_default();
+		if let Some(id) = self.id {
+			return format!("{kind}:{id}");
+		}
 		match &self.owner {
 			Some(owner) => format!("{kind}:{owner}:{}", self.item),
 			None => format!("{kind}:{}", self.item),
@@ -195,14 +213,45 @@ impl Journal {
 				path.display()
 			)
 		})?;
-		if journal.version != VERSION {
+		if journal.version != VERSION && journal.version != LEGACY_VERSION {
 			return Err(format!(
 				"{} was written by another version of epistle (format {}); finish that run with it",
 				path.display(),
 				journal.version
 			));
 		}
+		journal
+			.check_identities()
+			.map_err(|reason| format!("{}: {reason}", path.display()))?;
 		Ok(Some(journal))
+	}
+
+	/// Whether every step has a secret name of its own, checked before the
+	/// run touches anything. A format 2 journal needs a distinct v7 id on each
+	/// step. A format 1 one has none, and two of its steps whose names
+	/// collide may have written their secrets to the same place, so it is
+	/// not continued: a secret already overwritten cannot be rebuilt.
+	fn check_identities(&self) -> Result<(), String> {
+		let mut seen = std::collections::HashMap::new();
+		for (index, step) in self.steps.iter().enumerate() {
+			if self.version == VERSION && !step.id.is_some_and(|id| id.get_version_num() == 7) {
+				return Err(format!(
+					"step {} has no valid id, so the journal cannot be trusted; move it away only \
+					 once you know what it rotated",
+					index + 1
+				));
+			}
+			if let Some(first) = seen.insert(step.secret_key(), index) {
+				return Err(format!(
+					"steps {} and {} would keep their new secret under the same name, so the run \
+					 is not continued: move this journal and secrets.json away only once you know \
+					 what it rotated, and rotate those credentials by hand",
+					first + 1,
+					index + 1
+				));
+			}
+		}
+		Ok(())
 	}
 
 	/// Write the journal to `dir` atomically, owner-only, and synced.

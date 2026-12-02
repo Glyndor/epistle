@@ -38,11 +38,13 @@ impl Host for Live {
 		std::fs::create_dir_all(dir).map_err(failed)?;
 		// One rename publishes the whole file: a reader sees the old text or
 		// the new one, never half of it. `create_new` refuses a name someone
-		// planted, so the write never follows a link.
+		// planted, so the write never follows a link. The name carries a
+		// fresh id, so a file an earlier run left behind never blocks this
+		// one and is never taken for it.
 		let temp = dir.join(format!(
 			".{}.{}",
 			name.to_string_lossy(),
-			std::process::id()
+			uuid::Uuid::now_v7().simple()
 		));
 		let mut file = std::fs::OpenOptions::new()
 			.write(true)
