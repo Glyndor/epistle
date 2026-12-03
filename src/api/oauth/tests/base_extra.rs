@@ -45,6 +45,7 @@ fn expired_device_grant_redeems_as_expired_token() {
 			scopes: crate::api::oauth::scopes::Scopes::requested(None).unwrap(),
 			user_code: "AAAA-AAAA".to_string(),
 			approved_account: Some("alice".to_string()),
+			approved_id: None,
 			expires_at: 1, // long past
 			next_poll_at: 0,
 			client: None,
@@ -73,6 +74,7 @@ fn polling_too_fast_yields_slow_down() {
 			scopes: crate::api::oauth::scopes::Scopes::requested(None).unwrap(),
 			user_code: "AAAA-AAAA".to_string(),
 			approved_account: None,
+			approved_id: None,
 			expires_at: now + 600,
 			next_poll_at: now + 5, // not yet allowed to poll
 			client: None,

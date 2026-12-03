@@ -26,7 +26,9 @@ pub(crate) const MAX_PER_CALLER: usize = 16;
 /// One stored subscription and the caller that created it.
 #[derive(Clone)]
 pub(crate) struct StoredSubscription {
-	/// The caller identity from [`owner_of`].
+	/// The caller identity from [`owner_of`]. For an account it carries the
+	/// identifier the account held, so a new account that takes the name of a
+	/// removed one is another caller and finds none of its subscriptions.
 	owner: String,
 	/// The subscription object as returned by `PushSubscription/get`.
 	object: Value,
@@ -50,10 +52,31 @@ pub(crate) fn forget_account(state: &ApiState, name: &str) {
 
 fn drop_account_subscriptions(store: &mut Vec<StoredSubscription>, name: &str) {
 	store.retain(|stored| {
-		stored
-			.owner
-			.strip_prefix("account:")
-			.is_none_or(|own| !own.eq_ignore_ascii_case(name))
+		account_of(&stored.owner).is_none_or(|(own, _)| !own.eq_ignore_ascii_case(name))
+	});
+}
+
+/// The account name and identifier an owner of the form `account:<name>` or
+/// `account:<name>:<id>` stands for; `None` for any other owner.
+fn account_of(owner: &str) -> Option<(&str, Option<&str>)> {
+	let rest = owner.strip_prefix("account:")?;
+	Some(match rest.split_once(':') {
+		Some((name, id)) => (name, Some(id)),
+		None => (rest, None),
+	})
+}
+
+/// Drop the subscriptions of an account that no longer holds the identifier
+/// they were made under: the account was removed, and the name taken again by
+/// another when the removal did not come through this server (the command
+/// line removes with the server running).
+fn drop_stale(state: &ApiState, store: &mut Vec<StoredSubscription>) {
+	store.retain(|stored| {
+		let Some((name, kept)) = account_of(&stored.owner) else {
+			return true;
+		};
+		let now = state.store().account_id(name).map(|id| id.to_string());
+		kept == now.as_deref()
 	});
 }
 
@@ -73,7 +96,10 @@ pub(crate) fn owner_of(state: &ApiState, principal: &Principal) -> Option<String
 		let reached = state.accounts().iter().any(|account| {
 			account.name == name && principal.admits_account(name, &account.addresses)
 		});
-		return reached.then(|| format!("account:{name}"));
+		return reached.then(|| match state.store().account_id(name) {
+			Some(id) => format!("account:{name}:{id}"),
+			None => format!("account:{name}"),
+		});
 	}
 	let Some(credential) = principal.credential() else {
 		// The configured static token is its own caller.
@@ -168,6 +194,7 @@ pub(crate) fn get(state: &ApiState, principal: &Principal, args: &Value, call_id
 		Err(error) => return error,
 	};
 	let own: Vec<StoredSubscription> = state.with_push_subscriptions(|store| {
+		drop_stale(state, store);
 		store
 			.iter()
 			.filter(|sub| sub.owner == owner)
@@ -215,6 +242,7 @@ pub(crate) fn set(state: &ApiState, principal: &Principal, args: &Value, call_id
 	let updates = args.get("update").and_then(Value::as_object);
 	let destroys = args.get("destroy").and_then(Value::as_array);
 	state.with_push_subscriptions(|store| {
+		drop_stale(state, store);
 		for (key, props) in creates.into_iter().flatten() {
 			if let Err(error) = check_create(props) {
 				not_created.insert(key.clone(), error);

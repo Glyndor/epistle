@@ -96,7 +96,12 @@ control, its test and the residual risks, see the [threat model](threat-model.md
   stored for new passwords, so `accounts.toml` holds only argon2id hashes
   once every account has changed its password.
 - **OAuth2/OIDC** (OAUTHBEARER/XOAUTH2) bearer tokens are verified against the
-  configured issuer/audience/key.
+  configured issuer/audience/key. The tokens of the built-in authorization
+  server carry the internal identifier of their account, which JMAP, IMAP and
+  SMTP check against the account that holds the name now, and removing an
+  account deletes its refresh tokens, so a token does not outlive the account
+  to sign in whoever takes its name (see "Account identifier" in
+  `docs/storage.md`).
 - **TOTP** two-factor (RFC 6238) is checked in the IMAP/SMTP auth paths. The
   secret is encrypted at rest only when at-rest encryption is on (see "Data at
   rest").

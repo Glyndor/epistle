@@ -11,7 +11,12 @@
 //! - app passwords on the account;
 //! - the per-account suppression list;
 //! - queued outbound mail the account submitted;
-//! - outbound mail the account still holds back by undo send.
+//! - outbound mail the account still holds back by undo send;
+//! - the refresh tokens granted to the account (`oauth_refresh.json`), found
+//!   by its name and by its identifier;
+//! - the retention rules written for it alone (`evidence/policy.json`);
+//! - its blobs, in the partition of the account and in the shared pool older
+//!   versions wrote, wherever the server keeps them (disk or bucket).
 //!
 //! The third class is the dangerous one: recreating the same name
 //! inherits the previous user's mailbox. A data leak through an
@@ -23,6 +28,14 @@
 //! per-record tally the audit log and the API response can render. The
 //! queue policy covers both queues: the spooled messages and the ones
 //! undo send is holding back, which go out later if they are left.
+//!
+//! What a removal clears is a list written by hand. The test in
+//! `removal/tests/footprint.rs` finds the data files the source names in
+//! literals and fails for one that is neither listed there as cleared nor
+//! declared to hold nothing per account. Each cleared store names a test that
+//! seeds its records and another account's, and looks at both after the
+//! removal; the stores no literal names (directories, memory) are covered by
+//! those tests alone.
 
 use std::fs;
 use std::io::ErrorKind;
@@ -254,7 +267,13 @@ fn process_held(
 ///    retry is straightforward.
 /// 4. Drop the satellites (masked addresses, app passwords, per-account
 ///    suppression entries).
-/// 5. Remove the blobs the account uploaded and clear its bans.
+/// 5. Remove the blobs the account owns, in the store that holds them, and
+///    clear its bans. Then delete its refresh tokens, by name and by the
+///    identifier its row held, and the retention rules written for it alone.
+///
+/// Before step 3, the stores the removal changes later (the refresh tokens and
+/// their identifiers, the evidence policy, the class bindings) are read: one
+/// that cannot be understood stops the removal with nothing destroyed.
 /// 6. Drop the per-account Bayesian rows so a recreated name does not
 ///    inherit the previous user's training. Tolerates a missing
 ///    database (`None` for `bayes`) by counting zero.
@@ -291,6 +310,10 @@ pub async fn remove_account(
 /// [`QueuePolicy::Drain`] they stay and are counted among those left. One the
 /// releaser had already claimed is past recall, as it is for the sender's own
 /// cancel, and is counted as left.
+///
+/// The blobs the account uploaded are deleted from the data directory. A
+/// caller whose server keeps them elsewhere (`[storage.blobs]`) uses
+/// [`remove_account_on`].
 pub async fn remove_account_if(
 	store: &AccountStore,
 	spool: &FsSpool,
@@ -300,12 +323,33 @@ pub async fn remove_account_if(
 	bayes: Option<&crate::antispam::corpus::BayesStore>,
 	authorize: impl FnOnce(&DynamicAccount) -> bool + Send,
 ) -> Result<Removed, StoreError> {
+	let blobs = crate::storage::FsBackend::new(data_dir.to_path_buf());
+	remove_account_on(
+		store, spool, data_dir, name, queue, bayes, &blobs, authorize,
+	)
+	.await
+}
+
+/// [`remove_account_if`] for a server whose blobs live in `blobs`, the store
+/// the operator configured: the account's blobs are deleted there, whatever
+/// it is (the data directory, or a bucket).
+#[allow(clippy::too_many_arguments)]
+pub async fn remove_account_on(
+	store: &AccountStore,
+	spool: &FsSpool,
+	data_dir: &Path,
+	name: &str,
+	queue: QueuePolicy,
+	bayes: Option<&crate::antispam::corpus::BayesStore>,
+	blobs: &dyn crate::storage::BlobBackend,
+	authorize: impl FnOnce(&DynamicAccount) -> bool + Send,
+) -> Result<Removed, StoreError> {
 	validate_name(name)?;
 	if store.dynamic(name).is_none() {
 		return Err(StoreError::NotFound(name.to_string()));
 	}
 	let _running = store.running_removal(name)?;
-	let reserved = store.reserve_removal(name, authorize)?;
+	let reserved = store.reserve_removal(name, data_dir, authorize)?;
 	let addresses = reserved.addresses;
 
 	let (mut queued_messages_discarded, mut queued_messages_left) =
@@ -351,17 +395,18 @@ pub async fn remove_account_if(
 		.remove_all_for(name)
 		.map_err(StoreError::Io)?;
 
-	// The blobs uploaded into the account's own partition.
+	// The blobs the account owns, in the store that holds them: its
+	// partition and the blobs of the shared pool older versions wrote that it
+	// is recorded as owning. A store that cannot be listed or deleted from
+	// stops the removal.
 	if let Some(partition) = crate::storage::BlobAccount::new(name) {
-		match crate::api::jmap::blob_path::account_dir(data_dir, &partition) {
-			Ok(dir) => {
-				if remove_mailbox_dir(&dir).map_err(StoreError::Io)? > 0 {
-					fs::remove_dir(&dir).map_err(StoreError::Io)?;
-				}
-			}
-			Err(error) if error.kind() == ErrorKind::NotFound => {}
-			Err(error) => return Err(StoreError::Io(error)),
-		}
+		blobs
+			.purge_account(&partition)
+			.await
+			.map_err(|error| match error {
+				crate::storage::BlobError::Io(error) => StoreError::Io(error),
+				other => StoreError::Io(std::io::Error::other(other.to_string())),
+			})?;
 	}
 
 	// Clear every ban row keyed on this account name so a recreated
@@ -401,6 +446,16 @@ pub async fn remove_account_if(
 		.and_then(|mut keys| keys.revoke_bound_to(name))
 		.map_err(StoreError::Io)?;
 
+	// The refresh tokens granted to the account, by name and by identifier,
+	// so a token that is still alive does not sign in whoever takes the name.
+	// An access token already issued carries the identifier, and the API
+	// refuses it once the name belongs to another account.
+	crate::api::oauth::forget_account(data_dir, name, reserved.id).map_err(StoreError::Io)?;
+
+	// The retention rules written for this account alone.
+	crate::evidence::policy::forget_account(&crate::evidence::service::root_of(data_dir), name)
+		.map_err(StoreError::Io)?;
+
 	// The mailbox and the directory row go together, under the account's
 	// admission lock and with nothing awaited between them. A delivery
 	// takes the same lock around its write and re-reads the directory under
@@ -427,6 +482,16 @@ pub async fn remove_account_if(
 		queued_messages_left,
 		bayes_tokens_removed,
 	})
+}
+
+/// Read the stores the removal changes at its end, so that one that cannot be
+/// read is found before anything is deleted.
+fn check_stores(data_dir: &Path) -> Result<(), StoreError> {
+	crate::api::oauth::check_stores(data_dir).map_err(StoreError::Io)?;
+	crate::evidence::policy::load(&crate::evidence::service::root_of(data_dir))
+		.map_err(StoreError::Io)?;
+	crate::evidence::bindings::load(data_dir).map_err(StoreError::Io)?;
+	Ok(())
 }
 
 pub(super) mod reservation;

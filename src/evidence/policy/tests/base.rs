@@ -142,3 +142,91 @@ fn a_narrower_scope_beats_a_narrower_class() {
 		metadata(30)
 	);
 }
+
+fn account_rule(name: &str) -> Rule {
+	rule(Scope::Account(name.into()), None, Mode::Full, 30)
+}
+
+#[test]
+fn removing_two_accounts_at_once_keeps_both_removals() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let names: Vec<String> = (0..8).map(|n| format!("user-{n}")).collect();
+	let mut policy = Policy::default();
+	for name in &names {
+		policy.set(account_rule(name));
+	}
+	policy.set(rule(Scope::Server, None, Mode::Metadata, 30));
+	save(dir.path(), &policy).expect("save");
+
+	let barrier = std::sync::Arc::new(std::sync::Barrier::new(names.len()));
+	let threads: Vec<_> = names
+		.iter()
+		.cloned()
+		.map(|name| {
+			let root = dir.path().to_path_buf();
+			let barrier = std::sync::Arc::clone(&barrier);
+			std::thread::spawn(move || {
+				barrier.wait();
+				forget_account(&root, &name).expect("forget")
+			})
+		})
+		.collect();
+	for thread in threads {
+		assert_eq!(thread.join().expect("thread"), 1);
+	}
+
+	let left = load(dir.path()).expect("load").rules;
+	assert_eq!(
+		left.into_iter().map(|rule| rule.scope).collect::<Vec<_>>(),
+		vec![Scope::Server],
+		"no removal brought back a rule another one had dropped"
+	);
+}
+
+#[test]
+fn a_removal_and_a_change_made_at_once_both_stay() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let mut policy = Policy::default();
+	policy.set(account_rule("gone"));
+	save(dir.path(), &policy).expect("save");
+
+	let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+	let changer = {
+		let root = dir.path().to_path_buf();
+		let barrier = std::sync::Arc::clone(&barrier);
+		std::thread::spawn(move || {
+			barrier.wait();
+			update(&root, |policy| {
+				policy.set(account_rule("kept"));
+				Ok(())
+			})
+			.expect("update");
+		})
+	};
+	barrier.wait();
+	forget_account(dir.path(), "gone").expect("forget");
+	changer.join().expect("thread");
+
+	let left = load(dir.path()).expect("load");
+	assert!(left.holds_account("kept"), "the change was not lost");
+	assert!(!left.holds_account("gone"), "the removal was not undone");
+}
+
+#[test]
+fn a_policy_without_rules_for_the_account_is_neither_locked_nor_written() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	assert_eq!(forget_account(dir.path(), "dora").expect("forget"), 0);
+	assert!(
+		std::fs::read_dir(dir.path()).expect("dir").next().is_none(),
+		"nothing was created"
+	);
+	let mut policy = Policy::default();
+	policy.set(account_rule("erin"));
+	save(dir.path(), &policy).expect("save");
+	let before = std::fs::read(dir.path().join("policy.json")).expect("read");
+	assert_eq!(forget_account(dir.path(), "dora").expect("forget"), 0);
+	assert_eq!(
+		std::fs::read(dir.path().join("policy.json")).expect("read"),
+		before
+	);
+}

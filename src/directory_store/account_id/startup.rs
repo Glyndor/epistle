@@ -170,6 +170,9 @@ impl AccountStore {
 			Ok(())
 		})?;
 		*self.static_ids.write().expect("store lock") = ids;
+		// The directory the servers read was built before the identifiers of
+		// the static accounts were known to the store.
+		self.rebuild_directory();
 		self.publish_ids(&self.dynamic.read().expect("store lock"));
 		Ok(done)
 	}

@@ -100,6 +100,7 @@ impl AccountStore {
 	pub(super) fn reserve_removal(
 		&self,
 		name: &str,
+		data_dir: &Path,
 		authorize: impl FnOnce(&DynamicAccount) -> bool,
 	) -> Result<Reserved, StoreError> {
 		let token = uuid::Uuid::now_v7().to_string();
@@ -111,13 +112,19 @@ impl AccountStore {
 				.iter()
 				.find(|account| account.name == name)
 				.ok_or_else(|| StoreError::NotFound(name.to_string()))?;
+			// Asked first, so a caller that may not remove the account learns
+			// nothing about the stores it would have to read.
 			if !authorize(account) {
 				return Err(StoreError::NotFound(name.to_string()));
 			}
+			// Read under the same lock as the reservation and before it is made:
+			// a store that cannot be understood stops the removal before anything
+			// of the account changes, the account included. Reading writes nothing,
+			// so a failure leaves the file as it was.
+			super::check_stores(data_dir)?;
 			// Found out before anything is destroyed: the removal retires the
 			// account's identifier at its end and cannot do it with a
-			// registry that cannot be read. Asked after `authorize`, so a
-			// caller that may not touch the account learns nothing.
+			// registry that cannot be read.
 			self.check_account_id_registry()?;
 			addresses.clone_from(&account.addresses);
 			id = account.id;

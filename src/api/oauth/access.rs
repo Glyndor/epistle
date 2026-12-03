@@ -1,6 +1,7 @@
 //! Only locally issued, scoped access tokens authenticate JMAP.
 
 use crate::api::{ApiState, Credential, Principal};
+use crate::directory_store::AccountId;
 use crate::jwt::{self, Algorithm, Claims, Validation};
 
 impl super::AuthzServer {
@@ -39,6 +40,10 @@ impl super::AuthzServer {
 			return None;
 		}
 		super::scopes::Scopes::parse(claims.string("scope")?)?;
+		// A token bound to an account identifier carries a well-formed one.
+		if let Some(bound) = claims.raw.get("aid") {
+			bound.as_str()?.parse::<AccountId>().ok()?;
+		}
 		let id = claims.string("jti")?;
 		if id.len() != 43
 			|| !id
@@ -68,6 +73,21 @@ impl ApiState {
 		}
 		let account = claims.string("sub")?;
 		if self.store().is_locked(account) || !self.accounts().iter().any(|a| a.name == account) {
+			return None;
+		}
+		// A token is the token of the account generation it was issued to. The
+		// `aid` claim names it, and it has to be the identifier the account
+		// with that name holds now: a new account that took the name of a
+		// removed one holds another, and an account that holds one refuses a
+		// token that names none, so a token issued before the identifier was
+		// kept stops working once the account has one. A token with no `aid`
+		// is judged by the name only while the account holds no identifier
+		// (an account of an external directory).
+		let bound = match claims.raw.get("aid") {
+			Some(value) => Some(value.as_str()?.parse::<AccountId>().ok()?),
+			None => None,
+		};
+		if self.store().account_id(account) != bound {
 			return None;
 		}
 		let scopes = super::scopes::Scopes::parse(claims.string("scope")?)?.into_vec();

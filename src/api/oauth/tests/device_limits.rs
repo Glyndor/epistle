@@ -52,6 +52,7 @@ fn grant(client: Option<(bool, u64)>, expires_at: u64) -> super::DeviceGrant {
 		scopes: crate::api::oauth::scopes::Scopes::requested(None).unwrap(),
 		user_code: "AAAA-AAAA".to_string(),
 		approved_account: None,
+		approved_id: None,
 		expires_at,
 		next_poll_at: 0,
 		client,

@@ -2,12 +2,18 @@
 //! record an acceptance or an outcome, and the gate that holds
 //! transactional mail while the evidence does not verify.
 //!
-//! The retention policy is read again on [`EvidenceService::reload`]; a
-//! policy that cannot be read keeps the last good one and is reported, never
-//! replaced by a looser default.
+//! The retention policy is read again on [`EvidenceService::reload`], and
+//! whenever `policy.json` is no longer the file that was read (one `stat`
+//! per question, see `stamp`): the rules of an account that was removed do
+//! not outlive the account in a copy in memory. A policy that cannot be read
+//! keeps the last good rules of the server and of the tenants, which are
+//! reported, but not those of single accounts: a rule that may have been
+//! removed is not applied to whoever holds the name now: until the file reads
+//! again, an account falls back to the rule of its tenant or the server's.
+//! The server and tenant rules are never replaced by a looser default.
 
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+use std::sync::{Mutex, RwLock};
 
 use uuid::Uuid;
 
@@ -19,6 +25,9 @@ use super::record::{
 	bounded, sha256, to_hex,
 };
 use crate::storage::MessageCrypto;
+
+mod stamp;
+use stamp::Stamp;
 
 /// The directory of kept messages, under the evidence root.
 pub const MESSAGES_DIR: &str = "messages";
@@ -98,6 +107,8 @@ pub struct EvidenceService {
 	chain: Chain,
 	tenants: Vec<(String, Vec<String>)>,
 	policy: RwLock<Policy>,
+	/// What `policy.json` was when `policy` was read from it.
+	policy_stamp: Mutex<Stamp>,
 	policy_error: RwLock<Option<String>>,
 	gate: RwLock<Gate>,
 	crypto: MessageCrypto,
@@ -160,6 +171,9 @@ impl EvidenceService {
 	) -> std::io::Result<Self> {
 		let root = root_of(data_dir);
 		let chain = Chain::open(&root)?;
+		// Stamped before it is read: a change in between is read at the next
+		// question.
+		let stamp = Stamp::of(&root);
 		let policy = super::policy::load(&root)?;
 		let quota = super::quota::Quota::start(&root, super::quota::Limits::default());
 		// After the log is read, so that this start is judged by the log alone and
@@ -174,6 +188,7 @@ impl EvidenceService {
 			chain,
 			tenants,
 			policy: RwLock::new(policy),
+			policy_stamp: Mutex::new(stamp),
 			policy_error: RwLock::new(None),
 			gate: RwLock::new(Gate {
 				reason: Some(NOT_VERIFIED_YET.into()),
@@ -229,9 +244,12 @@ impl EvidenceService {
 		}
 	}
 
-	/// Read the policy again. On failure the last good policy stays in force
-	/// and the error is kept for `epistle status`.
+	/// Read the policy again. On failure the last good rules of the server and
+	/// of the tenants stay in force, the rules of single accounts do not (the
+	/// file may be unreadable because they were removed), and the error is
+	/// kept for `epistle status`.
 	pub fn reload(&self) {
+		let stamp = Stamp::of(&self.root);
 		match super::policy::load(&self.root) {
 			Ok(policy) => {
 				if let Ok(mut current) = self.policy.write() {
@@ -242,11 +260,36 @@ impl EvidenceService {
 				}
 			}
 			Err(error) => {
-				tracing::warn!(%error, "evidence policy unreadable; keeping the last good one");
+				tracing::warn!(
+					%error,
+					"evidence policy unreadable; keeping the last good rules of the server and the tenants"
+				);
+				if let Ok(mut current) = self.policy.write() {
+					current
+						.rules
+						.retain(|rule| !matches!(rule.scope, super::policy::Scope::Account(_)));
+				}
 				if let Ok(mut kept) = self.policy_error.write() {
 					*kept = Some(error.to_string());
 				}
 			}
+		}
+		if let Ok(mut seen) = self.policy_stamp.lock() {
+			*seen = stamp;
+		}
+	}
+
+	/// Read the policy again when the file is not the one that was read, so
+	/// that a rule removed from it stops applying at once and not at the next
+	/// periodic reload.
+	fn refresh_policy(&self) {
+		let now = Stamp::of(&self.root);
+		let unchanged = self
+			.policy_stamp
+			.lock()
+			.is_ok_and(|seen| seen.unchanged_since(now));
+		if !unchanged {
+			self.reload();
 		}
 	}
 
@@ -309,6 +352,7 @@ impl EvidenceService {
 	/// transactional evidence at its default.
 	pub fn retention(&self, account: &str, from: &str, class: MailClass) -> Option<Retention> {
 		let tenant = self.tenant_of(from);
+		self.refresh_policy();
 		match self.policy.read() {
 			Ok(policy) => policy.retention(account, tenant.as_deref(), class),
 			Err(_) => Policy::default().retention(account, tenant.as_deref(), class),

@@ -22,6 +22,7 @@ fn start(dir: &std::path::Path, n: u64, session: &SessionCap) -> Started {
 		token: &token,
 		family: &family,
 		account: "alice",
+		account_id: None,
 		scope: "read",
 		credential: "",
 	};
