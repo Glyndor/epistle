@@ -82,8 +82,9 @@ repaired or removed; removing it issues every identifier again. A backup of the
 file is worth keeping with the rest of the data directory. The log never
 quotes the file, which holds account names.
 
-The identifier is not exposed through SCIM, which keeps the account name as its
-`id`.
+JMAP shows the identifier as `accountId` and SCIM shows it as `id`, for an
+account that holds one, and both still take the account name as input. The API
+guide describes both.
 
 ### Identifier in the records
 

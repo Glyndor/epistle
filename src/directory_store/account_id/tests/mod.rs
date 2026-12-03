@@ -8,3 +8,4 @@ mod lifecycle;
 mod lookup;
 mod registry_file;
 mod startup;
+mod wire;

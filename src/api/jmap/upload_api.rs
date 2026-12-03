@@ -32,7 +32,8 @@ pub(super) fn recheck(
 
 /// `POST /jmap/upload/{accountId}` (RFC 8620 §6.1): store an uploaded blob and
 /// return its id, type and size. Blobs live in the account's partition,
-/// `<data_dir>/blobs/accounts/<account>/`.
+/// `<data_dir>/blobs/accounts/<account>/`. `accountId` is the account's
+/// identifier, or its name.
 pub async fn upload(
 	State(state): State<ApiState>,
 	Extension(auth): Extension<MatchedAuth>,
@@ -48,6 +49,11 @@ pub async fn upload(
 	{
 		return jmap_error(StatusCode::UNAUTHORIZED, "forbidden", "missing write scope");
 	}
+	// The URL names the account by its identifier or, as older clients stored
+	// it, by its name.
+	let Some(account) = state.store().resolve_wire_id(&account) else {
+		return jmap_error(StatusCode::NOT_FOUND, "notFound", "account not found");
+	};
 	let Some(view) = state.accounts().into_iter().find(|a| a.name == account) else {
 		return jmap_error(StatusCode::NOT_FOUND, "notFound", "account not found");
 	};
@@ -222,7 +228,7 @@ pub async fn upload(
 	(
 		StatusCode::OK,
 		Json(json!({
-			"accountId": account,
+			"accountId": state.store().account_wire_id(&account),
 			"blobId": blob_id,
 			"type": content_type,
 			"size": body.len(),

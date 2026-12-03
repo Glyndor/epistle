@@ -8,9 +8,9 @@
 //! but not modelled — SCIM servers are required by RFC 7643 §3 to ignore
 //! unknown attributes, and we do.
 //!
-//! `id` equals the account login name. SCIM treats it as an opaque
-//! identifier; we set it to the same string the IdP sees in `userName`, so
-//! a round trip stays unambiguous.
+//! `id` is the account's identifier (a UUID), or the login name for an account
+//! that holds none, and `userName` is the login name. SCIM treats `id` as an
+//! opaque identifier; a route that takes one also takes the login name.
 
 use serde::{Deserialize, Serialize};
 
@@ -58,8 +58,9 @@ pub struct Name {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct User {
-	/// Server-assigned identifier (the account login name). RFC 7644 §3.3
-	/// requires it be unique and stable.
+	/// Server-assigned identifier: the account's `AccountId`, or the login
+	/// name while it holds none. RFC 7644 §3.3 requires it be unique and
+	/// stable.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub id: Option<String>,
 	/// SCIM schema URN — always `USER_SCHEMA`. Multiple schemas are
@@ -69,7 +70,7 @@ pub struct User {
 	/// External Id, preserved verbatim so an IdP round trip is lossless.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub external_id: Option<String>,
-	/// The account login name. Also used as `id`.
+	/// The account login name.
 	pub user_name: String,
 	/// Display name (optional; we surface it on reads when present).
 	#[serde(default, skip_serializing_if = "Option::is_none")]

@@ -4,10 +4,14 @@
 //! (`POST /api/v1/accounts`, `DELETE /api/v1/accounts/{name}`), so SCIM and
 //! the operator-facing CLI see one consistent account model.
 //!
-//! `id` is the account login name. SCIM treats it as an opaque identifier;
-//! using the same string for `id` and `userName` keeps IdP round trips
-//! unambiguous. We do not honour `userName` changes (`PUT` and `PATCH` both
-//! reject them): the account name is the directory's primary key, and
+//! `id` is the account's identifier (its `AccountId`, a UUID), or the login name
+//! for an account that holds none. SCIM treats it as opaque and stable, and
+//! unlike the name the identifier is not handed out again when an account is
+//! deleted and made again under the same name. `userName` is the login name.
+//! Every route that takes an `{id}` also takes the login name, so an identity
+//! provider that stored the name keeps working; it learns the identifier from
+//! the next response. We do not honour `userName` changes (`PUT` and `PATCH`
+//! both reject them): the account name is the directory's primary key, and
 //! renaming a primary key would orphan every dependent record (mailbox,
 //! quota, scram credentials).
 //!
@@ -48,7 +52,8 @@ pub use patch::patch_user;
 pub use put::put_user;
 
 /// Build a SCIM `User` JSON from a `DynamicAccount` (RFC 7643 §4.1). The
-/// `id` is the account name; `active` mirrors `disabled`; `emails` carries
+/// `id` is the account identifier, or the name while it has none; `userName`
+/// is the name. `active` mirrors `disabled`; `emails` carries
 /// every address the account owns. `password` is intentionally never
 /// rendered (RFC 7643 §8.2 marks it write-only).
 fn render_user(account: &DynamicAccount) -> User {
@@ -67,7 +72,7 @@ fn render_user(account: &DynamicAccount) -> User {
 		})
 		.collect();
 	User {
-		id: Some(account.name.clone()),
+		id: Some(crate::directory_store::wire_id(&account.name, account.id)),
 		schemas: vec![USER_SCHEMA.to_string()],
 		external_id: None,
 		user_name: account.name.clone(),
@@ -87,6 +92,16 @@ fn scim_resource<T: serde::Serialize>(status: StatusCode, value: T) -> impl Into
 		[(axum::http::header::CONTENT_TYPE, CONTENT_TYPE)],
 		Json(body),
 	)
+}
+
+/// The account name an `{id}` of a route stands for: the identifier of an
+/// account, or a name. An identifier no account holds is kept as it came, so
+/// the lookup that follows answers `404` for it like for an unknown name.
+fn path_name(state: &ApiState, id: &str) -> String {
+	state
+		.store()
+		.resolve_wire_id(id)
+		.unwrap_or_else(|| id.to_string())
 }
 
 /// Look up a dynamic account by name. `NotFound` becomes a SCIM 404; any
@@ -422,14 +437,15 @@ pub async fn create_user(
 	Ok(scim_resource(StatusCode::CREATED, render_user(&stored)))
 }
 
-/// `GET /Users/{id}`.
+/// `GET /Users/{id}`, where `id` is the account's identifier or its name.
 pub async fn get_user(
 	State(state): State<ApiState>,
 	Extension(auth): Extension<MatchedAuth>,
 	Path(id): Path<String>,
 ) -> Result<impl IntoResponse, ScimError> {
 	let principal = Principal::for_token(&state, &auth);
-	let account = lookup_in_scope(&state, &principal, &id)?;
+	let name = path_name(&state, &id);
+	let account = lookup_in_scope(&state, &principal, &name)?;
 	Ok(scim_resource(StatusCode::OK, render_user(&account)))
 }
 
@@ -446,7 +462,8 @@ pub async fn delete_user(
 	Path(id): Path<String>,
 ) -> Result<impl IntoResponse, ScimError> {
 	let principal = Principal::for_token(&state, &auth);
-	let account = lookup_in_scope(&state, &principal, &id)?;
+	let name = path_name(&state, &id);
+	let account = lookup_in_scope(&state, &principal, &name)?;
 	if !principal.admits_suspended(account.disabled) {
 		return Err(ScimError::forbidden(REMOVING));
 	}
@@ -457,7 +474,7 @@ pub async fn delete_user(
 	let removal_state = state.clone();
 	crate::api::account_removal::remove(
 		&state,
-		&id,
+		&name,
 		QueuePolicy::Drain,
 		crate::api::account_removal::Via::Scim,
 		client_ip.0,
