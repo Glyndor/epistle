@@ -26,6 +26,7 @@ use crate::antispam::sender_lists::{Entry, EntryError, MAX_ENTRIES, Matcher};
 mod compiled;
 
 pub use compiled::Compiled;
+use compiled::Direction;
 
 /// Which of the four lists a change or a read is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -232,13 +233,21 @@ impl AddressRules {
 	/// is ignored by the matcher, but a list that has entries stays a
 	/// restriction: see [`Compiled`].
 	pub fn compile(&self) -> Compiled {
+		let deny_from = Matcher::new(&self.deny_from);
+		let deny_to = Matcher::new(&self.deny_to);
 		Compiled::new(
-			Matcher::new(&self.allow_from),
-			!self.allow_from.is_empty(),
-			Matcher::new(&self.deny_from),
-			Matcher::new(&self.allow_to),
-			!self.allow_to.is_empty(),
-			Matcher::new(&self.deny_to),
+			Direction {
+				allow: Matcher::new(&self.allow_from),
+				restrict: !self.allow_from.is_empty(),
+				deny_unparsed: !self.deny_from.is_empty() && deny_from.is_empty(),
+				deny: deny_from,
+			},
+			Direction {
+				allow: Matcher::new(&self.allow_to),
+				restrict: !self.allow_to.is_empty(),
+				deny_unparsed: !self.deny_to.is_empty() && deny_to.is_empty(),
+				deny: deny_to,
+			},
 		)
 	}
 }

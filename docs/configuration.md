@@ -2769,7 +2769,9 @@ when the file is read, with the name of the key, and the server does not start
 until it is fixed. An entry that is not an address or a domain is not refused:
 its list keeps restricting, so the account refuses everybody it names, and the
 log (`epistle config-check` for an alias) says so until `epistle account rules
-clear`, or `epistle alias rules clear`, or the file, is fixed. The comparison is
+clear`, or `epistle alias rules clear`, or the file, is fixed. The same happens
+in `deny_from` and `deny_to`: a list whose entries do not parse refuses
+everybody, and the log says so. The comparison is
 without regard to case, also for the local part, so an entry for
 `bob@example.org` also accepts `BOB@example.org`, although RFC 5321 makes the
 local part case-sensitive.
