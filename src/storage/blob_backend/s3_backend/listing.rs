@@ -14,6 +14,22 @@ impl S3Backend {
 		inner: &Inner,
 		keep: impl Fn(&str) -> bool,
 	) -> Result<Vec<String>, BlobError> {
+		Self::walk(inner, keep, false).await
+	}
+
+	/// Ask the bucket for one key: whether it can be listed at all, without
+	/// walking it. An error is the answer `list_keys` would have given.
+	pub(super) async fn probe(inner: &Inner) -> Result<(), BlobError> {
+		Self::walk(inner, |_| false, true).await.map(|_| ())
+	}
+
+	/// The walk behind `list_keys` and `probe`. A probe asks for a page of one
+	/// key and stops after it.
+	async fn walk(
+		inner: &Inner,
+		keep: impl Fn(&str) -> bool,
+		probe: bool,
+	) -> Result<Vec<String>, BlobError> {
 		let mut next_continuation: Option<String> = None;
 		let mut out = Vec::new();
 		let mut pages = 0usize;
@@ -35,6 +51,14 @@ impl S3Backend {
 						urlencode(token),
 					),
 					format!("continuation-token={}&list-type=2", urlencode(token)),
+				),
+				None if probe => (
+					format!(
+						"{}/{}/?list-type=2&max-keys=1",
+						inner.endpoint.trim_end_matches('/'),
+						inner.bucket,
+					),
+					"list-type=2&max-keys=1".to_string(),
 				),
 				None => (
 					format!(
@@ -89,6 +113,9 @@ impl S3Backend {
 			}
 			let body_bytes = read_capped(response, inner.limits.listing).await?;
 			let body = parse_list(&body_bytes)?;
+			if probe {
+				break;
+			}
 			for entry in body.contents {
 				if !keep(&entry.key) {
 					continue;

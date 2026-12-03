@@ -69,3 +69,23 @@ fn list_from_a_fresh_disk_backend_is_empty() {
 	assert!(ids.is_ok(), "{ids:?}");
 	assert_eq!(ids.unwrap().len(), 0, "a fresh dir has zero blobs");
 }
+
+#[test]
+fn a_fresh_disk_backend_is_usable() {
+	let dir = tmp_data_dir();
+	let backend = FsBackend::new(dir.path().to_path_buf());
+	let rt = runtime();
+	let usable = rt.block_on(async move { backend.check_usable().await });
+	assert!(usable.is_ok(), "{usable:?}");
+}
+
+#[test]
+fn a_disk_backend_whose_folder_cannot_be_read_is_not_usable() {
+	let dir = tmp_data_dir();
+	// A file where the blob folder should be: it cannot be listed.
+	std::fs::write(dir.path().join("blobs"), b"not a folder").expect("write");
+	let backend = FsBackend::new(dir.path().to_path_buf());
+	let rt = runtime();
+	let usable = rt.block_on(async move { backend.check_usable().await });
+	assert!(matches!(usable, Err(BlobError::Io(_))), "{usable:?}");
+}

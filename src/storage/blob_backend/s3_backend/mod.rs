@@ -264,6 +264,11 @@ impl BlobBackend for S3Backend {
 		})
 	}
 
+	fn check_usable(&self) -> BoxFuture<'static, ()> {
+		let inner = self.inner.clone();
+		Box::pin(async move { Self::probe(&inner).await })
+	}
+
 	fn purge_account(&self, account: &BlobAccount) -> BoxFuture<'static, u64> {
 		Self::purge(self.inner.clone(), account.clone())
 	}

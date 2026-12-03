@@ -272,7 +272,8 @@ fn process_held(
 ///    identifier its row held, and the retention rules written for it alone.
 ///
 /// Before step 3, the stores the removal changes later (the refresh tokens and
-/// their identifiers, the evidence policy, the class bindings) are read: one
+/// their identifiers, the evidence policy, the class bindings) are read, and
+/// the blob store is asked whether it can be listed: one
 /// that cannot be understood stops the removal with nothing destroyed.
 /// 6. Drop the per-account Bayesian rows so a recreated name does not
 ///    inherit the previous user's training. Tolerates a missing
@@ -348,6 +349,14 @@ pub async fn remove_account_on(
 	if store.dynamic(name).is_none() {
 		return Err(StoreError::NotFound(name.to_string()));
 	}
+	// The blob store is the one that cannot be read without a request, so it
+	// is asked here, before anything is destroyed: a bucket that does not
+	// answer must not be found out after the rest of the account is gone.
+	blobs.check_usable().await.map_err(|error| {
+		StoreError::Io(std::io::Error::other(format!(
+			"the blob store cannot be listed; the account was not removed: {error}"
+		)))
+	})?;
 	let _running = store.running_removal(name)?;
 	let reserved = store.reserve_removal(name, data_dir, authorize)?;
 	let addresses = reserved.addresses;
