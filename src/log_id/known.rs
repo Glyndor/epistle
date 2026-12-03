@@ -9,7 +9,9 @@
 
 use std::sync::PoisonError;
 
-use super::{PROCESS, Pseudonymizer};
+#[cfg(not(test))]
+use super::PROCESS;
+use super::Pseudonymizer;
 use crate::directory_store::AccountId;
 
 impl Pseudonymizer {
@@ -30,14 +32,22 @@ static TEST_IDS: std::sync::Mutex<Vec<(String, AccountId)>> = std::sync::Mutex::
 /// The identifier the account `name` holds, when the process knows it: only
 /// the server publishes identifiers (see [`super::load_ids`]).
 pub fn id_of(name: &str) -> Option<AccountId> {
+	// A test never reads the process table: every test of the process opens
+	// stores that publish their own identifiers for the same few names, and
+	// what one of them stamped on a record would belong to another's account.
+	// A test that needs an identifier forces it with `set_for_tests`.
 	#[cfg(test)]
 	{
 		let forced = TEST_IDS.lock().unwrap_or_else(PoisonError::into_inner);
-		if let Some((_, id)) = forced.iter().find(|(known, _)| known == name) {
-			return Some(*id);
-		}
+		forced
+			.iter()
+			.find(|(known, _)| known == name)
+			.map(|(_, id)| *id)
 	}
-	PROCESS.get()?.id_of(name)
+	#[cfg(not(test))]
+	{
+		PROCESS.get()?.id_of(name)
+	}
 }
 
 /// Make `id_of(name)` answer `id` in a unit test, whatever the process table

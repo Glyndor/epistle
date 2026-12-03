@@ -48,15 +48,17 @@ fn the_sink_writes_the_identifier_the_account_holds() {
 	let rig = rig(ON);
 	let id = AccountId::new();
 	// The one test that gives this name an identifier, and it never changes.
-	crate::log_id::set_for_tests("alice", id);
-	let (queued, release_at) = submit(&rig, "alice", &["bob@example.org"]);
+	// The name is this test's own: the table is shared by every test of the
+	// process, and a common name would hand its identifier to the others.
+	crate::log_id::set_for_tests("undo-id-sink", id);
+	let (queued, release_at) = submit(&rig, "undo-id-sink", &["bob@example.org"]);
 	let pending = rig.store.due(release_at).expect("due");
 	let pending = pending
 		.iter()
 		.find(|entry| entry.id == queued)
 		.expect("pending");
 	let held = rig.store.claim(pending).expect("claim").expect("held");
-	assert_eq!(held.account, "alice");
+	assert_eq!(held.account, "undo-id-sink");
 	assert_eq!(held.account_id, Some(id));
 }
 
