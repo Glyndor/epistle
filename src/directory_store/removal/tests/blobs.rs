@@ -1,0 +1,163 @@
+//! The blobs an account owns are deleted from the store that holds them: its
+//! partition, and the blobs of the shared pool older versions wrote whose
+//! `.owner` names it, in the flat and the sharded layout, with their
+//! sidecars. Another account's blobs, and blobs no one is recorded as owning,
+//! stay. A store that fails to delete stops the removal.
+
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+
+use uuid::Uuid;
+
+use super::base::{seed, store_and_spool};
+use super::*;
+use crate::api::jmap::blob_path;
+use crate::storage::{BlobAccount, BlobBackend, BlobError, FsBackend};
+
+type Wait<'a, T> = Pin<Box<dyn Future<Output = Result<T, BlobError>> + Send + 'a>>;
+
+/// Write a payload of the shared pool, with the sidecars a recorded owner
+/// has: sharded, or flat as the oldest versions wrote it.
+fn shared(dir: &Path, owner: Option<&str>, flat: bool) -> Uuid {
+	let id = Uuid::now_v7();
+	let payload: PathBuf = if flat {
+		blob_path::blob_root(dir).join(id.to_string())
+	} else {
+		blob_path::write_path(dir, id, "")
+	};
+	std::fs::create_dir_all(payload.parent().expect("parent")).expect("mkdir");
+	std::fs::write(&payload, b"shared payload").expect("payload");
+	std::fs::write(sidecar(&payload, ".type"), b"text/plain").expect("type");
+	if let Some(owner) = owner {
+		std::fs::write(sidecar(&payload, ".owner"), owner).expect("owner");
+	}
+	id
+}
+
+fn sidecar(payload: &Path, suffix: &str) -> PathBuf {
+	let mut name = payload.as_os_str().to_owned();
+	name.push(suffix);
+	PathBuf::from(name)
+}
+
+/// Write a payload in the partition of `account`, with its sidecars.
+fn partitioned(dir: &Path, account: &str) -> Uuid {
+	let id = Uuid::now_v7();
+	let partition = BlobAccount::new(account).expect("account");
+	let payload = blob_path::account_path(dir, &partition, id, "").expect("path");
+	std::fs::create_dir_all(payload.parent().expect("parent")).expect("mkdir");
+	std::fs::write(&payload, b"payload").expect("payload");
+	std::fs::write(sidecar(&payload, ".owner"), account).expect("owner");
+	id
+}
+
+async fn readable(dir: &Path, account: &str, id: Uuid) -> bool {
+	let backend = FsBackend::new(dir.to_path_buf());
+	let account = BlobAccount::new(account).expect("account");
+	backend.get(&account, id, "").await.expect("get").is_some()
+}
+
+#[tokio::test]
+async fn every_blob_of_the_account_goes_and_the_others_stay() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let (store, spool) = store_and_spool(dir.path());
+	seed(dir.path(), &store, &spool, "dora");
+	let own = partitioned(dir.path(), "dora");
+	let older_sharded = shared(dir.path(), Some("dora"), false);
+	let older_flat = shared(dir.path(), Some("dora"), true);
+	let erin = partitioned(dir.path(), "erin");
+	let erin_shared = shared(dir.path(), Some("erin"), false);
+	let unowned = shared(dir.path(), None, false);
+
+	remove_account(&store, &spool, dir.path(), "dora", QueuePolicy::Drain, None)
+		.await
+		.expect("remove");
+
+	// A new account with the name finds none of what the first one stored.
+	seed(dir.path(), &store, &spool, "dora");
+	for id in [own, older_sharded, older_flat] {
+		assert!(!readable(dir.path(), "dora", id).await, "{id} is gone");
+	}
+	assert!(!blob_path::write_path(dir.path(), older_sharded, ".owner").exists());
+	assert!(!blob_path::write_path(dir.path(), older_sharded, ".type").exists());
+	assert!(
+		!blob_path::blob_root(dir.path())
+			.join(older_flat.to_string())
+			.exists()
+	);
+	assert!(
+		readable(dir.path(), "erin", erin).await,
+		"another account's partition"
+	);
+	assert!(
+		blob_path::write_path(dir.path(), erin_shared, "").exists(),
+		"another account's shared blob"
+	);
+	assert!(
+		blob_path::write_path(dir.path(), unowned, "").exists(),
+		"a blob nobody is recorded as owning is not the account's to delete"
+	);
+}
+
+/// A blob store that cannot delete.
+struct Refusing;
+
+impl BlobBackend for Refusing {
+	fn get(&self, _: &BlobAccount, _: Uuid, _: &str) -> Wait<'_, Option<Vec<u8>>> {
+		Box::pin(async { Ok(None) })
+	}
+
+	fn put(&self, _: &BlobAccount, _: Uuid, _: &str, _: &[u8]) -> Wait<'_, ()> {
+		Box::pin(async { Ok(()) })
+	}
+
+	fn delete(&self, _: &BlobAccount, _: Uuid, _: &str) -> Wait<'_, ()> {
+		Box::pin(async { Ok(()) })
+	}
+
+	fn list(&self) -> Wait<'_, Vec<Uuid>> {
+		Box::pin(async { Ok(Vec::new()) })
+	}
+
+	fn purge_account(&self, _: &BlobAccount) -> Wait<'_, u64> {
+		Box::pin(async { Err(BlobError::Remote("the bucket does not answer".to_string())) })
+	}
+}
+
+#[tokio::test]
+async fn a_blob_store_that_fails_stops_the_removal_with_the_mailbox_in_place() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let (store, spool) = store_and_spool(dir.path());
+	seed(dir.path(), &store, &spool, "dora");
+
+	let result = remove_account_on(
+		&store,
+		&spool,
+		dir.path(),
+		"dora",
+		QueuePolicy::Drain,
+		None,
+		&Refusing,
+		|_| true,
+	)
+	.await;
+
+	assert!(matches!(result, Err(StoreError::Io(_))), "{result:?}");
+	assert!(store.dynamic_account("dora").is_some());
+	assert!(dir.path().join("accounts/dora/new/first.eml").exists());
+}
+
+#[tokio::test]
+async fn a_blob_store_that_cannot_walk_its_pool_is_not_an_empty_one() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let (store, spool) = store_and_spool(dir.path());
+	seed(dir.path(), &store, &spool, "dora");
+	// A file where the pool's folder should be: it cannot be listed.
+	std::fs::write(dir.path().join("blobs"), b"not a folder").expect("write");
+
+	let result = remove_account(&store, &spool, dir.path(), "dora", QueuePolicy::Drain, None).await;
+
+	assert!(matches!(result, Err(StoreError::Io(_))), "{result:?}");
+	assert!(store.dynamic_account("dora").is_some());
+}

@@ -120,9 +120,11 @@ pub async fn authorize(
 		return oauth_error("server_error");
 	};
 	let now = now_secs();
+	let account_id = state.store().account_id(&account);
 	let grant = AuthCode {
 		scopes,
 		account,
+		account_id,
 		code_challenge,
 		expires_at: now + CODE_TTL_SECS,
 		redirect_uri: fields.get("redirect_uri").cloned(),
@@ -224,12 +226,12 @@ pub async fn token(
 				return oauth_error("invalid_request");
 			}
 			match super::device::redeem_device_code(authz, device_code) {
-				Ok((account, scopes)) => grant_tokens(&state, authz, &account, &scopes, now_secs()),
+				Ok(authorized) => grant_tokens(&state, authz, &authorized, now_secs()),
 				Err(refusal) => refusal.response(),
 			}
 		}
 		Some("authorization_code") => match redeem_authorization_code(authz, &fields) {
-			Ok((account, scopes)) => grant_tokens(&state, authz, &account, &scopes, now_secs()),
+			Ok(authorized) => grant_tokens(&state, authz, &authorized, now_secs()),
 			Err(refusal) => refusal.response(),
 		},
 		Some("refresh_token") => redeem_refresh_token(&state, authz, &fields, now_secs()),
@@ -244,7 +246,7 @@ pub async fn token(
 fn redeem_authorization_code(
 	authz: &super::AuthzServer,
 	fields: &std::collections::HashMap<String, String>,
-) -> Result<(String, super::scopes::Scopes), super::Refusal> {
+) -> Result<super::Authorized, super::Refusal> {
 	let code = fields.get("code").map(String::as_str).unwrap_or("");
 	let verifier = fields
 		.get("code_verifier")
@@ -286,7 +288,11 @@ fn redeem_authorization_code(
 	if !constant_time::eq(computed.as_bytes(), stored.code_challenge.as_bytes()) {
 		return Err(super::Refusal::Error("invalid_grant"));
 	}
-	Ok((stored.account, stored.scopes))
+	Ok(super::Authorized {
+		account: stored.account,
+		account_id: stored.account_id,
+		scopes: stored.scopes,
+	})
 }
 
 /// A `code_verifier` as RFC 7636 section 4.1 writes it: 43 to 128 characters

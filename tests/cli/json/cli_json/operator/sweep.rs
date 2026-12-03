@@ -284,6 +284,9 @@ const CASES: &[(&str, &[&str], Expect)] = &[
 	("storage cleanup", &[], Done),
 	("storage blobs set fs", &[], Done),
 	("storage blobs set s3", &["--endpoint", "https://s3.example.net", "--bucket", "mail", "--region", "us-east-1", "--access-key-id", "AKIAEXAMPLE", "--secret-env", "EPISTLE_SWEEP_S3", "--force"], Done),
+	// Back to the filesystem: the removal of an account below opens the blob store
+	// of the configuration, and the secret of this one is not in the environment.
+	("storage blobs set fs", &[], Done),
 	// The sweep has no [storage] key, so the run is refused before touching
 	// anything; the runs themselves are src/cli/storage/tenant_keys/tests.
 	("storage tenant-keys migrate", &["--dry-run"], Refused(1)),

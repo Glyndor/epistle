@@ -61,12 +61,26 @@ fn signed(state: &ApiState, claims: &Value) -> String {
 	.unwrap()
 }
 
+/// A token for `account` as the server issues one: with the identifier the
+/// account holds now, when it holds one.
 fn issued(state: &ApiState, account: &str, scopes: &str) -> String {
+	issued_with(state, account, state.store().account_id(account), scopes)
+}
+
+/// A token for `account` naming `id`, or none, as the release before the
+/// identifiers issued them.
+fn issued_with(
+	state: &ApiState,
+	account: &str,
+	id: Option<crate::directory_store::AccountId>,
+	scopes: &str,
+) -> String {
 	state
 		.authz()
 		.unwrap()
 		.issue_token(
 			account,
+			id,
 			&crate::api::oauth::scopes::Scopes::parse(scopes).unwrap(),
 			now(),
 		)

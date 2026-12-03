@@ -40,6 +40,7 @@ mod refresh;
 mod revocation;
 mod scopes;
 pub(in crate::api) use access::is_jmap_path;
+pub(crate) use refresh::{check as check_stores, forget_account};
 
 pub use device::{device_approve, device_authorization};
 pub use pkce::{authorize, token};
@@ -82,6 +83,10 @@ struct DeviceGrant {
 	user_code: String,
 	/// Set to the approved account identity once approved; `None` while pending.
 	approved_account: Option<String>,
+	/// The identifier the approving account held when it approved, when it
+	/// held one. A grant redeemed after the account was removed and the name
+	/// taken again is refused, not issued to the new account.
+	approved_id: Option<crate::directory_store::AccountId>,
 	/// Unix seconds after which this grant is expired.
 	expires_at: u64,
 	/// Earliest Unix second the client may poll the token endpoint again.
@@ -96,6 +101,9 @@ struct AuthCode {
 	scopes: scopes::Scopes,
 	/// The authenticated account the code was issued for.
 	account: String,
+	/// The identifier that account held when the code was issued, when it
+	/// held one (see [`DeviceGrant::approved_id`]).
+	account_id: Option<crate::directory_store::AccountId>,
 	/// The S256 `code_challenge` the redeeming `code_verifier` must match.
 	code_challenge: String,
 	/// Unix seconds after which this code is expired.
@@ -106,6 +114,16 @@ struct AuthCode {
 	/// Who asked for the code (an IPv4 address or an IPv6 /64), for the
 	/// per-client cap; `None` when the peer address was not available.
 	client: Option<(bool, u64)>,
+}
+
+/// What a redeemed grant stands for: the account that authorized it, the
+/// identifier that account held when it did, and the scopes. The identifier
+/// travels from the authorization to the token, and is never looked up again
+/// by name in between.
+struct Authorized {
+	account: String,
+	account_id: Option<crate::directory_store::AccountId>,
+	scopes: scopes::Scopes,
 }
 
 impl AuthzServer {
@@ -152,10 +170,18 @@ impl AuthzServer {
 
 	/// Sign an access-token JWT for `account`, valid for the access token
 	/// lifetime from `now`. The `sub` is the account name, which the verifier of this
-	/// server's own tokens returns as the identity. `None` only if signing
-	/// fails (fail closed).
-	fn issue_token(&self, account: &str, scopes: &scopes::Scopes, now: u64) -> Option<String> {
-		let claims = serde_json::json!({
+	/// server's own tokens returns as the identity. When the account holds an
+	/// internal identifier, the `aid` claim carries it, and the API refuses the
+	/// token once the account with that name holds another one (see
+	/// `access::oauth_principal`). `None` only if signing fails (fail closed).
+	fn issue_token(
+		&self,
+		account: &str,
+		account_id: Option<crate::directory_store::AccountId>,
+		scopes: &scopes::Scopes,
+		now: u64,
+	) -> Option<String> {
+		let mut claims = serde_json::json!({
 			"sub": account,
 			"iss": self.issuer,
 			"aud": self.audience,
@@ -164,6 +190,9 @@ impl AuthzServer {
 			"scope": scopes.as_string(),
 			"jti": self.random_code()?,
 		});
+		if let Some(id) = account_id {
+			claims["aid"] = serde_json::Value::String(id.to_string());
+		}
 		jwt::sign(&claims, Algorithm::Es256, &self.signing_key).ok()
 	}
 

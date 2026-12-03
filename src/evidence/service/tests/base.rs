@@ -129,6 +129,30 @@ fn an_unreadable_policy_keeps_the_last_good_one() {
 }
 
 #[test]
+fn a_policy_that_cannot_be_stat_is_read_once_and_not_at_every_message() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let service = service(dir.path());
+	// The evidence root becomes a file: `stat` of `policy.json` under it
+	// fails with something other than "not found".
+	std::fs::remove_dir_all(service.root()).expect("remove root");
+	std::fs::write(service.root(), b"x").expect("file in its place");
+	assert_eq!(Stamp::of(service.root()), Stamp::Unreadable);
+
+	service.retention("a", "a@x.example", MailClass::Transactional);
+	assert!(service.policy_error().is_some(), "the first read reports");
+	*service.policy_error.write().expect("lock") = None;
+	service.retention("a", "a@x.example", MailClass::Transactional);
+	assert!(service.policy_error().is_none(), "read again at a message");
+}
+
+#[test]
+fn an_unreadable_stamp_equals_itself_and_nothing_else() {
+	assert!(Stamp::Unreadable.unchanged_since(Stamp::Unreadable));
+	assert!(!Stamp::Unreadable.unchanged_since(Stamp::Absent));
+	assert!(!Stamp::Absent.unchanged_since(Stamp::Unreadable));
+}
+
+#[test]
 fn the_gate_holds_and_releases() {
 	let dir = tempfile::tempdir().expect("tempdir");
 	let service = service(dir.path());
@@ -452,4 +476,66 @@ fn a_clean_stop_is_recorded_only_while_the_clock_is_believed() {
 		EvidenceService::open(doubted.path(), Vec::new(), MessageCrypto::disabled()).expect("open");
 	service.record_clean_stop();
 	assert_eq!(crate::evidence::timeref::stop::read(service.root()), None);
+}
+
+fn full_rule_for(name: &str) -> Policy {
+	let mut policy = Policy::default();
+	policy.set(Rule {
+		scope: Scope::Account(name.into()),
+		class: Some(MailClass::Personal),
+		mode: Mode::Full,
+		days: 30,
+	});
+	policy
+}
+
+#[test]
+fn a_rule_of_a_removed_account_stops_applying_without_a_reload() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let service = service(dir.path());
+	super::super::super::policy::save(service.root(), &full_rule_for("dora")).expect("save");
+	// The service reads the file as soon as it is not the one it read.
+	let kept = service
+		.retention("dora", "dora@other.example", MailClass::Personal)
+		.expect("the rule applies");
+	assert_eq!((kept.mode, kept.days), (RetentionMode::Full, 30));
+
+	super::super::super::policy::forget_account(service.root(), "dora").expect("forget");
+
+	assert_eq!(
+		service.retention("dora", "dora@other.example", MailClass::Personal),
+		None,
+		"the account that takes the name does not inherit the rule"
+	);
+}
+
+#[test]
+fn when_the_policy_cannot_be_read_the_rules_of_single_accounts_stop_applying() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let service = service(dir.path());
+	let mut policy = full_rule_for("dora");
+	policy.set(Rule {
+		scope: Scope::Tenant("sena".into()),
+		class: Some(MailClass::Personal),
+		mode: Mode::Metadata,
+		days: 90,
+	});
+	super::super::super::policy::save(service.root(), &policy).expect("save");
+	assert!(
+		service
+			.retention("dora", "dora@sena.example", MailClass::Personal)
+			.is_some_and(|kept| kept.mode == RetentionMode::Full)
+	);
+
+	std::fs::write(service.root().join("policy.json"), "{").expect("corrupt");
+
+	let kept = service
+		.retention("dora", "dora@sena.example", MailClass::Personal)
+		.expect("the rule of the tenant stays");
+	assert_eq!(
+		(kept.mode, kept.days),
+		(RetentionMode::Metadata, 90),
+		"the rule of the account does not"
+	);
+	assert!(service.policy_error().is_some(), "the failure is reported");
 }

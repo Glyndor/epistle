@@ -172,16 +172,28 @@ pub(crate) fn walk(data_dir: &Path) -> Vec<(Uuid, PathBuf)> {
 pub(crate) fn walk_shared(data_dir: &Path) -> Vec<(Uuid, PathBuf)> {
 	let mut out = Vec::new();
 	let root = blob_root(data_dir);
-	collect(data_dir, &root, &mut out);
-	collect_sharded(data_dir, &root, &mut out);
+	collect(data_dir, &root, &mut out, &mut None);
+	collect_sharded(data_dir, &root, &mut out, &mut None);
 	out
+}
+
+/// [`walk_shared`] for a caller that must not take a walk that failed for an
+/// empty pool: a folder that cannot be read (anything but being absent) is an
+/// error, and so is a link at `blobs`. A pool that is not there is empty.
+pub(crate) fn try_walk_shared(data_dir: &Path) -> std::io::Result<Vec<(Uuid, PathBuf)>> {
+	let mut out = Vec::new();
+	let root = blob_root(data_dir);
+	let mut failed = None;
+	collect(data_dir, &root, &mut out, &mut failed);
+	collect_sharded(data_dir, &root, &mut out, &mut failed);
+	failed.map_or(Ok(out), Err)
 }
 
 /// The payloads in one account's partition.
 pub(crate) fn walk_account(data_dir: &Path, account: &BlobAccount) -> Vec<(Uuid, PathBuf)> {
 	let mut out = Vec::new();
 	if let Ok(dir) = account_dir(data_dir, account) {
-		collect_sharded(data_dir, &dir, &mut out);
+		collect_sharded(data_dir, &dir, &mut out, &mut None);
 	}
 	out
 }
@@ -202,12 +214,24 @@ fn partitions(data_dir: &Path) -> Vec<BlobAccount> {
 		.collect()
 }
 
+/// The first failure a walk met, other than a folder being absent. The walks
+/// that need no more than what they could read leave it as `&mut None` and
+/// never look at it.
+type Failed = Option<std::io::Error>;
+
+/// Keep `error` as the walk's failure unless a folder merely is not there.
+fn note(failed: &mut Failed, error: std::io::Error) {
+	if error.kind() != std::io::ErrorKind::NotFound && failed.is_none() {
+		*failed = Some(error);
+	}
+}
+
 /// Append the payloads two shard levels below `dir` to `out`.
-fn collect_sharded(root: &Path, dir: &Path, out: &mut Vec<(Uuid, PathBuf)>) {
-	for outer in shards_in(root, dir) {
+fn collect_sharded(root: &Path, dir: &Path, out: &mut Vec<(Uuid, PathBuf)>, failed: &mut Failed) {
+	for outer in shards_in(root, dir, failed) {
 		let outer_path = dir.join(outer.dir_name());
-		for inner in shards_in(root, &outer_path) {
-			collect(root, &outer_path.join(inner.dir_name()), out);
+		for inner in shards_in(root, &outer_path, failed) {
+			collect(root, &outer_path.join(inner.dir_name()), out, failed);
 		}
 	}
 }
@@ -220,9 +244,13 @@ fn collect_sharded(root: &Path, dir: &Path, out: &mut Vec<(Uuid, PathBuf)>) {
 /// operator's `lost+found`, a `tmp`, an uppercase `AB` or a `..`. A symlink
 /// is refused even when its name fits, because what it points at is not
 /// something this module wrote either.
-fn shards_in(root: &Path, dir: &Path) -> Vec<Shard> {
-	let Ok(entries) = crate::util::fs_walk::rooted::read_dir(root, dir) else {
-		return Vec::new();
+fn shards_in(root: &Path, dir: &Path, failed: &mut Failed) -> Vec<Shard> {
+	let entries = match crate::util::fs_walk::rooted::read_dir(root, dir) {
+		Ok(entries) => entries,
+		Err(error) => {
+			note(failed, error);
+			return Vec::new();
+		}
 	};
 	let mut present = [false; 256];
 	for entry in entries.flatten() {
@@ -248,9 +276,13 @@ fn shards_in(root: &Path, dir: &Path) -> Vec<Shard> {
 /// an uppercase spelling and anything that is not a UUID are all skipped as
 /// not written by us. The path returned is `dir` joined with that
 /// rendering, not the entry's own path.
-fn collect(root: &Path, dir: &Path, out: &mut Vec<(Uuid, PathBuf)>) {
-	let Ok(entries) = crate::util::fs_walk::rooted::read_dir(root, dir) else {
-		return;
+fn collect(root: &Path, dir: &Path, out: &mut Vec<(Uuid, PathBuf)>, failed: &mut Failed) {
+	let entries = match crate::util::fs_walk::rooted::read_dir(root, dir) {
+		Ok(entries) => entries,
+		Err(error) => {
+			note(failed, error);
+			return;
+		}
 	};
 	for entry in entries.flatten() {
 		if !entry.file_type().is_ok_and(|kind| kind.is_file()) {

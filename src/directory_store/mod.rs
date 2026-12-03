@@ -32,7 +32,7 @@ pub use masked::{MaskedAddress, MaskedAddressStore, MaskedAddressView};
 
 pub mod removal;
 pub mod trace;
-pub use removal::{QueuePolicy, Removed, remove_account, remove_account_if};
+pub use removal::{QueuePolicy, Removed, remove_account, remove_account_if, remove_account_on};
 
 pub mod sql;
 pub use sql::{SqlAccount, load_sql_accounts};
@@ -429,9 +429,24 @@ impl AccountStore {
 			.expect("masked lock")
 			.rejected(|name| self.account_id_in(&dynamic, name));
 		let hosted = self.hosted.read().expect("hosted lock").clone();
+		// A static account's identifier first, so a dynamic one of the same
+		// name takes its place, as the other per-account maps do.
+		let account_ids = self
+			.static_ids
+			.read()
+			.expect("store lock")
+			.iter()
+			.map(|(name, id)| (name.clone(), *id))
+			.chain(
+				dynamic
+					.iter()
+					.filter_map(|account| account.id.map(|id| (account.name.clone(), id))),
+			)
+			.collect::<Vec<_>>();
 		let mut dir = Directory::new(hosted.domains, address_accounts)
 			.with_password_hashes(hashes)
 			.with_display_names(display_names)
+			.with_account_ids(account_ids)
 			.with_catch_all(catch_all)
 			.with_domain_aliases(hosted.domain_aliases)
 			.with_disabled_domains(hosted.disabled)

@@ -211,6 +211,7 @@ pub async fn device_authorization(
 		scopes,
 		user_code: user_code.clone(),
 		approved_account: None,
+		approved_id: None,
 		expires_at: now + CODE_TTL_SECS,
 		next_poll_at: now,
 		client,
@@ -287,6 +288,7 @@ pub async fn device_approve(
 			{
 				return oauth_error("invalid_grant");
 			}
+			grant.approved_id = state.store().account_id(&account);
 			grant.approved_account = Some(account);
 			Json(serde_json::json!({ "status": "approved" })).into_response()
 		}
@@ -338,7 +340,7 @@ fn basic_auth(headers: &HeaderMap) -> Option<(String, String)> {
 pub fn redeem_device_code(
 	authz: &AuthzServer,
 	device_code: &str,
-) -> Result<(String, super::scopes::Scopes), super::Refusal> {
+) -> Result<super::Authorized, super::Refusal> {
 	let now = now_secs();
 	let mut devices = authz.devices.lock().unwrap_or_else(|p| p.into_inner());
 	let Some(grant) = devices.get_mut(device_code) else {
@@ -359,8 +361,13 @@ pub fn redeem_device_code(
 		return Err(super::Refusal::Error("authorization_pending"));
 	};
 	let scopes = grant.scopes.clone();
+	let account_id = grant.approved_id;
 	// Approved: consume the code (one-time) and issue the token.
 	devices.remove(device_code);
 	drop(devices);
-	Ok((account, scopes))
+	Ok(super::Authorized {
+		account,
+		account_id,
+		scopes,
+	})
 }

@@ -82,6 +82,11 @@ pub struct Directory {
 	subaddress_separators: Vec<char>,
 	/// The display name of each account that has one (account lowercased).
 	display_names: HashMap<String, String>,
+	/// The internal identifier of each account that holds one (account
+	/// lowercased): what a token of the built-in authorization server is
+	/// checked against, so one issued to a removed account does not open the
+	/// account that took its name.
+	account_ids: HashMap<String, crate::directory_store::AccountId>,
 	/// Per-domain catch-all account: mail for an otherwise-unknown local user
 	/// in this domain is delivered here. Absent means unknown users are
 	/// rejected (the secure default).
@@ -226,6 +231,7 @@ impl Directory {
 				.collect(),
 			password_hashes: HashMap::new(),
 			display_names: HashMap::new(),
+			account_ids: HashMap::new(),
 			// The `+` separator is the de-facto standard, enabled by default.
 			subaddress_separators: DEFAULT_SUBADDRESS_SEPARATORS.to_vec(),
 			catch_all: HashMap::new(),

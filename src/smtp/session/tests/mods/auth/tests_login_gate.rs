@@ -184,6 +184,27 @@ fn a_token_of_the_built_in_server_opens_a_second_factor_account() {
 }
 
 #[test]
+fn a_token_of_the_built_in_server_opens_the_account_generation_it_names_and_no_other() {
+	use crate::directory_store::AccountId;
+	let id = AccountId::new();
+	let directory = Arc::new(gate_directory().with_account_ids([(OPEN.to_string(), id)]));
+	// The token of the account that holds the identifier opens it; one that
+	// names another, as the token of an account removed under this name does,
+	// and one that names none, as a token issued before identifiers did, do not.
+	for (named, code) in [(Some(id), 235), (Some(AccountId::new()), 535), (None, 535)] {
+		let (verifier, pair, rng) = own_verifier_and_key();
+		let response = own_bearer_response_for(&pair, &rng, OPEN, named);
+		let session = session(directory.clone()).with_oauth(verifier);
+		assert_eq!(authenticate(session, &response), code, "{named:?}");
+	}
+	// An account that holds none refuses a token that names one.
+	let (verifier, pair, rng) = own_verifier_and_key();
+	let response = own_bearer_response_for(&pair, &rng, OPEN, Some(AccountId::new()));
+	let session = session(gate_directory_arc()).with_oauth(verifier);
+	assert_eq!(authenticate(session, &response), 535);
+}
+
+#[test]
 fn a_token_of_the_built_in_server_for_a_disabled_reset_or_unknown_account_opens_nothing() {
 	for account in [DISABLED, RESET, "nobody"] {
 		let (verifier, pair, rng) = own_verifier_and_key();

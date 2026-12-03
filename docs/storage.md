@@ -36,8 +36,10 @@ Every account made through the API or the CLI, and every account declared in
 `mail.toml`, holds an internal identifier: a UUID version 7 given once and never
 reused. It is opaque, it is not a secret or a credential, and nobody is asked
 for it. `epistle account show` prints it as `id`, and `GET /api/v1/accounts`
-lists it as the optional field `id`. The records below keep it next to the
-account name; nothing else reads it yet.
+lists it as the optional field `id`. Two things read it: the removal of an
+account (see below) and the OAuth tokens the built-in authorization server
+issues (see "OAuth tokens and the identifier"). The records below keep it next
+to the account name (see "Identifier in the records").
 
 lists it as the optional field `id`. Three stores record it beside the account name
 (see below); nothing is looked up by it yet.
@@ -235,6 +237,107 @@ pass and contacts nobody, and a marketing submission is refused as temporary
 (`451` on SMTP, `503 unavailable` on the REST API, `serverFail` on JMAP).
 Markers are written whole in one rename, so a reader never sees one half
 written.
+
+### What removing an account deletes
+
+Removing an account (`epistle account remove`, `DELETE /api/v1/accounts/{name}`
+and SCIM `DELETE /Users/{id}` all run the same removal) deletes everything the
+account owns, so that an account created later with the same name inherits
+none of it:
+
+- its mailbox directory, with the Sieve scripts, vacation state, ACLs and DAV
+  data inside it;
+- its blobs, in its partition of `blobs/accounts/` and in the shared pool older
+  versions wrote (flat and sharded, with their `.type` and `.owner` sidecars)
+  for those whose `.owner` names it, and, with `[storage.blobs]` set to S3, the
+  objects of its partition and the shared keys it owns in the bucket. A store
+  that cannot be listed, read or deleted from stops the removal; the walk of
+  the bucket is bounded by the limits of the backend, so a bucket past them
+  stops it too;
+- its masked addresses, app passwords and the API keys bound to it;
+- its per-account suppression list and correspondent markers;
+- the mail it queued and the mail it holds back by undo send, as the queue
+  policy says;
+- its ban rows and Bayesian rows, when a database is configured;
+- its class binding in `class-bindings.json`;
+- the refresh tokens granted to it in `oauth_refresh.json`, found both by its
+  name and by its identifier (see below), and the retention rules written for
+  it alone in `evidence/policy.json` (the rules of its tenant and of the server
+  stay);
+- its JMAP push subscriptions, kept in memory under its name and identifier;
+- last, its row in `accounts.toml`, whose identifier is retired with a
+  tombstone in the same write.
+
+Before anything is deleted the removal reads the refresh tokens and the
+identifiers beside them, the evidence policy and the class bindings: one that
+cannot be understood stops it with all the account's data in place. The
+reservation of the account stays, and running the removal again, once the file
+is repaired, takes it over.
+
+The list is written by hand in `src/directory_store/removal/`. A test there
+reads the source of the server, finds the data files its literals name and
+fails for one that is neither listed as cleared by the removal nor declared to
+hold nothing that belongs to one account, so a store named in a literal cannot
+be added and left out. It does not see a file named by a computed string, nor a
+directory or memory; for the stores it lists as cleared, each names a test that
+seeds the account's records and another account's, removes the account and
+looks at both. What stays on purpose: the signed evidence records and the
+delivery log (history that cannot be rewritten), the retired identifier in
+`account-ids.toml`, aliases the operator wrote that name the account, and the
+warm-up history's daily list of accounts with bad replies.
+
+The evidence policy is changed under a lock of its own, `.policy.json.lock`
+next to `policy.json`, which `epistle evidence policy set` and the removal both
+hold from the read to the write (and the command until the change is recorded
+in the chain), so a removal and a change made at once both stay. The server
+looks at `policy.json` each time it decides the retention of a message and
+reads it again when it is not the file it read, so a rule removed with its
+account stops applying at once; when the file cannot be read the rules of single
+accounts stop applying and those of the server and the tenants stay, and the
+failure shows in `epistle status`.
+
+### OAuth tokens and the identifier
+
+A token of the built-in authorization server is the token of the account that
+held its identifier when it was issued, and no other with the same name:
+
+- the access token names the identifier in its `aid` claim. The API (JMAP) and
+  the OAUTHBEARER and XOAUTH2 mechanisms of IMAP and SMTP refuse a token whose
+  `aid` is not the identifier the account with that name holds now. An account
+  that holds an identifier refuses a token that names none, so the tokens issued
+  before the identifiers existed stop working when the first start that gives
+  the accounts identifiers has run (a client signs in again, or refreshes: a
+  refresh family begun before is bound to the account at its first refresh).
+  An account of an external directory (SQL, LDAP) holds no identifier, and its
+  tokens carry none;
+- an authorization code and an approved device grant keep the identifier of
+  the account that authorized them, and redeeming one after the account was
+  removed, or when a removal of it is pending, is `invalid_grant` and begins no
+  family. A grant and a refresh hold `accounts.toml` still from the check of the
+  account to the end of the token, so a removal cannot reserve the account in
+  between, and the token is signed with the identifier that was checked, not
+  one looked up again by name;
+- each refresh family keeps the identifier of its account in
+  `oauth_refresh_ids.json` next to `oauth_refresh.json`: a map from family to
+  identifier, at `0600`. The file is a sibling and not a field of the records
+  because the records of `oauth_refresh.json` refuse fields they do not know.
+  A refresh with a family begun with another identifier ends the family.
+
+The two files are written one after the other under the lock of
+`oauth_refresh.json`, each atomically, in an order a failure cannot hurt: first
+the identifiers a step adds, then the store, then the removal of the
+identifiers of families that are gone. A failure between the writes leaves, at
+worst, an identifier whose family does not exist, which the next step drops;
+no failure removes the identifier of a family that is still stored.
+
+A release older than this one reads `oauth_refresh.json` as it always did and
+ignores `oauth_refresh_ids.json`; it also ignores the `aid` claim of an access
+token, because it reads only the claims it knows. Going back to it needs no
+step on these files. While it runs, tokens and families are judged by the name
+alone, and the families it begins have no entry; this release binds such a
+family to the account that holds it at the family's next refresh. The entries
+it leaves behind for families that ended are dropped the next time this release
+changes the store.
 
 ## Envelope encryption
 

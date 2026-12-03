@@ -210,6 +210,32 @@ fn a_token_of_the_built_in_server_opens_a_second_factor_account() {
 }
 
 #[test]
+fn a_token_of_the_built_in_server_opens_the_account_generation_it_names_and_no_other() {
+	use crate::directory_store::AccountId;
+	let id = AccountId::new();
+	let directory = Arc::new(gate_directory().with_account_ids([(OPEN.to_string(), id)]));
+	for (named, opens) in [
+		(Some(id), true),
+		(Some(AccountId::new()), false),
+		(None, false),
+	] {
+		let (verifier, pair, rng) = own_verifier_and_key();
+		let response = own_bearer_response_for(&pair, &rng, OPEN, named);
+		let dir = tempfile::tempdir().expect("tempdir");
+		let mut session = session(dir.path(), directory.clone()).with_oauth(Some(verifier));
+		let output = session.command_line(&format!("a AUTHENTICATE OAUTHBEARER {response}"));
+		assert_eq!(is_ok(&output), opens, "{named:?}");
+	}
+	let (verifier, pair, rng) = own_verifier_and_key();
+	let response = own_bearer_response_for(&pair, &rng, OPEN, Some(AccountId::new()));
+	let dir = tempfile::tempdir().expect("tempdir");
+	let mut session = session(dir.path(), gate_directory_arc()).with_oauth(Some(verifier));
+	assert!(!is_ok(&session.command_line(&format!(
+		"a AUTHENTICATE OAUTHBEARER {response}"
+	))));
+}
+
+#[test]
 fn a_verified_email_that_only_a_catch_all_matches_opens_nothing() {
 	let directory =
 		Arc::new(gate_directory().with_catch_all([("example.org".to_string(), OPEN.to_string())]));

@@ -158,6 +158,25 @@ impl Policy {
 			.retain(|existing| !(existing.scope == rule.scope && existing.class == rule.class));
 		self.rules.push(rule);
 	}
+
+	/// Whether a rule applies to the account `name` alone.
+	pub fn holds_account(&self, name: &str) -> bool {
+		self.rules.iter().any(|rule| match &rule.scope {
+			Scope::Account(account) => account.eq_ignore_ascii_case(name),
+			Scope::Tenant(_) | Scope::Server => false,
+		})
+	}
+
+	/// Drop every rule that applies to the account `name` alone, and say how
+	/// many there were. The rules of its tenant and of the server stay.
+	pub fn remove_account(&mut self, name: &str) -> usize {
+		let before = self.rules.len();
+		self.rules.retain(|rule| match &rule.scope {
+			Scope::Account(account) => !account.eq_ignore_ascii_case(name),
+			Scope::Tenant(_) | Scope::Server => true,
+		});
+		before - self.rules.len()
+	}
 }
 
 /// The policy under `evidence_root`: empty (the defaults) when none was set.
@@ -182,6 +201,44 @@ pub fn save(evidence_root: &Path, policy: &Policy) -> std::io::Result<()> {
 	super::chain::create_private_dir(evidence_root)?;
 	let bytes = serde_json::to_vec_pretty(policy).map_err(std::io::Error::other)?;
 	crate::storage::write_secret(&evidence_root.join(FILE), &bytes)
+}
+
+/// Take the lock every writer of `policy.json` holds from the moment it reads
+/// the file to the moment it has written it (and, for the command that
+/// records the change in the chain, until that is done too), so that two
+/// changes made at once, a removal and a command, both stay. Created under the
+/// evidence root, which is made first. Not to be taken again by the holder:
+/// [`update`] takes it itself.
+pub fn lock(evidence_root: &Path) -> std::io::Result<crate::storage::lock::FileLock> {
+	super::chain::create_private_dir(evidence_root)?;
+	crate::storage::lock::FileLock::acquire(&crate::storage::locked::lock_path(
+		&evidence_root.join(FILE),
+	))
+}
+
+/// Read the policy, change it with `edit` and write it, all under [`lock`].
+/// A policy `edit` refuses (an error) is not written.
+pub fn update<R>(
+	evidence_root: &Path,
+	edit: impl FnOnce(&mut Policy) -> std::io::Result<R>,
+) -> std::io::Result<R> {
+	let _held = lock(evidence_root)?;
+	let mut policy = load(evidence_root)?;
+	let result = edit(&mut policy)?;
+	save(evidence_root, &policy)?;
+	Ok(result)
+}
+
+/// Drop the rules of the account `name` from the policy under
+/// `evidence_root`, so an account created later with that name does not keep
+/// the retention its predecessor was given. Returns how many rules went. A
+/// policy with none of the account's is neither locked nor written, and a
+/// directory with no policy is left as it is.
+pub fn forget_account(evidence_root: &Path, name: &str) -> std::io::Result<usize> {
+	if !load(evidence_root)?.holds_account(name) {
+		return Ok(0);
+	}
+	update(evidence_root, |policy| Ok(policy.remove_account(name)))
 }
 
 #[cfg(test)]
