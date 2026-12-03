@@ -41,10 +41,13 @@ impl Directory {
 		recipients: &'a [String],
 	) -> Option<&'a str> {
 		let rules = self.account_rules(account)?;
-		recipients
-			.iter()
-			.map(String::as_str)
-			.find(|recipient| rules.refuses_recipient(recipient))
+		recipients.iter().map(String::as_str).find(|recipient| {
+			let destinations = match Address::parse(recipient) {
+				Ok(address) => self.policy_destinations(&address),
+				Err(_) => vec![(*recipient).to_string()],
+			};
+			rules.refuses_recipient_reaching(recipient, &destinations)
+		})
 	}
 
 	/// The rule sets that judge mail addressed to `recipient`, which

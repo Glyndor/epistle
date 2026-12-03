@@ -67,4 +67,16 @@ impl Compiled {
 	pub fn refuses_recipient(&self, recipient: &str) -> bool {
 		self.deny_to.matches(recipient) || (self.restrict_to && !self.allow_to.matches(recipient))
 	}
+
+	/// Like [`Compiled::refuses_recipient`], and also refused when a `deny_to`
+	/// entry names any of `destinations`, the addresses that mail written to
+	/// `recipient` is really delivered to. The `allow_to` list is judged on the
+	/// address as written only: an address a list admits must not stop being
+	/// admitted because of where it leads.
+	pub fn refuses_recipient_reaching(&self, recipient: &str, destinations: &[String]) -> bool {
+		self.refuses_recipient(recipient)
+			|| destinations
+				.iter()
+				.any(|destination| self.deny_to.matches(destination))
+	}
 }

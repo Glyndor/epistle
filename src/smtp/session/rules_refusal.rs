@@ -34,11 +34,12 @@ impl Session {
 			_ => {}
 		}
 		if let Some(account) = self.authenticated.as_deref()
-			&& self
-				.directory
-				.account_rules(account)
-				.is_some_and(|rules| rules.refuses_recipient(&recipient.to_string()))
-		{
+			&& self.directory.account_rules(account).is_some_and(|rules| {
+				rules.refuses_recipient_reaching(
+					&recipient.to_string(),
+					&self.directory.policy_destinations(recipient),
+				)
+			}) {
 			tracing::info!(
 				account = %crate::log_id::account(account),
 				recipient_domain = %recipient.domain(),
