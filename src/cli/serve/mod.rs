@@ -105,6 +105,7 @@ async fn serve(
 		inbound_ip_limit,
 		inbound_sender_limit,
 	} = ratelimit::build_rate_limiters(&config);
+	let tenant_ids = startup::assign_tenant_ids(&config)?;
 	let SmtpSharedState {
 		tenant_limits,
 		correspondents,
@@ -121,7 +122,7 @@ async fn serve(
 		clamd,
 		llm_hook,
 		attachment_policy,
-	} = smtp_state::build_smtp_shared_state(&config, &metrics)?;
+	} = smtp_state::build_smtp_shared_state(&config, &metrics, &tenant_ids)?;
 	let scopes = Arc::new(crate::antispam::scopes::Scopes::from_config(&config));
 	let mailbox_limits = connection_limits::MailboxLimits::from_config(&config);
 	let http_limits = connection_limits::http_limits(&config);
@@ -166,6 +167,7 @@ async fn serve(
 		webhook.as_ref(),
 		warmup,
 		Arc::clone(&evidence.service),
+		&tenant_ids,
 	)?;
 	tasks::spawn_dmarc_flush(&config, Arc::clone(&spf_dns), Arc::clone(&sink))?;
 	tasks::spawn_tlsrpt_reports(&config, Arc::clone(&spf_dns), Arc::clone(&sink))?;

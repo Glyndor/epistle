@@ -29,8 +29,8 @@ pub(super) struct DnsChecks {
 /// domains they name.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 enum TurnKey {
-	/// The tenant's place in the configured list.
-	Tenant(usize),
+	/// The tenant's identifier.
+	Tenant(crate::tenant_ids::TenantId),
 	/// A domain no configured tenant owns.
 	Domain(String),
 }
@@ -141,7 +141,7 @@ impl ApiState {
 		let mut keys: Vec<TurnKey> = Vec::new();
 		for domain in domains {
 			let domain = domain.to_ascii_lowercase();
-			let key = match self.inner.tenant_limits.tenant_index_of_domain(&domain) {
+			let key = match self.inner.tenant_limits.tenant_id_of_domain(&domain) {
 				Some(tenant) => TurnKey::Tenant(tenant),
 				None => TurnKey::Domain(domain),
 			};

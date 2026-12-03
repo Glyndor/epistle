@@ -56,7 +56,12 @@ pub fn prepare(
 	if class == MailClass::Marketing {
 		marketing::check(&message.data)?;
 		marketing::mark_bulk(&mut message.data);
-		if let Some(list) = data_dir.and_then(|dir| crate::queue::SuppressionList::open(dir).ok()) {
+		if let Some(dir) = data_dir {
+			let unavailable = |error: std::io::Error| {
+				tracing::warn!(%error, "cannot check the suppression lists of a submission");
+				MarketingRefusal::SuppressionUnavailable
+			};
+			let list = crate::queue::SuppressionList::open(dir).map_err(unavailable)?;
 			// The lists are keyed by sender. The envelope sender is one, and a
 			// submitter may choose it among the addresses it owns, so the
 			// addresses the message is written under are asked as well.
@@ -70,15 +75,21 @@ pub fn prepare(
 			// only lets a recipient through early, which costs a bounce and
 			// loses nothing, so the wall clock is enough here.
 			let now = crate::storage::delivery_log::now_epoch();
-			message.recipients.retain(|recipient| {
-				let blocked = senders
-					.iter()
-					.any(|sender| list.is_blocked(sender, recipient, now));
-				if blocked {
-					suppressed.push(recipient.clone());
+			// A list that cannot be checked refuses the submission as a
+			// temporary failure: no recipient is passed on unchecked.
+			let mut blocked = Vec::new();
+			for recipient in &message.recipients {
+				let found = list
+					.try_is_blocked_for(&senders, recipient, now)
+					.map_err(unavailable)?;
+				if found {
+					blocked.push(recipient.clone());
 				}
-				!blocked
-			});
+			}
+			message
+				.recipients
+				.retain(|recipient| !blocked.contains(recipient));
+			suppressed = blocked;
 		}
 	}
 	Ok(Prepared { class, suppressed })

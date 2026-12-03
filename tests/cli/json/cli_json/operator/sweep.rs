@@ -54,6 +54,10 @@ const SKIPPED: &[(&str, &str)] = &[
 		"takes the store exclusively and deletes what a removed account left; src/cli/account/purge_trace/tests.rs",
 	),
 	(
+		"storage tenant-ids rename",
+		"needs a tenant in mail.toml and the registry of identifiers the server writes at start; src/cli/storage/tenant_ids/tests/mod.rs",
+	),
+	(
 		"deliverability test",
 		"sends mail and reads the network's DNS; src/cli/deliverability/tests",
 	),

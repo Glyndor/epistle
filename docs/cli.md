@@ -100,6 +100,7 @@ that never restart accept the option and ignore it.
 | [Every secret and how it is rotated, and rotating them](#secrets-and-credentials-epistle-rotate) | `epistle rotate --all --dry-run`, `epistle rotate --all`, `epistle rotate --accounts-only` |
 | [Blob storage (filesystem or S3)](#blob-storage-epistle-storage-blobs) | `epistle storage blobs …` |
 | [Listing what the cleanup would remove](#cleanup-epistle-storage-cleanup) | `epistle storage cleanup [--json]` |
+| [Renaming a tenant](#tenant-identifiers-epistle-storage-tenant-ids) | `epistle storage tenant-ids rename OLD NEW` |
 | [Keys per tenant and key rotation](#tenant-keys-epistle-storage-tenant-keys) | `epistle storage tenant-keys migrate` |
 | [Rotate DKIM, renew TLS, rotate an API key](#rotations-epistle-dkim-epistle-tls-epistle-api-key) | `epistle dkim rotate`, `epistle dkim cleanup`, `epistle tls renew`, `epistle api-key rotate` |
 | [Containers: up, logs, update](#stack-epistle-stack) | `epistle stack …` |
@@ -795,6 +796,27 @@ believes; this command has no such reference, so it judges by the clock of the
 machine it runs on and says so. Without `[storage.cleanup]` nothing is removed
 and it says that. The retention rules are in
 [`[storage.cleanup]`](configuration.md#storagecleanup).
+
+## Tenant identifiers (`epistle storage tenant-ids`)
+
+```sh
+epistle storage tenant-ids rename OLD NEW [--dry-run] [--json]
+```
+
+Keeps a tenant's internal identifier, and what is kept by it (its suppression
+list, its limit counters), when its `name` changes. Without it a new name is a
+new tenant: the old tenant is retired and its suppression list is moved to
+`suppression/tenants/orphans/`.
+
+The order is: change `name` in `mail.toml`, run the command with the old and the
+new name, restart the server. The command checks that `mail.toml` has a
+`[[tenant]]` named `NEW` and none named `OLD`, and that `tenant-ids.toml` in the
+data directory holds an identifier for `OLD` and none for `NEW`. If the server
+already started with `NEW`, that name holds a new identifier and the command
+refuses; the old list is then in `suppression/tenants/orphans/`. `--dry-run`
+checks everything and writes nothing. `--json` prints
+`{"action", "dry_run", "from", "to", "id"}`. Supports `--config FILE`. More in
+[Renaming or removing a tenant](configuration.md#renaming-or-removing-a-tenant).
 
 ## Tenant keys (`epistle storage tenant-keys`)
 

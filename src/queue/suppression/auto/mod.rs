@@ -8,28 +8,51 @@
 //! suppressed at all. Entries added by hand never carry a lifetime and are
 //! never replaced by an automatic one.
 //!
-//! The tenant scope is kept under the tenant's name, never under a domain: a
-//! domain that is removed or moves to another tenant must not hand the entries
-//! of its old tenant to whoever owns it next. Which tenant a sender's domain
-//! belongs to now is read, at the check, from `tenants/map`, which the server
-//! writes at start from its configuration ([`SuppressionList::publish_tenants`]);
-//! a domain it does not list has no tenant scope, and a tenant that is gone has
-//! its entries moved to `tenants/orphans/`, never deleted.
+//! The tenant scope is kept under the tenant's identifier
+//! ([`TenantId`](crate::tenant_ids::TenantId)), never under a domain or a name:
+//! a domain that is removed or moves to another tenant must not hand the
+//! entries of its old tenant to whoever owns it next, and a tenant that is
+//! renamed or reordered in `mail.toml` keeps its list. Which tenant a sender's
+//! domain belongs to now is read, at the check, from `tenants/map` (one
+//! `domain<TAB>identifier` line per domain), which the server writes at start
+//! from its configuration ([`SuppressionList::publish_tenants`]); a domain it
+//! does not list has no tenant scope, and a tenant that is gone has its
+//! entries moved to `tenants/orphans/`, never deleted. Tenants without a name
+//! have no tenant scope.
+//!
+//! Releases before the identifiers kept the list under the SHA-256 of the
+//! tenant's lower-case name; [`SuppressionList::publish_tenants`] moves such a
+//! folder to the identifier's on the first start, and the folder of a tenant
+//! it cannot match goes to `tenants/orphans/`.
 
 use std::io;
 use std::path::PathBuf;
 
-#[cfg(unix)]
-use super::DIR_MODE;
 use super::{
-	Suppressed, SuppressionList, digest_name, make_dir, parse_marker, read_entries, remove_marker,
-	write_marker,
+	Suppressed, SuppressionList, digest_name, make_dir, parse_marker, remove_marker, write_marker,
 };
 use crate::config::{Config, SuppressionScope};
+use crate::tenant_ids::{TenantId, TenantIds};
+
+mod folders;
+mod revert;
+mod tenants;
 
 /// The folder under `tenants/` that keeps the lists of tenants no longer in
-/// the configuration. No digest is named like this.
+/// the configuration. No identifier and no digest is named like this.
 const ORPHANS: &str = "orphans";
+
+/// A named tenant as the rules know it.
+#[derive(Debug, Clone)]
+struct RuleTenant {
+	/// What the list of the tenant is kept under.
+	id: TenantId,
+	/// The tenant's name, lower case: only used to find the folder an older
+	/// release kept the list in.
+	name: String,
+	/// The tenant's domains, lower case.
+	domains: Vec<String>,
+}
 
 /// What the operator chose for automatic suppression, from `[queue]`.
 #[derive(Debug, Clone)]
@@ -37,8 +60,8 @@ pub struct Rules {
 	scopes: Vec<SuppressionScope>,
 	window_secs: u64,
 	threshold: u32,
-	/// Each named tenant with its domains, lower case.
-	tenants: Vec<(String, Vec<String>)>,
+	/// Each named tenant, in the order of the configuration.
+	tenants: Vec<RuleTenant>,
 }
 
 impl Default for Rules {
@@ -53,8 +76,19 @@ impl Default for Rules {
 }
 
 impl Rules {
-	/// The rules `config` asks for.
+	/// The rules `config` asks for, with the identifiers the registry in its
+	/// data directory holds now (see [`TenantIds::resolve`]). The server uses
+	/// [`Rules::with_ids`] with the ones it assigned at start.
 	pub fn from_config(config: &Config) -> Rules {
+		Rules::with_ids(
+			config,
+			&TenantIds::resolve(&config.data_dir, &config.tenants),
+		)
+	}
+
+	/// The rules `config` asks for, each named tenant under the identifier
+	/// `ids` holds for its position.
+	pub fn with_ids(config: &Config, ids: &TenantIds) -> Rules {
 		Rules {
 			scopes: config.queue.suppression_scopes.clone(),
 			window_secs: config.queue.suppression_days.saturating_mul(86_400),
@@ -62,15 +96,17 @@ impl Rules {
 			tenants: config
 				.tenants
 				.iter()
-				.filter_map(|tenant| {
-					Some((
-						tenant.name.as_ref()?.to_ascii_lowercase(),
-						tenant
+				.enumerate()
+				.filter_map(|(position, tenant)| {
+					Some(RuleTenant {
+						id: ids.at(position),
+						name: tenant.name.as_ref()?.to_ascii_lowercase(),
+						domains: tenant
 							.domains
 							.iter()
 							.map(|domain| domain.to_ascii_lowercase())
 							.collect(),
-					))
+					})
 				})
 				.collect(),
 		}
@@ -88,12 +124,12 @@ impl Rules {
 		self.window_secs
 	}
 
-	/// The tenant that owns `domain` now, lower case.
-	pub fn tenant_of(&self, domain: &str) -> Option<&str> {
+	/// The identifier of the tenant that owns `domain` (lower case) now.
+	pub fn tenant_of(&self, domain: &str) -> Option<TenantId> {
 		self.tenants
 			.iter()
-			.find(|(_, domains)| domains.iter().any(|candidate| candidate == domain))
-			.map(|(tenant, _)| tenant.as_str())
+			.find(|tenant| tenant.domains.iter().any(|candidate| candidate == domain))
+			.map(|tenant| tenant.id)
 	}
 }
 
@@ -106,6 +142,24 @@ pub enum Origin {
 	Tenant,
 	/// The list of the sending account.
 	Account,
+}
+
+/// The marker at `path` when it still blocks at `now`. A file that is not
+/// there is `None`; one that cannot be read, or that holds no entry, is an
+/// error.
+fn read_active(path: &std::path::Path, now: u64) -> io::Result<Option<Suppressed>> {
+	let text = match std::fs::read_to_string(path) {
+		Ok(text) => text,
+		Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+		Err(error) => return Err(error),
+	};
+	let entry = parse_marker(&text).ok_or_else(|| {
+		io::Error::new(
+			io::ErrorKind::InvalidData,
+			"a suppression marker is not a readable entry",
+		)
+	})?;
+	Ok(Some(entry).filter(|entry| entry.active_at(now)))
 }
 
 fn domain_of(sender: &str) -> Option<String> {
@@ -129,124 +183,6 @@ fn automatic_marker(address: &str, reason: &str, now: u64, until: u64) -> String
 }
 
 impl SuppressionList {
-	fn tenant_dir(&self, tenant: &str) -> PathBuf {
-		self.dir.join("tenants").join(digest_name(tenant))
-	}
-
-	fn membership_file(&self) -> PathBuf {
-		self.dir.join("tenants").join("map")
-	}
-
-	/// The tenant `domain` belongs to according to the last
-	/// [`SuppressionList::publish_tenants`]; none when it is not listed.
-	fn tenant_of_domain(&self, domain: &str) -> Option<String> {
-		std::fs::read_to_string(self.membership_file())
-			.ok()?
-			.lines()
-			.filter_map(|line| line.split_once('\t'))
-			.find(|(listed, _)| *listed == domain)
-			.map(|(_, tenant)| tenant.to_string())
-	}
-
-	/// Record which tenant owns which domain, from the configuration, and
-	/// move the entries of every tenant that no longer exists to
-	/// `tenants/orphans/`, kept for the operator. The check
-	/// trusts this map, so a domain that left a tenant stops reaching that
-	/// tenant's entries at once.
-	pub fn publish_tenants(&self, rules: &Rules) -> io::Result<()> {
-		let text: String = rules
-			.tenants
-			.iter()
-			.flat_map(|(tenant, domains)| {
-				domains
-					.iter()
-					.map(move |domain| format!("{domain}\t{tenant}\n"))
-			})
-			.collect();
-		make_dir(&self.dir.join("tenants"))?;
-		let staged = self
-			.dir
-			.join("tenants")
-			.join(format!("map.{}.tmp", std::process::id()));
-		write_marker(&staged, text)?;
-		std::fs::rename(&staged, self.membership_file()).inspect_err(|_| {
-			let _ = std::fs::remove_file(&staged);
-		})?;
-		let kept: Vec<String> = rules
-			.tenants
-			.iter()
-			.map(|(tenant, _)| digest_name(tenant))
-			.collect();
-		if let Ok(entries) =
-			crate::util::fs_walk::rooted::read_dir(&self.data_dir, self.dir.join("tenants"))
-		{
-			for entry in entries.flatten() {
-				let gone = entry.file_name().to_str().is_some_and(|name| {
-					name != ORPHANS && !kept.iter().any(|digest| digest == name)
-				});
-				if gone && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-					self.retire_tenant_dir(&entry.path());
-				}
-			}
-		}
-		Ok(())
-	}
-
-	/// Move the directory of a tenant that left the configuration into
-	/// `tenants/orphans/`, under its own name (the digest) or, when that is
-	/// taken, with a numeric suffix. The destination is reserved before the
-	/// move, so two starts at once cannot take the same one. Nothing is
-	/// deleted and nothing is overwritten; a move that fails leaves the
-	/// directory where it is and is logged by digest only.
-	fn retire_tenant_dir(&self, path: &std::path::Path) {
-		let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-			return;
-		};
-		let orphans = self.dir.join("tenants").join(ORPHANS);
-		if let Err(error) = make_dir(&orphans) {
-			tracing::warn!(tenant_digest = name, %error, "could not keep the suppression list of a removed tenant");
-			return;
-		}
-		// The destination is reserved with a directory of its own before the
-		// move: `create_dir` fails when the name is taken, so two starts at
-		// once cannot pick the same one. The reserved directory is empty and
-		// ours, and `rename` replaces an empty directory.
-		let mut suffix = 0u64;
-		let target = loop {
-			let candidate = if suffix == 0 {
-				orphans.join(name)
-			} else {
-				orphans.join(format!("{name}.{suffix}"))
-			};
-			suffix += 1;
-			let mut builder = std::fs::DirBuilder::new();
-			#[cfg(unix)]
-			std::os::unix::fs::DirBuilderExt::mode(&mut builder, DIR_MODE);
-			match builder.create(&candidate) {
-				Ok(()) => break candidate,
-				Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-				Err(error) => {
-					tracing::warn!(tenant_digest = name, %error, "could not keep the suppression list of a removed tenant");
-					return;
-				}
-			}
-		};
-		match std::fs::rename(path, &target) {
-			Ok(()) => {
-				tracing::info!(
-					tenant_digest = name,
-					kept = %format!("suppression/tenants/orphans/{}", target.file_name().and_then(|n| n.to_str()).unwrap_or(name)),
-					"kept the suppression list of a tenant that left the configuration"
-				);
-			}
-			Err(error) => {
-				// The reserved directory is ours and empty: take it away again.
-				let _ = std::fs::remove_dir(&target);
-				tracing::warn!(tenant_digest = name, %error, "could not move the suppression list of a removed tenant");
-			}
-		}
-	}
-
 	/// The bounce counts of one sender, one file per address.
 	fn pending_dir(&self, sender: &str) -> PathBuf {
 		self.dir.join("pending").join(digest_name(sender))
@@ -256,37 +192,64 @@ impl SuppressionList {
 	/// list it is in: the shared list, the sender's tenant (through its
 	/// domain) or the sender's account. An entry past its lifetime does not
 	/// block, whatever is still on disk.
-	pub fn blocking(&self, sender: &str, address: &str, now: u64) -> Option<(Origin, Suppressed)> {
+	///
+	/// Only a marker or a map that is not there means "not suppressed". A
+	/// list that cannot be read, or a marker that is not an entry, is an
+	/// error: the caller must not send on the strength of an answer it could
+	/// not get.
+	pub fn try_blocking(
+		&self,
+		sender: &str,
+		address: &str,
+		now: u64,
+	) -> io::Result<Option<(Origin, Suppressed)>> {
 		let file = digest_name(address);
-		let read = |path: PathBuf| {
-			std::fs::read_to_string(path)
-				.ok()
-				.as_deref()
-				.and_then(parse_marker)
-				.filter(|entry| entry.active_at(now))
-		};
-		if let Some(entry) = read(self.path(address)) {
-			return Some((Origin::Server, entry));
+		if let Some(entry) = read_active(&self.path(address), now)? {
+			return Ok(Some((Origin::Server, entry)));
 		}
-		if let Some(entry) = domain_of(sender)
-			.and_then(|domain| self.tenant_of_domain(&domain))
-			.and_then(|tenant| read(self.tenant_dir(&tenant).join(&file)))
+		if let Some(domain) = domain_of(sender)
+			&& let Some(tenant) = self.try_tenant_of_domain(&domain)?
+			&& let Some(entry) = read_active(&self.tenant_dir(tenant).join(&file), now)?
 		{
-			return Some((Origin::Tenant, entry));
+			return Ok(Some((Origin::Tenant, entry)));
 		}
 		if !sender.is_empty()
-			&& let Some(entry) = read(self.account_dir(sender).join(&file))
+			&& let Some(entry) = read_active(&self.account_dir(sender).join(&file), now)?
 		{
-			return Some((Origin::Account, entry));
+			return Ok(Some((Origin::Account, entry)));
 		}
-		None
+		Ok(None)
 	}
 
-	/// Whether mail from `sender` to `address` is stopped at `now`. The one
-	/// answer every sending path uses, so the scopes and the lifetime cannot
-	/// differ between them.
+	/// Whether mail from `sender` to `address` is stopped at `now`; an error
+	/// when the lists cannot be checked (see [`SuppressionList::try_blocking`]).
+	/// The one answer every sending path uses, so the scopes and the lifetime
+	/// cannot differ between them.
+	pub fn try_is_blocked(&self, sender: &str, address: &str, now: u64) -> io::Result<bool> {
+		self.try_blocking(sender, address, now)
+			.map(|found| found.is_some())
+	}
+
+	/// Whether mail to `address` is stopped for any of `senders` at `now`; an
+	/// error as soon as one of the lists cannot be checked.
+	pub fn try_is_blocked_for<S: AsRef<str>>(
+		&self,
+		senders: &[S],
+		address: &str,
+		now: u64,
+	) -> io::Result<bool> {
+		for sender in senders {
+			if self.try_is_blocked(sender.as_ref(), address, now)? {
+				return Ok(true);
+			}
+		}
+		Ok(false)
+	}
+
+	/// [`SuppressionList::try_is_blocked`] for a caller that cannot carry an
+	/// error: a list that cannot be checked counts as blocking.
 	pub fn is_blocked(&self, sender: &str, address: &str, now: u64) -> bool {
-		self.blocking(sender, address, now).is_some()
+		self.try_is_blocked(sender, address, now).unwrap_or(true)
 	}
 
 	/// Record a permanent bounce of mail from `sender` to `address`, with the
@@ -480,31 +443,6 @@ impl SuppressionList {
 			}
 		}
 		removed
-	}
-
-	/// Every entry of the tenant `tenant`, with its date, reason and end, sorted.
-	pub fn entries_for_tenant(&self, tenant: &str) -> Vec<Suppressed> {
-		read_entries(
-			&self.data_dir,
-			&self.tenant_dir(&tenant.to_ascii_lowercase()),
-		)
-	}
-
-	/// Every suppressed address of the tenant, sorted.
-	pub fn list_for_tenant(&self, tenant: &str) -> Vec<String> {
-		self.entries_for_tenant(tenant)
-			.into_iter()
-			.map(|entry| entry.address)
-			.collect()
-	}
-
-	/// Remove an address from a tenant's list (idempotent).
-	pub fn remove_for_tenant(&self, tenant: &str, address: &str) -> io::Result<()> {
-		remove_marker(
-			&self
-				.tenant_dir(&tenant.to_ascii_lowercase())
-				.join(digest_name(address)),
-		)
 	}
 }
 

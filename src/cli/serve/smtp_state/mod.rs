@@ -23,6 +23,7 @@ use crate::smtp::server::DataRate;
 use crate::smtp::server::MemoryBudget;
 use crate::smtp::server::SessionLimits;
 use crate::storage::CorrespondentStore;
+use crate::tenant_ids::TenantIds;
 
 /// Everything `serve` attaches to every SMTP listener that comes from
 /// server-wide config: tenant limits, correspondent store, daily
@@ -85,9 +86,10 @@ pub(super) struct SmtpSharedState {
 pub(super) fn build_smtp_shared_state(
 	config: &Config,
 	metrics: &Arc<Metrics>,
+	tenant_ids: &TenantIds,
 ) -> std::io::Result<SmtpSharedState> {
 	let limit = memory_fit::container_limit(&memory_fit::LimitPaths::system(&config.data_dir));
-	build_smtp_shared_state_with(config, metrics, limit)
+	build_smtp_shared_state_with(config, metrics, limit, tenant_ids)
 }
 
 /// [`build_smtp_shared_state`] with the mail container's memory limit
@@ -96,8 +98,12 @@ pub(super) fn build_smtp_shared_state_with(
 	config: &Config,
 	metrics: &Arc<Metrics>,
 	limit: memory_fit::ContainerLimit,
+	tenant_ids: &TenantIds,
 ) -> std::io::Result<SmtpSharedState> {
-	let tenant_limits = Arc::new(TenantLimits::from_config(&config.tenants));
+	let tenant_limits = Arc::new(TenantLimits::from_config_with_ids(
+		&config.tenants,
+		tenant_ids,
+	));
 	let correspondents =
 		Arc::new(CorrespondentStore::open(&config.data_dir).map_err(std::io::Error::other)?);
 	let daily_new_recipients = config.new_recipients_per_day;

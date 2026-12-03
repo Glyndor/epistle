@@ -31,6 +31,12 @@ pub enum StorageCli {
 	/// mail past its retention, the days and the number of messages. It never
 	/// removes anything: the server does, hourly, on a clock it believes.
 	Cleanup,
+	/// Keep a tenant's identifier when its name in `mail.toml` changes.
+	TenantIds {
+		/// Tenant identifier action.
+		#[command(subcommand)]
+		action: crate::cli::storage::tenant_ids::TenantIdsCli,
+	},
 	/// Re-encrypt stored mail under each account's tenant key, or back.
 	TenantKeys {
 		/// Tenant key action.
@@ -147,6 +153,11 @@ fn execute_with(
 		StorageCli::Blobs { action } => action,
 		StorageCli::Cleanup => {
 			return Ok(crate::cli::storage::cleanup::run(path, json, out, status));
+		}
+		StorageCli::TenantIds { action } => {
+			return Ok(crate::cli::storage::tenant_ids::run(
+				path, action, dry_run, json, out, status,
+			));
 		}
 		StorageCli::TenantKeys { action } => {
 			return Ok(crate::cli::storage::tenant_keys::run(

@@ -114,11 +114,18 @@ impl Worker {
 		// an account submitted, the addresses it is written under.
 		let senders = std::iter::once(&envelope.reverse_path).chain(&envelope.authors);
 		let senders: Vec<&String> = senders.collect();
-		let (skipped, due): (Vec<String>, Vec<String>) = due.into_iter().partition(|recipient| {
-			senders
-				.iter()
-				.any(|sender| suppression.is_blocked(sender, recipient, now))
-		});
+		// A list that cannot be checked is an error, not "not suppressed": the
+		// entry is left as it is for the next pass and nobody is contacted.
+		let mut skipped = Vec::new();
+		let mut kept = Vec::new();
+		for recipient in due {
+			if suppression.try_is_blocked_for(&senders, &recipient, now)? {
+				skipped.push(recipient);
+			} else {
+				kept.push(recipient);
+			}
+		}
+		let due = kept;
 		if !skipped.is_empty() {
 			tracing::debug!(%id, ?skipped, "not delivering to suppressed recipients");
 			self.spool.update_envelope(id, |envelope| {
