@@ -40,10 +40,10 @@ pub(super) fn pg_ban_store(
 	pool: &sqlx::PgPool,
 	metrics: &std::sync::Arc<crate::metrics::Metrics>,
 	policy: crate::antispam::bans::BanPolicy,
+	data_dir: &std::path::Path,
 ) -> std::sync::Arc<dyn crate::antispam::bans::BanStore> {
-	std::sync::Arc::new(crate::antispam::bans::PgBanStore::with_policy(
-		pool.clone(),
-		Some(metrics.clone()),
-		policy,
-	))
+	std::sync::Arc::new(
+		crate::antispam::bans::PgBanStore::with_policy(pool.clone(), Some(metrics.clone()), policy)
+			.with_account_ids(data_dir),
+	)
 }

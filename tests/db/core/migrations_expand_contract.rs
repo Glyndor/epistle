@@ -266,3 +266,23 @@ fn line_has_destructive(line: &str) -> bool {
 	}
 	false
 }
+
+#[test]
+fn account_id_migration_only_expands_nullable_columns_and_indexes() {
+	let sql = include_str!("../../../migrations/0010_account_ids.sql");
+	assert!(find_hits(sql).is_empty());
+	assert!(!sql.contains("NOT NULL"));
+	assert!(!sql.contains("directory_account"));
+	for table in [
+		"bayes_token",
+		"bayes_corpus",
+		"bayes_learned",
+		"bayes_learning",
+		"auth_known_network",
+		"auth_failure",
+		"auth_ban",
+	] {
+		assert!(sql.contains(&format!("ALTER TABLE {table} ADD COLUMN account_id UUID;")));
+		assert!(sql.contains(&format!("ON {table} (account_id")));
+	}
+}

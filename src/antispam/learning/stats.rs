@@ -153,10 +153,12 @@ impl BayesStore {
 		// A new row does not know how many token rows the account holds (-1);
 		// the first lesson counts them (see `ledger`).
 		sqlx::query(
-			"INSERT INTO bayes_learning (scope, token_rows) VALUES ($1, -1) \
-			 ON CONFLICT (scope) DO NOTHING",
+			"INSERT INTO bayes_learning (scope, token_rows, account_id) VALUES ($1, -1, $2) \
+			 ON CONFLICT (scope) DO UPDATE SET \
+			 account_id = COALESCE(EXCLUDED.account_id, bayes_learning.account_id)",
 		)
 		.bind(account)
+		.bind(self.account_ids.scope(account).await?)
 		.execute(&mut *tx)
 		.await?;
 		let before: bool =

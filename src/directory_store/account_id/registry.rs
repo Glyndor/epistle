@@ -1,11 +1,11 @@
 //! `<data_dir>/account-ids.toml`: the identifier each account holds, and the
 //! tombstones of the ones that were retired.
 //!
-//! The file is only read and written while the lock of `accounts.toml` is
-//! held, so it needs no lock of its own and the order of locks does not
-//! change. Each write goes through a staging file and a rename, so a reader
-//! sees the old file or the new one, and a staging file left by a crash is
-//! never read.
+//! Writers hold the lock of `accounts.toml`, so the registry needs no lock
+//! of its own and the order of locks does not change. SQL writers read an
+//! atomic snapshot without that lock. Each write uses a staging file and a
+//! rename, so a reader sees the old file or the new one. A staging file left
+//! by a crash is never read.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};

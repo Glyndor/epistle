@@ -136,28 +136,32 @@ impl BayesStore {
 		let ham_inc: i64 = if spam { 0 } else { 1 };
 		let spam_inc: i64 = if spam { 1 } else { 0 };
 		let ids: Vec<uuid::Uuid> = tokens.iter().map(|_| uuid::Uuid::now_v7()).collect();
+		let account_id = self.account_ids.scope(scope).await?;
 		let mut tx = self.pool.begin().await?;
 
-		sqlx::query!(
-			"INSERT INTO bayes_corpus (scope, ham_messages, spam_messages) \
-			 VALUES ($1, $2, $3) \
+		sqlx::query(
+			"INSERT INTO bayes_corpus (scope, ham_messages, spam_messages, account_id) \
+			 VALUES ($1, $2, $3, $4) \
 			 ON CONFLICT (scope) DO UPDATE SET \
+			     account_id = COALESCE(EXCLUDED.account_id, bayes_corpus.account_id), \
 			     ham_messages = bayes_corpus.ham_messages + $2, \
 			     spam_messages = bayes_corpus.spam_messages + $3, \
 			     updated_at = now()",
-			scope,
-			ham_inc,
-			spam_inc,
 		)
+		.bind(scope)
+		.bind(ham_inc)
+		.bind(spam_inc)
+		.bind(account_id)
 		.execute(&mut *tx)
 		.await?;
 
 		if !tokens.is_empty() {
 			sqlx::query(
-				"INSERT INTO bayes_token (id, scope, token, ham_count, spam_count) \
-				 SELECT batch.id, $1::text, batch.token, $2::bigint, $3::bigint \
+				"INSERT INTO bayes_token (id, scope, token, ham_count, spam_count, account_id) \
+				 SELECT batch.id, $1::text, batch.token, $2::bigint, $3::bigint, $6::uuid \
 				 FROM UNNEST($4::uuid[], $5::text[]) AS batch(id, token) \
 				 ON CONFLICT (scope, token) DO UPDATE SET \
+				     account_id = COALESCE(EXCLUDED.account_id, bayes_token.account_id), \
 				     ham_count = bayes_token.ham_count + $2, \
 				     spam_count = bayes_token.spam_count + $3, \
 				     updated_at = now()",
@@ -167,6 +171,7 @@ impl BayesStore {
 			.bind(spam_inc)
 			.bind(&ids)
 			.bind(&tokens)
+			.bind(account_id)
 			.execute(&mut *tx)
 			.await?;
 		}

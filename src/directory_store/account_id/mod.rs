@@ -69,6 +69,8 @@ use uuid::Uuid;
 
 mod assign;
 mod lookup;
+mod sql;
+pub(crate) use sql::sql_account_ids;
 pub(in crate::directory_store) mod marker;
 mod reconcile;
 mod registry;
