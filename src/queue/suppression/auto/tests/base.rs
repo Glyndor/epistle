@@ -1,11 +1,11 @@
 use super::*;
 
-const DAY: u64 = 86_400;
-const NOW: u64 = 1_800_000_000;
+pub(super) const DAY: u64 = 86_400;
+pub(super) const NOW: u64 = 1_800_000_000;
 
 /// The rules of a configuration with two tenants: `acme` owns `a.example` and
 /// `b.example`, `solo` owns `c.example`, and `d.example` has none.
-fn rules(queue: &str) -> Rules {
+pub(super) fn rules(queue: &str) -> Rules {
 	rules_with(
 		"[[tenant]]\nname = 'acme'\ndomains = ['a.example', 'b.example']\n\
 [[tenant]]\nname = 'solo'\ndomains = ['c.example']\n",
@@ -24,13 +24,13 @@ fn rules_with(tenants: &str, queue: &str) -> Rules {
 	Rules::from_config(&config)
 }
 
-fn list() -> (tempfile::TempDir, SuppressionList) {
+pub(super) fn list() -> (tempfile::TempDir, SuppressionList) {
 	let dir = tempfile::tempdir().expect("tempdir");
 	let list = SuppressionList::open(dir.path()).expect("open");
 	(dir, list)
 }
 
-const TARGET: &str = "gone@remote.example";
+pub(super) const TARGET: &str = "gone@remote.example";
 
 #[test]
 fn by_default_a_bounce_blocks_the_account_and_its_tenant_and_nobody_else() {

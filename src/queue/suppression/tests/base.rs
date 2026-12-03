@@ -156,8 +156,9 @@ fn markers_and_their_directories_are_owner_only() {
 			);
 		}
 	}
-	// The root, three markers, `accounts`, the account's directory, three markers.
-	assert_eq!(seen, 9);
+	// The root, three markers, `accounts`, the account's directory, three
+	// markers, and the lock beside the account's directory.
+	assert_eq!(seen, 10);
 }
 
 /// The same check in a child whose umask is 0 (the old code would give 0666

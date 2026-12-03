@@ -32,6 +32,7 @@ use super::{
 	Suppressed, SuppressionList, digest_name, make_dir, parse_marker, remove_marker, write_marker,
 };
 use crate::config::{Config, SuppressionScope};
+use crate::directory_store::{AccountId, account_folder};
 use crate::tenant_ids::{TenantId, TenantIds};
 
 mod folders;
@@ -190,8 +191,13 @@ impl SuppressionList {
 
 	/// The entry that stops mail from `sender` to `address` at `now`, and the
 	/// list it is in: the shared list, the sender's tenant (through its
-	/// domain) or the sender's account. An entry past its lifetime does not
+	/// domain) or the sender's list. An entry past its lifetime does not
 	/// block, whatever is still on disk.
+	///
+	/// The sender's list is named by the sender's address, which accounts
+	/// can share and which outlives whoever holds the account name, so it
+	/// belongs to the address and not to an account: it is read whoever holds
+	/// the name now, and a change of holder never sets it aside.
 	///
 	/// Only a marker or a map that is not there means "not suppressed". A
 	/// list that cannot be read, or a marker that is not an entry, is an
@@ -264,7 +270,35 @@ impl SuppressionList {
 		reason: &str,
 		now: u64,
 	) -> io::Result<bool> {
-		if !self.threshold_reached(rules, sender, address, now)? {
+		self.record_bounce_as(rules, None, sender, address, reason, now)
+	}
+
+	/// `record_bounce` for mail that the local account
+	/// `account` sent from `sender`. The sender's list is named by the sender
+	/// and belongs to the address, not to the account: it is never tagged and
+	/// never set aside, so a new holder of the account name adds to it and it
+	/// keeps blocking. Only the bounce counts are the account's: they are
+	/// tagged with the identifier it holds now, and the counts a previous
+	/// owner of the name left are set aside instead of being added to.
+	/// Without an account nothing is tagged. A registry or a tag that cannot
+	/// be read is an error and nothing is written.
+	pub fn record_bounce_as(
+		&self,
+		rules: &Rules,
+		account: Option<&str>,
+		sender: &str,
+		address: &str,
+		reason: &str,
+		now: u64,
+	) -> io::Result<bool> {
+		let (current, _lock) = match account {
+			Some(account) if !sender.is_empty() => (
+				account_folder::current_id(&self.data_dir, account)?,
+				Some(self.lock_folder(&self.account_dir(sender))?),
+			),
+			_ => (None, None),
+		};
+		if !self.threshold_reached(rules, sender, address, now, current)? {
 			return Ok(false);
 		}
 		let until = match rules.window_secs {
@@ -313,13 +347,18 @@ impl SuppressionList {
 
 	/// Count this bounce and say whether the threshold is reached. The counts
 	/// live apart from the entries, per sender and address, and only bounces
-	/// inside the window count when the operator set one.
+	/// inside the window count when the operator set one. They are tagged with
+	/// `current`, the identifier of the account that sent the mail, as the
+	/// folder of the sender's list is: the counts of a previous owner of the
+	/// name are set aside, not added to. The caller holds the lock of the
+	/// sender's folder.
 	fn threshold_reached(
 		&self,
 		rules: &Rules,
 		sender: &str,
 		address: &str,
 		now: u64,
+		current: Option<AccountId>,
 	) -> io::Result<bool> {
 		let threshold = usize::try_from(rules.threshold).unwrap_or(usize::MAX);
 		if threshold <= 1 {
@@ -327,6 +366,7 @@ impl SuppressionList {
 		}
 		let dir = self.pending_dir(sender);
 		make_dir(&dir)?;
+		account_folder::claim_as(&self.data_dir, &self.orphans(), &dir, current)?;
 		let file = dir.join(digest_name(address));
 		let mut times: Vec<u64> = std::fs::read_to_string(&file)
 			.unwrap_or_default()
@@ -352,7 +392,9 @@ impl SuppressionList {
 	/// reference believes.
 	pub fn sweep_expired(&self, rules: &Rules, now: u64, cap: usize) -> usize {
 		let mut removed = 0;
-		let mut lists = vec![self.dir.clone()];
+		// Each list with whether it is the folder of an account, which a writer
+		// may be setting aside while it is swept: that one is swept under its lock.
+		let mut lists = vec![(self.dir.clone(), false)];
 		for parent in ["accounts", "tenants"] {
 			if let Ok(entries) =
 				crate::util::fs_walk::rooted::read_dir(&self.data_dir, self.dir.join(parent))
@@ -361,11 +403,19 @@ impl SuppressionList {
 					entries
 						.flatten()
 						.filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-						.map(|entry| entry.path()),
+						.map(|entry| (entry.path(), parent == "accounts")),
 				);
 			}
 		}
-		for list in lists {
+		for (list, of_account) in lists {
+			let _lock = if of_account {
+				match account_folder::lock(&list) {
+					Ok(lock) => Some(lock),
+					Err(_) => continue,
+				}
+			} else {
+				None
+			};
 			let Ok(entries) = crate::util::fs_walk::rooted::read_dir(&self.data_dir, &list) else {
 				continue;
 			};
@@ -416,6 +466,16 @@ impl SuppressionList {
 				crate::util::fs_walk::rooted::read_dir(&self.data_dir, self.dir.join("pending"))
 		{
 			for sender in senders.flatten() {
+				// A tag beside a folder of counts is not one, and the counts are
+				// held by the lock of the sender's folder.
+				if !sender.file_type().is_ok_and(|kind| kind.is_dir()) {
+					continue;
+				}
+				let Ok(_lock) =
+					self.lock_folder(&self.dir.join("accounts").join(sender.file_name()))
+				else {
+					continue;
+				};
 				let Ok(entries) =
 					crate::util::fs_walk::rooted::read_dir(&self.data_dir, sender.path())
 				else {
@@ -437,9 +497,11 @@ impl SuppressionList {
 						removed += 1;
 					}
 				}
-				// An emptied sender directory goes too; one that still holds
-				// counts refuses and stays.
-				let _ = std::fs::remove_dir(sender.path());
+				// An emptied sender directory goes too, and its tag; one that
+				// still holds counts refuses and stays.
+				if std::fs::remove_dir(sender.path()).is_ok() {
+					let _ = account_folder::forget(&sender.path());
+				}
 			}
 		}
 		removed

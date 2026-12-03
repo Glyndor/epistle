@@ -67,25 +67,37 @@ pub(super) fn has_directory(data_dir: &Path, name: &str) -> bool {
 /// Read the marker of the account `name`. It never follows a link and never
 /// blocks on a file that is not a regular one.
 pub(super) fn read(data_dir: &Path, name: &str) -> Marker {
-	let Ok(path) = path(data_dir, name) else {
-		return Marker::Unreadable;
-	};
+	match path(data_dir, name) {
+		Ok(path) => read_file(&path),
+		Err(_) => Marker::Unreadable,
+	}
+}
+
+/// Read the marker file at `path`, with the same care as [`read`]: it never
+/// follows a link and never blocks on a file that is not a regular one.
+pub(super) fn read_file(path: &Path) -> Marker {
+	// A marker this process may not open says nothing about the account: it is
+	// treated as absent, not as a disagreement.
+	read_with(path, Marker::Absent)
+}
+
+/// Read the tag of a satellite folder. It differs from `read_file` in one
+/// case: a tag this process may not open is `Unreadable`, not absent, because
+/// the tag decides whose the folder is and a folder must not be given to the
+/// current account over a tag nobody could read.
+pub(super) fn read_tag(path: &Path) -> Marker {
+	read_with(path, Marker::Unreadable)
+}
+
+fn read_with(path: &Path, denied: Marker) -> Marker {
 	let opened = OpenOptions::new()
 		.read(true)
 		.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-		.open(&path);
+		.open(path);
 	let file = match opened {
 		Ok(file) => file,
-		// A marker this process may not open says nothing about the account:
-		// it is treated as absent, not as a disagreement.
-		Err(error)
-			if matches!(
-				error.kind(),
-				std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
-			) =>
-		{
-			return Marker::Absent;
-		}
+		Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Marker::Absent,
+		Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => return denied,
 		Err(_) => return Marker::Unreadable,
 	};
 	if !file.metadata().is_ok_and(|meta| meta.is_file()) {

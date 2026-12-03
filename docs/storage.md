@@ -42,6 +42,9 @@ account name; nothing else reads it yet.
 lists it as the optional field `id`. Three stores record it beside the account name
 (see below); nothing is looked up by it yet.
 
+lists it as the optional field `id`. The log pseudonym and the satellite
+folders described below are the only other places that use it.
+
 It is kept in three places for an account made through the API or the CLI:
 
 - the `id` field of its row in `accounts.toml`;
@@ -152,6 +155,60 @@ the masked address does not resolve, the app password does not authenticate and
 the API key is refused, as for an account that does not exist. A record or an
 account without an identifier is read by name, as before. Records are not
 rewritten to add the field.
+
+### Identifier in the satellite folders
+
+The correspondent store (`correspondents/<sha256(account)>/`) and the
+per-account suppression lists (`suppression/accounts/<sha256(account)>/`) are
+still named by the digest of the account name, and are still read by name. Each
+folder has a file beside it, outside it, named like the folder with
+`.account-id` appended (`correspondents/<sha256>.account-id`), holding the
+identifier of the account the folder was made for. It is written at `0600`,
+through a staging file and a rename, the first time an account that has an
+identifier writes to a folder that is still empty. Because it is not inside the
+folder, it is not counted toward the daily new-recipient cap and is not listed
+as a suppressed address.
+
+A folder whose tag names an identifier other than the one the account holds
+now belongs to a previous owner of the name, for example a directory put back
+from a copy. It is not inherited. The next write for the account, and the
+removal of the account, move the folder and its tag to `correspondents/orphans/`
+or `suppression/orphans/` (named `<digest>-<random id>`), and the account starts
+with an empty folder. They are kept for the operator to inspect or delete. The
+`orphans` folder is made under the data directory and a link in its place that
+leads out of it is refused: the write fails and the folder stays where it was.
+Reads, the daily-cap count and the dry run of the cap (`preview`) never move
+anything: a folder that is not the account's is read as empty, so it grants no
+trust to a correspondent and blocks no recipient, until a write sets it aside.
+
+What cannot be attributed is left as it is. A folder without a tag that already
+holds entries, or an account without an identifier, is read and written by name
+as before and is not tagged: nothing tells whose the entries are. A tag that
+cannot be read (not an identifier, or not openable) or a registry that cannot
+be read is an error: the write stops, the tag is not overwritten and the folder
+is not moved, and a read sees an empty folder. The writes to a suppression
+folder, the removal of an entry or of the account, the counting of a bounce and
+the sweep of expired entries take a lock beside the folder (`<digest>.lock`,
+never removed), so that deciding whose a folder is, setting it aside and
+writing into the new one are one step. A tag that cannot be read also stops the
+removal of the account, and nothing is moved.
+
+The automatic suppression a bounce writes is named by the sender's address, not
+by the account. That list belongs to the address: it is not tagged, it is read
+whoever holds the account name now, and a change of holder never sets it aside,
+so an address that bounced stays suppressed. The bounce counts under
+`suppression/pending/` are the account's: they carry the identifier of the
+account that submitted the message (the account the envelope names), so a new
+owner of the name does not inherit the counts of the previous one. Mail that no
+local account submitted has no account, and its counts are not tagged.
+
+The identifier of an account is read from the registry and kept in memory while
+the file keeps the same inode, size and modification time, so a write does not
+read and parse the whole registry. Removing the account deletes its own folder
+and its tag.
+
+A release that does not know the tag ignores it: it lists and counts only the
+contents of each folder, and the tag is a file next to the folders.
 
 ## Tenant identifier
 

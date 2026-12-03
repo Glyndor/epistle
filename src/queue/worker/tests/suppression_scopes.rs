@@ -151,3 +151,73 @@ async fn a_submitted_message_is_held_to_the_lists_of_the_address_it_is_written_u
 		(DeliveryOutcome::Delivered, 1)
 	);
 }
+
+/// A permanent bounce of mail an account submitted writes the list named by
+/// the sender's address, which belongs to the address: it is not tagged with
+/// the identifier of the account, and it keeps blocking when the account name
+/// passes to a new holder.
+#[tokio::test]
+async fn the_list_of_a_sender_is_not_tagged_and_keeps_blocking_a_new_holder() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	register_alice(dir.path(), crate::directory_store::AccountId::new());
+	let spool = queue_from(
+		dir.path(),
+		SENDER,
+		None,
+		b"Subject: hi\r\n\r\nbody\r\n",
+		Some("alice"),
+	);
+	let remote = FakeRemote::default();
+	remote.script(
+		"remote.example",
+		Script::rcpt(TARGET, "550 5.1.1 no such user"),
+	);
+	let worker = Worker::new(spool, Arc::new(remote.clone()), "mail.sender.example")
+		.with_bounce_sink(Arc::new(MemorySink::new()) as Arc<dyn MessageSink>)
+		.with_suppression(SuppressionList::open(dir.path()).expect("suppression"))
+		.with_delivery_log(DeliveryLog::open(dir.path(), 30));
+	worker.pass().await.expect("pass");
+
+	let list = SuppressionList::open(dir.path()).expect("suppression");
+	assert!(list.is_blocked(SENDER, TARGET, 0));
+	let tags: Vec<String> = std::fs::read_dir(dir.path().join("suppression/accounts"))
+		.expect("accounts")
+		.flatten()
+		.filter(|entry| entry.file_name().to_string_lossy().ends_with(".account-id"))
+		.map(|entry| std::fs::read_to_string(entry.path()).expect("tag"))
+		.collect();
+	assert!(tags.is_empty(), "the list of the address is not tagged");
+
+	// The name passes to a new account: the list belongs to the address, which
+	// accounts can share, so it keeps blocking and the mail does not go out.
+	register_alice(dir.path(), crate::directory_store::AccountId::new());
+	let spool = queue_from(
+		dir.path(),
+		SENDER,
+		None,
+		b"Subject: again\r\n\r\nbody\r\n",
+		Some("alice"),
+	);
+	let remote = FakeRemote::default();
+	remote.script("remote.example", Script::rcpt(TARGET, "250 OK"));
+	let worker = Worker::new(spool, Arc::new(remote.clone()), "mail.sender.example")
+		.with_bounce_sink(Arc::new(MemorySink::new()) as Arc<dyn MessageSink>)
+		.with_suppression(SuppressionList::open(dir.path()).expect("suppression"))
+		.with_delivery_log(DeliveryLog::open(dir.path(), 30));
+	worker.pass().await.expect("pass");
+	assert_eq!(remote.copies(TARGET), 0);
+}
+
+/// Give the name "alice" to `id`, through a staging file and a rename as the
+/// server writes the registry.
+fn register_alice(dir: &std::path::Path, id: crate::directory_store::AccountId) {
+	let staged = dir.join(format!(".account-ids.{}.tmp", uuid::Uuid::now_v7()));
+	std::fs::write(
+		&staged,
+		format!(
+			"[[account]]\nid = \"{id}\"\nname = \"alice\"\nsource = \"dynamic\"\ncreated_at = \"2026-12-02T10:00:00Z\"\n"
+		),
+	)
+	.expect("staged registry");
+	std::fs::rename(staged, dir.join("account-ids.toml")).expect("registry");
+}
