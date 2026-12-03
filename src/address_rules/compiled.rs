@@ -24,26 +24,30 @@ pub struct Compiled {
 	restrict_deny_to: bool,
 }
 
+/// The lists of one direction (mail from a sender, or mail to a recipient) as
+/// [`super::AddressRules::compile`] builds them.
+pub(super) struct Direction {
+	/// The `allow` list.
+	pub(super) allow: Matcher,
+	/// The `allow` list has entries.
+	pub(super) restrict: bool,
+	/// The `deny` list.
+	pub(super) deny: Matcher,
+	/// The `deny` list has entries and none of them parses.
+	pub(super) deny_unparsed: bool,
+}
+
 impl Compiled {
-	pub(super) fn new(
-		allow_from: Matcher,
-		restrict_from: bool,
-		deny_from: Matcher,
-		restrict_deny_from: bool,
-		allow_to: Matcher,
-		restrict_to: bool,
-		deny_to: Matcher,
-		restrict_deny_to: bool,
-	) -> Self {
+	pub(super) fn new(from: Direction, to: Direction) -> Self {
 		Self {
-			allow_from,
-			restrict_from,
-			deny_from,
-			restrict_deny_from,
-			allow_to,
-			restrict_to,
-			deny_to,
-			restrict_deny_to,
+			allow_from: from.allow,
+			restrict_from: from.restrict,
+			deny_from: from.deny,
+			restrict_deny_from: from.deny_unparsed,
+			allow_to: to.allow,
+			restrict_to: to.restrict,
+			deny_to: to.deny,
+			restrict_deny_to: to.deny_unparsed,
 		}
 	}
 
