@@ -110,6 +110,16 @@ pub trait BlobBackend: Send + Sync {
 	fn delete(&self, account: &BlobAccount, id: Uuid, suffix: &str) -> BoxFuture<'_, ()>;
 	/// Every payload id currently stored, in unspecified order.
 	fn list(&self) -> BoxFuture<'_, Vec<Uuid>>;
+	/// Whether the store can be listed right now. The removal of an account
+	/// asks before it destroys anything, so that a store that does not answer
+	/// stops the removal with the account untouched; a store that cannot be
+	/// listed is an error here, as it would be in `purge_account`.
+	///
+	/// The default says yes: a backend that cannot tell is tried at the purge
+	/// rather than refusing every removal.
+	fn check_usable(&self) -> BoxFuture<'_, ()> {
+		Box::pin(async { Ok(()) })
+	}
 	/// Delete everything `account` owns: its partition, and the blobs of the
 	/// shared pool older versions wrote whose `.owner` sidecar names it, with
 	/// their `.type` and `.owner` sidecars. This is what the removal of an

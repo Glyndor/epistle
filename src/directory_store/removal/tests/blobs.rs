@@ -161,3 +161,68 @@ async fn a_blob_store_that_cannot_walk_its_pool_is_not_an_empty_one() {
 	assert!(matches!(result, Err(StoreError::Io(_))), "{result:?}");
 	assert!(store.dynamic_account("dora").is_some());
 }
+
+/// A blob store that answers nothing: it cannot be listed, and it counts the
+/// purges it is asked for.
+struct Unreachable {
+	purges: std::sync::atomic::AtomicUsize,
+}
+
+impl BlobBackend for Unreachable {
+	fn get(&self, _: &BlobAccount, _: Uuid, _: &str) -> Wait<'_, Option<Vec<u8>>> {
+		Box::pin(async { Ok(None) })
+	}
+
+	fn put(&self, _: &BlobAccount, _: Uuid, _: &str, _: &[u8]) -> Wait<'_, ()> {
+		Box::pin(async { Ok(()) })
+	}
+
+	fn delete(&self, _: &BlobAccount, _: Uuid, _: &str) -> Wait<'_, ()> {
+		Box::pin(async { Ok(()) })
+	}
+
+	fn list(&self) -> Wait<'_, Vec<Uuid>> {
+		Box::pin(async { Err(BlobError::Auth) })
+	}
+
+	fn check_usable(&self) -> Wait<'_, ()> {
+		Box::pin(async { Err(BlobError::Auth) })
+	}
+
+	fn purge_account(&self, _: &BlobAccount) -> Wait<'_, u64> {
+		self.purges
+			.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+		Box::pin(async { Ok(0) })
+	}
+}
+
+#[tokio::test]
+async fn a_blob_store_that_cannot_be_listed_stops_the_removal_before_anything_is_destroyed() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let (store, spool) = store_and_spool(dir.path());
+	seed(dir.path(), &store, &spool, "dora");
+	let blobs = Unreachable {
+		purges: std::sync::atomic::AtomicUsize::new(0),
+	};
+
+	let result = remove_account_on(
+		&store,
+		&spool,
+		dir.path(),
+		"dora",
+		QueuePolicy::Drain,
+		None,
+		&blobs,
+		|_| true,
+	)
+	.await;
+
+	assert!(matches!(result, Err(StoreError::Io(_))), "{result:?}");
+	assert!(store.dynamic_account("dora").is_some());
+	assert_eq!(store.list_masked("dora").len(), 1, "masked address stays");
+	let app_passwords =
+		crate::directory_store::AppPasswordStore::open(dir.path()).expect("open app passwords");
+	assert_eq!(app_passwords.list().len(), 1, "app password stays");
+	assert!(dir.path().join("accounts/dora/new/first.eml").exists());
+	assert_eq!(blobs.purges.load(std::sync::atomic::Ordering::SeqCst), 0);
+}

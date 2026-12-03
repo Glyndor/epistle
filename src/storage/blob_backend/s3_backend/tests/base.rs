@@ -513,3 +513,11 @@ async fn a_purge_that_cannot_read_an_owner_is_an_error_not_a_smaller_purge() {
 		"nothing was deleted"
 	);
 }
+
+#[tokio::test]
+async fn check_usable_asks_the_bucket_for_a_page_of_one_key() {
+	let (backend, state) = mock().await;
+	backend.check_usable().await.expect("usable");
+	let s = state.lock().unwrap();
+	assert_eq!(s.last_query, "list-type=2&max-keys=1");
+}
