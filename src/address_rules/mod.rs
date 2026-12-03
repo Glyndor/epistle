@@ -232,13 +232,17 @@ impl AddressRules {
 	/// is ignored by the matcher, but a list that has entries stays a
 	/// restriction: see [`Compiled`].
 	pub fn compile(&self) -> Compiled {
+		let deny_from = Matcher::new(&self.deny_from);
+		let deny_to = Matcher::new(&self.deny_to);
 		Compiled::new(
 			Matcher::new(&self.allow_from),
 			!self.allow_from.is_empty(),
-			Matcher::new(&self.deny_from),
+			deny_from.clone(),
+			!self.deny_from.is_empty() && deny_from.is_empty(),
 			Matcher::new(&self.allow_to),
 			!self.allow_to.is_empty(),
-			Matcher::new(&self.deny_to),
+			deny_to.clone(),
+			!self.deny_to.is_empty() && deny_to.is_empty(),
 		)
 	}
 }

@@ -198,6 +198,38 @@ fn a_list_whose_entries_do_not_parse_refuses_instead_of_allowing() {
 }
 
 #[test]
+fn a_deny_list_whose_entries_do_not_parse_refuses_everybody() {
+	let rules = AddressRules {
+		deny_from: strings(&["not an address"]),
+		..AddressRules::default()
+	};
+	let compiled = rules.compile();
+	assert!(compiled.refuses_sender("anyone@example.net"));
+	assert!(!compiled.is_empty());
+	let rules = AddressRules {
+		deny_to: strings(&["not an address"]),
+		..AddressRules::default()
+	};
+	let compiled = rules.compile();
+	assert!(compiled.refuses_recipient("anyone@example.net"));
+	assert!(!compiled.is_empty());
+}
+
+#[test]
+fn a_deny_list_that_parses_refuses_only_what_it_names() {
+	let rules = AddressRules {
+		deny_from: strings(&["spam@example.net"]),
+		deny_to: strings(&["blocked@example.net"]),
+		..AddressRules::default()
+	};
+	let compiled = rules.compile();
+	assert!(compiled.refuses_sender("spam@example.net"));
+	assert!(!compiled.refuses_sender("otro@example.net"));
+	assert!(compiled.refuses_recipient("blocked@example.net"));
+	assert!(!compiled.refuses_recipient("otro@example.net"));
+}
+
+#[test]
 fn empty_lists_are_not_written_and_a_file_without_them_reads_back() {
 	let mut rules = AddressRules::default();
 	assert_eq!(toml::to_string(&rules).expect("serializes"), "");
