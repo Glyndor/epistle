@@ -19,7 +19,12 @@ pub enum WireTarget {
 	Name(String),
 	/// The text is the identifier of the account `name` holds. A request
 	/// aimed at `id` must not reach another account that takes the name later.
-	Id { name: String, id: AccountId },
+	Id {
+		/// The name the account holds.
+		name: String,
+		/// The identifier the client asked by.
+		id: AccountId,
+	},
 }
 
 impl WireTarget {
