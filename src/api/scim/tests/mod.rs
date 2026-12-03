@@ -9,6 +9,7 @@ pub(super) mod single_label;
 pub(super) mod tenants;
 pub(super) mod tenants_b;
 mod wire_id;
+mod wire_id_recreated;
 
 mod optional_token;
 

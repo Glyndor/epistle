@@ -83,7 +83,7 @@ pub use lookup::IdMatch;
 pub use stamp::{current_id, same_owner, stored_id};
 pub use startup::IdSummary;
 pub(in crate::directory_store) use startup::static_ids_on_disk;
-pub use wire::wire_id;
+pub use wire::{WireRefusal, WireTarget, wire_id};
 
 /// The internal identifier of an account: a UUID version 7, given once and
 /// never reused. It is opaque, not a secret and not a credential, and no user

@@ -45,7 +45,8 @@ mod account_id;
 pub(crate) use account_id::lenient as lenient_id;
 pub(crate) use account_id::sql_account_ids;
 pub use account_id::{
-	AccountId, IdMatch, IdSummary, current_id, same_holder, same_owner, stored_id, wire_id,
+	AccountId, IdMatch, IdSummary, WireRefusal, WireTarget, current_id, same_holder, same_owner,
+	stored_id, wire_id,
 };
 mod address_edit;
 mod build;

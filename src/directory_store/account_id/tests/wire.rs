@@ -2,7 +2,11 @@
 //! client sends back.
 
 use super::fixtures::{dynamic, open, with_bob};
-use crate::directory_store::{AccountId, wire_id};
+use crate::directory_store::{AccountId, WireRefusal, WireTarget, wire_id};
+
+/// A name with the shape of an identifier, as an account made before such
+/// names were refused has it.
+const LEGACY: &str = "01890f3a-0000-7000-8000-000000000001";
 
 #[test]
 fn an_account_without_an_identifier_is_shown_by_its_name() {
@@ -74,4 +78,73 @@ fn a_retired_identifier_resolves_to_nothing_and_its_name_gets_a_new_one() {
 		store.resolve_wire_id(&second.to_string()),
 		Some("bob".to_string())
 	);
+}
+
+#[test]
+fn an_identifier_resolves_with_the_identifier_it_was_found_by() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let (store, id) = with_bob(dir.path());
+	assert_eq!(
+		store.resolve_wire(&id.to_string()),
+		Ok(WireTarget::Id {
+			name: "bob".to_string(),
+			id
+		})
+	);
+	assert_eq!(
+		store.resolve_wire("bob"),
+		Ok(WireTarget::Name("bob".to_string()))
+	);
+	assert_eq!(
+		store.resolve_wire(&AccountId::new().to_string()),
+		Err(WireRefusal::Unknown)
+	);
+}
+
+#[test]
+fn an_identifier_in_capitals_resolves_to_its_holder() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let (store, id) = with_bob(dir.path());
+	let shouted = id.to_string().to_uppercase();
+	assert_ne!(shouted, id.to_string());
+	assert_eq!(
+		store.resolve_wire(&shouted),
+		Ok(WireTarget::Id {
+			name: "bob".to_string(),
+			id
+		})
+	);
+	assert_eq!(store.resolve_wire_id(&shouted), Some("bob".to_string()));
+}
+
+#[test]
+fn a_name_shaped_like_an_identifier_resolves_when_no_account_holds_that_identifier() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let store = open(dir.path(), &[LEGACY]);
+	store.assign_account_ids().expect("assign");
+	assert_ne!(
+		store.account_id(LEGACY).map(|id| id.to_string()),
+		Some(LEGACY.to_string()),
+		"the account holds an identifier of its own"
+	);
+	assert_eq!(
+		store.resolve_wire(LEGACY),
+		Ok(WireTarget::Name(LEGACY.to_string()))
+	);
+	assert_eq!(store.resolve_wire_id(LEGACY), Some(LEGACY.to_string()));
+}
+
+#[test]
+fn a_text_naming_one_account_and_identifying_another_is_ambiguous() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let store = open(dir.path(), &[LEGACY, "carol"]);
+	store.assign_account_ids().expect("assign");
+	let held: AccountId = LEGACY.parse().expect("an identifier");
+	store
+		.static_ids
+		.write()
+		.expect("store lock")
+		.insert("carol".to_string(), held);
+	assert_eq!(store.resolve_wire(LEGACY), Err(WireRefusal::Ambiguous));
+	assert_eq!(store.resolve_wire_id(LEGACY), None);
 }

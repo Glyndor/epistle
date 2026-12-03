@@ -20,8 +20,8 @@ use crate::directory_store::{AccountChanges, NewPassword};
 
 use super::audit::Changes;
 use super::{
-	check_password, derive_scram, hash_password, lookup_in_scope, path_name, render_user,
-	scim_resource, store_to_scim,
+	check_password, derive_scram, hash_password, is_the_same_account, lookup_in_scope, path_target,
+	render_user, scim_resource, store_to_scim,
 };
 
 /// One checked operation, ready to be written.
@@ -116,9 +116,10 @@ pub async fn patch_user(
 	Json(body): Json<PatchRequest>,
 ) -> Result<impl IntoResponse, ScimError> {
 	let principal = Principal::for_token(&state, &auth);
+	let target = path_target(&state, &id)?;
+	let existing = lookup_in_scope(&state, &principal, &target)?;
 	// From here `id` is the account name, whichever of the two the path held.
-	let id = path_name(&state, &id);
-	let existing = lookup_in_scope(&state, &principal, &id)?;
+	let id = existing.name.clone();
 	if body.operations.len() > MAX_PATCH_OPERATIONS {
 		return Err(ScimError::invalid(format!(
 			"a PATCH takes at most {MAX_PATCH_OPERATIONS} operations"
@@ -145,7 +146,9 @@ pub async fn patch_user(
 	}
 	// The plan is written in one go. The key is read again and asked about the
 	// account as it is under the store's lock: both were last checked before
-	// the passwords were hashed.
+	// the passwords were hashed. So is the identity of the account: a name
+	// that went to another account while the passwords were hashed is not
+	// written.
 	if !plan.is_empty() {
 		let wanted = gather(plan);
 		let disabled = wanted.disabled;
@@ -158,7 +161,8 @@ pub async fn patch_user(
 			.store()
 			.change_account_if(&id, wanted, |account| {
 				let now = Principal::for_token(&state, &auth);
-				now.admits_scope(Scope::Scim)
+				is_the_same_account(&target, &existing, account)
+					&& now.admits_scope(Scope::Scim)
 					&& now.admits_account(&account.name, &account.addresses)
 					&& (!resumes || now.admits_suspended(account.disabled))
 			})
@@ -179,6 +183,6 @@ pub async fn patch_user(
 		}
 		changes.write();
 	}
-	let stored = lookup_in_scope(&state, &principal, &id)?;
+	let stored = lookup_in_scope(&state, &principal, &target)?;
 	Ok(scim_resource(StatusCode::OK, render_user(&stored)))
 }
