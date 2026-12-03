@@ -10,6 +10,12 @@
 //! server rereads the file when it changes; a file it cannot trust (not
 //! owner-only, unreadable, malformed) keeps the last good bindings in force
 //! and is reported.
+//!
+//! The identifier of an account at the time its class was bound is kept in
+//! `<data_dir>/class-binding-ids.json` (module `ids`), a file of its own
+//! because this one refuses fields it does not know. It is written beside
+//! the name and read only to refuse a binding that belongs to a former
+//! owner of the name.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -20,6 +26,10 @@ use serde::{Deserialize, Serialize};
 
 use super::MailClass;
 use super::record::{sha256, to_hex};
+use crate::directory_store::AccountId;
+
+mod ids;
+use ids::Ids;
 
 const FILE: &str = "class-bindings.json";
 /// The most bindings the file may hold.
@@ -92,11 +102,34 @@ pub fn load(data_dir: &Path) -> std::io::Result<Bindings> {
 /// Change the bindings under `data_dir` with `edit`, under an exclusive
 /// lock so two CLI runs do not lose each other's change.
 pub fn update(data_dir: &Path, edit: impl FnOnce(&mut Bindings)) -> std::io::Result<()> {
+	update_with_ids(data_dir, |_| None, edit)
+}
+
+/// [`update`], recording beside every account binding that `edit` adds or
+/// changes the identifier `resolve` gives for that account. A binding that
+/// stays as it was keeps the identifier it has, and a binding that goes
+/// takes its identifier with it. The identifiers are written after the
+/// bindings, and a failure to write them is logged, not returned: the
+/// binding is in force and is read by name, as it was before identifiers.
+pub fn update_with_ids(
+	data_dir: &Path,
+	resolve: impl Fn(&str) -> Option<AccountId>,
+	edit: impl FnOnce(&mut Bindings),
+) -> std::io::Result<()> {
 	let lock = crate::storage::lock::FileLock::acquire(&data_dir.join(".class-bindings.lock"))?;
-	let mut bindings = load(data_dir)?;
+	let before = load(data_dir)?;
+	let mut bindings = before.clone();
 	edit(&mut bindings);
 	let bytes = serde_json::to_vec_pretty(&bindings).map_err(std::io::Error::other)?;
 	crate::storage::write_secret(&path(data_dir), &bytes)?;
+	// A file of identifiers that is there and cannot be used is left as it is:
+	// writing it again from nothing would forget whose bindings they are.
+	if let Some(mut recorded) = ids::load_checked(data_dir) {
+		recorded.follow(&before, &bindings, resolve);
+		if let Err(error) = ids::save(data_dir, &recorded) {
+			tracing::warn!(%error, "cannot record the account identifiers of the class bindings");
+		}
+	}
 	drop(lock);
 	Ok(())
 }
@@ -105,7 +138,19 @@ pub fn update(data_dir: &Path, edit: impl FnOnce(&mut Bindings)) -> std::io::Res
 #[derive(Debug)]
 pub struct BindingSet {
 	data_dir: PathBuf,
-	state: RwLock<(Option<SystemTime>, Bindings, Option<String>)>,
+	state: RwLock<Loaded>,
+}
+
+/// When the two files were last changed: the bindings, then the identifiers.
+type Stamp = (Option<SystemTime>, Option<SystemTime>);
+
+/// What the set holds and how current it is.
+#[derive(Debug)]
+struct Loaded {
+	stamp: Stamp,
+	bindings: Bindings,
+	ids: Ids,
+	error: Option<String>,
 }
 
 impl BindingSet {
@@ -115,60 +160,83 @@ impl BindingSet {
 		let bindings = load(data_dir)?;
 		Ok(BindingSet {
 			data_dir: data_dir.to_path_buf(),
-			state: RwLock::new((modified(data_dir), bindings, None)),
+			state: RwLock::new(Loaded {
+				stamp: stamp(data_dir),
+				bindings,
+				ids: ids::load(data_dir),
+				error: None,
+			}),
 		})
 	}
 
 	fn refresh(&self) {
-		let now = modified(&self.data_dir);
+		let now = stamp(&self.data_dir);
 		let stale = self
 			.state
 			.read()
-			.map(|state| state.0 != now)
+			.map(|state| state.stamp != now)
 			.unwrap_or(false);
 		if !stale {
 			return;
 		}
 		let loaded = load(&self.data_dir);
+		let recorded = ids::load(&self.data_dir);
 		if let Ok(mut state) = self.state.write() {
-			state.0 = now;
+			state.stamp = now;
+			state.ids = recorded;
 			match loaded {
 				Ok(bindings) => {
-					state.1 = bindings;
-					state.2 = None;
+					state.bindings = bindings;
+					state.error = None;
 				}
 				Err(error) => {
 					tracing::warn!(%error, "class bindings unreadable; keeping the last good ones");
-					state.2 = Some(error.to_string());
+					state.error = Some(error.to_string());
 				}
 			}
 		}
 	}
 
-	/// The default class of `account`.
+	/// The default class of `account`. A binding made for an account that
+	/// held another identifier than the one the server knows for the name
+	/// now belongs to a former owner of the name, and is not read.
 	pub fn account(&self, account: &str) -> Option<MailClass> {
+		self.account_as(account, crate::log_id::id_of(account))
+	}
+
+	/// [`account`](Self::account) for an account whose identifier is
+	/// `current`, `None` when it has none.
+	fn account_as(&self, account: &str, current: Option<AccountId>) -> Option<MailClass> {
 		self.refresh();
 		let state = self.state.read().ok()?;
-		state.1.accounts.get(&account.to_ascii_lowercase()).copied()
+		let key = account.to_ascii_lowercase();
+		let class = state.bindings.accounts.get(&key).copied()?;
+		match state.ids.is_former_owner(&key, current) {
+			true => None,
+			false => Some(class),
+		}
 	}
 
 	/// The class bound to the credential `key`.
 	pub fn credential(&self, key: &str) -> Option<MailClass> {
 		self.refresh();
 		let state = self.state.read().ok()?;
-		state.1.credentials.get(key).copied()
+		state.bindings.credentials.get(key).copied()
 	}
 
 	/// Why the file could not be reread, when it could not.
 	pub fn error(&self) -> Option<String> {
-		self.state.read().ok().and_then(|state| state.2.clone())
+		self.state.read().ok().and_then(|state| state.error.clone())
 	}
 }
 
-fn modified(data_dir: &Path) -> Option<SystemTime> {
-	std::fs::symlink_metadata(path(data_dir))
-		.and_then(|meta| meta.modified())
-		.ok()
+fn stamp(data_dir: &Path) -> Stamp {
+	let modified = |path: PathBuf| {
+		std::fs::symlink_metadata(path)
+			.and_then(|meta| meta.modified())
+			.ok()
+	};
+	(modified(path(data_dir)), modified(data_dir.join(ids::FILE)))
 }
 
 #[cfg(test)]

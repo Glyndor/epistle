@@ -39,6 +39,7 @@ fn samples() -> Vec<(&'static str, String)> {
 	let accepted = Entry::Accepted(Accepted {
 		spool_id: id(),
 		account: "notices".into(),
+		account_id: None,
 		tenant: Some("school".into()),
 		class: MailClass::Transactional,
 		from: "notices@example.org".into(),

@@ -70,6 +70,7 @@
 //! `id` (see [`wire_id`]).
 
 use std::fmt;
+use std::path::Path;
 use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -167,6 +168,14 @@ impl<'de> Deserialize<'de> for AccountId {
 		let text = String::deserialize(deserializer)?;
 		text.parse().map_err(serde::de::Error::custom)
 	}
+}
+
+/// The identifier in the marker file of the account `name` (see the module
+/// documentation), `None` when the account has no directory, no marker, or a
+/// marker that is not an identifier. Files an account keeps in its own
+/// directory compare it with the identifier they were written for.
+pub fn marker_id(data_dir: &Path, name: &str) -> Option<AccountId> {
+	marker::read(data_dir, name).id()
 }
 
 /// Reads the optional `id` of an `accounts.toml` row. A value that is not an

@@ -84,6 +84,14 @@ pub(super) const CLEARED: &[Cleared] = &[
 		),
 	},
 	Cleared {
+		store: "class-binding-ids.json",
+		modules: &["evidence/bindings"],
+		proof: (
+			"evidence/bindings/tests/identifiers.rs",
+			"an_unchanged_binding_keeps_its_identifier_and_a_removed_one_loses_it",
+		),
+	},
+	Cleared {
 		store: "class-bindings.json",
 		modules: &["evidence/bindings"],
 		proof: (

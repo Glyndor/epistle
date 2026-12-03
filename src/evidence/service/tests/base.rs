@@ -3,7 +3,7 @@ use crate::evidence::policy::{Mode, Rule, Scope};
 use crate::evidence::record::Record;
 use crate::evidence::verify::walk_day;
 
-fn service(dir: &Path) -> EvidenceService {
+pub(super) fn service(dir: &Path) -> EvidenceService {
 	EvidenceService::open(
 		dir,
 		vec![("sena".into(), vec!["sena.example".into()])],
@@ -12,7 +12,7 @@ fn service(dir: &Path) -> EvidenceService {
 	.expect("open")
 }
 
-fn records(dir: &Path) -> Vec<Record> {
+pub(super) fn records(dir: &Path) -> Vec<Record> {
 	let chain = Chain::open(&dir.join("evidence")).expect("chain");
 	let mut out = Vec::new();
 	for day in chain.days().expect("days") {
@@ -24,10 +24,11 @@ fn records(dir: &Path) -> Vec<Record> {
 	out
 }
 
-fn submitted<'a>(data: &'a [u8], recipients: &'a [String]) -> Submitted<'a> {
+pub(super) fn submitted<'a>(data: &'a [u8], recipients: &'a [String]) -> Submitted<'a> {
 	Submitted {
 		spool_id: Uuid::from_u128(7),
 		account: "notices",
+		account_id: None,
 		class: MailClass::Transactional,
 		from: "notices@sena.example",
 		recipients,
@@ -265,7 +266,7 @@ fn from<'a>(
 	}
 }
 
-const METADATA: Retention = Retention {
+pub(super) const METADATA: Retention = Retention {
 	mode: RetentionMode::Metadata,
 	days: 30,
 };

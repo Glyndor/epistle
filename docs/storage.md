@@ -472,6 +472,36 @@ family to the account that holds it at the family's next refresh. The entries
 it leaves behind for families that ended are dropped the next time this release
 changes the store.
 
+### Records that carry the identifier beside the name
+
+Some records are keyed by the account name. Each now also keeps the identifier
+the account held when the record was written, next to the name and never in
+place of it. Reads still go by name; the identifier is compared only where a
+read could otherwise hand a former owner's data to a new account of the same
+name. An account with no identifier writes none, and a record that has none is
+read as it always was.
+
+- The evidence log: an acceptance record carries `account_id` after `account`.
+  The field is omitted when the account has no identifier. Records already
+  written are not changed, and a reader that does not know the field skips it.
+- Class bindings: `class-bindings.json` refuses fields it does not know, so the
+  identifiers live in `class-binding-ids.json` (`0600`), a map from account name
+  to identifier. A binding whose recorded identifier differs from the one the
+  server knows for the name is not read, so a new account of that name does not
+  take the class of the old one. A missing, malformed or unreadable identifiers
+  file means every binding is read by name.
+- Folder roles: `accounts/<name>/.roles` gains an `account-id<TAB><identifier>`
+  line. Its key is not a role, so a release that does not know it skips the
+  line. A file whose line differs from the identifier in the account's
+  `account.id` records nothing; the next change starts a new file.
+- IMAP ACLs: `.acl.account-id` beside each `.acl` holds the identifier and a
+  newline. It is a separate file because a release that does not know it would
+  read an extra line of `.acl` as an entry. An ACL whose identifier differs from
+  the one in `account.id` grants nothing; the next change replaces it.
+
+The daily evidence quota is not stored: it is rebuilt from the day's records
+and has no file to carry an identifier.
+
 ## Envelope encryption
 
 With `encrypt_at_rest = true` the envelope is sealed like the body, with
