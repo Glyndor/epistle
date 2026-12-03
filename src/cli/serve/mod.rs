@@ -6,6 +6,7 @@ mod api_listener;
 mod connection_limits;
 pub(super) mod dkim;
 mod evidence;
+mod fill_ids;
 mod listeners;
 mod live_domains;
 mod metrics;
@@ -145,6 +146,7 @@ async fn serve(
 			.await
 			.map_err(std::io::Error::other)?;
 	}
+	fill_ids::run(&config, &account_store, &crypto).await;
 	let api_keys_set = startup::api_keys(&config);
 	let warmup = queue::open_warmup(&config, &metrics, webhook.as_ref());
 	let watcher = FileWatcher::new(config.data_dir.clone(), Arc::clone(&account_store))

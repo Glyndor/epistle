@@ -44,6 +44,14 @@ to the account name (see "Identifier in the records").
 lists it as the optional field `id`. Three stores record it beside the account name
 (see below); nothing is looked up by it yet.
 
+Every account made through the API or the CLI, every account declared in
+`mail.toml` and every account that the SQL or the LDAP directory lists holds an
+internal identifier: a UUID version 7 given once and never reused. It is
+opaque, it is not a secret or a credential, and nobody is asked for it.
+`epistle account show` prints it as `id`, and `GET /api/v1/accounts` lists it
+as the optional field `id`. The records below keep it next to the account name;
+nothing is looked up by it yet.
+
 lists it as the optional field `id`. The log pseudonym and the satellite
 folders described below are the only other places that use it.
 
@@ -91,6 +99,43 @@ JMAP shows the identifier as `accountId` and SCIM shows it as `id`, for an
 account that holds one, and both still take the account name as input. The API
 guide describes both.
 
+### Accounts of the SQL and LDAP directories
+
+The SQL and LDAP directories belong to their operator, so epistle cannot give
+the identifier when the account is created. It gives it the first time a load
+of the directory lists the name, and keeps it in `data_dir/account-ids-external.toml`.
+That file has the shape of the registry (an `[[account]]` entry per live
+account, with `source` set to `sql` or `ldap`, and a `[[tombstone]]` per retired
+identifier) and its own lock, and it is separate from `account-ids.toml` so
+that a release that does not know these sources never has to read them. It is
+written, atomically and at `0600`, only when a load changes it.
+
+- The identifier is read back unchanged on every later load and every start.
+- A name that a load no longer lists is retired. If the name is listed again,
+  it receives a new identifier and does not inherit the old one.
+- A name that a static or a dynamic account holds gets no identifier from a
+  directory, and a name that both directories list belongs to the SQL one.
+- The identifiers a load issued are published to the logs, to `epistle account
+  find-log-id` and to the identifier columns of the database only after the file
+  holds them. A file that cannot be read or written is logged; the accounts
+  already known keep their identifier and a new one has none until a later load
+  succeeds. The file is never treated as empty when it cannot be parsed: the
+  writer refuses to go on over it, while the readers (the identifier columns of
+  the database, `epistle account find-log-id`) log it and go on without the
+  accounts of the external directories.
+- A load that succeeds but lists no account retires every identifier of that
+  directory, so the records that carry one stop matching the accounts that
+  return. The exception is a load that comes back short: when a directory was
+  known by at least 4 live names and the load lists fewer than half of them,
+  nothing is retired and the file keeps those identifiers, because a directory
+  that answers halfway would otherwise invalidate the application and masked
+  passwords that carry them. The names the load does list are still assigned,
+  and a warning with the two counts and the directory (never an account name) is
+  logged. A directory known by 3 names or fewer is not held back.
+- The directories do not report that a row was removed and created again
+  between two loads, or while the server was stopped: such an account keeps its
+  identifier.
+
 ### Identifier in the records
 
 Four stores that name an account also keep its identifier, in an optional
@@ -133,9 +178,10 @@ the file stays). When either side has no identifier the name alone decides, as
 it did before. The operator can still cancel any held submission.
 
 The directories that are named after a digest of the account name
-(`correspondents/<digest>` and `suppression/accounts/<digest>`) and the
-per-sender reply markers under `accounts/<name>/.vacation/` are not covered by
-this field.
+(`correspondents/<digest>` and `suppression/accounts/<digest>`), the per-sender
+reply markers under `accounts/<name>/.vacation/`, the signed evidence records
+and `class-bindings.json` (which refuses unknown fields) are not covered by this
+field.
 
 ### Records that name an account
 
@@ -144,8 +190,8 @@ keys bound to an account (`api_keys.toml`) are still looked up by account name.
 Each new record also stores the identifier the account holds at that moment, in
 an optional field written next to the name: `owner_id` for a masked address,
 `account_id` for an app password and for an API key. The field is left out when
-the account has no identifier yet, when the account comes from an external
-directory (SQL or LDAP), and for every record made before the field existed.
+the account has no identifier yet, and for every record made before the field
+existed.
 None of the three files rejects unknown fields, so a release that does not know
 the field reads the file unchanged; if that release rewrites the file, the
 field is dropped and the records are read by name, as before. A value that is
@@ -155,8 +201,38 @@ When the identifier of a record and the identifier the account holds under that
 name today are both present and differ, the name has gone to another account:
 the masked address does not resolve, the app password does not authenticate and
 the API key is refused, as for an account that does not exist. A record or an
-account without an identifier is read by name, as before. Records are not
-rewritten to add the field.
+account without an identifier is read by name, as before.
+
+### Records made before the identifier
+
+When `serve` starts, after the SQL and LDAP directories are loaded, one pass
+gives the records that have no identifier the one their account holds at that
+moment. It covers the app passwords, the API keys bound to an account, the
+masked addresses, the envelopes of the queue, the vacation settings and the
+delivery log. The app passwords, the API keys and the masked addresses are
+filled before the server starts to read them; the queue, the vacation settings
+and the delivery log are filled in the background. Each store is filled apart
+from the others and in its own atomic write: the whole file is replaced under
+its lock, or for the queue one envelope at a time.
+
+- A record that already holds an identifier is never rewritten, and an account
+  that has no identifier gives none. The pass issues no identifier of its own.
+- A store with nothing to fill is not written, so a start after the first
+  changes nothing.
+- A store that cannot be read or written stops its own pass and is logged
+  without account names; the other stores go on, and the stopped one runs again
+  at the next start.
+- A name that was reused before this pass runs hands its old records to the
+  account that holds the name now: the pass cannot tell who wrote a record that
+  carries no identifier.
+- The delivery log is append-only history, so only the files of days before
+  today are rewritten, a file over 128 MiB is left as it is, and a line that
+  cannot be parsed is copied as it is. A line that is filled is written again,
+  with its keys in the order the JSON writer gives them.
+- Held submissions of undo send, the per-account folders named by a digest, the
+  signed evidence records and the evidence class bindings are not filled: they
+  hold no identifier to fill, or cannot take one without breaking an older
+  release.
 
 ### Identifier in the satellite folders
 

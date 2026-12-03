@@ -1,5 +1,8 @@
 //! `<data_dir>/account-ids.toml`: the identifier each account holds, and the
-//! tombstones of the ones that were retired.
+//! tombstones of the ones that were retired. The accounts of the SQL and LDAP
+//! directories have a sibling file of the same shape,
+//! `<data_dir>/account-ids-external.toml`, so that a release that does not know
+//! them never meets a source it cannot read.
 //!
 //! Writers hold the lock of `accounts.toml`, so the registry needs no lock
 //! of its own and the order of locks does not change. SQL writers read an
@@ -18,6 +21,9 @@ use super::AccountId;
 /// The file name under the data directory.
 const FILE: &str = "account-ids.toml";
 
+/// The sibling file of the accounts that an external directory lists.
+pub(super) const EXTERNAL_FILE: &str = "account-ids-external.toml";
+
 /// Where an account is declared.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -26,6 +32,10 @@ pub(super) enum Source {
 	Dynamic,
 	/// Declared in `mail.toml`.
 	Static,
+	/// Listed by the SQL directory.
+	Sql,
+	/// Listed by the LDAP directory.
+	Ldap,
 }
 
 /// An account that holds an identifier now.
@@ -59,6 +69,11 @@ pub(super) fn path(data_dir: &Path) -> PathBuf {
 	data_dir.join(FILE)
 }
 
+/// The path of the registry of the external directories under `data_dir`.
+pub(super) fn external_path(data_dir: &Path) -> PathBuf {
+	data_dir.join(EXTERNAL_FILE)
+}
+
 /// The current time as the registry writes it: RFC 3339, UTC.
 pub(super) fn now() -> String {
 	let secs = SystemTime::now()
@@ -77,9 +92,13 @@ impl Registry {
 	pub(super) fn load(path: &Path) -> std::io::Result<Self> {
 		match std::fs::read_to_string(path) {
 			Ok(text) => toml::from_str(&text).map_err(|_| {
+				let file = path.file_name().and_then(|name| name.to_str());
 				std::io::Error::new(
 					std::io::ErrorKind::InvalidData,
-					format!("{FILE} cannot be parsed; repair or remove it"),
+					format!(
+						"{} cannot be parsed; repair or remove it",
+						file.unwrap_or(FILE)
+					),
 				)
 			}),
 			Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),

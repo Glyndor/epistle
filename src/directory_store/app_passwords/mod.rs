@@ -25,6 +25,8 @@ use crate::storage::locked::{EditError, edit_and_commit};
 
 use super::StoreError;
 
+mod backfill;
+
 /// One app password as listed: label, created-at, expiry, IP CIDR and the
 /// `save_sent` override.
 pub type AppPasswordRow = (String, String, Option<u64>, Option<String>, Option<bool>);

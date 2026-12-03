@@ -404,6 +404,7 @@ impl DeliveryLog {
 	}
 }
 
+mod fill;
 mod lines;
 mod read;
 mod stamp;

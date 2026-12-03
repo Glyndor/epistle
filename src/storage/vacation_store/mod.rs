@@ -19,8 +19,11 @@ use serde::{Deserialize, Serialize};
 use crate::directory_store::AccountId;
 use crate::util::path_component::{AccountName, AccountRoot};
 
+mod fill;
 mod stamp;
 mod versioned;
+
+pub use fill::fill_account_id;
 
 pub use versioned::{EditResult, Versioned, edit, read_versioned};
 

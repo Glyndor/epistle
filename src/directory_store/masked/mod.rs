@@ -25,6 +25,8 @@ use crate::storage::locked::{EditError, edit};
 
 use super::{AccountId, StoreError, same_holder};
 
+mod backfill;
+
 /// A single masked email address entry as persisted in `masked.json`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MaskedAddress {

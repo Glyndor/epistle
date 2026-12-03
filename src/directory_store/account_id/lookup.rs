@@ -25,31 +25,49 @@ impl AccountStore {
 		matches: impl Fn(&AccountId) -> bool,
 	) -> Result<Vec<IdMatch>, StoreError> {
 		let registry = Registry::load(&registry::path(self.data_dir()))?;
+		// A registry of the external directories that cannot be read has no
+		// account to find; the rest is still searched.
+		let external = Registry::load(&registry::external_path(self.data_dir()))
+			.inspect_err(|error| {
+				tracing::warn!(%error, "the accounts of the external directories cannot be searched");
+			})
+			.unwrap_or_default();
 		// The accounts as the file holds them, not the mirror this store
 		// loaded earlier: an account another process made since is not dead.
 		let accounts = self.accounts_on_disk()?;
-		let live = registry
-			.accounts
-			.iter()
-			.filter(|entry| matches(&entry.id))
-			.map(|entry| IdMatch {
-				name: entry.name.clone(),
-				exists: !registry.is_tombstoned(entry.id)
-					&& match entry.source {
-						Source::Static => self.is_static(&entry.name),
-						Source::Dynamic => accounts.iter().any(|account| {
-							account.name == entry.name && account.id == Some(entry.id)
-						}),
-					},
-			});
-		let retired = registry
-			.tombstones
-			.iter()
-			.filter(|stone| matches(&stone.id))
-			.map(|stone| IdMatch {
-				name: stone.name.clone(),
-				exists: false,
-			});
-		Ok(live.chain(retired).collect())
+		let mut found = Vec::new();
+		for registry in [&registry, &external] {
+			let live = registry
+				.accounts
+				.iter()
+				.filter(|entry| matches(&entry.id))
+				.map(|entry| IdMatch {
+					name: entry.name.clone(),
+					exists: !registry.is_tombstoned(entry.id)
+						&& match entry.source {
+							Source::Static => self.is_static(&entry.name),
+							Source::Dynamic => accounts.iter().any(|account| {
+								account.name == entry.name && account.id == Some(entry.id)
+							}),
+							// An entry that is not retired was listed by the last
+							// load of its directory.
+							Source::Sql | Source::Ldap => true,
+						},
+				});
+			found.extend(live);
+		}
+		for registry in [&registry, &external] {
+			found.extend(
+				registry
+					.tombstones
+					.iter()
+					.filter(|stone| matches(&stone.id))
+					.map(|stone| IdMatch {
+						name: stone.name.clone(),
+						exists: false,
+					}),
+			);
+		}
+		Ok(found)
 	}
 }

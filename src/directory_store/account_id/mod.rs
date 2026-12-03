@@ -35,6 +35,12 @@
 //! An account declared in `mail.toml` (a "static" account) has only the
 //! registry entry.
 //!
+//! An account that the SQL or the LDAP directory lists has an entry too, in the
+//! sibling file `<data_dir>/account-ids-external.toml`, which has the shape of
+//! the registry and its own lock (see `external`). It is given when a load of
+//! the directory first lists the name, read back on every later load and every
+//! start, and retired when a load stops listing the name.
+//!
 //! # Which copy wins
 //!
 //! An identifier counts when the registry names one for the account, the
@@ -71,6 +77,7 @@ use uuid::Uuid;
 
 mod assign;
 mod cache;
+mod external;
 pub(crate) mod folder;
 mod lookup;
 mod sql;
@@ -81,6 +88,7 @@ mod registry;
 mod stamp;
 mod startup;
 mod wire;
+pub(in crate::directory_store) use external::ExternalIds;
 pub use lookup::IdMatch;
 pub use stamp::{current_id, same_owner, stored_id};
 pub use startup::IdSummary;

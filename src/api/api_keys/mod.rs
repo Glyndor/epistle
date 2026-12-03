@@ -637,6 +637,7 @@ impl ApiKeyStore {
 	}
 }
 
+mod backfill;
 mod binding;
 mod grants;
 pub mod held;
