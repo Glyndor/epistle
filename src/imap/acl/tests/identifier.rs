@@ -74,3 +74,13 @@ fn removing_the_last_entry_removes_the_identifier_file_too() {
 	assert!(!root(dir.path()).join(".acl").exists());
 	assert!(!root(dir.path()).join(".acl.account-id").exists());
 }
+
+#[test]
+fn an_acl_whose_owner_cannot_be_recorded_is_not_written() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	account_with_id(dir.path(), AccountId::new());
+	// A directory where the identifier file belongs makes recording it fail.
+	std::fs::create_dir(root(dir.path()).join(".acl.account-id")).expect("blocker");
+	assert!(set(dir.path(), "alice", "INBOX", "bob", "lr").is_err());
+	assert!(!root(dir.path()).join(".acl").exists());
+}
