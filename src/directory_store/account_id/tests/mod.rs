@@ -1,6 +1,7 @@
 //! Tests for the account identifier, its registry and the rule that decides
 //! which identifier an account holds.
 
+mod cache;
 mod fixtures;
 mod holder;
 mod id_type;

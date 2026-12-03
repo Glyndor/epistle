@@ -295,7 +295,7 @@ impl Worker {
 					// policy refusal, a full or disabled mailbox, a message
 					// too big say nothing about the address.
 					if verdict.suppress {
-						self.suppress(&entry.envelope.reverse_path, recipient, reason);
+						self.suppress(&entry.envelope, recipient, reason);
 					}
 					self.notify_failed(
 						id,
@@ -309,16 +309,23 @@ impl Worker {
 		}
 	}
 
-	/// Count a permanent bounce of mail from `account` to `recipient`, with
+	/// Count a permanent bounce of mail of `envelope` to `recipient`, with
 	/// the reply that proved it bad. At the operator's threshold the address
 	/// is suppressed in the scopes and for the lifetime they chose, so future
-	/// mail to it is not even attempted.
-	fn suppress(&self, account: &str, recipient: &str, reason: &str) {
+	/// mail to it is not even attempted. The lists are keyed by the sender; the
+	/// account that submitted the message is given apart, so that the bounce
+	/// counts carry its identifier.
+	fn suppress(&self, envelope: &crate::storage::Envelope, recipient: &str, reason: &str) {
 		if let Some(suppression) = &self.suppression {
 			let now = self.now_epoch();
-			if let Err(error) =
-				suppression.record_bounce(&self.suppression_rules, account, recipient, reason, now)
-			{
+			if let Err(error) = suppression.record_bounce_as(
+				&self.suppression_rules,
+				envelope.account.as_deref(),
+				&envelope.reverse_path,
+				recipient,
+				reason,
+				now,
+			) {
 				tracing::warn!(kind = ?error.kind(), "cannot record a suppression");
 			}
 		}

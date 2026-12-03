@@ -10,12 +10,27 @@
 //! have to suppress another's — and an operator can see which recipients
 //! bounced for a given account. A recipient is skipped when suppressed at
 //! either scope.
+//!
+//! Each per-account folder has a `<digest>.account-id` file beside it (outside
+//! it, so it is never listed as an entry) with the identifier of the account it
+//! was made for (`AccountId`), written the first time the account has one and a
+//! marker is added to an empty folder. A folder whose file names another
+//! identifier belongs to a previous owner of the name: a write or the removal
+//! of the account moves it to `suppression/orphans/` instead of using or
+//! clearing it as the account's own, and a read of the account's lists sees it
+//! as empty. Reads are still by name. Writes and the removal of the account
+//! take the lock of the folder (see `owner`). The list an automatic bounce
+//! writes is named by the sender's address and belongs to the address, so it
+//! is not tagged and no change of holder sets it aside.
 
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 mod auto;
+mod owner;
+
+use crate::directory_store::account_folder;
 
 pub use auto::{Origin, Rules};
 
@@ -66,6 +81,18 @@ impl SuppressionList {
 	/// The directory holding one account's per-account suppression markers.
 	fn account_dir(&self, account: &str) -> PathBuf {
 		self.dir.join("accounts").join(digest_name(account))
+	}
+
+	/// Make the folder of `account` its own: set aside the folder of a previous
+	/// owner of the name and tag the folder with the account's identifier. The
+	/// folder must exist and the caller holds its lock.
+	fn claim(&self, account: &str) -> std::io::Result<()> {
+		account_folder::claim(
+			&self.data_dir,
+			&self.orphans(),
+			&self.account_dir(account),
+			account,
+		)
 	}
 
 	/// Add an address to the global suppression list (idempotent). The marker
@@ -137,8 +164,7 @@ impl SuppressionList {
 
 	/// Suppress an address for one sending account only (idempotent).
 	pub fn suppress_for(&self, account: &str, address: &str) {
-		let dir = self.account_dir(account);
-		if make_dir(&dir).is_ok() {
+		if let Some((_lock, dir)) = self.folder_or_warn(account) {
 			let _ = write_marker(
 				&dir.join(digest_name(address)),
 				crate::util::address::normalize(address),
@@ -148,8 +174,7 @@ impl SuppressionList {
 
 	/// Suppress an address for one sending account, recording when and why.
 	pub fn suppress_for_because(&self, account: &str, address: &str, reason: &str, now: u64) {
-		let dir = self.account_dir(account);
-		if make_dir(&dir).is_ok() {
+		if let Some((_lock, dir)) = self.folder_or_warn(account) {
 			let _ = write_marker(
 				&dir.join(digest_name(address)),
 				marker(address, reason, now),
@@ -166,8 +191,7 @@ impl SuppressionList {
 		reason: &str,
 		now: u64,
 	) -> std::io::Result<()> {
-		let dir = self.account_dir(account);
-		make_dir(&dir)?;
+		let (_lock, dir) = self.folder_for_write(account)?;
 		write_marker(
 			&dir.join(digest_name(address)),
 			marker(address, reason, now),
@@ -181,8 +205,7 @@ impl SuppressionList {
 		reason: &str,
 		now: u64,
 	) -> std::io::Result<bool> {
-		let dir = self.account_dir(account);
-		make_dir(&dir)?;
+		let (_lock, dir) = self.folder_for_write(account)?;
 		write_marker_once(
 			&dir.join(digest_name(address)),
 			&self.dir.join(".tmp"),
@@ -192,6 +215,9 @@ impl SuppressionList {
 
 	/// The entry for `address` in `account`'s list, if it is suppressed there.
 	pub fn entry_for(&self, account: &str, address: &str) -> Option<Suppressed> {
+		if !self.readable(account) {
+			return None;
+		}
 		fs::read_to_string(self.account_dir(account).join(digest_name(address)))
 			.ok()
 			.as_deref()
@@ -200,19 +226,34 @@ impl SuppressionList {
 
 	/// Every address suppressed for `account` with its date and reason, sorted.
 	pub fn entries_for(&self, account: &str) -> Vec<Suppressed> {
+		if !self.readable(account) {
+			return Vec::new();
+		}
 		read_entries(&self.data_dir, &self.account_dir(account))
 	}
 
 	/// Whether an address is suppressed for a specific account.
 	pub fn is_suppressed_for(&self, account: &str, address: &str) -> bool {
-		self.account_dir(account)
-			.join(digest_name(address))
-			.exists()
+		self.readable(account)
+			&& self
+				.account_dir(account)
+				.join(digest_name(address))
+				.exists()
 	}
 
 	/// Remove an address from an account's suppression list (idempotent).
 	pub fn remove_for(&self, account: &str, address: &str) -> std::io::Result<()> {
-		remove_marker(&self.account_dir(account).join(digest_name(address)))
+		let dir = self.account_dir(account);
+		if !dir.is_dir() {
+			return Ok(());
+		}
+		let _lock = self.lock_folder(&dir)?;
+		// A folder a previous owner left is read as empty: there is nothing
+		// of the account's to remove from it.
+		if !account_folder::owns(&self.data_dir, &dir, account)? {
+			return Ok(());
+		}
+		remove_marker(&dir.join(digest_name(address)))
 	}
 
 	/// Drop every per-account suppression entry for `account`
@@ -223,12 +264,23 @@ impl SuppressionList {
 	/// Used by [`crate::directory_store::removal::remove_account`] to clear
 	/// the account's whole footprint in one pass.
 	pub fn remove_all_for(&self, account: &str) -> std::io::Result<u32> {
-		// The bounce counts of the account go with it.
-		let _ = fs::remove_dir_all(self.dir.join("pending").join(digest_name(account)));
 		let dir = self.account_dir(account);
+		let _lock = self.lock_folder(&dir)?;
+		// The bounce counts of the account go with it, and their tag.
+		let pending = self.dir.join("pending").join(digest_name(account));
+		let _ = fs::remove_dir_all(&pending);
+		let _ = account_folder::forget(&pending);
+		// A folder of a previous owner is not this account's to clear: it is
+		// kept, set aside, for the operator.
+		if account_folder::archive_if_foreign(&self.data_dir, &self.orphans(), &dir, account)? {
+			return Ok(0);
+		}
 		let entries = match std::fs::read_dir(&dir) {
 			Ok(entries) => entries,
-			Err(error) if error.kind() == ErrorKind::NotFound => return Ok(0),
+			Err(error) if error.kind() == ErrorKind::NotFound => {
+				account_folder::forget(&dir)?;
+				return Ok(0);
+			}
 			Err(error) => return Err(error),
 		};
 		let mut removed = 0u32;
@@ -243,6 +295,9 @@ impl SuppressionList {
 				Err(error) => return Err(error),
 			}
 		}
+		// The account is going: its tag goes with its folder, after the entries,
+		// so a failure above leaves the folder with its tag.
+		account_folder::forget(&dir)?;
 		// Best effort: drop the empty parent dir so a recreated account
 		// starts clean. An `Err(NotFound)` is fine (already gone); other
 		// errors surface so the operator knows.
@@ -256,6 +311,9 @@ impl SuppressionList {
 
 	/// Every address suppressed for a specific account, sorted.
 	pub fn list_for(&self, account: &str) -> Vec<String> {
+		if !self.readable(account) {
+			return Vec::new();
+		}
 		read_addresses(&self.data_dir, &self.account_dir(account))
 	}
 }
