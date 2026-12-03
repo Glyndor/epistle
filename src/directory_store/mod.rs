@@ -152,6 +152,14 @@ pub struct AccountStore {
 	/// process whose pseudonym key is open does (the server's), so a store a
 	/// command or a test opens beside it never replaces what it published.
 	publishes_ids: std::sync::atomic::AtomicBool,
+	/// The identifier of each account of the SQL and LDAP directories, from
+	/// `account-ids-external.toml`. Filled by the loads of those directories
+	/// once [`AccountStore::assign_account_ids`] has run.
+	external_ids: RwLock<account_id::ExternalIds>,
+	/// Whether the loads of the SQL and LDAP directories settle identifiers.
+	/// Set by [`AccountStore::assign_account_ids`], so a store a command or a
+	/// test opens never writes the registry of the external directories.
+	keeps_external_ids: std::sync::atomic::AtomicBool,
 	/// Accounts loaded from the SQL directory backend, refreshed periodically.
 	/// Static config and dynamic accounts take precedence over these on a name
 	/// or address conflict.

@@ -52,6 +52,8 @@ impl AccountStore {
 			dynamic: RwLock::new(dynamic.accounts),
 			static_ids,
 			publishes_ids: std::sync::atomic::AtomicBool::new(false),
+			external_ids: RwLock::default(),
+			keeps_external_ids: std::sync::atomic::AtomicBool::new(false),
 			sql_accounts: RwLock::new(Vec::new()),
 			ldap_accounts: RwLock::new(Vec::new()),
 			ldap_auth: None,
@@ -139,7 +141,12 @@ impl AccountStore {
 	pub fn set_sql_accounts(&self, accounts: Vec<SqlAccount>) {
 		let accounts = with_safe_names(accounts, "sql", |account| &account.name);
 		let accounts = warn_case_duplicates(accounts, "sql", |account| &account.name);
+		let names: Vec<String> = accounts
+			.iter()
+			.map(|account| account.name.clone())
+			.collect();
 		*self.sql_accounts.write().expect("store lock") = accounts;
+		self.track_sql_ids(&names);
 		self.rebuild_directory();
 	}
 
@@ -185,7 +192,12 @@ impl AccountStore {
 	pub fn set_ldap_accounts(&self, accounts: Vec<LdapAccount>) {
 		let accounts = with_safe_names(accounts, "ldap", |account| &account.name);
 		let accounts = warn_case_duplicates(accounts, "ldap", |account| &account.name);
+		let names: Vec<String> = accounts
+			.iter()
+			.map(|account| account.name.clone())
+			.collect();
 		*self.ldap_accounts.write().expect("store lock") = accounts;
+		self.track_ldap_ids(&names);
 		self.rebuild_directory();
 	}
 }

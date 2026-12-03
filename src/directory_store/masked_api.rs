@@ -45,6 +45,37 @@ impl AccountStore {
 		Ok(entry)
 	}
 
+	/// Give the masked addresses made before the account identifier existed
+	/// the identifier their account holds now, and say how many got one.
+	/// Only the addresses without an `owner_id` of an account that has an
+	/// identifier change; the file is not touched when there are none.
+	pub fn fill_masked_owner_ids(&self) -> Result<usize, StoreError> {
+		// The identifiers are looked up before the lock of the masked store is
+		// taken, as every other method here does: the directory build holds the
+		// accounts and then reads this store.
+		let wanted = self
+			.masked
+			.read()
+			.expect("masked lock")
+			.accounts_without_owner_id();
+		let known: std::collections::HashMap<String, super::AccountId> = wanted
+			.into_iter()
+			.filter_map(|name| {
+				let id = self.account_id(&name)?;
+				Some((name, id))
+			})
+			.collect();
+		let filled = self
+			.masked
+			.write()
+			.expect("masked lock")
+			.fill_owner_ids(|name| known.get(name).copied())?;
+		if filled > 0 {
+			self.rebuild_directory();
+		}
+		Ok(filled)
+	}
+
 	/// Toggle the `enabled` flag on `address` owned by `account`.
 	pub fn set_masked_enabled(
 		&self,

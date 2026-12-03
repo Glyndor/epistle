@@ -67,16 +67,45 @@ impl AccountStore {
 			return;
 		}
 		let statics = self.static_ids.read().expect("store lock");
-		let ids = dynamic
-			.iter()
-			.filter_map(|account| Some((account.name.clone(), account.id?)))
+		let external = self.external_ids.read().expect("store lock");
+		// The table keeps the last identifier of a name, so the sources go
+		// from the one that loses a name to the one that wins it.
+		let ids = external
+			.all()
+			.chain(
+				dynamic
+					.iter()
+					.filter_map(|account| Some((account.name.clone(), account.id?))),
+			)
 			.chain(statics.iter().map(|(name, id)| (name.clone(), *id)));
 		crate::log_id::load_ids(ids);
 	}
 
-	/// The identifier of the account `name`, static or dynamic; `None` for an
-	/// unknown name, for an account that has none yet (the server gives one
-	/// at its next start), and for an account of an external directory.
+	/// Every account that holds an identifier now, by name: the static, the
+	/// dynamic and the ones the SQL and LDAP directories list. A name that
+	/// two sources hold appears once, with the identifier of the one that wins
+	/// it.
+	pub fn accounts_with_ids(&self) -> Vec<(String, AccountId)> {
+		let dynamic = self.dynamic.read().expect("store lock");
+		let statics = self.static_ids.read().expect("store lock");
+		let external = self.external_ids.read().expect("store lock");
+		external
+			.all()
+			.chain(
+				dynamic
+					.iter()
+					.filter_map(|account| Some((account.name.clone(), account.id?))),
+			)
+			.chain(statics.iter().map(|(name, id)| (name.clone(), *id)))
+			.collect::<HashMap<_, _>>()
+			.into_iter()
+			.collect()
+	}
+
+	/// The identifier of the account `name`, static, dynamic or listed by the
+	/// SQL or LDAP directory; `None` for an unknown name and for an account
+	/// that has none yet (the server gives one at its next start, or at the
+	/// load of the directory that lists it).
 	pub fn account_id(&self, name: &str) -> Option<AccountId> {
 		if self.is_static(name) {
 			return self.account_id_in(&[], name);
@@ -99,25 +128,30 @@ impl AccountStore {
 				.get(name)
 				.copied();
 		}
-		// A record keeps the name in lowercase and an account may be written
-		// with capitals, so after the exact name the lookup ignores case.
-		let found = dynamic
-			.iter()
-			.find(|account| account.name == name)
-			.or_else(|| {
-				dynamic
-					.iter()
-					.find(|account| account.name.eq_ignore_ascii_case(name))
-			});
-		if let Some(account) = found {
+		if let Some(account) = dynamic.iter().find(|account| account.name == name) {
 			return account.id;
 		}
-		self.static_ids
+		// An account of an external directory called exactly `name` is not the
+		// dynamic one that differs from it by case.
+		if let Some(id) = self.external_ids.read().expect("store lock").exact(name) {
+			return Some(id);
+		}
+		// A record keeps the name in lowercase and an account may be written
+		// with capitals, so after the exact name the lookup ignores case.
+		if let Some(account) = dynamic
+			.iter()
+			.find(|account| account.name.eq_ignore_ascii_case(name))
+		{
+			return account.id;
+		}
+		let folded = self
+			.static_ids
 			.read()
 			.expect("store lock")
 			.iter()
 			.find(|(held, _)| held.eq_ignore_ascii_case(name))
-			.map(|(_, id)| *id)
+			.map(|(_, id)| *id);
+		folded.or_else(|| self.external_ids.read().expect("store lock").folded(name))
 	}
 
 	/// Give every static and dynamic account an identifier that holds: keep
@@ -137,6 +171,10 @@ impl AccountStore {
 			crate::log_id::enabled(),
 			std::sync::atomic::Ordering::Relaxed,
 		);
+		// From here on the loads of the SQL and LDAP directories settle the
+		// identifiers of the accounts they list.
+		self.keeps_external_ids
+			.store(true, std::sync::atomic::Ordering::Relaxed);
 		let data_dir = self.data_dir().to_path_buf();
 		let registry_path = registry::path(&data_dir);
 		let statics: Vec<String> = self

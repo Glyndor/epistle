@@ -71,6 +71,22 @@ impl AccountStore {
 		Ok(removed)
 	}
 
+	/// Give the app passwords written before the account identifier existed
+	/// the identifier their account holds now, and say how many got one.
+	/// Only the passwords without an `account_id` of an account that has an
+	/// identifier change; the file is not touched when there are none.
+	pub fn fill_app_password_ids(&self) -> Result<usize, StoreError> {
+		let mut disk_store = AppPasswordStore::open(self.data_dir())?;
+		let filled = disk_store.fill_account_ids(
+			|name| self.account_id(name),
+			|entries| self.replace_app_passwords(entries),
+		)?;
+		if filled > 0 {
+			self.rebuild_directory();
+		}
+		Ok(filled)
+	}
+
 	/// Replace the in-memory mirror with `entries`: everything the file
 	/// holds after the write, and nothing else.
 	pub(super) fn replace_app_passwords(&self, entries: &[(String, AppPassword)]) {
