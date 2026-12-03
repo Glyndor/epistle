@@ -87,8 +87,10 @@ fn path_replaces_only_the_account_component() {
 
 #[test]
 fn process_pseudonym_is_stable_and_hides_the_name() {
-	let id = account("carol");
-	assert_eq!(id, account("carol"));
+	// A name no other test binds to an identifier: the table of identifiers of
+	// the process is shared, and a bound name shows the other form.
+	let id = account("process-pseudonym-test-name");
+	assert_eq!(id, account("process-pseudonym-test-name"));
 	assert!(
 		is_pseudonym(&id),
 		"process pseudonym does not match acct-<12 hex>"

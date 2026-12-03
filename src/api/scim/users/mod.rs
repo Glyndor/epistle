@@ -10,10 +10,15 @@
 //! deleted and made again under the same name. `userName` is the login name.
 //! Every route that takes an `{id}` also takes the login name, so an identity
 //! provider that stored the name keeps working; it learns the identifier from
-//! the next response. We do not honour `userName` changes (`PUT` and `PATCH`
-//! both reject them): the account name is the directory's primary key, and
-//! renaming a primary key would orphan every dependent record (mailbox,
-//! quota, scram credentials).
+//! the next response. A text that is the identifier of one account and the
+//! name of another answers `409`, and an `{id}` that no account holds, or that
+//! the key may not reach, answers the same `404` whatever the reason. A write
+//! aimed at an identifier is made only on the account that still holds it,
+//! decided under the store's lock: an account deleted and made again under the
+//! same name has another identifier and is left alone. We do not honour
+//! `userName` changes (`PUT` and `PATCH` both reject them): the account name
+//! is the directory's primary key, and renaming a primary key would orphan
+//! every dependent record (mailbox, quota, scram credentials).
 //!
 //! A credential change leaves the same trace as the management route that
 //! makes it: a password SCIM sets writes `account.password_reset` and an
@@ -42,7 +47,7 @@ use crate::api::api_keys::Scope;
 use crate::api::authorization::suspension::REMOVING;
 use crate::api::state::{ApiState, ClientIp, MatchedAuth};
 use crate::directory_store::removal::QueuePolicy;
-use crate::directory_store::{DynamicAccount, StoreError};
+use crate::directory_store::{DynamicAccount, StoreError, WireRefusal, WireTarget, same_holder};
 
 mod audit;
 mod patch;
@@ -94,40 +99,68 @@ fn scim_resource<T: serde::Serialize>(status: StatusCode, value: T) -> impl Into
 	)
 }
 
-/// The account name an `{id}` of a route stands for: the identifier of an
-/// account, or a name. An identifier no account holds is kept as it came, so
-/// the lookup that follows answers `404` for it like for an unknown name.
-fn path_name(state: &ApiState, id: &str) -> String {
+/// The account an `{id}` of a route stands for: the identifier of an account,
+/// or a name. An identifier no account holds answers `404`, like an unknown
+/// name does at the lookup that follows, and a text that is the identifier of
+/// one account and the name of another answers `409`: it cannot be told which
+/// one the client means, and neither is acted on.
+fn path_target(state: &ApiState, id: &str) -> Result<WireTarget, ScimError> {
 	state
 		.store()
-		.resolve_wire_id(id)
-		.unwrap_or_else(|| id.to_string())
+		.resolve_wire(id)
+		.map_err(|refusal| match refusal {
+			WireRefusal::Unknown => no_such_user(),
+			WireRefusal::Ambiguous => ScimError::conflict(
+				"the id is the identifier of one user and the userName of another",
+			),
+		})
+}
+
+/// The `404` of a user that does not exist or that the key may not see. It
+/// names nothing: not the name the request resolved to, nor the text it sent.
+fn no_such_user() -> ScimError {
+	ScimError::not_found("no such user")
 }
 
 /// Look up a dynamic account by name. `NotFound` becomes a SCIM 404; any
 /// other store error becomes a 500 with no leaked detail.
 fn lookup(state: &ApiState, name: &str) -> Result<DynamicAccount, ScimError> {
-	state
-		.store()
-		.dynamic(name)
-		.ok_or_else(|| ScimError::not_found(format!("no such user \"{name}\"")))
+	state.store().dynamic(name).ok_or_else(no_such_user)
 }
 
-/// Look up a dynamic account the calling key may act on. A key confined to
-/// some domains (`--domain` on `api-key add`) provisions the accounts that sit
-/// entirely inside them and nobody else's. An account outside the scope is
-/// reported exactly like one that does not exist, so the key cannot learn
-/// another tenant's account names from the status code.
+/// Look up the dynamic account `target` names that the calling key may act
+/// on. A key confined to some domains (`--domain` on `api-key add`)
+/// provisions the accounts that sit entirely inside them and nobody else's.
+/// An account outside the scope is reported exactly like one that does not
+/// exist, and so is one that no longer holds the identifier the request asked
+/// by (its name went to another account), so the key cannot learn another
+/// tenant's account names from the status code or the body.
 fn lookup_in_scope(
 	state: &ApiState,
 	principal: &Principal,
-	name: &str,
+	target: &WireTarget,
 ) -> Result<DynamicAccount, ScimError> {
-	let account = lookup(state, name)?;
-	if principal.admits_account(&account.name, &account.addresses) {
+	let account = lookup(state, target.name())?;
+	let asked_for_it = target.id().is_none_or(|id| account.id == Some(id));
+	if asked_for_it && principal.admits_account(&account.name, &account.addresses) {
 		Ok(account)
 	} else {
-		Err(ScimError::not_found(format!("no such user \"{name}\"")))
+		Err(no_such_user())
+	}
+}
+
+/// Whether `current`, the account the store holds under the lock, is the one
+/// the request read as `existing`: the one that holds the identifier the
+/// request asked by, or, for a request by name, one that does not hold another
+/// identifier than the account first read.
+fn is_the_same_account(
+	target: &WireTarget,
+	existing: &DynamicAccount,
+	current: &DynamicAccount,
+) -> bool {
+	match target.id() {
+		Some(id) => current.id == Some(id),
+		None => same_holder(existing.id, current.id),
 	}
 }
 
@@ -173,7 +206,7 @@ fn require_name_available(
 fn store_to_scim(error: StoreError) -> ScimError {
 	match error {
 		StoreError::Duplicate(what) => ScimError::conflict(format!("\"{what}\" already exists")),
-		StoreError::NotFound(what) => ScimError::not_found(format!("no such user \"{what}\"")),
+		StoreError::NotFound(_) => no_such_user(),
 		StoreError::Invalid(what) => ScimError::invalid(what),
 		// A cap that waiting will not lift: the same 409 a duplicate gets.
 		StoreError::Capped(reached) => ScimError::conflict(reached.to_string()),
@@ -444,8 +477,8 @@ pub async fn get_user(
 	Path(id): Path<String>,
 ) -> Result<impl IntoResponse, ScimError> {
 	let principal = Principal::for_token(&state, &auth);
-	let name = path_name(&state, &id);
-	let account = lookup_in_scope(&state, &principal, &name)?;
+	let target = path_target(&state, &id)?;
+	let account = lookup_in_scope(&state, &principal, &target)?;
 	Ok(scim_resource(StatusCode::OK, render_user(&account)))
 }
 
@@ -462,27 +495,31 @@ pub async fn delete_user(
 	Path(id): Path<String>,
 ) -> Result<impl IntoResponse, ScimError> {
 	let principal = Principal::for_token(&state, &auth);
-	let name = path_name(&state, &id);
-	let account = lookup_in_scope(&state, &principal, &name)?;
+	let target = path_target(&state, &id)?;
+	let account = lookup_in_scope(&state, &principal, &target)?;
 	if !principal.admits_suspended(account.disabled) {
 		return Err(ScimError::forbidden(REMOVING));
 	}
 	// The removal runs on a task of its own: a client that goes away must not
 	// leave the account half removed and unrecorded. The task reads the key
 	// again at the write that reserves the account, before anything of it is
-	// destroyed.
+	// destroyed, and asks too whether the account it finds under the lock is
+	// the one this request read: a name that went to another account since
+	// is not removed.
 	let removal_state = state.clone();
+	let name = account.name.clone();
 	crate::api::account_removal::remove(
 		&state,
 		&name,
 		QueuePolicy::Drain,
 		crate::api::account_removal::Via::Scim,
 		client_ip.0,
-		move |account| {
+		move |current| {
 			let now = Principal::for_token(&removal_state, &auth);
-			now.admits_scope(Scope::Scim)
-				&& now.admits_account(&account.name, &account.addresses)
-				&& now.admits_suspended(account.disabled)
+			is_the_same_account(&target, &account, current)
+				&& now.admits_scope(Scope::Scim)
+				&& now.admits_account(&current.name, &current.addresses)
+				&& now.admits_suspended(current.disabled)
 		},
 	)
 	.await
