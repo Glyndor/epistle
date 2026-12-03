@@ -2899,8 +2899,13 @@ paths:
         "403":
           description: |-
             `forbidden_from`: the sender is not an address the credential may
-            act for. `sending_off`: the account's send switch is off. Also
-            `forbidden` when the bound account is disabled or gone.
+            act for. `sending_off`: the account's send switch is off.
+            `recipient_not_allowed`: a recipient is not admitted by the
+            account's `allow-to` list or is on its `deny-to` list, a
+            `deny_recipients` list of its scopes names it, or a local
+            recipient's `allow_from` or `deny_from` list does not accept the
+            sender. Also `forbidden` when the bound account is disabled or
+            gone.
           content:
             application/json:
               schema:
@@ -4506,8 +4511,8 @@ components:
               type: string
               description: |-
                 Stable, for programs. One of `unauthenticated` (401),
-                `forbidden`, `forbidden_from` and `sending_off` (403), `not_found` (404),
-                `invalid_input` (400), `conflict`, `already_sent` and `limit_reached`
+                `forbidden`, `forbidden_from`, `sending_off` and
+                `recipient_not_allowed` (403), `not_found` (404), `invalid_input` (400), `conflict`, `already_sent` and `limit_reached`
                 (409), `message_too_large`
                 and `scan_too_large` (413), `virus_detected`,
                 `attachment_refused`, `too_many_header_fields` and

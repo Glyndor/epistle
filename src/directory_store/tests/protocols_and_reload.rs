@@ -250,6 +250,7 @@ fn reload_masked_swaps_directory() {
 fn reload_disabled_aliases_swaps_directory() {
 	let dir = tempfile::tempdir().expect("tempdir");
 	let store = open_store(dir.path()).with_aliases(vec![crate::config::Alias {
+		rules: Default::default(),
 		address: "team@example.org".to_string(),
 		members: vec!["alice@example.org".to_string()],
 		senders: Vec::new(),

@@ -18,10 +18,12 @@ use super::{AliasError, Change, NewAlias, Origin, caps};
 use crate::aliases::file::AliasesFile;
 
 mod guard;
+mod lists;
 mod members;
 
 pub use guard::all_inside;
 use guard::{api_member, member_or_sender, refuse_role_address, refuse_tagged};
+use lists::rules_edit;
 use members::{member_add, member_remove, remove, sender_add, sender_remove};
 
 /// The most members one request may name, whatever the caps say.
@@ -67,6 +69,7 @@ pub fn apply(
 		Change::SenderRemove { address, sender } => {
 			sender_remove(file, address, sender, origin, known)
 		}
+		Change::Rules { address, edit } => rules_edit(file, address, edit, origin, known),
 	}
 }
 
@@ -139,6 +142,7 @@ fn add(
 		}
 	}
 	let alias = Alias {
+		rules: Default::default(),
 		address,
 		members,
 		senders: dedup(&new.senders),

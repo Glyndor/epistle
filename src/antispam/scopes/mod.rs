@@ -23,6 +23,7 @@ use std::collections::HashMap;
 mod checks;
 mod forwarding;
 mod numbers;
+mod recipients;
 
 use crate::antispam::attachments::policy::Overlay;
 use crate::antispam::sender_lists::Matcher;
@@ -139,6 +140,15 @@ impl Scopes {
 			reach: Reach::from_config(config),
 			..Self::default()
 		};
+		let (deny, deny_recipients) = config.retired_account_lists();
+		if deny + deny_recipients > 0 {
+			tracing::info!(
+				deny,
+				deny_recipients,
+				"account scopes use the retired senders.deny and senders.deny_recipients; \
+				 they still apply and `epistle config-check` names what replaces them"
+			);
+		}
 		for scope in &config.antispam_scopes {
 			let layer = Layer::from_scope(scope);
 			if let Some(tenant) = &scope.tenant {

@@ -23,14 +23,26 @@ pub fn digest(aliases: &[Alias]) -> String {
 				list.sort();
 				list.join(",")
 			};
-			format!(
+			let mut line = format!(
 				"{}|{}|{}|{}|{}",
 				alias.address.trim().to_ascii_lowercase(),
 				sorted(&alias.members),
 				sorted(&alias.senders),
 				alias.hidden,
 				alias.list_id.as_deref().unwrap_or("")
-			)
+			);
+			// Rules count only when there are some, so the digest of a table
+			// without them is the one every earlier release computed.
+			if !alias.rules.is_empty() {
+				line.push_str(&format!(
+					"|{}|{}|{}|{}",
+					sorted(&alias.rules.allow_from),
+					sorted(&alias.rules.allow_to),
+					sorted(&alias.rules.deny_from),
+					sorted(&alias.rules.deny_to)
+				));
+			}
+			line
 		})
 		.collect();
 	lines.sort();
@@ -65,6 +77,7 @@ impl Config {
 		let Some(file) = file else {
 			return Ok(());
 		};
+		self.aliases_from_state = true;
 		if !file.seed_digest.is_empty() && file.seed_digest != digest(&self.alias) {
 			self.adjusted.push(format!(
 				"the [[alias]] tables of the configuration file changed after {} was made \
@@ -73,6 +86,15 @@ impl Config {
 				path.display(),
 				path.display()
 			));
+		}
+		for alias in &file.aliases {
+			if let Err(why) = alias.validate_rules() {
+				self.adjusted.push(format!(
+					"{}: {why}; the rules are kept, an entry that does not parse refuses everybody \
+					 in its list, and `epistle alias rules clear` removes them",
+					path.display()
+				));
+			}
 		}
 		self.alias = file.aliases;
 		Ok(())
@@ -86,6 +108,7 @@ impl Config {
 			next.alias_seed = Some(next.alias.clone());
 		}
 		next.alias = file.aliases.clone();
+		next.aliases_from_state = true;
 		next
 	}
 

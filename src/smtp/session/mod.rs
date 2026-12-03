@@ -26,6 +26,7 @@ mod builder;
 mod data;
 mod envelope;
 mod limits;
+mod rules_refusal;
 mod scope_refusal;
 mod size_caps;
 #[cfg(test)]

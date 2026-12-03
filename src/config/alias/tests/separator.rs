@@ -5,6 +5,7 @@ use super::*;
 
 fn alias(address: &str, members: &[&str], senders: &[&str]) -> Alias {
 	Alias {
+		rules: Default::default(),
 		address: address.to_string(),
 		members: members.iter().map(|m| m.to_string()).collect(),
 		senders: senders.iter().map(|s| s.to_string()).collect(),

@@ -208,7 +208,7 @@ impl Directory {
 	/// The base `local@domain` key (lowercased) once the earliest sub-address
 	/// separator and everything after it are removed, or `None` if the
 	/// local part carries no tag.
-	fn strip_subaddress(&self, local: &str, domain: &str) -> Option<String> {
+	pub(super) fn strip_subaddress(&self, local: &str, domain: &str) -> Option<String> {
 		let cut = self
 			.subaddress_separators
 			.iter()

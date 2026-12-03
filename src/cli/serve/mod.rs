@@ -226,6 +226,7 @@ async fn serve(
 						correspondents: &correspondents,
 						evidence: &evidence,
 						sink: &sink,
+						scopes: &scopes,
 						webhook: &webhook,
 						max_message_size,
 						max_recipients,

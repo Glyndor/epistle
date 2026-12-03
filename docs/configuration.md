@@ -2727,6 +2727,100 @@ The server tells tenants apart by an identifier (a UUID version 7), not by `name
 
 Mail encryption is not affected: a tenant's key is told apart by the key itself, and renaming a tenant never makes stored mail unreadable.
 
+### Rules of an account or an alias
+
+Who may write to an account or an alias, and to whom an account may write, is
+kept as four lists per account (`accounts.toml`, in the data directory) and two
+per multi-target alias (`address-aliases.toml`). They are set with `epistle
+account allow-from`, `allow-to`, `deny-from` and `deny-to`, and with `epistle
+alias rules`; see [the CLI reference](cli.md#accounts). Only a dynamic account
+has them: the file `accounts.toml` is the one the commands write.
+
+```toml
+# <data_dir>/accounts.toml, written by the commands; do not copy it into mail.toml
+[[accounts]]
+name = "invoices"
+addresses = ["invoices@example.org"]
+password_hash = "..."
+
+[accounts.rules]
+allow_from = ["billing.example.net", "ap@supplier.example.com"]
+deny_to = ["*.blocked.example.net"]
+```
+
+| List | Meaning |
+|---|---|
+| `allow_from` | Envelope senders accepted for mail addressed to the account or alias. Empty means everybody. A sender on it must also have passed SPF or DKIM, or be a local account that signed in. |
+| `deny_from` | Envelope senders refused for mail addressed to the account or alias. Wins over `allow_from`. |
+| `allow_to` | Recipients the account may send to over SMTP submission. Empty means every recipient. Accounts only. |
+| `deny_to` | Recipients the account may not send to. Wins over `allow_to`. Accounts only. |
+
+Entries have the shapes of the [`[[antispam_scope]]`](#antispam_scope) lists
+below: `user@example.com` (that address), `example.com` (that domain and not its
+subdomains) and `*.example.com` (every subdomain). They are stored lower case,
+with a Unicode domain as its A-label. A list holds up to 4096 entries. An empty
+list is not written, so an account that never had rules keeps a file with no new
+key. A release that does not know the lists reads `accounts.toml` without them,
+and the next time it rewrites the file for any change it drops the lists
+without a notice, so write them down before going back to an older release and
+set them again after. A key that is not one of the four lists (a misspelt
+`allow_form`, which would leave the list empty and allow everybody) is refused
+when the file is read, with the name of the key, and the server does not start
+until it is fixed. An entry that is not an address or a domain is not refused:
+its list keeps restricting, so the account refuses everybody it names, and the
+log (`epistle config-check` for an alias) says so until `epistle account rules
+clear`, or `epistle alias rules clear`, or the file, is fixed. The comparison is
+without regard to case, also for the local part, so an entry for
+`bob@example.org` also accepts `BOB@example.org`, although RFC 5321 makes the
+local part case-sensitive.
+
+The lists apply to every sender, a local one included, and an alias with rules
+applies them in addition to the rules of each member account: mail to the alias
+is refused when the alias or any member refuses the sender. The null sender
+`<>` is on no list, so it is refused by a non-empty `allow_from`. An entry names
+the address as written in the envelope: `ana@example.org` does not match
+`ana+tag@example.org`.
+
+A refusal is a permanent `550 5.7.1` before any data: `sender not accepted for
+this recipient` at `RCPT TO`, `sending to ADDRESS is not allowed for this
+account` for a recipient the account may not write to, and `sender not verified
+for this recipient` at the end of the message when the sender is on an
+`allow_from` list and neither SPF nor DKIM passed for it. That is only known
+after the message arrived, when SMTP can no longer refuse one recipient: the
+recipients that list their senders are left out of the message, without a
+notice, because a bounce would go to a sender nobody verified, and the other
+recipients of the same message get it. The refusal is sent when no recipient is
+left. Nothing is stored for a refused message and no bounce is sent. Mail from a relay in `[smtp]
+trusted_networks` is never verified, so a recipient with an `allow_from` list
+refuses it. Each refusal writes a log line with the pseudonym of the account
+(see "Logs and account names" in the security guide) and no address.
+
+The lists about senders are checked by the SMTP server, on port 25 and on
+submission. The lists about recipients (`allow_to`, `deny_to`) are checked on
+SMTP submission, by `POST /api/v1/send` (`403 recipient_not_allowed`) and by JMAP
+`EmailSubmission/set` (`forbiddenToSend`, with the same code in the
+description). The two API routes also hold the account to the `deny_recipients`
+lists of its scopes, as SMTP submission does, and judge mail an account sends to
+another account of this server by that account's `allow_from` and `deny_from`
+lists, or by those of an alias and its members, with the same `403
+recipient_not_allowed` or `forbiddenToSend`. A recipient written as an alias, a
+sub-address or an address of a domain alias is judged by the addresses it
+reaches, so naming the alias does not get around a list that names a member.
+
+`senders.deny` and `senders.deny_recipients` of an `[[antispam_scope]]` entry
+with `account` take the same entries as `deny_from` and `deny_to`, and are
+retired in their favour for a dynamic account. Both keys stay valid in this
+release and keep their effect: the configuration file is the operator's, so the
+server does not edit it. `epistle config-check` names, for each entry that uses
+one, the command that sets the list in the account, and the server writes the
+number of such entries to the log when it starts. The two pairs differ in one
+respect: `senders.deny` refuses only mail that comes from outside, so an
+account of this server that signed in is not refused by it, while `deny_from`
+applies to every sender. `deny_recipients` and `deny_to` act alike. Entries of a
+domain, tenant or server scope are not affected, a static account keeps the keys
+because it has no lists of its own, and `senders.allow` is a different list (it
+favours a verified sender and refuses nobody).
+
 ### `[[antispam_scope]]`
 
 Antispam settings for one tenant, one domain or one account, on top of the
@@ -2753,8 +2847,8 @@ max_attachment_bytes = 5000000
 |---|---|
 | `tenant` / `domain` / `account` | The target, exactly one. A tenant is the `name` of a `[[tenant]]`; a domain must be in `domains`; an account is a name from any source (the file, the API, a directory), and a name that does not exist has no effect. |
 | `senders.allow` | Envelope senders favoured when this server verified them. See "Allow lists never override authentication". |
-| `senders.deny` | Envelope senders refused at `RCPT TO` with `550 5.7.1 sender not accepted for this recipient`, before any data, so nothing is stored and no bounce goes to a forged address. |
-| `senders.deny_recipients` | Recipients an authenticated account may not write to, refused at `RCPT TO` with `550 5.7.1 sending to this recipient is not allowed`, with no queue entry. Unlike `[[transport]] kind = "fail"` it covers subdomains and answers at once. |
+| `senders.deny` | Envelope senders refused at `RCPT TO` with `550 5.7.1 sender not accepted for this recipient`, before any data, so nothing is stored and no bounce goes to a forged address. In an entry with `account` for a dynamic account, the key is retired in favour of `epistle account deny-from` (see [Rules of an account or an alias](#rules-of-an-account-or-an-alias)); it still applies, and `epistle config-check` names the command. For a static account the key stays, as the account has no lists of its own. |
+| `senders.deny_recipients` | Recipients an authenticated account may not write to, refused at `RCPT TO` with `550 5.7.1 sending to this recipient is not allowed`, with no queue entry. `POST /api/v1/send` and JMAP `EmailSubmission/set` refuse them too (`403 recipient_not_allowed`, `forbiddenToSend`). Unlike `[[transport]] kind = "fail"` it covers subdomains and answers at once. In an entry with `account` for a dynamic account, the key is retired in favour of `epistle account deny-to`; it still applies, and `epistle config-check` names the command. For a static account the key stays. |
 | `bayes_junk_at`, `bayes_reject_at` | The junk and reject thresholds of the `[antispam]` section for the mail of this scope. Absent keeps the next wider scope's value. A reject threshold below the junk one in the same entry is refused at load; after resolution it is raised to the junk one, so the rejected band stays inside the junked one. |
 | `greylist_delay_secs` | Greylisting for this scope, in seconds (at most 86400). `0` turns it off here even when the server greylists; a number turns it on here even when the server does not (the greylist store is then built at start). |
 | `first_time_sender_delay_secs` | The wait of a sender never seen before (at most 300, the connection waits it out). Needs `[database]` like the server-wide key. |
