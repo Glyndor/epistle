@@ -290,6 +290,11 @@ pub(super) const KEPT: &[Kept] = &[
 		why: "the state of the check of the server's own address",
 	},
 	Kept {
+		file: "tenant-ids.toml",
+		modules: &["tenant_ids"],
+		why: "the registry of the identifiers of tenants: it belongs to the tenants, not to an account",
+	},
+	Kept {
 		file: "rekey-journal.json",
 		modules: &["storage/rekey"],
 		why: "transient: the journal of a re-encryption, removed when it ends",
