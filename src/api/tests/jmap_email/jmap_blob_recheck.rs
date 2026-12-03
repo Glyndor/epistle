@@ -184,7 +184,14 @@ impl Change {
 			}
 			Change::Recreate => {
 				world.store.remove("carol").expect("remove carol");
+				// The key bound to the name stays in its file, and a name that
+				// still has data on disk is refused: set the file aside while
+				// the name is made again, then put it back.
+				let keys = world.dir.path().join("api_keys.toml");
+				let kept = std::fs::read(&keys).expect("key file");
+				std::fs::remove_file(&keys).expect("set the key file aside");
 				world.store.add(carol()).expect("make carol again");
+				crate::storage::write_secret(&keys, &kept).expect("put the key file back");
 			}
 		}
 	}

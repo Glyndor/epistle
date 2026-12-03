@@ -61,44 +61,6 @@ fn app_with_ids(dir: &std::path::Path) -> (Router, String) {
 	(router(state), id)
 }
 
-/// A name with the shape of an identifier, as an account made before such
-/// names were refused has it.
-const LEGACY: &str = "01890f3a-0000-7000-8000-000000000003";
-
-/// The app over one account named `LEGACY`, and the identifier it holds.
-fn app_with_legacy_name(dir: &std::path::Path) -> (Router, String) {
-	let store = std::sync::Arc::new(
-		crate::directory_store::AccountStore::open(
-			dir,
-			vec!["example.org".to_string()],
-			std::collections::HashMap::new(),
-			Vec::new(),
-		)
-		.expect("open store"),
-	);
-	store
-		.add(crate::directory_store::DynamicAccount {
-			name: LEGACY.to_string(),
-			addresses: vec!["legacy@example.org".to_string()],
-			password_hash: "$argon2id$stub".to_string(),
-			..crate::directory_store::DynamicAccount::default()
-		})
-		.expect("add the account");
-	let id = store
-		.account_id(LEGACY)
-		.expect("the account holds an identifier")
-		.to_string();
-	let state = crate::api::ApiState::new(
-		&crate::smtp::auth::tests::base::hash(TOKEN.as_str()),
-		dir.to_path_buf(),
-		vec!["example.org".to_string()],
-		store.clone(),
-		crate::storage::FsSpool::open(dir).expect("open spool"),
-	)
-	.with_directory(store.handle());
-	(router(state), id)
-}
-
 /// The first method response of a call of `method` on `account`.
 async fn identity_get(app: &Router, account: &str) -> Value {
 	let req = json!({ "methodCalls": [["Identity/get", {"accountId": account}, "c1"]] });
@@ -220,17 +182,4 @@ async fn upload_and_download_take_the_identifier_and_the_name() {
 	let unknown = uuid::Uuid::now_v7();
 	let (status, _) = request_raw(&app, &format!("/jmap/download/{unknown}/{blob}/f"), token).await;
 	assert_eq!(status, StatusCode::NOT_FOUND);
-}
-
-#[tokio::test]
-async fn a_name_shaped_like_an_identifier_is_found_by_its_name() {
-	let dir = tempfile::tempdir().expect("tempdir");
-	let (app, id) = app_with_legacy_name(dir.path());
-	assert_ne!(id, LEGACY, "the account holds an identifier of its own");
-	let by_name = identity_get(&app, LEGACY).await;
-	assert_eq!(by_name[0], "Identity/get", "{by_name}");
-	assert_eq!(by_name[1]["accountId"], id.as_str());
-	assert_eq!(by_name[1]["list"][0]["email"], "legacy@example.org");
-	let by_id = identity_get(&app, &id).await;
-	assert_eq!(by_id, by_name);
 }

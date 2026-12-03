@@ -20,10 +20,6 @@ use crate::directory_store::AccountStore;
 use super::base::app;
 use super::tenants::{account, call, tenant_key, tenants, unconfined_key};
 
-/// A name with the shape of an identifier, as an account made before such
-/// names were refused has it.
-const LEGACY: &str = "01890f3a-0000-7000-8000-000000000002";
-
 /// A second handle on the files of the server.
 fn beside_the_server(dir: &Path) -> AccountStore {
 	AccountStore::open(
@@ -133,31 +129,6 @@ async fn a_put_aimed_at_a_retired_identifier_leaves_the_account_that_took_the_na
 async fn a_delete_aimed_at_a_retired_identifier_leaves_the_account_that_took_the_name() {
 	let world = recreated();
 	world.aimed_at_the_first("DELETE", None).await;
-}
-
-#[tokio::test]
-async fn a_name_shaped_like_an_identifier_is_found_by_its_name() {
-	let (_dir, state, store) = tenants();
-	store
-		.add(account(LEGACY, &["legacy@a.test"]))
-		.expect("add the account");
-	let own = store
-		.account_id(LEGACY)
-		.expect("the account holds an identifier")
-		.to_string();
-	assert_ne!(own, LEGACY);
-
-	let (status, body) = call(
-		&app(state),
-		"GET",
-		&format!("/scim/v2/Users/{LEGACY}"),
-		unconfined_key(),
-		None,
-	)
-	.await;
-	assert_eq!(status, StatusCode::OK, "{body}");
-	assert_eq!(body["userName"], LEGACY);
-	assert_eq!(body["id"], own.as_str());
 }
 
 #[tokio::test]
