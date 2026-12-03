@@ -102,6 +102,14 @@ const NOT_A_ROW: &[(&str, &str)] = &[
 		"internal: where a name stops being its file name, the limit a client meets is managesieve-script-name-bytes",
 	),
 	(
+		"api::jmap::state::PAYLOAD_LEN",
+		"internal: the bytes of a state string, not something a client or operator sets",
+	),
+	(
+		"api::jmap::state::LEGACY_PAYLOAD_LEN",
+		"internal: the bytes of a state string minted before the epoch was a UUID, still read",
+	),
+	(
 		"api::jmap::blob_path::NAME_LEN",
 		"internal: the length of a blob file name",
 	),

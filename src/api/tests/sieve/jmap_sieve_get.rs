@@ -3,7 +3,7 @@
 use serde_json::json;
 
 use super::base::TOKEN;
-use super::jmap_sieve_support::{ann_only, app, call, call_as_alice, download, store};
+use super::jmap_sieve_support::{ann_only, app, call, call_as_alice, download, store, upload};
 
 #[tokio::test]
 async fn an_account_without_scripts_has_an_empty_list() {
@@ -18,7 +18,7 @@ async fn an_account_without_scripts_has_an_empty_list() {
 	assert_eq!(response[1]["accountId"], "alice");
 	assert_eq!(response[1]["list"], json!([]));
 	assert_eq!(response[1]["notFound"], json!([]));
-	assert_eq!(response[1]["state"], "0");
+	assert_eq!(response[1]["state"], uuid::Uuid::nil().to_string());
 }
 
 #[tokio::test]
@@ -42,7 +42,10 @@ async fn every_script_is_listed_with_its_four_properties() {
 	assert_eq!(find("work")["blobId"], format!("sieve-{}-1", work.id));
 	assert_eq!(find("draft")["id"], draft.id);
 	assert_eq!(find("draft")["isActive"], false);
-	assert_eq!(response[1]["state"], s.state().expect("state").to_string());
+	assert_eq!(
+		response[1]["state"],
+		s.state_id().expect("state").to_string()
+	);
 }
 
 #[tokio::test]
@@ -210,4 +213,48 @@ async fn a_key_without_the_read_scope_cannot_list_scripts() {
 	.await;
 	assert_eq!(response[0], "error");
 	assert_eq!(response[1]["type"], "forbidden");
+}
+
+#[tokio::test]
+async fn the_state_is_a_uuid_that_changes_only_with_the_scripts() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let app = app(dir.path());
+	let s = store(dir.path(), "alice");
+	s.create("work", "keep;\r\n").expect("create");
+	let get = || call_as_alice(&app, "SieveScript/get", json!({"accountId": "alice"}));
+	let first = get().await[1]["state"].clone();
+	let parsed = uuid::Uuid::parse_str(first.as_str().expect("text")).expect("a uuid");
+	assert_eq!(parsed.get_version_num(), 7);
+	assert_eq!(get().await[1]["state"], first, "reading changes nothing");
+	s.create("home", "keep;\r\n").expect("create");
+	assert_ne!(get().await[1]["state"], first);
+}
+
+#[tokio::test]
+async fn a_rebuilt_index_never_repeats_a_state_a_client_holds() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let app = app(dir.path());
+	let s = store(dir.path(), "alice");
+	s.create("work", "keep;\r\n").expect("create");
+	let held =
+		call_as_alice(&app, "SieveScript/get", json!({"accountId": "alice"})).await[1]["state"]
+			.clone();
+	// The index is lost: it is rebuilt from the file and counts to the same
+	// number it had, under a state of its own.
+	std::fs::remove_file(dir.path().join("accounts/alice/sieve/.index.json")).expect("remove");
+	let rebuilt = call_as_alice(&app, "SieveScript/get", json!({"accountId": "alice"})).await;
+	assert_ne!(rebuilt[1]["state"], held);
+	let blob = upload(&app, TOKEN.as_str(), "alice", b"keep;\r\n").await;
+	let stale = call_as_alice(
+		&app,
+		"SieveScript/set",
+		json!({
+			"accountId": "alice",
+			"ifInState": held,
+			"create": {"a": {"name": "other", "blobId": blob}},
+		}),
+	)
+	.await;
+	assert_eq!(stale[1]["type"], "stateMismatch");
+	assert_eq!(s.list().expect("list").len(), 1);
 }

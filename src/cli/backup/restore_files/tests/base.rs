@@ -121,7 +121,8 @@ fn lay_files_drops_the_jmap_journal_header() {
 	);
 	let position = crate::imap::changelog::current(&account).expect("current");
 	assert_ne!(
-		position.epoch, 777,
+		position.epoch,
+		crate::imap::changelog::legacy_epoch(777),
 		"the restored journal must start a new epoch"
 	);
 }

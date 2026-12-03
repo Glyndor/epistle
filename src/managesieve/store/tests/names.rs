@@ -103,9 +103,11 @@ fn scripts_left_out_of_the_listing_are_logged_once() {
 		})
 		.collect();
 	assert_eq!(said.len(), 1, "{events:?}");
+	// The log names the account by its pseudonym, never in the clear.
+	let pseudonym = crate::log_id::account("alice");
 	assert_eq!(
 		said[0].fields.get("account").map(String::as_str),
-		Some("alice")
+		Some(pseudonym.as_str())
 	);
 }
 

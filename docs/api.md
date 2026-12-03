@@ -822,7 +822,7 @@ curl -sN -H "Authorization: Bearer $KEY" "$API/api/v1/events"
 ```
 
 ```text
-id: 1792346437.12
+id: 019a1b2c-3d4e-7f50-8a6b-7c8d9e0f1a2b
 event: queue
 data: {"topic":"queue"}
 ```
@@ -838,7 +838,11 @@ data: {"topic":"queue"}
 
 No address, subject, message content or credential is ever in an event. The
 `data` is `{"topic": "<name>"}` and the `id` is opaque: keep it, and send it
-back as `Last-Event-ID` when you reconnect.
+back as `Last-Event-ID` when you reconnect. It is a UUID that the server mints
+for each notification, so an id only means something to the server that sent
+it: another server, or the same one after a restart, does not know it and
+answers with the full refetch below. An id of the form `<number>.<number>`,
+sent before ids were UUIDs, is treated the same way.
 
 - **Coalescing.** Changes are looked for once a second, so a burst of queue
   activity is one `queue` event, and a reader that was slow gets one event per
@@ -848,7 +852,9 @@ back as `Last-Event-ID` when you reconnect.
   from it (the ring moved past it, the server restarted, or nobody was
   connected for a while, because nothing is watched without a stream) it sends
   one event for each topic the key may be told about, which means "fetch
-  everything again". A new connection without the header is told only what
+  everything again". Only the last of those events carries an id the
+  server can resume from: a connection that drops before it has them all
+  reconnects with an id the server does not know and gets the whole set again. A new connection without the header is told only what
   happens from then on.
 - **What a key sees.** An unconfined key gets every topic. A key confined to
   some domains gets only `status`, `accounts` and `domains`, and only when the

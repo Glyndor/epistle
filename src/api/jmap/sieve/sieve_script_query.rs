@@ -157,7 +157,7 @@ fn run(
 		Some(_) => return Err(method_error("invalidArguments", call_id)),
 	};
 
-	let (counter, scripts) = sieve_blob::store(state.data_dir(), &account)
+	let (store_state, scripts) = sieve_blob::store(state.data_dir(), &account)
 		.snapshot()
 		.map_err(|error| store_failure(&error, call_id))?;
 	let mut matching: Vec<ScriptInfo> = scripts.into_iter().filter(|s| filter.matches(s)).collect();
@@ -195,7 +195,7 @@ fn run(
 		.collect();
 	let mut response = json!({
 		"accountId": account,
-		"queryState": state_string(counter),
+		"queryState": state_string(store_state),
 		"canCalculateChanges": false,
 		"position": start,
 		"ids": ids,

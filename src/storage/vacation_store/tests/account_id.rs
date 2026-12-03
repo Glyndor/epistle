@@ -82,3 +82,33 @@ fn write_stamps_the_identifier_the_process_knows() {
 	assert!(file_text(dir.path(), "vac-id-known").contains(&id.to_string()));
 	assert_eq!(read(dir.path(), "vac-id-known").expect("read"), away());
 }
+
+#[test]
+fn the_file_holds_the_state_and_the_identifier_and_both_are_read_back() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let id = AccountId::new();
+	crate::log_id::set_for_tests("vac-id-both", id);
+	write(dir.path(), "vac-id-both", &away()).expect("write");
+	let text = file_text(dir.path(), "vac-id-both");
+	assert!(text.contains("\"state\""), "{text}");
+	assert!(text.contains(&id.to_string()), "{text}");
+	let stored = read_versioned(dir.path(), "vac-id-both").expect("read");
+	assert_eq!(stored.setting, away());
+	assert_ne!(stored.state, uuid::Uuid::nil());
+}
+
+#[test]
+fn a_versioned_read_of_a_setting_written_for_another_identifier_finds_nothing() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	write_as(
+		dir.path(),
+		"vac-id-versioned",
+		&away(),
+		Some(AccountId::new()),
+	)
+	.expect("write");
+	crate::log_id::set_for_tests("vac-id-versioned", AccountId::new());
+	let stored = read_versioned(dir.path(), "vac-id-versioned").expect("read");
+	assert_eq!(stored.setting, VacationSetting::disabled());
+	assert_eq!(stored.state, uuid::Uuid::nil());
+}

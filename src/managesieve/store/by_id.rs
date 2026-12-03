@@ -43,6 +43,12 @@ impl Tx<'_> {
 		self.txn.index.state + u64::from(self.txn.changed)
 	}
 
+	/// The opaque state as this run leaves it: the one it writes if it
+	/// changes anything, so what a client is told is what is stored.
+	pub fn state_id(&self) -> uuid::Uuid {
+		self.txn.state_id()
+	}
+
 	/// The scripts, with their active flag, as they are now.
 	pub fn scripts(&self) -> Vec<ScriptInfo> {
 		let active = self.store.active_name();
@@ -149,12 +155,12 @@ impl ScriptStore {
 	/// [`StoreError::StateMismatch`] and changes nothing.
 	pub fn transact<T>(
 		&self,
-		expected: Option<u64>,
+		expected: Option<uuid::Uuid>,
 		work: impl FnOnce(&mut Tx<'_>) -> T,
 	) -> Result<T, StoreError> {
 		let txn = self.write_txn()?;
 		let mut tx = Tx { store: self, txn };
-		if expected.is_some_and(|expected| expected != tx.state()) {
+		if expected.is_some_and(|expected| expected != tx.state_id()) {
 			return Err(StoreError::StateMismatch);
 		}
 		let out = work(&mut tx);

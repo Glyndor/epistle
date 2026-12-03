@@ -10,12 +10,12 @@ fn store(dir: &std::path::Path) -> ScriptStore {
 fn a_caller_that_expects_an_old_state_changes_nothing() {
 	let dir = tempfile::tempdir().expect("tempdir");
 	let s = store(dir.path());
-	let before = s.state().expect("state");
+	let before = s.state_id().expect("state");
 	s.create("a", "keep;\r\n").expect("a");
 	let outcome = s.transact(Some(before), |tx| tx.create("b", "keep;\r\n"));
 	assert_eq!(outcome.map(|_| ()), Err(StoreError::StateMismatch));
 	assert!(s.get("b").is_err());
-	let now = s.state().expect("state");
+	let now = s.state_id().expect("state");
 	assert_eq!(
 		s.transact(Some(now), |tx| tx.create("b", "keep;\r\n"))
 			.map(|r| r.map(|_| ())),
@@ -95,7 +95,7 @@ fn of_several_callers_expecting_one_state_one_wins() {
 	for _ in 0..10 {
 		let dir = tempfile::tempdir().expect("tempdir");
 		let root = dir.path().to_path_buf();
-		let state = store(dir.path()).state().expect("state");
+		let state = store(dir.path()).state_id().expect("state");
 		let barrier = std::sync::Arc::new(std::sync::Barrier::new(6));
 		let handles: Vec<_> = (0..6)
 			.map(|n| {
