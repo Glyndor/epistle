@@ -44,6 +44,9 @@ pub struct Snapshot {
 	pub(super) mailbox: String,
 	pub(super) messages: Vec<MessageRef>,
 	pub(super) uid_validity: u32,
+	/// The mailbox's object id (RFC 8474), fixed for as long as the mailbox
+	/// exists and recorded in `.mailbox-id`.
+	pub(super) mailbox_id: Uuid,
 	/// Next UID to assign (one past the highest assigned), persisted.
 	pub(super) uid_next: u32,
 	/// Highest mod-sequence in the mailbox (CONDSTORE, RFC 7162).

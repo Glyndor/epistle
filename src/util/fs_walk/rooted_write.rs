@@ -148,6 +148,39 @@ pub(crate) fn write_atomic(root: &Path, path: &Path, bytes: &[u8]) -> io::Result
 	moved
 }
 
+/// Create the file `path` under `root` with `bytes`, owner-only, unless the
+/// name is already taken. Returns whether this call created it.
+///
+/// The bytes are staged under a unique name and linked to the final name, so
+/// a reader sees the whole content or no file, and of two writers racing for
+/// one name exactly one wins. A link already at the final name is not
+/// followed: it counts as taken. The staging name is removed again.
+pub(crate) fn create_if_absent(root: &Path, path: &Path, bytes: &[u8]) -> io::Result<bool> {
+	let (parent, leaf) = leaf(root, path)?;
+	let name = leaf
+		.file_name()
+		.and_then(|name| name.to_str())
+		.ok_or_else(escapes_root)?;
+	let staging = contained_child(&parent, &format!("{name}.{}.tmp", Uuid::now_v7()))?;
+	let mut options = OpenOptions::new();
+	options.write(true).create_new(true);
+	#[cfg(unix)]
+	{
+		use std::os::unix::fs::OpenOptionsExt;
+		options.mode(0o600);
+	}
+	let mut file = options.open(&staging)?;
+	let staged = file.write_all(bytes).and_then(|()| file.sync_all());
+	drop(file);
+	let linked = staged.and_then(|()| std::fs::hard_link(&staging, &leaf));
+	let _ = std::fs::remove_file(&staging);
+	match linked {
+		Ok(()) => Ok(true),
+		Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+		Err(error) => Err(error),
+	}
+}
+
 /// Move `from` to `to`, both under `root`. Each operand is checked on its
 /// own: its directory must resolve under the root.
 pub(crate) fn rename(root: &Path, from: &Path, to: &Path) -> io::Result<()> {

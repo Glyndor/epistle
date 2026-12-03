@@ -189,7 +189,7 @@ impl Session {
 					format!("DELETED {}", count_flag(mailbox::Flag::Deleted))
 				}
 				StatusItem::MailboxId => {
-					format!("MAILBOXID (M{})", snapshot.uid_validity())
+					format!("MAILBOXID ({})", snapshot.mailbox_id())
 				}
 				StatusItem::HighestModseq => {
 					format!("HIGHESTMODSEQ {}", snapshot.highest_modseq())

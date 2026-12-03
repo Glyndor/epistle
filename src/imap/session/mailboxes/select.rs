@@ -144,13 +144,14 @@ impl Session {
 			 {legacy}\
 			 * OK [UIDVALIDITY {validity}] UIDs valid\r\n\
 			 * OK [UIDNEXT {next}] predicted next UID\r\n\
-			 * OK [MAILBOXID (M{validity})] mailbox object id\r\n\
+			 * OK [MAILBOXID ({mailbox_id})] mailbox object id\r\n\
 			 * OK [HIGHESTMODSEQ {modseq}] highest mod-sequence\r\n\
 			 {flags_line}\
 			 * OK [PERMANENTFLAGS (\\Seen \\Answered \\Flagged \\Deleted \\Draft \\*)] limits\r\n\
 			 {vanished}{tag} OK [{mode}] {verb} completed\r\n",
 			count = snapshot.len(),
 			validity = snapshot.uid_validity(),
+			mailbox_id = snapshot.mailbox_id(),
 			next = snapshot.uid_next(),
 			modseq = snapshot.highest_modseq(),
 			mode = if read_only { "READ-ONLY" } else { "READ-WRITE" },
