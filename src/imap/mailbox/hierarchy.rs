@@ -44,7 +44,7 @@ pub(super) fn create_superiors(
 }
 
 /// Make the messages directory of a new mailbox and give the mailbox its
-/// UIDVALIDITY. The state file also keeps an empty mailbox in a backup, which
+/// UIDVALIDITY and its object id. The state file also keeps an empty mailbox in a backup, which
 /// archives files and not directories: a superior made for its children has
 /// no message of its own.
 pub(super) fn make_mailbox(
@@ -53,7 +53,9 @@ pub(super) fn make_mailbox(
 	messages_dir: &Path,
 ) -> io::Result<()> {
 	std::fs::create_dir_all(messages_dir)?;
-	crate::imap::uidvalidity::read_or_init(messages_dir, &account.root(data_dir)?);
+	let root = account.root(data_dir)?;
+	crate::imap::uidvalidity::read_or_init(messages_dir, &root);
+	crate::imap::object_id::read_or_init(messages_dir, &root)?;
 	Ok(())
 }
 

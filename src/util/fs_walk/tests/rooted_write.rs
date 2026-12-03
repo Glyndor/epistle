@@ -3,7 +3,8 @@ use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 
 use crate::util::fs_walk::rooted_write::{
-	create_dir_all, metadata, open_append, open_lock, open_read, remove_file, rename, write_atomic,
+	create_dir_all, create_if_absent, metadata, open_append, open_lock, open_read, remove_file,
+	rename, write_atomic,
 };
 
 /// A `root` directory with a sibling `outside` one the writes must never reach.
@@ -103,6 +104,43 @@ fn write_atomic_cleans_its_staging_file_when_the_rename_fails() {
 	std::fs::write(file.join("inner"), "x").expect("write");
 	assert!(write_atomic(&l.root, &file, b"x").is_err());
 	assert_eq!(entries(&l.root), vec!["state"]);
+}
+
+#[test]
+fn create_if_absent_writes_once_owner_only_and_leaves_no_staging_file() {
+	use std::os::unix::fs::PermissionsExt;
+	let l = layout();
+	let file = l.root.join("state");
+	assert!(create_if_absent(&l.root, &file, b"first").expect("create"));
+	assert!(!create_if_absent(&l.root, &file, b"second").expect("again"));
+	assert_eq!(std::fs::read(&file).expect("read"), b"first");
+	let mode = std::fs::metadata(&file)
+		.expect("metadata")
+		.permissions()
+		.mode();
+	assert_eq!(mode & 0o777, 0o600);
+	assert_eq!(entries(&l.root), vec!["state"]);
+}
+
+#[test]
+fn create_if_absent_does_not_follow_a_link_at_the_leaf() {
+	let l = layout();
+	let victim = l.outside.join("victim");
+	std::fs::write(&victim, "kept").expect("write");
+	let file = l.root.join("state");
+	symlink(&victim, &file).expect("symlink");
+	assert!(!create_if_absent(&l.root, &file, b"new").expect("taken"));
+	assert_eq!(std::fs::read(&victim).expect("read"), b"kept");
+	assert_eq!(entries(&l.root), vec!["state"]);
+}
+
+#[test]
+fn create_if_absent_refuses_a_directory_that_is_a_link_out_of_the_root() {
+	let l = layout();
+	symlink(&l.outside, l.root.join("dir")).expect("symlink");
+	let result = create_if_absent(&l.root, &l.root.join("dir").join("state"), b"x");
+	assert_eq!(kind(result), ErrorKind::InvalidInput);
+	assert!(entries(&l.outside).is_empty());
 }
 
 #[test]

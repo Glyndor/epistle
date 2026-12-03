@@ -727,6 +727,31 @@ rules accept nested names, and `epistle export --maildir` writes
 `Work/Project` as the Maildir++ folder `.Work.Project` (an import reads a
 `.` in a Maildir++ folder name as a level).
 
+### IMAP mailbox ids
+
+`OBJECTID` (RFC 8474) gives every mailbox an id that `SELECT` and `EXAMINE`
+send as `MAILBOXID` and that `STATUS (MAILBOXID)` and `LIST ... RETURN
+(STATUS (MAILBOXID))` repeat. The id is a UUID v4 written without hyphens, in
+lower case: 32 characters from `0-9a-f`, with no prefix. Each mailbox records
+its own in a `.mailbox-id` file inside its message directory, owner-only, the
+first time anything asks for it. The file is written once and never changed,
+so the id stays the same after a restart and after `RENAME`, which carries the
+file with the folder. `DELETE` removes the file with the folder, so a mailbox
+created again under the same name gets another id. A mailbox made by an older
+version has no file and gets its id the first time it is opened. A restore
+from a backup that predates the file does the same.
+
+A `.mailbox-id` file that cannot be read or does not hold a UUID is never replaced
+or worked around: `SELECT`, `EXAMINE`, `STATUS (MAILBOXID)` and `LIST ... RETURN
+(STATUS (MAILBOXID))` answer `NO` with `mailbox id unavailable` until the file
+is fixed or removed (a removed file is written again on the next open).
+
+Before this version the id was `M` followed by the mailbox's UIDVALIDITY. A
+client that kept that value sees a new mailbox with a new id on its next
+`SELECT` and reads it again from scratch; nothing is lost on the server. The
+JMAP `Mailbox` id is not changed by this and still follows the folder name.
+`EMAILID` and `THREADID` are the message UUID and did not change.
+
 ### IMAP keywords
 
 `SELECT` advertises the system flags (`\Seen`, `\Answered`, `\Flagged`,

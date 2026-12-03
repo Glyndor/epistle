@@ -228,6 +228,7 @@ fn message_and_state_files_have_fixed_names() {
 	let states = [
 		(StateFile::UidNext, ".uidnext"),
 		(StateFile::UidValidity, ".uidvalidity"),
+		(StateFile::MailboxId, ".mailbox-id"),
 		(StateFile::ModseqCounter, ".modseqctr"),
 		(StateFile::Vanished, ".vanished"),
 		(StateFile::Index, ".index"),

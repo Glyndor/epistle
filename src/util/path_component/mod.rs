@@ -360,6 +360,9 @@ pub enum StateFile {
 	UidValidityLast,
 	/// Per-account lock serialising UIDVALIDITY allocation.
 	UidValidityLock,
+	/// Per-mailbox object id (a UUID), written once when the mailbox is first
+	/// asked for it and never changed.
+	MailboxId,
 	/// Per-mailbox lock serialising UID assignment.
 	UidLock,
 	/// Mod-sequence counter.
@@ -386,6 +389,7 @@ impl StateFile {
 			Self::UidValidity => ".uidvalidity",
 			Self::UidValidityLast => ".uidvalidity_last",
 			Self::UidValidityLock => ".uidvalidity_lock",
+			Self::MailboxId => ".mailbox-id",
 			Self::UidLock => ".uid_lock",
 			Self::ModseqCounter => ".modseqctr",
 			Self::ModseqLock => ".modseq_lock",

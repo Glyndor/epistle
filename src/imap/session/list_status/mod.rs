@@ -20,6 +20,18 @@ fn child_info(request: &ListCommand) -> String {
 	format!(" (\"CHILDINFO\" ({}))", options.join(" "))
 }
 
+/// Why a STATUS body could not be built.
+pub(in crate::imap::session) enum StatusError {
+	/// The mailbox could not be opened.
+	Open,
+	/// The mailbox id is not recorded and cannot be: none is announced.
+	MailboxId,
+}
+
+/// The text of the `NO` that answers a mailbox id that cannot be read or
+/// recorded. It names no path and no account.
+pub(in crate::imap::session) const MAILBOX_ID_UNAVAILABLE: &str = "mailbox id unavailable";
+
 impl Session {
 	pub(super) fn list(&mut self, tag: &str, request: &ListCommand) -> Output {
 		let Some(account) = self.account().map(str::to_string) else {
@@ -86,11 +98,16 @@ impl Session {
 			));
 			// LIST-STATUS (RFC 5819): report the requested STATUS inline, for
 			// a mailbox that exists.
-			if !request.return_status.is_empty()
-				&& entry.exists
-				&& let Some(parts) = self.status_parts(&account, entry.name, &request.return_status)
-			{
-				response.push_str(&format!("* STATUS {wire} ({parts})\r\n"));
+			if !request.return_status.is_empty() && entry.exists {
+				match self.status_parts(&account, entry.name, &request.return_status) {
+					Ok(parts) => response.push_str(&format!("* STATUS {wire} ({parts})\r\n")),
+					Err(StatusError::Open) => {}
+					Err(StatusError::MailboxId) => {
+						return Output::text(format!(
+							"{tag} NO [SERVERBUG] {MAILBOX_ID_UNAVAILABLE}\r\n"
+						));
+					}
+				}
 			}
 		}
 		response.push_str(&format!("{tag} OK LIST completed\r\n"));
@@ -142,8 +159,14 @@ impl Session {
 		if !mailbox::exists(&self.data_dir, &account, mailbox) {
 			return Output::text(format!("{tag} NO [NONEXISTENT] no such mailbox\r\n"));
 		}
-		let Some(parts) = self.status_parts(&account, mailbox, items) else {
-			return Output::text(format!("{tag} NO [SERVERBUG] cannot open mailbox\r\n"));
+		let parts = match self.status_parts(&account, mailbox, items) {
+			Ok(parts) => parts,
+			Err(StatusError::Open) => {
+				return Output::text(format!("{tag} NO [SERVERBUG] cannot open mailbox\r\n"));
+			}
+			Err(StatusError::MailboxId) => {
+				return Output::text(format!("{tag} NO [SERVERBUG] {MAILBOX_ID_UNAVAILABLE}\r\n"));
+			}
 		};
 		Output::text(format!(
 			"* STATUS {} ({parts})\r\n{tag} OK STATUS completed\r\n",
@@ -151,15 +174,16 @@ impl Session {
 		))
 	}
 
-	/// The `ITEM value ...` body of a STATUS response, or `None` if the mailbox
-	/// cannot be opened. Shared by STATUS and LIST ... RETURN (STATUS ...).
+	/// The `ITEM value ...` body of a STATUS response, or why it cannot be built. Shared by STATUS and LIST ... RETURN (STATUS ...).
 	pub(super) fn status_parts(
 		&self,
 		account: &str,
 		mailbox_name: &str,
 		items: &[StatusItem],
-	) -> Option<String> {
-		let snapshot = self.open_snapshot(account, mailbox_name).ok()?;
+	) -> Result<String, StatusError> {
+		let snapshot = self
+			.open_snapshot(account, mailbox_name)
+			.map_err(|_| StatusError::Open)?;
 		let count_flag = |flag: mailbox::Flag| {
 			snapshot
 				.messages()
@@ -189,7 +213,8 @@ impl Session {
 					format!("DELETED {}", count_flag(mailbox::Flag::Deleted))
 				}
 				StatusItem::MailboxId => {
-					format!("MAILBOXID (M{})", snapshot.uid_validity())
+					let id = snapshot.mailbox_id().map_err(|_| StatusError::MailboxId)?;
+					format!("MAILBOXID ({id})")
 				}
 				StatusItem::HighestModseq => {
 					format!("HIGHESTMODSEQ {}", snapshot.highest_modseq())
@@ -202,7 +227,7 @@ impl Session {
 			};
 			parts.push_str(&rendered);
 		}
-		Some(parts)
+		Ok(parts)
 	}
 }
 
