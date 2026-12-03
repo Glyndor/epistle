@@ -295,6 +295,11 @@ pub(super) const KEPT: &[Kept] = &[
 		why: "the registry of the identifiers of tenants: it belongs to the tenants, not to an account",
 	},
 	Kept {
+		file: "account-ids-external.toml",
+		modules: &["directory_store/account_id"],
+		why: "the identifiers of the accounts of the SQL and LDAP directories: the directory owns those names, and a name that leaves it is retired by the next load, not by a removal",
+	},
+	Kept {
 		file: "rekey-journal.json",
 		modules: &["storage/rekey"],
 		why: "transient: the journal of a re-encryption, removed when it ends",
