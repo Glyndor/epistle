@@ -11,6 +11,7 @@ pub(crate) fn accepted_for(n: u32, days: u32) -> Entry {
 	Entry::Accepted(Accepted {
 		spool_id: Uuid::from_u128(u128::from(n)),
 		account: "notices".into(),
+		account_id: None,
 		tenant: None,
 		class: MailClass::Transactional,
 		from: "notices@example.org".into(),

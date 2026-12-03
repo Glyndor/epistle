@@ -2,6 +2,7 @@ pub use super::*;
 
 pub(super) mod base;
 pub(super) mod folders;
+pub(super) mod identifier;
 pub(super) mod policy;
 
 /// A configuration for `example.org` and `other.example`, plus `extra`.

@@ -117,6 +117,11 @@ pub struct Accepted {
 	pub spool_id: Uuid,
 	/// The local account that submitted it.
 	pub account: String,
+	/// The internal identifier of that account, when it held one. It is
+	/// written beside the name and nothing reads it yet; a record written
+	/// before it existed has none, and a reader that does not know it skips it.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub account_id: Option<crate::directory_store::AccountId>,
 	/// The tenant of the account, when tenants are configured.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub tenant: Option<String>,

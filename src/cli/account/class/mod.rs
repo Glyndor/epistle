@@ -3,6 +3,7 @@
 use std::path::Path;
 use std::process::ExitCode;
 
+use crate::directory_store::AccountId;
 use crate::evidence::MailClass;
 
 /// Bind `class` (or clear the binding with `none`) as the default class of
@@ -23,9 +24,10 @@ pub(super) fn set(
 			}
 		},
 	};
-	if let Err(code) = super::prepare(config_path, name) {
-		return code;
-	}
+	let store = match super::prepare(config_path, name) {
+		Ok(store) => store,
+		Err(code) => return code,
+	};
 	let data_dir = match crate::config::Config::load(config_path) {
 		Ok(config) => config.data_dir,
 		Err(error) => {
@@ -33,7 +35,7 @@ pub(super) fn set(
 			return ExitCode::FAILURE;
 		}
 	};
-	match bind(&data_dir, name, class) {
+	match bind(&data_dir, name, class, store.account_id(name)) {
 		Ok(()) => {
 			let mut report = crate::cli::json_out::Report::new(out, json);
 			report.line(match class {
@@ -53,15 +55,25 @@ pub(super) fn set(
 	}
 }
 
-/// Write the binding of `name` under `data_dir`.
-pub(crate) fn bind(data_dir: &Path, name: &str, class: Option<MailClass>) -> std::io::Result<()> {
-	crate::evidence::bindings::update(data_dir, |bindings| {
-		let key = name.to_ascii_lowercase();
-		match class {
-			Some(class) => bindings.accounts.insert(key, class),
-			None => bindings.accounts.remove(&key),
-		};
-	})
+/// Write the binding of `name` under `data_dir`, with the identifier `id`
+/// the account holds (none for an account that has not been given one).
+pub(crate) fn bind(
+	data_dir: &Path,
+	name: &str,
+	class: Option<MailClass>,
+	id: Option<AccountId>,
+) -> std::io::Result<()> {
+	crate::evidence::bindings::update_with_ids(
+		data_dir,
+		|_| id,
+		|bindings| {
+			let key = name.to_ascii_lowercase();
+			match class {
+				Some(class) => bindings.accounts.insert(key, class),
+				None => bindings.accounts.remove(&key),
+			};
+		},
+	)
 }
 
 #[cfg(test)]

@@ -297,6 +297,7 @@ pub(super) fn kept_stamped_at(encrypted: bool, gen_time: u64) -> Kept {
 			Entry::Accepted(Accepted {
 				spool_id: id,
 				account: "notices".into(),
+				account_id: None,
 				tenant: None,
 				class: MailClass::Transactional,
 				from: "notices@example.org".into(),

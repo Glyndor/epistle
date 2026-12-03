@@ -46,6 +46,8 @@ pub struct Submitted<'a> {
 	pub spool_id: Uuid,
 	/// The submitting account.
 	pub account: &'a str,
+	/// The identifier of the account, when it holds one.
+	pub account_id: Option<crate::directory_store::AccountId>,
 	/// The class granted.
 	pub class: MailClass,
 	/// The envelope sender.
@@ -395,6 +397,7 @@ impl EvidenceService {
 		let accepted = Accepted {
 			spool_id: submitted.spool_id,
 			account: bounded(submitted.account),
+			account_id: submitted.account_id,
 			tenant: self.tenant_of(&crate::dmarc::author::sole_address(
 				submitted.data,
 				submitted.from,

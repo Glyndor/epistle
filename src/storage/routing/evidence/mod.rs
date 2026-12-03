@@ -98,6 +98,7 @@ impl SplitDelivery {
 			let submitted = Submitted {
 				spool_id: queue_id,
 				account,
+				account_id: crate::log_id::id_of(account),
 				class,
 				from: &message.reverse_path,
 				recipients: &message.recipients,
@@ -135,6 +136,7 @@ impl SplitDelivery {
 			let submitted = Submitted {
 				spool_id: queue_id,
 				account,
+				account_id: crate::log_id::id_of(account),
 				class,
 				from: &message.reverse_path,
 				recipients: &message.recipients,
