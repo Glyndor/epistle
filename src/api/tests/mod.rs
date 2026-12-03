@@ -19,6 +19,7 @@ pub(super) mod jmap_ws;
 pub(super) mod keys;
 pub(super) mod limits;
 pub(super) mod problem;
+pub(super) mod recipient_lists;
 pub(super) mod routes;
 pub(super) mod send;
 pub(super) mod sieve;

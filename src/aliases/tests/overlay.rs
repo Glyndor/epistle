@@ -149,3 +149,69 @@ fn the_digest_ignores_order_and_case() {
 	shuffled[0].members.push("z@example.org".into());
 	assert_ne!(digest(&config.alias), digest(&shuffled));
 }
+
+#[test]
+fn a_rule_of_the_state_file_that_does_not_load_is_noted_and_the_command_can_clear_it() {
+	let (_dir, file) = setup(SEEDED);
+	let config = load(&file);
+	edit::commit(&config, &add("ops@example.org"), &Origin::Operator).expect("add");
+	let state_path = path(&config.data_dir);
+	// Written by hand: an entry that is not an address, in the first alias.
+	let mut state = AliasesFile::read(&state_path)
+		.expect("read")
+		.expect("written");
+	state.aliases[0].rules.allow_from = vec!["not an address".to_string()];
+	std::fs::write(&state_path, state.render().expect("renders")).expect("rewrite");
+	let broken = Config::load(&file).expect("the server starts anyway");
+	assert!(
+		broken
+			.adjusted
+			.iter()
+			.any(|note| note.contains("team@example.org") && note.contains("alias rules clear")),
+		"{:?}",
+		broken.adjusted
+	);
+	assert_eq!(broken.alias[0].rules.allow_from, ["not an address"]);
+	let clear = Change::Rules {
+		address: "team@example.org".into(),
+		edit: edit::RulesEdit::Clear { list: None },
+	};
+	edit::commit(&broken, &clear, &Origin::Operator).expect("the command that fixes it runs");
+	let fixed = Config::load(&file).expect("loads");
+	assert!(fixed.alias[0].rules.is_empty());
+	assert!(
+		fixed
+			.adjusted
+			.iter()
+			.all(|note| !note.contains("alias rules clear"))
+	);
+}
+
+#[test]
+fn a_state_file_equal_to_the_configuration_file_is_still_the_state_file() {
+	let text = format!("{SEEDED}[alias.rules]\nallow_from = [\"not an address\"]\n");
+	let (_dir, file) = setup(&text);
+	// The configuration file's own tables are refused for a rule that does not load.
+	assert!(Config::load(&file).is_err());
+	// The state file holds exactly what the configuration file declares, so
+	// comparing the two says nothing about where the aliases came from.
+	let data = file
+		.parent()
+		.expect("dir")
+		.join("data")
+		.canonicalize()
+		.expect("canonical");
+	let state = AliasesFile::parse(&text).expect("parses");
+	std::fs::write(path(&data), state.render().expect("renders")).expect("state file");
+	let config =
+		Config::load(&file).expect("the server starts and the command that clears it runs");
+	assert!(config.aliases_from_state);
+	assert!(
+		config
+			.adjusted
+			.iter()
+			.any(|note| note.contains("alias rules clear")),
+		"{:?}",
+		config.adjusted
+	);
+}

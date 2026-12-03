@@ -93,6 +93,7 @@ impl ApiState {
 				submission_limit: None,
 				bayes: bayes::BayesBindings::default(),
 				outbound: None,
+				scopes: None,
 				delivery_log_days: 0,
 				webhook: None,
 				max_message_size: crate::smtp::session::MAX_MESSAGE_SIZE,

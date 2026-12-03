@@ -339,6 +339,7 @@ curl -s -H "Authorization: Bearer $KEY" "$API/api/v1/status"
 | `403` `forbidden` | The key is bound to one account and the route is administrative outside its suppression list, or the bound account is disabled or gone |
 | `403` `forbidden_from` | `POST /api/v1/send` from an address the credential may not act for |
 | `403` `sending_off` | `POST /api/v1/send` for an account whose sending is switched off (`epistle account set NAME --send off`) |
+| `403` `recipient_not_allowed` | `POST /api/v1/send` to a recipient the account's `allow-to` or `deny-to` list does not admit (`epistle account allow-to`, `deny-to`). The message names the recipient |
 | `429` `rate_limited` | The client address made 20 requests with credentials that did not hold in the last 60 seconds. Every request from it is refused, valid or not, until the window passes. The `Retry-After` header gives the remaining window in seconds, rounded up. When too many credential checks are already waiting, the answer is the same `429` with `Retry-After: 1` and the request is not counted as a failure. The same code answers a stream refused by the caps of [Live updates](#live-updates) |
 
 A valid call does not use up the budget, and it does not clear failures already
@@ -456,7 +457,7 @@ The codes the API itself sends:
 | Code | Status | Meaning |
 |---|---|---|
 | `unauthenticated` | 401 | See above |
-| `forbidden`, `forbidden_from`, `sending_off` | 403 | See above, and a confined key on the global suppression list |
+| `forbidden`, `forbidden_from`, `sending_off`, `recipient_not_allowed` | 403 | See above, and a confined key on the global suppression list |
 | `not_found` | 404 | The thing is not there, or is outside the key's reach |
 | `invalid_input` | 400 | The message says which field |
 | `conflict` | 409 | A limit that waiting will not lift: the tenant is at `max_accounts`, the account at its masked-address cap, a queue entry with evidence still to write |
@@ -580,6 +581,21 @@ bound to it, or any other key whose `from` names one of its addresses, gets
 refusal names the account's own state and tells nothing about other addresses.
 Signing in and reading mail are not affected. The same switch is what SMTP
 submission, JMAP and the account's own forwarding and auto-replies follow.
+
+**Recipients an account may not write to.** An account whose `allow-to` list
+does not name a recipient, or whose `deny-to` list does
+(`epistle account allow-to`, `deny-to`), gets `403 recipient_not_allowed` when
+any `to`, `cc` or `bcc` address is one of those, and the message says which.
+The whole request is refused, before any rate limit is spent, and nothing
+reaches the queue. A dry run is refused the same way. JMAP `EmailSubmission/set`
+refuses the submission with the `forbiddenToSend` set error, whose description
+starts with `recipient_not_allowed:` and names the recipient. SMTP submission
+answers `550 5.7.1` at `RCPT TO` for the same recipient.
+
+The same code answers a recipient that a `deny_recipients` list of the
+account's scopes names, written as it is or as an alias or sub-address that
+reaches it, and a local recipient whose `allow_from` or `deny_from` list does
+not accept the sender.
 
 ### Dry run
 
@@ -1589,6 +1605,7 @@ RFC 6749 and 8628. Wrong credentials and a wrong code give the same answer.
 | `403` on `/api/v1/accounts` | The key is bound to one account; use a key without `--account` |
 | `403 forbidden_from` | `from` or `sender` is not an address of the account the key acts for |
 | `403 sending_off` | The account's `send` switch is off; turn it on with `epistle account set NAME --send on` |
+| `403 recipient_not_allowed` | A recipient is not admitted by the account's `allow-to` list or is on its `deny-to` list; see `epistle account show NAME` |
 | `422` with text/plain and `missing field` | The body lacks a required field (`from`, `to`; for SCIM, `userName`, `active`) |
 | `422` with text/plain and `unknown field` | `POST /api/v1/send` got a field it does not have, such as a misspelled one; correct or remove it |
 | `422` with text/plain and `did not match any variant` | A recipient object in `to`, `cc`, `bcc` or `reply_to` has a key other than `name` and `address`, or lacks one of them |

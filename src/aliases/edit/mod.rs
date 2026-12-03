@@ -83,6 +83,30 @@ pub struct NewAlias {
 	pub hidden: bool,
 }
 
+/// A change to the rules of one alias (see [`crate::address_rules`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RulesEdit {
+	/// Add entries to a list.
+	Add {
+		/// The list.
+		list: crate::address_rules::RuleList,
+		/// Addresses, domains or `*.` domains.
+		entries: Vec<String>,
+	},
+	/// Take entries off a list.
+	Remove {
+		/// The list.
+		list: crate::address_rules::RuleList,
+		/// The entries to take off.
+		entries: Vec<String>,
+	},
+	/// Empty one list, or every list when `list` is `None`.
+	Clear {
+		/// The list, or `None` for all of them.
+		list: Option<crate::address_rules::RuleList>,
+	},
+}
+
 /// One change to the alias state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Change {
@@ -121,6 +145,13 @@ pub enum Change {
 		/// The sender address.
 		sender: String,
 	},
+	/// Change the rules of an alias: who may write to it.
+	Rules {
+		/// The alias address.
+		address: String,
+		/// What to change.
+		edit: RulesEdit,
+	},
 }
 
 impl Change {
@@ -132,7 +163,8 @@ impl Change {
 			| Change::MemberAdd { address, .. }
 			| Change::MemberRemove { address, .. }
 			| Change::SenderAdd { address, .. }
-			| Change::SenderRemove { address, .. } => address,
+			| Change::SenderRemove { address, .. }
+			| Change::Rules { address, .. } => address,
 		}
 	}
 }

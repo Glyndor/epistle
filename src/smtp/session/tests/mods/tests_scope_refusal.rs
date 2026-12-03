@@ -4,7 +4,7 @@
 use super::tests_basic::reply_code;
 use super::*;
 
-fn lists(extra: &str) -> Arc<crate::antispam::scopes::Scopes> {
+pub(super) fn lists(extra: &str) -> Arc<crate::antispam::scopes::Scopes> {
 	use std::io::Write;
 	let mut file = tempfile::NamedTempFile::new().expect("config file");
 	writeln!(
@@ -37,7 +37,7 @@ fn alice(scopes: Arc<crate::antispam::scopes::Scopes>) -> Session {
 	session
 }
 
-fn rcpt(session: &mut Session, recipient: &str) -> String {
+pub(super) fn rcpt(session: &mut Session, recipient: &str) -> String {
 	match session.command_line(&format!("RCPT TO:<{recipient}>")) {
 		Action::Continue(reply) => reply.to_string(),
 		_ => panic!("RCPT is answered, not collected"),

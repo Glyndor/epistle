@@ -106,6 +106,15 @@ pub struct DynamicAccount {
 	/// does not stop working: see [`super::Rehashed`]. `None` otherwise.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub rehashed: Option<super::Rehashed>,
+	/// Who may write to the account and whom it may write to (`epistle
+	/// account allow-from` and the other list commands). Empty lists, which
+	/// allow everybody, are not written, so an untouched file gains no key and
+	/// a release that does not know the field ignores it.
+	#[serde(
+		default,
+		skip_serializing_if = "crate::address_rules::AddressRules::is_empty"
+	)]
+	pub rules: crate::address_rules::AddressRules,
 }
 
 impl DynamicAccount {
@@ -141,6 +150,7 @@ impl DynamicAccount {
 			None
 		};
 		Ok(DynamicAccount {
+			rules: Default::default(),
 			id: None,
 			name,
 			addresses,

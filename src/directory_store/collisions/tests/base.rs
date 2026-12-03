@@ -38,6 +38,7 @@ fn store(dir: &std::path::Path) -> AccountStore {
 		allowed_protocols: None,
 	};
 	let team = crate::config::Alias {
+		rules: Default::default(),
 		address: "team@example.org".to_string(),
 		members: vec!["ana@example.org".to_string()],
 		senders: Vec::new(),

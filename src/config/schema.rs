@@ -495,6 +495,13 @@ pub struct Config {
 	/// when the file is loaded, never read from it.
 	#[serde(skip)]
 	pub alias_seed: Option<Vec<Alias>>,
+	/// Whether `alias` is what `<data_dir>/address-aliases.toml` holds, and not
+	/// what the configuration file declares. Decided by where the aliases
+	/// came from and never by comparing them: a rule that does not load is
+	/// refused in the tables of the configuration file and only noted in the
+	/// state file. Filled when the file is loaded, never read from it.
+	#[serde(skip)]
+	pub aliases_from_state: bool,
 	/// Why validation refused the file, when `epistle status` loaded it with
 	/// `Config::load_lenient`. Always `None` after [`Config::load`], which
 	/// fails instead. Filled when the file is loaded, never read from it.

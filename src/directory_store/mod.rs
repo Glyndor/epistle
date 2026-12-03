@@ -58,6 +58,7 @@ pub use handle::DirectoryHandle;
 mod hosted;
 pub use hosted::HostedDomains;
 mod rebuild;
+mod rules;
 mod store_debug;
 
 mod forward_catch_all_mutators;
@@ -442,6 +443,7 @@ impl AccountStore {
 			.with_disabled(disabled)
 			.with_credential_reset(credential_reset::names(&dynamic))
 			.with_switches(send_off, receive_off)
+			.with_rules(rules::account_rules(&dynamic), rules::alias_rules(&held))
 			.with_account_quotas(account_quotas)
 			.with_domain_quotas(hosted.domain_quotas)
 			.with_domain_submission_limits(hosted.domain_submission_limits)

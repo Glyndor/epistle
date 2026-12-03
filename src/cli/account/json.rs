@@ -70,7 +70,7 @@ pub(crate) fn list(config: &Config, aliases: bool, out: &mut impl std::io::Write
 /// `account show --json`: the public view of one account. The caller has
 /// already refused an unknown name.
 pub(crate) fn show(store: &AccountStore, name: &str, out: &mut impl std::io::Write) -> ExitCode {
-	let view = if let Some(account) = store.dynamic(name) {
+	let mut view = if let Some(account) = store.dynamic(name) {
 		json!({
 			"name": account.name,
 			"log_id": super::log_id::shown(&account.name, account.id),
@@ -107,6 +107,11 @@ pub(crate) fn show(store: &AccountStore, name: &str, out: &mut impl std::io::Wri
 	} else {
 		return crate::cli::exit::refused(format_args!("no such account: {name}"));
 	};
+	// The lists appear when the account has rules, so an account without
+	// them keeps the object it always had.
+	if let Some(rules) = store.rules(name).filter(|rules| !rules.is_empty()) {
+		view["rules"] = super::rules::rules_json(&rules);
+	}
 	crate::cli::json_out::print(out, &view)
 }
 

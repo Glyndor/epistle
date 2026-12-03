@@ -32,6 +32,10 @@ mod tests_newrecipients;
 #[cfg(test)]
 mod tests_recipients;
 #[cfg(test)]
+mod tests_rules_refusal;
+#[cfg(test)]
+mod tests_scope_destinations;
+#[cfg(test)]
 mod tests_scope_refusal;
 #[cfg(test)]
 mod tests_single_label;

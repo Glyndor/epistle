@@ -12,6 +12,9 @@ pub(super) struct Inputs<'a> {
 	pub correspondents: &'a Arc<crate::storage::CorrespondentStore>,
 	pub evidence: &'a super::evidence::Evidence,
 	pub sink: &'a Arc<dyn crate::smtp::sink::MessageSink>,
+	/// The antispam scopes the SMTP listeners use, so the API holds an account
+	/// to the same `deny_recipients` lists.
+	pub scopes: &'a Arc<crate::antispam::scopes::Scopes>,
 	pub webhook: &'a Option<Arc<crate::webhook::Webhook>>,
 	pub max_message_size: usize,
 	pub max_recipients: usize,
@@ -56,6 +59,7 @@ pub(super) fn build(config: &Config, inputs: Inputs<'_>) -> std::io::Result<crat
 		correspondents,
 		evidence,
 		sink,
+		scopes,
 		webhook,
 		max_message_size,
 		max_recipients,
@@ -113,7 +117,8 @@ pub(super) fn build(config: &Config, inputs: Inputs<'_>) -> std::io::Result<crat
 	.with_class_bindings(Arc::clone(&evidence.bindings))
 	.with_identification(crate::smtp::identification::Policy::from_config(config))
 	.with_new_recipients_per_day(daily_new_recipients)
-	.with_outbound(Arc::clone(sink));
+	.with_outbound(Arc::clone(sink))
+	.with_scopes(Arc::clone(scopes));
 	state = ratelimit::wire_api_submission_limits(state, config, send_limiter, tenant_limits);
 	state = state.with_health_gate(health_gate.clone());
 	if let Some(path) = config_path {

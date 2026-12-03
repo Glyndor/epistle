@@ -209,6 +209,18 @@ impl ApiError {
 		}
 	}
 
+	/// `403` for a submission to a recipient the account's `allow_to` or
+	/// `deny_to` list does not admit. The code is stable, for programs; the
+	/// message names the recipient the client itself wrote.
+	pub fn recipient_not_allowed(recipient: &str) -> Self {
+		ApiError {
+			status: StatusCode::FORBIDDEN,
+			code: "recipient_not_allowed",
+			message: format!("Sending to {recipient} is not allowed for this account."),
+			..Default::default()
+		}
+	}
+
 	/// `403` for an account-bound API key on a route outside its account
 	/// surface.
 	pub fn account_bound_route() -> Self {

@@ -389,6 +389,7 @@ password_hash = "stub"
 
 fn team_alias() -> crate::config::Alias {
 	crate::config::Alias {
+		rules: Default::default(),
 		address: "team@example.org".to_string(),
 		members: vec!["alice@example.org".to_string()],
 		senders: Vec::new(),

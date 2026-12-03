@@ -1,6 +1,6 @@
 use crate::config::{Config, ConfigError};
 
-fn load(settings: &str) -> Result<Config, ConfigError> {
+pub(super) fn load(settings: &str) -> Result<Config, ConfigError> {
 	use std::io::Write;
 	let mut file = tempfile::NamedTempFile::new().expect("config file");
 	writeln!(

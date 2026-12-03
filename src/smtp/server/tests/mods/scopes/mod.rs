@@ -15,8 +15,10 @@ use crate::smtp::sink::MemorySink;
 
 mod attachments;
 mod checks;
+mod cross_domain;
 mod favoured;
 mod refusals;
+mod rules;
 mod thresholds;
 
 /// A scorer that finds every message spam, with a corpus it trusts.
