@@ -731,7 +731,7 @@ rules accept nested names, and `epistle export --maildir` writes
 
 `OBJECTID` (RFC 8474) gives every mailbox an id that `SELECT` and `EXAMINE`
 send as `MAILBOXID` and that `STATUS (MAILBOXID)` and `LIST ... RETURN
-(STATUS (MAILBOXID))` repeat. The id is a UUID v7 written without hyphens, in
+(STATUS (MAILBOXID))` repeat. The id is a UUID v4 written without hyphens, in
 lower case: 32 characters from `0-9a-f`, with no prefix. Each mailbox records
 its own in a `.mailbox-id` file inside its message directory, owner-only, the
 first time anything asks for it. The file is written once and never changed,

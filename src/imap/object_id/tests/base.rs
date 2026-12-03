@@ -16,14 +16,14 @@ fn folder(root: &AccountRoot, name: &str) -> PathBuf {
 }
 
 #[test]
-fn the_first_call_records_a_v7_uuid_that_every_later_call_returns() {
+fn the_first_call_records_a_v4_uuid_that_every_later_call_returns() {
 	let data = tempfile::tempdir().unwrap();
 	let root = root(data.path());
 	let dir = folder(&root, "box");
 
 	let first = read_or_init(&dir, &root);
 
-	assert_eq!(first.get_version_num(), 7);
+	assert_eq!(first.get_version_num(), 4);
 	assert_eq!(read_or_init(&dir, &root), first);
 	let file = dir.join(".mailbox-id");
 	assert_eq!(
@@ -39,7 +39,7 @@ fn a_recorded_id_is_never_rewritten() {
 	let data = tempfile::tempdir().unwrap();
 	let root = root(data.path());
 	let dir = folder(&root, "box");
-	let chosen = Uuid::now_v7();
+	let chosen = Uuid::new_v4();
 	std::fs::write(dir.join(".mailbox-id"), chosen.to_string()).unwrap();
 
 	assert_eq!(read_or_init(&dir, &root), chosen);
@@ -58,7 +58,7 @@ fn a_damaged_file_is_left_alone_and_the_call_still_answers() {
 
 	let id = read_or_init(&dir, &root);
 
-	assert_eq!(id.get_version_num(), 7);
+	assert_eq!(id.get_version_num(), 4);
 	assert_eq!(
 		std::fs::read_to_string(dir.join(".mailbox-id")).unwrap(),
 		"not a uuid"
@@ -106,7 +106,7 @@ fn a_mailbox_without_a_directory_records_nothing() {
 
 	let id = read_or_init(&dir, &root);
 
-	assert_eq!(id.get_version_num(), 7);
+	assert_eq!(id.get_version_num(), 4);
 	assert!(!dir.exists());
 }
 
@@ -116,7 +116,7 @@ fn a_file_linked_out_of_the_data_directory_is_neither_read_nor_written() {
 	let data = guard.path().join("data");
 	let outside = guard.path().join("outside");
 	std::fs::create_dir_all(&data).unwrap();
-	let planted = Uuid::now_v7();
+	let planted = Uuid::new_v4();
 	std::fs::write(&outside, planted.to_string()).unwrap();
 	let root = root(&data);
 	let dir = folder(&root, "box");
@@ -149,7 +149,7 @@ fn a_mailbox_linked_out_of_the_data_directory_records_nothing_outside() {
 
 #[test]
 fn the_announced_text_is_32_lower_case_hex_characters() {
-	let id = Uuid::now_v7();
+	let id = Uuid::new_v4();
 	let text = announce(id);
 	assert_eq!(text.len(), 32);
 	assert!(

@@ -1,6 +1,6 @@
 //! The id IMAP announces for a mailbox (`MAILBOXID`, RFC 8474 OBJECTID).
 //!
-//! Each mailbox keeps one UUID v7 in `.mailbox-id`, next to its
+//! Each mailbox keeps one UUID v4 in `.mailbox-id`, next to its
 //! `.uidvalidity`. The file is written the first time the id is asked for,
 //! and never again: it stays through restarts and through a rename (the file
 //! moves with its folder), and it goes with the folder when the mailbox is
@@ -22,12 +22,12 @@ use uuid::Uuid;
 /// recorded, so the next call answers with another one.
 pub(super) fn read_or_init(account_dir: &Path, account_root: &AccountRoot) -> Uuid {
 	let Ok(path) = state_file(account_dir, StateFile::MailboxId) else {
-		return Uuid::now_v7();
+		return Uuid::new_v4();
 	};
 	if let Some(id) = read(account_root, &path) {
 		return id;
 	}
-	let fresh = Uuid::now_v7();
+	let fresh = Uuid::new_v4();
 	if !rooted_write::metadata(account_root.data_dir(), account_dir)
 		.is_ok_and(|found| found.is_dir())
 	{

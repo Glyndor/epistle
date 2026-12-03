@@ -72,7 +72,7 @@ fn mailboxid_is_a_uuid_without_hyphens_and_select_and_status_agree() {
 		"{selected}"
 	);
 	let parsed = uuid::Uuid::parse_str(&selected).expect("a UUID");
-	assert_eq!(parsed.get_version_num(), 7);
+	assert_eq!(parsed.get_version_num(), 4);
 	assert_eq!(status_id(&mut session, "s2", "box"), selected);
 	let examined = mailbox_id(&text(&session.command_line("s3 EXAMINE box")));
 	assert_eq!(examined, selected);
