@@ -275,6 +275,13 @@ fn make_dir(dir: &Path) -> std::io::Result<()> {
 /// sees the old content or the new one, never an empty file in between. The
 /// directory of `path` must exist.
 fn write_marker(path: &Path, content: impl AsRef<[u8]>) -> std::io::Result<()> {
+	// The marker is replaced in one rename so a reader never sees it empty, but
+	// a link that someone put there is refused, not replaced.
+	if fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+		return Err(std::io::Error::other(
+			"the suppression marker is a link; it is not replaced",
+		));
+	}
 	crate::storage::write_secret(path, content.as_ref())
 }
 
