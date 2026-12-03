@@ -163,6 +163,7 @@ pub(super) fn create(
 		domains,
 		account: account.map(str::to_string),
 		auto_submitted,
+		account_id: None,
 	};
 	let gate = match account {
 		Some(name) => match crate::directory_store::AccountStore::gate_from_config(config, name) {

@@ -52,6 +52,7 @@ async fn a_name_that_changed_hands_does_not_hand_its_records_over() {
 		domains: Vec::new(),
 		account: Some("alice".into()),
 		auto_submitted: false,
+		account_id: None,
 	})
 	.expect("add key");
 	drop(keys);

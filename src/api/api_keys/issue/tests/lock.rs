@@ -18,6 +18,7 @@ fn key(label: &str, scopes: &[&str], domain: &str) -> ApiKey {
 		domains: vec![domain.to_string()],
 		account: None,
 		auto_submitted: false,
+		account_id: None,
 	}
 }
 

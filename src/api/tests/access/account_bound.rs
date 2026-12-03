@@ -22,6 +22,7 @@ fn store_key(dir: &std::path::Path, label: &str, secret: &str, account: Option<&
 			domains: Vec::new(),
 			account: account.map(str::to_string),
 			auto_submitted: false,
+			account_id: None,
 		})
 		.expect("add key");
 }
@@ -127,6 +128,7 @@ fn account_bound_key_reaches_only_its_own_account() {
 		domains: Vec::new(),
 		account: Some("alice".to_string()),
 		auto_submitted: false,
+		account_id: None,
 	};
 	let principal = crate::api::Principal::of_key(&key, None);
 	assert!(

@@ -241,6 +241,7 @@ pub async fn create(
 		domains: request.domains.clone(),
 		account: request.account.clone(),
 		auto_submitted: body.auto_submitted,
+		account_id: None,
 	};
 	let gate = match (&key.account, state.live_domains()) {
 		(Some(name), Some(live)) => Some(

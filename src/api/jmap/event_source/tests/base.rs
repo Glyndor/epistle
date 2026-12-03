@@ -92,6 +92,7 @@ fn key(label: &str, secret: &str, scopes: &[Scope], account: &str) -> ApiKey {
 		domains: Vec::new(),
 		account: Some(account.to_string()),
 		auto_submitted: false,
+		account_id: None,
 	}
 }
 

@@ -25,6 +25,7 @@ use super::ApiState;
 use super::Principal;
 use super::error::ApiError;
 use super::state::MatchedAuth;
+use crate::directory_store::same_holder;
 
 /// Whether `path` belongs to the surface an account-bound key may use.
 pub(crate) fn path_is_account_scoped(path: &str) -> bool {
@@ -39,7 +40,9 @@ pub(crate) fn path_is_account_scoped(path: &str) -> bool {
 
 /// Whether the account `principal` is bound to can still be acted on: it
 /// exists, is not disabled and does not wait for a credential reset to be
-/// completed. A principal not bound to one account is not affected. Such an
+/// completed, and still holds the identifier the key recorded: a key made for
+/// an earlier account of the same name is not the new account's. A principal
+/// not bound to one account is not affected. Such an
 /// account keeps its mail, so without this its keys would go on reading and
 /// sending as if nothing happened.
 pub(crate) fn bound_account_is_live(state: &ApiState, principal: &Principal) -> bool {
@@ -47,6 +50,7 @@ pub(crate) fn bound_account_is_live(state: &ApiState, principal: &Principal) -> 
 		Some(name) => {
 			!state.store().is_locked(name)
 				&& state.accounts().iter().any(|account| account.name == name)
+				&& same_holder(principal.bound_account_id(), state.store().account_id(name))
 		}
 		None => true,
 	}

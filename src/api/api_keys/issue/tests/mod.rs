@@ -256,6 +256,7 @@ fn a_reach_from_a_key_never_reads_wider_than_the_file_says() {
 		domains: vec!["A.Example".to_string()],
 		account: None,
 		auto_submitted: false,
+		account_id: None,
 	};
 	let reach = Reach::of_key(&key, None);
 	// A name this build cannot read is a scope the key does not hold, so the

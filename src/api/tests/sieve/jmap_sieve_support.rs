@@ -71,6 +71,7 @@ pub(in super::super) fn ann_only(dir: &std::path::Path, scopes: &[&str]) -> (Rou
 		domains: Vec::new(),
 		account: Some("ann".to_string()),
 		auto_submitted: false,
+		account_id: None,
 	})
 	.expect("add key");
 	drop(keys);

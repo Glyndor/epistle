@@ -39,6 +39,9 @@ for it. `epistle account show` prints it as `id`, and `GET /api/v1/accounts`
 lists it as the optional field `id`. The records below keep it next to the
 account name; nothing else reads it yet.
 
+lists it as the optional field `id`. Three stores record it beside the account name
+(see below); nothing is looked up by it yet.
+
 It is kept in three places for an account made through the API or the CLI:
 
 - the `id` field of its row in `accounts.toml`;
@@ -127,6 +130,27 @@ The directories that are named after a digest of the account name
 (`correspondents/<digest>` and `suppression/accounts/<digest>`) and the
 per-sender reply markers under `accounts/<name>/.vacation/` are not covered by
 this field.
+
+### Records that name an account
+
+Masked addresses (`masked.json`), app passwords (`app_passwords.toml`) and API
+keys bound to an account (`api_keys.toml`) are still looked up by account name.
+Each new record also stores the identifier the account holds at that moment, in
+an optional field written next to the name: `owner_id` for a masked address,
+`account_id` for an app password and for an API key. The field is left out when
+the account has no identifier yet, when the account comes from an external
+directory (SQL or LDAP), and for every record made before the field existed.
+None of the three files rejects unknown fields, so a release that does not know
+the field reads the file unchanged; if that release rewrites the file, the
+field is dropped and the records are read by name, as before. A value that is
+not an identifier reads as no identifier.
+
+When the identifier of a record and the identifier the account holds under that
+name today are both present and differ, the name has gone to another account:
+the masked address does not resolve, the app password does not authenticate and
+the API key is refused, as for an account that does not exist. A record or an
+account without an identifier is read by name, as before. Records are not
+rewritten to add the field.
 
 ## Envelope encryption
 

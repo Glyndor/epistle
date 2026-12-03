@@ -40,11 +40,12 @@ impl ApiKeyStore {
 	/// is written, and the key that asks is judged by the addresses it has
 	/// then. One that a removal has reserved is `ResourceBusy`: the removal
 	/// retires the keys bound to the account once, after reserving it, so a
-	/// later key would outlive the account. The lock of `accounts.toml` is taken before the one of
+	/// later key would outlive the account. The key records the identifier the
+	/// account holds, when it has one. The lock of `accounts.toml` is taken before the one of
 	/// `api_keys.toml` (see [`AccountStore::hold_accounts`]).
 	pub fn add_bound(
 		&mut self,
-		key: ApiKey,
+		mut key: ApiKey,
 		gate: Option<&Gate>,
 		by: Option<Ask<'_>>,
 		accounts: &AccountStore,
@@ -56,6 +57,9 @@ impl ApiKeyStore {
 			StoreError::Io(error) => error,
 			other => Error::other(other.to_string()),
 		})?;
+		// The identifier of the account is written beside its name, from the
+		// same read of `accounts.toml` that proves the account is there.
+		key.account_id = held.id_of(&name);
 		if held.removal_pending(&name) {
 			return Err(Error::new(
 				ErrorKind::ResourceBusy,

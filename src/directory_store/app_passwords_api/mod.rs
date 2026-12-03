@@ -20,7 +20,8 @@ impl AccountStore {
 	/// `AppPasswordStore::open`, which is fine for a process that exits
 	/// when done; the in-memory mirror matters for the long-running
 	/// server path. `Duplicate` if `account` already has an entry with
-	/// the same `label`.
+	/// the same `label`. The identifier the account holds, when it has one, is
+	/// recorded in the credential beside the account name.
 	///
 	/// The in-memory mirror is rebuilt from the post-write disk state
 	/// rather than patched with the new entry alone. Another process
@@ -40,6 +41,10 @@ impl AccountStore {
 		})?;
 		let mut disk_store = AppPasswordStore::open(data_dir)?;
 		let gate = self.gate_of(account);
+		let app = AppPassword {
+			account_id: self.account_id(account),
+			..app
+		};
 		disk_store.add_within_and_commit(account, app, Some(&gate), |entries| {
 			self.replace_app_passwords(entries);
 		})?;

@@ -108,6 +108,7 @@ fn key(
 		domains: domains.iter().map(|domain| (*domain).to_string()).collect(),
 		account: None,
 		auto_submitted: false,
+		account_id: None,
 	}
 }
 

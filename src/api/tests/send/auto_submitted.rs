@@ -25,6 +25,7 @@ fn add_key(dir: &std::path::Path, auto_submitted: bool) -> String {
 			domains: Vec::new(),
 			account: Some("alice".to_string()),
 			auto_submitted,
+			account_id: None,
 		})
 		.expect("add key");
 	secret

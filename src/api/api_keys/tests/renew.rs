@@ -20,6 +20,7 @@ fn add(dir: &std::path::Path, expires_at: Option<u64>) {
 			domains: Vec::new(),
 			account: None,
 			auto_submitted: false,
+			account_id: None,
 		})
 		.expect("add");
 }

@@ -83,6 +83,7 @@ fn key(label: &str, secret: &str, scopes: &[&str], domains: &[&str]) -> crate::a
 		domains: domains.iter().map(|domain| (*domain).to_string()).collect(),
 		account: None,
 		auto_submitted: false,
+		account_id: None,
 	}
 }
 

@@ -203,3 +203,21 @@ domains = [\"a.example\", \"b.example\"]\n\
 		"refusal must name both domains: {message}"
 	);
 }
+
+/// A mask of an earlier holder of its account's name answers as unknown, and
+/// does not fall through to the catch-all, whose account would receive it.
+/// An ordinary unknown address still does.
+#[test]
+fn a_rejected_mask_does_not_reach_the_catch_all() {
+	let directory = directory()
+		.with_catch_all([("example.org".to_string(), "bob".to_string())])
+		.with_masked_rejected(["Shopping.Rassfbuu@example.org".to_string()]);
+	assert_eq!(
+		directory.resolve(&parse("shopping.rassfbuu@example.org")),
+		Resolution::UnknownUser
+	);
+	assert_eq!(
+		directory.resolve(&parse("nobody@example.org")),
+		Resolution::Account("bob".to_string())
+	);
+}

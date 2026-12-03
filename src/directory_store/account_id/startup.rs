@@ -79,6 +79,19 @@ impl AccountStore {
 	/// at its next start), and for an account of an external directory.
 	pub fn account_id(&self, name: &str) -> Option<AccountId> {
 		if self.is_static(name) {
+			return self.account_id_in(&[], name);
+		}
+		self.account_id_in(&self.dynamic.read().expect("store lock"), name)
+	}
+
+	/// [`Self::account_id`] over `dynamic`, the rows a caller already holds
+	/// the lock of, which a second read of the same lock would wait on.
+	pub(in crate::directory_store) fn account_id_in(
+		&self,
+		dynamic: &[DynamicAccount],
+		name: &str,
+	) -> Option<AccountId> {
+		if self.is_static(name) {
 			return self
 				.static_ids
 				.read()
@@ -86,12 +99,25 @@ impl AccountStore {
 				.get(name)
 				.copied();
 		}
-		self.dynamic
+		// A record keeps the name in lowercase and an account may be written
+		// with capitals, so after the exact name the lookup ignores case.
+		let found = dynamic
+			.iter()
+			.find(|account| account.name == name)
+			.or_else(|| {
+				dynamic
+					.iter()
+					.find(|account| account.name.eq_ignore_ascii_case(name))
+			});
+		if let Some(account) = found {
+			return account.id;
+		}
+		self.static_ids
 			.read()
 			.expect("store lock")
 			.iter()
-			.find(|account| account.name == name)
-			.and_then(|account| account.id)
+			.find(|(held, _)| held.eq_ignore_ascii_case(name))
+			.map(|(_, id)| *id)
 	}
 
 	/// Give every static and dynamic account an identifier that holds: keep

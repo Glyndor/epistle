@@ -159,11 +159,23 @@ impl<'de> Deserialize<'de> for AccountId {
 /// identifier reads as no identifier, whatever its type (a string that is
 /// not a UUID, a number, a list), so a hand edit cannot keep the store from
 /// opening; the startup pass then gives the account a valid one.
-pub(in crate::directory_store) fn lenient<'de, D: Deserializer<'de>>(
+pub(crate) fn lenient<'de, D: Deserializer<'de>>(
 	deserializer: D,
 ) -> Result<Option<AccountId>, D::Error> {
 	let value = Option::<toml::Value>::deserialize(deserializer)?;
 	Ok(value.and_then(|value| value.as_str().and_then(|text| text.parse().ok())))
+}
+
+/// Whether a record that stored `stored` as the identifier of its account
+/// still belongs to the account that holds `current` under that name today.
+/// A record or an account without an identifier cannot be told apart from its
+/// holder, so it counts as the same: only two identifiers that differ show a
+/// name that went to another account.
+pub fn same_holder(stored: Option<AccountId>, current: Option<AccountId>) -> bool {
+	match (stored, current) {
+		(Some(stored), Some(current)) => stored == current,
+		_ => true,
+	}
 }
 
 #[cfg(test)]

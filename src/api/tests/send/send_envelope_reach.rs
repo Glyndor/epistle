@@ -49,6 +49,7 @@ pub(super) fn add_confined_key(dir: &std::path::Path) {
 		domains: vec!["example.org".to_string()],
 		account: None,
 		auto_submitted: false,
+		account_id: None,
 	})
 	.expect("add key");
 }

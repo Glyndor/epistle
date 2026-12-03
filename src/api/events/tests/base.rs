@@ -51,6 +51,7 @@ fn key(label: &str, secret: &str, scope: &str, domains: &[&str], account: Option
 		domains: domains.iter().map(|d| d.to_string()).collect(),
 		account: account.map(str::to_string),
 		auto_submitted: false,
+		account_id: None,
 	}
 }
 

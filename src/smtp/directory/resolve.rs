@@ -181,6 +181,12 @@ impl Directory {
 				.collect();
 			return Resolution::Alias(accounts);
 		}
+		// A masked address of an earlier holder of its account's name is
+		// refused here, before the sub-address and the catch-all, which would
+		// hand the mail to another account.
+		if self.masked_rejected.contains(&key) {
+			return Resolution::UnknownUser;
+		}
 		// Enabled masked email address: deliver to its owner. Disabled masks
 		// are absent here, so they reject identically to unknown users.
 		if let Some(account) = self.masked_by_address.get(&key) {

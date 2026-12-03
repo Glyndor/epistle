@@ -13,13 +13,14 @@ fn ip(text: &str) -> IpAddr {
 	text.parse().expect("ip")
 }
 
-fn app_password(label: &str, secret: &str) -> AppPassword {
+pub(super) fn app_password(label: &str, secret: &str) -> AppPassword {
 	AppPassword {
 		label: label.to_string(),
 		hash: crate::smtp::auth::tests::base::hash(secret),
 		expires_at: None,
 		ip_cidr: None,
 		save_sent: None,
+		account_id: None,
 	}
 }
 

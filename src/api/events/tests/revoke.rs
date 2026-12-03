@@ -67,6 +67,7 @@ async fn a_key_that_loses_read_is_cut() {
 			domains: Vec::new(),
 			account: None,
 			auto_submitted: false,
+			account_id: None,
 		})
 		.expect("add");
 	});
@@ -96,6 +97,7 @@ async fn a_key_confined_after_opening_is_cut() {
 			domains: vec!["a.example".to_string()],
 			account: None,
 			auto_submitted: false,
+			account_id: None,
 		})
 		.expect("add");
 	});

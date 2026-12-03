@@ -56,6 +56,7 @@ fn app_password(label: &str, hash: &str) -> crate::directory_store::AppPassword 
 		expires_at: None,
 		ip_cidr: None,
 		save_sent: None,
+		account_id: None,
 	}
 }
 

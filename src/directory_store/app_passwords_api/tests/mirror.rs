@@ -50,6 +50,7 @@ fn app(label: &str) -> AppPassword {
 		expires_at: None,
 		ip_cidr: None,
 		save_sent: None,
+		account_id: None,
 	}
 }
 

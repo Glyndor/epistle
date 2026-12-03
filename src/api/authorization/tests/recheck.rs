@@ -23,6 +23,7 @@ fn state_with(dir: &std::path::Path, scopes: &[&str], domains: &[&str]) -> ApiSt
 			domains: domains.iter().map(|domain| (*domain).to_string()).collect(),
 			account: None,
 			auto_submitted: false,
+			account_id: None,
 		})
 		.expect("add key");
 	let text = std::fs::read_to_string(dir.join("api_keys.toml")).expect("key file");

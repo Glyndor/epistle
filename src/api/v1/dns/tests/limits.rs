@@ -303,6 +303,7 @@ async fn two_keys_of_one_domain_share_its_turn() {
 		domains: vec!["a.example".to_string()],
 		account: None,
 		auto_submitted: false,
+		account_id: None,
 	})
 	.expect("add key");
 	let text = std::fs::read_to_string(world.state.data_dir().join("api_keys.toml")).expect("keys");

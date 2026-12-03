@@ -67,6 +67,7 @@ pub(super) fn server() -> Server {
 			domains: Vec::new(),
 			account: None,
 			auto_submitted: false,
+			account_id: None,
 		})
 		.unwrap();
 		key_hashes.push(hash);
@@ -82,6 +83,7 @@ pub(super) fn server() -> Server {
 				expires_at: None,
 				ip_cidr: None,
 				save_sent: None,
+				account_id: None,
 			},
 		)
 		.unwrap();

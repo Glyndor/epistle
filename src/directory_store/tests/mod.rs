@@ -11,6 +11,7 @@ pub(super) mod lowercase;
 pub(super) mod paused;
 pub(super) mod protocols_and_reload;
 pub(super) mod rebuild_race;
+pub(super) mod record_holder;
 pub(super) mod reload_race;
 pub(super) mod replace_account;
 pub(super) mod scoped_password_reset;

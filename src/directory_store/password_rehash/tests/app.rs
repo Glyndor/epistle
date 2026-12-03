@@ -21,6 +21,7 @@ fn store_with_app(dir: &Path, hash: String) -> std::sync::Arc<AccountStore> {
 				expires_at: None,
 				ip_cidr: None,
 				save_sent: None,
+				account_id: None,
 			},
 		)
 		.expect("add app password");

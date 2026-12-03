@@ -53,6 +53,17 @@ pub struct AppPassword {
 	/// pollute Sent).
 	#[serde(default)]
 	pub save_sent: Option<bool>,
+	/// The identifier the account held when the credential was made, written
+	/// beside the account name its table is keyed by. Absent for a credential
+	/// made before the identifier existed, for an account that has none and
+	/// for an account of an external directory. A release that does not know
+	/// the field ignores it, so a rollback still reads the file.
+	#[serde(
+		default,
+		skip_serializing_if = "Option::is_none",
+		deserialize_with = "crate::directory_store::lenient_id"
+	)]
+	pub account_id: Option<crate::directory_store::AccountId>,
 }
 
 impl AppPassword {
@@ -138,6 +149,21 @@ impl AppPasswordStore {
 			.get(&account.to_ascii_lowercase())
 			.map(Vec::as_slice)
 			.unwrap_or(&[])
+	}
+
+	/// [`Self::for_account`] without the app passwords of an earlier holder of
+	/// the name: one whose `account_id` differs from `current`, the identifier
+	/// the account holds now, is left out. With no `current` every app
+	/// password of the name is kept.
+	pub fn for_account_held(
+		&self,
+		account: &str,
+		current: Option<crate::directory_store::AccountId>,
+	) -> Vec<&AppPassword> {
+		self.for_account(account)
+			.iter()
+			.filter(|app| crate::directory_store::same_holder(app.account_id, current))
+			.collect()
 	}
 
 	/// Every `(account, app_password)` pair, for attaching to the directory.
@@ -396,19 +422,35 @@ impl AppPasswordStore {
 	/// explicit override, `None` when it defers to the account-wide
 	/// setting.
 	pub fn list(&self) -> Vec<AppPasswordRow> {
+		self.list_held(|_| None)
+	}
+
+	/// [`Self::list`] without the app passwords of an earlier holder of their
+	/// account's name: one whose `account_id` differs from the identifier
+	/// `current` gives for its account is not listed.
+	pub fn list_held(
+		&self,
+		current: impl Fn(&str) -> Option<crate::directory_store::AccountId>,
+	) -> Vec<AppPasswordRow> {
 		let mut rows: Vec<_> = self
 			.accounts
 			.iter()
 			.flat_map(|(account, passwords)| {
-				passwords.iter().map(move |password| {
-					(
-						account.clone(),
-						password.label.clone(),
-						password.expires_at,
-						password.ip_cidr.clone(),
-						password.save_sent,
-					)
-				})
+				let held = current(account);
+				passwords
+					.iter()
+					.filter(move |password| {
+						crate::directory_store::same_holder(password.account_id, held)
+					})
+					.map(move |password| {
+						(
+							account.clone(),
+							password.label.clone(),
+							password.expires_at,
+							password.ip_cidr.clone(),
+							password.save_sent,
+						)
+					})
 			})
 			.collect();
 		rows.sort();

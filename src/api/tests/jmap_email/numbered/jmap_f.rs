@@ -22,6 +22,7 @@ fn state_with_scoped_key(dir: &tempfile::TempDir, scopes: &[&str]) -> (Router, S
 			domains: Vec::new(),
 			account: None,
 			auto_submitted: false,
+			account_id: None,
 		})
 		.expect("add key");
 	drop(key_store);
