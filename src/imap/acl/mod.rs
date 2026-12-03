@@ -50,18 +50,15 @@ fn written_for_another(data_dir: &std::path::Path, account: &str, acl: &std::pat
 
 /// Record, beside the sidecar `acl`, the identifier of `account`; with none,
 /// drop a record an earlier owner left.
-fn record_owner(data_dir: &std::path::Path, account: &str, acl: &std::path::Path) {
+fn record_owner(
+	data_dir: &std::path::Path,
+	account: &str,
+	acl: &std::path::Path,
+) -> std::io::Result<()> {
 	let path = owner_path(acl);
-	let result = match marker_id(data_dir, account) {
+	match marker_id(data_dir, account) {
 		Some(id) => crate::storage::write_secret(&path, format!("{id}\n").as_bytes()),
 		None => remove(&path),
-	};
-	if let Err(error) = result {
-		tracing::warn!(
-			account = %crate::log_id::account(account),
-			%error,
-			"cannot record the account identifier of an ACL"
-		);
 	}
 }
 
@@ -191,8 +188,9 @@ fn write(
 		.iter()
 		.map(|(id, rights)| format!("{id} {rights}\n"))
 		.collect();
+	// The owner first: an ACL that cannot be attributed is not written at all.
+	record_owner(data_dir, account, &path)?;
 	fs::write(&path, body)?;
-	record_owner(data_dir, account, &path);
 	Ok(())
 }
 
