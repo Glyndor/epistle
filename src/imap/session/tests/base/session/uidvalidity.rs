@@ -146,3 +146,36 @@ fn the_inbox_has_a_stable_mailboxid_too() {
 	let first = status_id(&mut session, "s1", "INBOX");
 	assert_eq!(status_id(&mut session, "s2", "INBOX"), first);
 }
+
+#[test]
+fn a_damaged_mailbox_id_file_refuses_every_command_that_would_announce_it() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	deliver(dir.path(), b"Subject: inbox\r\n\r\nbody\r\n");
+	let mut session = logged_in(dir.path());
+	assert!(text(&session.command_line("c1 CREATE box")).contains("c1 OK"));
+	let file = mailbox::mailbox_dir(dir.path(), "alice", "box")
+		.expect("mailbox directory")
+		.join(".mailbox-id");
+	std::fs::write(&file, "not a uuid").expect("damage the file");
+
+	for command in [
+		"s1 STATUS box (MAILBOXID)",
+		"s2 SELECT box",
+		"s3 EXAMINE box",
+		"s4 LIST \"\" box RETURN (STATUS (MAILBOXID))",
+	] {
+		let tag = command.split(' ').next().expect("tag");
+		let reply = text(&session.command_line(command));
+		assert!(
+			reply.contains(&format!("{tag} NO [SERVERBUG] mailbox id unavailable")),
+			"{command}: {reply}"
+		);
+		assert!(!reply.contains("MAILBOXID ("), "{command}: {reply}");
+		assert!(!reply.contains(dir.path().to_str().expect("utf-8 path")));
+		assert!(!reply.contains("alice"), "{command}: {reply}");
+	}
+	assert_eq!(
+		std::fs::read_to_string(&file).expect("the file"),
+		"not a uuid"
+	);
+}

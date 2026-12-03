@@ -166,12 +166,11 @@ impl Snapshot {
 
 	/// The mailbox's id as IMAP announces it (`MAILBOXID`, RFC 8474): it does
 	/// not change when the mailbox is renamed or the server restarts, and it
-	/// changes when the mailbox is deleted and created again.
-	pub fn mailbox_id(&self) -> String {
-		super::object_id::announce(super::object_id::read_or_init(
-			&self.account_dir,
-			&self.account_root,
-		))
+	/// changes when the mailbox is deleted and created again. It fails when
+	/// the id is not recorded and cannot be: nothing else is announced.
+	pub fn mailbox_id(&self) -> std::io::Result<String> {
+		super::object_id::read_or_init(&self.account_dir, &self.account_root)
+			.map(super::object_id::announce)
 	}
 
 	/// Iterator over all messages in sequence order.

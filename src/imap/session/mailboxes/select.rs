@@ -89,6 +89,20 @@ impl Session {
 				));
 			}
 		};
+		let mailbox_id = match snapshot.mailbox_id() {
+			Ok(id) => id,
+			Err(_) => {
+				// An id that is not recorded is not announced: same
+				// deselection as a snapshot that cannot be opened.
+				let closed = deselect_for_failed_select(&mut self.state);
+				self.saved_search = None;
+				return Output::text(format!(
+					"{tag} NO {} {}\r\n",
+					if closed { "[CLOSED]" } else { "[SERVERBUG]" },
+					super::super::list_status::MAILBOX_ID_UNAVAILABLE
+				));
+			}
+		};
 		// QRESYNC: report vanished UIDs, but only if UIDVALIDITY still matches.
 		let vanished = match qresync {
 			Some((uid_validity, modseq)) if uid_validity == snapshot.uid_validity() => {
@@ -151,7 +165,6 @@ impl Session {
 			 {vanished}{tag} OK [{mode}] {verb} completed\r\n",
 			count = snapshot.len(),
 			validity = snapshot.uid_validity(),
-			mailbox_id = snapshot.mailbox_id(),
 			next = snapshot.uid_next(),
 			modseq = snapshot.highest_modseq(),
 			mode = if read_only { "READ-ONLY" } else { "READ-WRITE" },

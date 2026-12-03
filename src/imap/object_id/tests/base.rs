@@ -21,10 +21,10 @@ fn the_first_call_records_a_v4_uuid_that_every_later_call_returns() {
 	let root = root(data.path());
 	let dir = folder(&root, "box");
 
-	let first = read_or_init(&dir, &root);
+	let first = read_or_init(&dir, &root).unwrap();
 
 	assert_eq!(first.get_version_num(), 4);
-	assert_eq!(read_or_init(&dir, &root), first);
+	assert_eq!(read_or_init(&dir, &root).unwrap(), first);
 	let file = dir.join(".mailbox-id");
 	assert_eq!(
 		Uuid::parse_str(std::fs::read_to_string(&file).unwrap().trim()).unwrap(),
@@ -42,7 +42,7 @@ fn a_recorded_id_is_never_rewritten() {
 	let chosen = Uuid::new_v4();
 	std::fs::write(dir.join(".mailbox-id"), chosen.to_string()).unwrap();
 
-	assert_eq!(read_or_init(&dir, &root), chosen);
+	assert_eq!(read_or_init(&dir, &root).unwrap(), chosen);
 	assert_eq!(
 		std::fs::read_to_string(dir.join(".mailbox-id")).unwrap(),
 		chosen.to_string()
@@ -50,27 +50,45 @@ fn a_recorded_id_is_never_rewritten() {
 }
 
 #[test]
-fn a_damaged_file_is_left_alone_and_the_call_still_answers() {
+fn a_damaged_file_is_an_error_and_keeps_its_bytes() {
 	let data = tempfile::tempdir().unwrap();
 	let root = root(data.path());
 	let dir = folder(&root, "box");
 	std::fs::write(dir.join(".mailbox-id"), "not a uuid").unwrap();
 
-	let id = read_or_init(&dir, &root);
-
-	assert_eq!(id.get_version_num(), 4);
+	for _ in 0..2 {
+		let error = read_or_init(&dir, &root).expect_err("a damaged file announces no id");
+		assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+	}
 	assert_eq!(
 		std::fs::read_to_string(dir.join(".mailbox-id")).unwrap(),
 		"not a uuid"
 	);
+	assert!(mailbox_id(data.path(), "alice", "box").is_err());
+}
+
+#[test]
+fn an_unreadable_file_is_an_error() {
+	let data = tempfile::tempdir().unwrap();
+	let root = root(data.path());
+	let dir = folder(&root, "box");
+	let file = dir.join(".mailbox-id");
+	std::fs::write(&file, Uuid::new_v4().to_string()).unwrap();
+	std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+	// A process allowed to read it anyway (root) cannot show the failure.
+	if std::fs::read(&file).is_ok() {
+		return;
+	}
+
+	assert!(read_or_init(&dir, &root).is_err());
 }
 
 #[test]
 fn two_mailboxes_get_two_ids() {
 	let data = tempfile::tempdir().unwrap();
 	let root = root(data.path());
-	let one = read_or_init(&folder(&root, "one"), &root);
-	let two = read_or_init(&folder(&root, "two"), &root);
+	let one = read_or_init(&folder(&root, "one"), &root).unwrap();
+	let two = read_or_init(&folder(&root, "two"), &root).unwrap();
 	assert_ne!(one, two);
 }
 
@@ -87,26 +105,27 @@ fn concurrent_openers_of_one_new_mailbox_agree() {
 					(std::sync::Arc::clone(&barrier), root.clone(), dir.clone());
 				std::thread::spawn(move || {
 					barrier.wait();
-					read_or_init(&dir, &root)
+					read_or_init(&dir, &root).unwrap()
 				})
 			})
 			.collect();
 		let ids: std::collections::HashSet<Uuid> =
 			handles.into_iter().map(|h| h.join().unwrap()).collect();
 		assert_eq!(ids.len(), 1, "{ids:?}");
-		assert_eq!(read_or_init(&dir, &root), *ids.iter().next().unwrap());
+		assert_eq!(
+			read_or_init(&dir, &root).unwrap(),
+			*ids.iter().next().unwrap()
+		);
 	}
 }
 
 #[test]
-fn a_mailbox_without_a_directory_records_nothing() {
+fn a_mailbox_without_a_directory_records_nothing_and_answers_no_id() {
 	let data = tempfile::tempdir().unwrap();
 	let root = root(data.path());
 	let dir = root.as_path().join("folders").join("gone").join("new");
 
-	let id = read_or_init(&dir, &root);
-
-	assert_eq!(id.get_version_num(), 4);
+	assert!(read_or_init(&dir, &root).is_err());
 	assert!(!dir.exists());
 }
 
@@ -122,9 +141,7 @@ fn a_file_linked_out_of_the_data_directory_is_neither_read_nor_written() {
 	let dir = folder(&root, "box");
 	symlink(&outside, dir.join(".mailbox-id")).unwrap();
 
-	let id = read_or_init(&dir, &root);
-
-	assert_ne!(id, planted);
+	assert!(read_or_init(&dir, &root).is_err());
 	assert_eq!(
 		std::fs::read_to_string(&outside).unwrap(),
 		planted.to_string()
@@ -173,7 +190,7 @@ fn mailbox_id_answers_what_a_snapshot_announces() {
 		&crate::storage::MessageCrypto::disabled(),
 	)
 	.unwrap();
-	assert_eq!(snapshot.mailbox_id(), id);
+	assert_eq!(snapshot.mailbox_id().unwrap(), id);
 }
 
 #[test]
@@ -204,5 +221,6 @@ fn read_ignores_a_nil_uuid() {
 	let dir = folder(&root, "box");
 	std::fs::write(dir.join(".mailbox-id"), Uuid::nil().to_string()).unwrap();
 	let path = state_file(&dir, StateFile::MailboxId).unwrap();
-	assert_eq!(read(&root, &path), None);
+	let error = read(&root, &path).expect_err("a nil id is not an id");
+	assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
 }

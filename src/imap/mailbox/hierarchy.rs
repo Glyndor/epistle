@@ -55,7 +55,7 @@ pub(super) fn make_mailbox(
 	std::fs::create_dir_all(messages_dir)?;
 	let root = account.root(data_dir)?;
 	crate::imap::uidvalidity::read_or_init(messages_dir, &root);
-	crate::imap::object_id::read_or_init(messages_dir, &root);
+	crate::imap::object_id::read_or_init(messages_dir, &root)?;
 	Ok(())
 }
 

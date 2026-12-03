@@ -741,6 +741,11 @@ created again under the same name gets another id. A mailbox made by an older
 version has no file and gets its id the first time it is opened. A restore
 from a backup that predates the file does the same.
 
+A `.mailbox-id` file that cannot be read or does not hold a UUID is never replaced
+or worked around: `SELECT`, `EXAMINE`, `STATUS (MAILBOXID)` and `LIST ... RETURN
+(STATUS (MAILBOXID))` answer `NO` with `mailbox id unavailable` until the file
+is fixed or removed (a removed file is written again on the next open).
+
 Before this version the id was `M` followed by the mailbox's UIDVALIDITY. A
 client that kept that value sees a new mailbox with a new id on its next
 `SELECT` and reads it again from scratch; nothing is lost on the server. The

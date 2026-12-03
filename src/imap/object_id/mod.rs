@@ -2,7 +2,7 @@
 //!
 //! Each mailbox keeps one UUID v4 in `.mailbox-id`, next to its
 //! `.uidvalidity`. The file is written the first time the id is asked for,
-//! and never again: it stays through restarts and through a rename (the file
+//! and never again, and one that is damaged is an error, not a new id: it stays through restarts and through a rename (the file
 //! moves with its folder), and it goes with the folder when the mailbox is
 //! deleted, so a mailbox created again under the same name gets another id.
 //!
@@ -11,52 +11,55 @@
 
 use crate::util::fs_walk::{rooted, rooted_write};
 use crate::util::path_component::{AccountName, AccountRoot, StateFile, state_file};
+use std::io;
 use std::path::Path;
 use uuid::Uuid;
 
 /// The id of the mailbox whose messages directory is `account_dir`, written
 /// on first use. `account_root` is the account the mailbox belongs to.
 ///
-/// A mailbox without a directory yet (an INBOX that never received mail), or
-/// one whose file cannot be written or read back, gets an id that is not
-/// recorded, so the next call answers with another one.
-pub(super) fn read_or_init(account_dir: &Path, account_root: &AccountRoot) -> Uuid {
-	let Ok(path) = state_file(account_dir, StateFile::MailboxId) else {
-		return Uuid::new_v4();
-	};
-	if let Some(id) = read(account_root, &path) {
-		return id;
+/// Only a missing file is created. A file that cannot be read, or that does
+/// not hold a UUID, is an error and is left as it is, and so is a mailbox
+/// without a directory: an id that is not recorded would be another one on the
+/// next call, so none is ever announced.
+pub(super) fn read_or_init(account_dir: &Path, account_root: &AccountRoot) -> io::Result<Uuid> {
+	let path = state_file(account_dir, StateFile::MailboxId)?;
+	match read(account_root, &path) {
+		Ok(id) => return Ok(id),
+		Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+		Err(error) => return Err(error),
+	}
+	if !rooted_write::metadata(account_root.data_dir(), account_dir)?.is_dir() {
+		return Err(io::Error::new(
+			io::ErrorKind::NotFound,
+			"the mailbox has no directory",
+		));
 	}
 	let fresh = Uuid::new_v4();
-	if !rooted_write::metadata(account_root.data_dir(), account_dir)
-		.is_ok_and(|found| found.is_dir())
-	{
-		return fresh;
-	}
 	// Two sessions opening one new mailbox race for the name: the one that
 	// loses reads what the winner wrote.
 	let created = rooted_write::create_if_absent(
 		account_root.data_dir(),
 		&path,
 		fresh.hyphenated().to_string().as_bytes(),
-	);
-	match created {
-		Ok(false) => read(account_root, &path).unwrap_or(fresh),
-		Ok(true) | Err(_) => fresh,
+	)?;
+	if created {
+		Ok(fresh)
+	} else {
+		read(account_root, &path)
 	}
 }
 
 /// The id of `mailbox` of `account` as IMAP announces it. This is the one
 /// function that answers it, for IMAP and for any other protocol that shows
-/// the same mailbox. A mailbox that has no directory yet answers an id that is
-/// not recorded, as `read_or_init` does.
+/// the same mailbox. It fails where `read_or_init` fails.
 pub fn mailbox_id(data_dir: &Path, account: &str, mailbox: &str) -> std::io::Result<String> {
 	let account = AccountName::new(account)?;
 	let dir = crate::imap::mailbox::mailbox_dir(data_dir, account.as_str(), mailbox)
 		.ok_or_else(|| std::io::Error::other("invalid mailbox name"))?;
 	let root = account.root(data_dir)?;
 	let dir = rooted::check_directories(data_dir, &dir)?;
-	Ok(announce(read_or_init(&dir, &root)))
+	Ok(announce(read_or_init(&dir, &root)?))
 }
 
 /// The text IMAP sends for `id`: the UUID without hyphens, in lower case.
@@ -70,9 +73,14 @@ pub(crate) fn announce(id: Uuid) -> String {
 	id.simple().to_string()
 }
 
-fn read(account_root: &AccountRoot, path: &Path) -> Option<Uuid> {
-	let text = rooted::read_to_string(account_root.data_dir(), path).ok()?;
-	Uuid::parse_str(text.trim()).ok().filter(|id| !id.is_nil())
+/// The id stored in `path`: `NotFound` when there is no file, `InvalidData`
+/// when the file does not hold a non-nil UUID.
+fn read(account_root: &AccountRoot, path: &Path) -> io::Result<Uuid> {
+	let text = rooted::read_to_string(account_root.data_dir(), path)?;
+	Uuid::parse_str(text.trim())
+		.ok()
+		.filter(|id| !id.is_nil())
+		.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "the mailbox id file is invalid"))
 }
 
 #[cfg(test)]
