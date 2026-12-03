@@ -7,7 +7,6 @@
 use super::changelog::{Change, Op};
 use super::mailbox::Snapshot;
 use crate::util::path_component::{AccountName, AccountRoot, MessageExt, message_file};
-use uuid::Uuid;
 
 impl Snapshot {
 	/// Build the snapshot of any existing mailbox, decoding message bodies
@@ -49,7 +48,6 @@ impl Snapshot {
 		// data directory is the root that has to exist.
 		let account_dir = crate::util::fs_walk::rooted::check_directories(data_dir, &account_dir)?;
 		let uid_validity = super::uidvalidity::read_or_init(&account_dir, &account_root);
-		let mailbox_id = Box::new(super::object_id::read_or_init(&account_dir, &account_root));
 		// Fast path: a fresh metadata index whose stamp matches the current
 		// mailbox generation lets us skip the per-message sidecar reads. Any
 		// doubt (missing, stale, corrupt, wrong version) falls through to the
@@ -63,7 +61,6 @@ impl Snapshot {
 				mailbox: mailbox.to_string(),
 				messages: loaded,
 				uid_validity,
-				mailbox_id,
 				uid_next,
 				highest_modseq: generation.0,
 				crypto: crypto.clone(),
@@ -91,7 +88,6 @@ impl Snapshot {
 			mailbox: mailbox.to_string(),
 			messages: scanned,
 			uid_validity,
-			mailbox_id,
 			uid_next,
 			highest_modseq,
 			crypto: crypto.clone(),
@@ -151,7 +147,6 @@ impl Snapshot {
 			mailbox: String::new(),
 			messages: Vec::new(),
 			uid_validity: 0,
-			mailbox_id: Box::new(Uuid::nil()),
 			uid_next: 1,
 			highest_modseq: 1,
 			crypto: crate::storage::MessageCrypto::disabled(),
@@ -173,7 +168,10 @@ impl Snapshot {
 	/// not change when the mailbox is renamed or the server restarts, and it
 	/// changes when the mailbox is deleted and created again.
 	pub fn mailbox_id(&self) -> String {
-		super::object_id::announce(*self.mailbox_id)
+		super::object_id::announce(super::object_id::read_or_init(
+			&self.account_dir,
+			&self.account_root,
+		))
 	}
 
 	/// Iterator over all messages in sequence order.
