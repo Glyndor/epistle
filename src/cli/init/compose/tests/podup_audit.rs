@@ -107,11 +107,6 @@ const ACCEPTED: &[(&str, &str, &str)] = &[
 		"the configuration directory is mounted read-only at the same path on both sides, so `serve` and the host commands read one mail.toml",
 	),
 	(
-		"sensitive_bind_mount",
-		"certs",
-		"same as the mail service: the configuration directory, read-only",
-	),
-	(
 		"no_health_action",
 		"db",
 		"a restart in the middle of a crash recovery only starts it over; see `services.rs`",
