@@ -14,9 +14,9 @@ fn legacy_warning_names_the_cutoff() {
 fn cutoff_is_not_reached_before_its_version() {
 	assert!(!refused_at("0.14.0"));
 	assert!(!refused_at("0.15.0"));
-	assert!(!refused_at("0.17.9"));
+	assert!(!refused_at("0.18.9"));
 	assert!(refused_at(LEGACY_SCOPES_REFUSED_FROM));
-	assert!(refused_at("0.18.1"));
+	assert!(refused_at("0.19.1"));
 	assert!(refused_at("1.0.0"));
 	assert!(!refused_at("0.9.0"), "compared as numbers, not as text");
 }
@@ -25,5 +25,5 @@ fn cutoff_is_not_reached_before_its_version() {
 fn an_unreadable_version_is_not_past_the_cutoff() {
 	assert!(!refused_at(""));
 	assert!(!refused_at("nightly"));
-	assert!(!refused_at("0.18"));
+	assert!(!refused_at("0.19"));
 }

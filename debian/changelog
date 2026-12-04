@@ -1,3 +1,21 @@
+epistle (0.18.0) unstable; urgency=medium
+
+  * Breaking: JMAP and SCIM name an account by its identifier, a UUID, where 0.17.0 used the account name, and IMAP announces a UUID as the `MAILBOXID` of a mailbox where 0.17.0 sent `M` and the UIDVALIDITY. A client that stored the old values reads the new ones from the session and from the mailbox list; the account name is still accepted wherever an `accountId` is read.
+  * Every account and every tenant has an identifier that stays with it. An account removed and created again under the same name does not inherit the API keys, app passwords, masked addresses, alias rules, ACLs, evidence, queue entries, correspondents or suppressions of the earlier holder, and a name that still has traces on disk is refused.
+  * SQL, LDAP and static accounts get identifiers too, kept in `account-ids-external.toml`. A load of a directory that returns fewer than half of the names it knew retires none of them.
+  * The first start after the update gives every record that names an account the identifier that account holds now.
+  * The log pseudonym of an account derives from its identifier, and the states of vacation, Sieve, events and the change journal are UUIDs.
+  * Writing to an account and the addresses it may write to are limited with allow and deny lists; a deny list with an entry that does not parse refuses everybody, never nobody.
+  * A removal checks that the blob store can be listed before it reserves anything, and a credential of a removed account does not work when its name is used again.
+  * A certificates container reads a configuration of its own.
+  * The app password hashes are recalculated at login and `epistle status` shows the Argon2 cost.
+  * JMAP returns `inReplyTo`, `references` and `messageId` as ids, counts only real attachments and decodes windows-1252 and iso-8859-15 encoded words.
+  * DMARC aggregate reports follow the RFC 7489 schema, a Cloudflare MX record is created with content and priority, and a failed scheduled renewal records its reason.
+  * Going back to 0.17.0 leaves the alias rules unread: clear them first with `epistle alias rules clear`.
+  * The end of the `read` and `write` API key scopes moves from 0.18.0 to 0.19.0: `stack update` refuses a stack that still has one from 0.19.0. Nothing is refused or revoked in 0.18.0.
+
+ -- Glyndor <packages@glyndor.net>  Fri, 04 Dec 2026 01:55:00 +0000
+
 epistle (0.17.0) unstable; urgency=medium
 
   * Breaking: `POST /api/v1/send` answers `422` for a request field the server does not know; 0.16.0 ignored it. A client that sends an extra field has to remove it.
