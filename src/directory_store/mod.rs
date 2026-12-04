@@ -46,8 +46,8 @@ pub(crate) use account_id::folder as account_folder;
 pub(crate) use account_id::lenient as lenient_id;
 pub(crate) use account_id::sql_account_ids;
 pub use account_id::{
-	AccountId, IdMatch, IdSummary, WireRefusal, WireTarget, current_id, marker_id, same_holder,
-	same_owner, stored_id, wire_id,
+	AccountId, IdMatch, IdSummary, Superseded, WireRefusal, WireTarget, current_id, marker_id,
+	replacement, same_holder, same_owner, stored_id, wire_id,
 };
 mod address_edit;
 mod build;
@@ -148,6 +148,9 @@ pub struct AccountStore {
 	/// The identifier of each static account, from the registry. Filled when
 	/// the store opens and again by [`AccountStore::assign_account_ids`].
 	static_ids: RwLock<std::collections::HashMap<String, AccountId>>,
+	/// The identifiers [`AccountStore::assign_account_ids`] replaced, so the
+	/// credentials that carry one are given the identifier that took its place.
+	superseded: RwLock<Superseded>,
 	/// Whether this store tells [`crate::log_id`] which identifier each account
 	/// holds. Only the store that runs [`AccountStore::assign_account_ids`] in a
 	/// process whose pseudonym key is open does (the server's), so a store a

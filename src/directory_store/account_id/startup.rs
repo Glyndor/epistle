@@ -6,7 +6,7 @@ use std::path::Path;
 
 use super::marker;
 use super::registry::{self, Registry, Source};
-use super::{AccountId, reconcile};
+use super::{AccountId, Superseded, reconcile};
 use crate::config::Account;
 use crate::directory_store::{AccountStore, DynamicAccount, DynamicFile, StoreError};
 
@@ -196,6 +196,7 @@ impl AccountStore {
 		}
 		let mut done = IdSummary::default();
 		let mut ids = HashMap::new();
+		let mut superseded = Vec::new();
 		self.mutate_store(|state| {
 			let mut registry = Registry::load(&registry_path)?;
 			let outcome = reconcile::run(&data_dir, &mut state.accounts, &statics, &mut registry);
@@ -205,14 +206,26 @@ impl AccountStore {
 			}
 			done = outcome.summary;
 			ids = outcome.statics;
+			superseded = outcome.superseded;
 			Ok(())
 		})?;
+		super::superseded::record(
+			&mut self.superseded.write().expect("store lock"),
+			superseded,
+		);
 		*self.static_ids.write().expect("store lock") = ids;
 		// The directory the servers read was built before the identifiers of
 		// the static accounts were known to the store.
 		self.rebuild_directory();
 		self.publish_ids(&self.dynamic.read().expect("store lock"));
 		Ok(done)
+	}
+
+	/// The accounts whose identifier the startup pass replaced, by lowercase
+	/// name: the identifiers it retired and the one that took their place.
+	/// The credentials that carry a retired one are given the new one.
+	pub fn superseded_account_ids(&self) -> Superseded {
+		self.superseded.read().expect("store lock").clone()
 	}
 
 	/// The dynamic accounts as `accounts.toml` holds them now.

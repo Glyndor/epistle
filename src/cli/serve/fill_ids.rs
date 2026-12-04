@@ -53,7 +53,12 @@ fn fill_credentials(store: &AccountStore, data_dir: &Path) {
 	report(
 		"API keys",
 		crate::api::api_keys::ApiKeyStore::open(data_dir)
-			.and_then(|mut keys| keys.fill_account_ids(|name| store.account_id(name)))
+			.and_then(|mut keys| {
+				keys.fill_account_ids(
+					|name| store.account_id(name),
+					&store.superseded_account_ids(),
+				)
+			})
 			.map_err(io_reason),
 	);
 	report(

@@ -2,21 +2,28 @@
 //! one the account holds now.
 
 use super::{ApiKeyFile, ApiKeyStore};
-use crate::directory_store::AccountId;
+use crate::directory_store::{AccountId, Superseded, replacement};
 
 impl ApiKeyStore {
 	/// Write into every key bound to an account that has no `account_id` the
 	/// identifier `id_of` gives for that account, and say how many got one. A
-	/// key bound to no account, one bound to an account that has no
-	/// identifier, and one that already has an `account_id` are left as they
-	/// are. The file is rewritten, once and atomically under its lock, only
+	/// key bound to no account and one bound to an account that has no
+	/// identifier are left as they are, and so is one that has an
+	/// `account_id`, unless `superseded` says the account lost that identifier
+	/// to a new one, which is written over it so that the key keeps working.
+	/// The file is rewritten, once and atomically under its lock, only
 	/// when there is something to give.
 	pub fn fill_account_ids(
 		&mut self,
 		id_of: impl Fn(&str) -> Option<AccountId>,
+		superseded: &Superseded,
 	) -> std::io::Result<usize> {
 		let wanted = self.keys.iter().any(|key| {
-			key.account_id.is_none() && key.account.as_deref().and_then(&id_of).is_some()
+			let Some(account) = key.account.as_deref() else {
+				return false;
+			};
+			replacement(superseded, account, key.account_id).is_some()
+				|| (key.account_id.is_none() && id_of(account).is_some())
 		});
 		if !wanted {
 			return Ok(0);
@@ -35,8 +42,14 @@ impl ApiKeyStore {
 			ApiKeyFile::default,
 			|state: &mut ApiKeyFile| -> std::io::Result<()> {
 				for key in &mut state.keys {
-					if key.account_id.is_none()
-						&& let Some(id) = key.account.as_deref().and_then(&id_of)
+					let Some(account) = key.account.as_deref() else {
+						continue;
+					};
+					if let Some(new) = replacement(superseded, account, key.account_id) {
+						key.account_id = Some(new);
+						filled += 1;
+					} else if key.account_id.is_none()
+						&& let Some(id) = id_of(account)
 					{
 						key.account_id = Some(id);
 						filled += 1;

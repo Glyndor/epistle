@@ -88,12 +88,14 @@ mod reconcile;
 mod registry;
 mod stamp;
 mod startup;
+mod superseded;
 mod wire;
 pub(in crate::directory_store) use external::ExternalIds;
 pub use lookup::IdMatch;
 pub use stamp::{current_id, same_owner, stored_id};
 pub use startup::IdSummary;
 pub(in crate::directory_store) use startup::static_ids_on_disk;
+pub use superseded::{Superseded, replacement};
 pub use wire::{WireRefusal, WireTarget, wire_id};
 
 /// The internal identifier of an account: a UUID version 7, given once and

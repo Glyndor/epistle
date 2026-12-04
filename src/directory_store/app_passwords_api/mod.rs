@@ -74,11 +74,15 @@ impl AccountStore {
 	/// Give the app passwords written before the account identifier existed
 	/// the identifier their account holds now, and say how many got one.
 	/// Only the passwords without an `account_id` of an account that has an
-	/// identifier change; the file is not touched when there are none.
+	/// identifier, and the ones that carry an identifier the account lost to a
+	/// new one at this start, change; the file is not touched when there are
+	/// none.
 	pub fn fill_app_password_ids(&self) -> Result<usize, StoreError> {
 		let mut disk_store = AppPasswordStore::open(self.data_dir())?;
+		let superseded = self.superseded_account_ids();
 		let filled = disk_store.fill_account_ids(
 			|name| self.account_id(name),
+			&superseded,
 			|entries| self.replace_app_passwords(entries),
 		)?;
 		if filled > 0 {

@@ -48,16 +48,19 @@ impl AccountStore {
 	/// Give the masked addresses made before the account identifier existed
 	/// the identifier their account holds now, and say how many got one.
 	/// Only the addresses without an `owner_id` of an account that has an
-	/// identifier change; the file is not touched when there are none.
+	/// identifier, and the ones that carry an identifier the account lost to a
+	/// new one at this start, change; the file is not touched when there are
+	/// none.
 	pub fn fill_masked_owner_ids(&self) -> Result<usize, StoreError> {
 		// The identifiers are looked up before the lock of the masked store is
 		// taken, as every other method here does: the directory build holds the
 		// accounts and then reads this store.
+		let superseded = self.superseded_account_ids();
 		let wanted = self
 			.masked
 			.read()
 			.expect("masked lock")
-			.accounts_without_owner_id();
+			.accounts_to_fill(&superseded);
 		let known: std::collections::HashMap<String, super::AccountId> = wanted
 			.into_iter()
 			.filter_map(|name| {
@@ -69,7 +72,7 @@ impl AccountStore {
 			.masked
 			.write()
 			.expect("masked lock")
-			.fill_owner_ids(|name| known.get(name).copied())?;
+			.fill_owner_ids(|name| known.get(name).copied(), &superseded)?;
 		if filled > 0 {
 			self.rebuild_directory();
 		}

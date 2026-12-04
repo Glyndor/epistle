@@ -65,6 +65,9 @@ pub(super) struct Outcome {
 	/// The markers to write once the registry and `accounts.toml` hold the
 	/// identifiers: an account name and its identifier.
 	pub(super) markers: Vec<(String, AccountId)>,
+	/// For each account whose identifier was replaced: its name, the
+	/// identifiers that were retired and the new one.
+	pub(super) superseded: Vec<(String, Vec<AccountId>, AccountId)>,
 }
 
 /// Give every account the identifier the rule allows. `dynamic` is the
@@ -81,6 +84,7 @@ pub(super) fn run(
 	let mut summary = IdSummary::default();
 	let mut keep: HashSet<AccountId> = HashSet::new();
 	let mut markers = Vec::new();
+	let mut superseded = Vec::new();
 	registry.dedupe();
 	for account in dynamic.iter_mut() {
 		let marker = marker::read(data_dir, &account.name);
@@ -102,8 +106,17 @@ pub(super) fn run(
 			}
 			Verdict::Replace { seen, first } => {
 				let id = AccountId::new();
+				let mut retired = Vec::new();
 				for old in &seen {
 					registry.retire_owned(Source::Dynamic, &account.name, *old, &now);
+					// An identifier the registry lists for another account
+					// was not retired, and is not this account's to replace.
+					if registry.is_tombstoned(*old) {
+						retired.push(*old);
+					}
+				}
+				if !retired.is_empty() {
+					superseded.push((account.name.clone(), retired, id));
 				}
 				registry.insert(id, &account.name, Source::Dynamic, &now);
 				account.id = Some(id);
@@ -146,5 +159,6 @@ pub(super) fn run(
 		summary,
 		statics,
 		markers,
+		superseded,
 	}
 }

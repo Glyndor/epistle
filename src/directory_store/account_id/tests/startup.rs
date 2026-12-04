@@ -4,8 +4,8 @@
 use super::fixtures::{
 	dynamic, make_directory, marker_text, open, registry, retired, with_bob, write_marker,
 };
-use crate::directory_store::AccountId;
 use crate::directory_store::account_id::registry::Source;
+use crate::directory_store::{AccountId, AppPasswordStore};
 
 /// A row from before the identifier existed.
 const OLD_ROW: &str = "[[accounts]]\nname = \"bob\"\naddresses = [\"bob@example.org\"]\npassword_hash = \"$argon2id$stub\"\n";
@@ -237,4 +237,58 @@ fn a_registry_that_cannot_be_read_stops_the_pass_and_changes_nothing() {
 	assert!(store.assign_account_ids().is_err());
 	assert_eq!(store.account_id("bob"), Some(id));
 	assert_eq!(marker_text(dir.path(), "bob"), format!("{id}\n"));
+}
+
+#[test]
+fn credentials_of_a_replaced_identifier_keep_working_after_the_fill() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let (store, old) = with_bob(dir.path());
+	drop(store);
+	std::fs::write(
+		dir.path().join("app_passwords.toml"),
+		format!(
+			"[[accounts.bob.passwords]]\nlabel = \"phone\"\nhash = \"$argon2id$stub\"\naccount_id = \"{old}\"\n"
+		),
+	)
+	.expect("app passwords");
+	// An older release removed the account and made it again: the row has no
+	// identifier and there is no marker, so the pass replaces the identifier.
+	std::fs::remove_file(dir.path().join("accounts/bob/account.id")).expect("remove marker");
+	let file = dir.path().join("accounts.toml");
+	let text = std::fs::read_to_string(&file).expect("file");
+	let stripped: String = text
+		.lines()
+		.filter(|line| !line.starts_with("id = "))
+		.map(|line| format!("{line}\n"))
+		.collect();
+	std::fs::write(&file, stripped).expect("rewrite");
+
+	let store = open(dir.path(), &[]);
+	assert!(store.superseded_account_ids().is_empty());
+	store.assign_account_ids().expect("assign");
+	let new = store.account_id("bob").expect("new identifier");
+	assert_ne!(new, old);
+	assert_eq!(
+		store.superseded_account_ids().get("bob"),
+		Some(&(vec![old], new))
+	);
+	let held = |id| {
+		AppPasswordStore::open(dir.path())
+			.expect("open")
+			.for_account_held("bob", Some(id))
+			.len()
+	};
+	assert_eq!(held(new), 0, "before the fill the credential names the old");
+
+	assert_eq!(store.fill_app_password_ids().expect("fill"), 1);
+	assert_eq!(held(new), 1);
+	assert_eq!(store.fill_app_password_ids().expect("again"), 0);
+}
+
+#[test]
+fn a_pass_that_changes_nothing_reports_no_replaced_identifier() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let (store, _) = with_bob(dir.path());
+	store.assign_account_ids().expect("assign");
+	assert!(store.superseded_account_ids().is_empty());
 }
