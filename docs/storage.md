@@ -123,15 +123,18 @@ written, atomically and at `0600`, only when a load changes it.
   writer refuses to go on over it, while the readers (the identifier columns of
   the database, `epistle account find-log-id`) log it and go on without the
   accounts of the external directories.
-- A load that succeeds but lists no account retires every identifier of that
-  directory, so the records that carry one stop matching the accounts that
-  return. The exception is a load that comes back short: when a directory was
-  known by at least 4 live names and the load lists fewer than half of them,
-  nothing is retired and the file keeps those identifiers, because a directory
-  that answers halfway would otherwise invalidate the application and masked
-  passwords that carry them. The names the load does list are still assigned,
-  and a warning with the two counts and the directory (never an account name) is
-  logged. A directory known by 3 names or fewer is not held back.
+- A load that succeeds and lists fewer than half of the live names the
+  directory was known by retires nothing, whatever the number of names, and a
+  load that lists no account does the same for a directory known by at least
+  one name: the file keeps those identifiers, because a directory that
+  answers halfway would otherwise invalidate the application and masked
+  passwords that carry them, and with few names a partial answer cannot be told
+  from a real removal. The names the load does list are still assigned, and a
+  warning with the two counts and the directory (never an account name) is
+  logged. A load that lists half of the known names or more retires the names it
+  misses, so the records that carry one of their identifiers stop matching.
+  A retired identifier leaves the application passwords, masked addresses and
+  API keys that carry it unusable.
 - The directories do not report that a row was removed and created again
   between two loads, or while the server was stopped: such an account keeps its
   identifier.

@@ -182,13 +182,13 @@ fn the_reverse_lookup_of_a_log_pseudonym_covers_the_external_accounts() {
 	let dir = tempfile::tempdir().expect("tempdir");
 	let store = open(dir.path(), &[]);
 	store.assign_account_ids().expect("assign");
-	store.set_sql_accounts(vec![sql("sqluser")]);
+	store.set_sql_accounts(vec![sql("sqluser"), sql("sqlstays")]);
 	let id = store.account_id("sqluser").expect("identifier");
 	let found = store.accounts_with_id(|held| *held == id).expect("lookup");
 	assert_eq!(found.len(), 1);
 	assert_eq!((found[0].name.as_str(), found[0].exists), ("sqluser", true));
 
-	store.set_sql_accounts(Vec::new());
+	store.set_sql_accounts(vec![sql("sqlstays")]);
 	let found = store.accounts_with_id(|held| *held == id).expect("lookup");
 	assert_eq!(found.len(), 1);
 	assert_eq!(
@@ -249,7 +249,7 @@ fn a_load_that_lists_half_or_more_retires_the_names_it_misses() {
 }
 
 #[test]
-fn a_directory_known_by_three_names_that_lists_none_retires_them_all() {
+fn a_directory_known_by_three_names_that_lists_one_keeps_every_identifier() {
 	let dir = tempfile::tempdir().expect("tempdir");
 	let store = open(dir.path(), &[]);
 	store.assign_account_ids().expect("assign");
@@ -261,8 +261,47 @@ fn a_directory_known_by_three_names_that_lists_none_retires_them_all() {
 				.expect("identifier")
 		})
 		.collect();
+	let written = std::fs::read(registry::external_path(dir.path())).expect("file");
+
+	store.set_sql_accounts(sql_named("fewuser", 1));
+	let registry = external(dir.path());
+	assert!(ids.iter().all(|id| !registry.is_tombstoned(*id)));
+	assert_eq!(
+		std::fs::read(registry::external_path(dir.path())).expect("file"),
+		written,
+		"a short load leaves the file as it was"
+	);
+}
+
+#[test]
+fn a_directory_known_by_one_name_that_lists_none_keeps_its_identifier() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let store = open(dir.path(), &[]);
+	store.assign_account_ids().expect("assign");
+	store.set_sql_accounts(sql_named("soleuser", 1));
+	let id = store.account_id("soleuser0").expect("identifier");
 
 	store.set_sql_accounts(Vec::new());
+	assert!(!external(dir.path()).is_tombstoned(id));
+	store.set_sql_accounts(sql_named("soleuser", 1));
+	assert_eq!(store.account_id("soleuser0"), Some(id));
+}
+
+#[test]
+fn a_directory_known_by_two_names_that_lists_one_retires_the_other() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let store = open(dir.path(), &[]);
+	store.assign_account_ids().expect("assign");
+	store.set_sql_accounts(sql_named("pairuser", 2));
+	let ids: Vec<_> = (0..2)
+		.map(|n| {
+			store
+				.account_id(&format!("pairuser{n}"))
+				.expect("identifier")
+		})
+		.collect();
+
+	store.set_sql_accounts(sql_named("pairuser", 1));
 	let registry = external(dir.path());
-	assert!(ids.iter().all(|id| registry.is_tombstoned(*id)));
+	assert!(!registry.is_tombstoned(ids[0]) && registry.is_tombstoned(ids[1]));
 }

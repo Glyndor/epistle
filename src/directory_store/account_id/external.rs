@@ -80,8 +80,11 @@ impl ExternalIds {
 	}
 }
 
-/// A directory that was known by fewer names than this is never held back.
-const GUARD_FLOOR: usize = 4;
+/// A directory known by fewer names than this is never held back: with none
+/// known there is nothing to retire. Above it, even a directory known by one
+/// to three names has its identifiers kept by a short load, because with few
+/// names a partial answer is indistinguishable from a real removal.
+const GUARD_FLOOR: usize = 1;
 
 /// A load that lists fewer than `known / GUARD_FRACTION_DIVISOR` of the names a
 /// directory was known by is taken for a partial answer (an LDAP server that
@@ -108,7 +111,7 @@ fn apply(registry: &mut Registry, source: Source, names: &[String], now: &str) -
 		.iter()
 		.filter(|entry| entry.source == source)
 		.count();
-	let short = known >= GUARD_FLOOR && listed.len() < known / GUARD_FRACTION_DIVISOR;
+	let short = known >= GUARD_FLOOR && listed.len() * GUARD_FRACTION_DIVISOR < known;
 	let gone: Vec<(AccountId, String)> = if short {
 		Vec::new()
 	} else {
