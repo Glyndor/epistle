@@ -483,7 +483,15 @@ read as it always was.
 
 - The evidence log: an acceptance record carries `account_id` after `account`.
   The field is omitted when the account has no identifier. Records already
-  written are not changed, and a reader that does not know the field skips it.
+  written are not changed. A reader that does not know the field does not skip
+  it: it drops the field, writes the record without it, and finds the line it
+  wrote different from the line on disk, so it declares the record malformed
+  and the chain broken at that record. A release older than this one therefore
+  cannot read a chain that holds one, and the transactional mail that chain
+  covers cannot go on. `epistle stack rollback` refuses to go back to such a
+  release while the chain holds one of these records: it stops before it stops
+  a service, prepares a file or puts a binary in place, and the operator has
+  to keep this release or wait for one that reads the record.
 - Class bindings: `class-bindings.json` refuses fields it does not know, so the
   identifiers live in `class-binding-ids.json` (`0600`), a map from account name
   to identifier. A binding whose recorded identifier differs from the one the

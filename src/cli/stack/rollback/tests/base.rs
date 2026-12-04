@@ -231,3 +231,84 @@ fn rollback_stops_when_the_held_keys_cannot_be_written() {
 		"{error}"
 	);
 }
+
+/// The day the evidence of the test is written in.
+const EVIDENCE_DAY: u64 = 1_700_000_000;
+
+/// The record of an acceptance in the chain under `data_dir`, written the way
+/// the release that records the identifier of an account writes it. The bytes
+/// of the line are returned.
+fn write_acceptance(data_dir: &std::path::Path, account_id: bool) -> Vec<u8> {
+	let dir = crate::evidence::service::root_of(data_dir).join(crate::evidence::chain::CHAIN_DIR);
+	std::fs::create_dir_all(&dir).expect("dir");
+	let day = crate::evidence::day::Day::of_epoch(EVIDENCE_DAY);
+	let crate::evidence::record::Entry::Accepted(mut acceptance) =
+		crate::evidence::test_support::accepted(1)
+	else {
+		unreachable!("an acceptance")
+	};
+	if account_id {
+		acceptance.account_id = Some(crate::directory_store::AccountId::new());
+	}
+	let line = crate::evidence::record::Record {
+		v: crate::evidence::record::FORMAT_VERSION,
+		seq: 1,
+		prev: crate::evidence::record::to_hex(&crate::evidence::record::GENESIS),
+		time: day.start_epoch(),
+		entry: crate::evidence::record::Entry::Accepted(acceptance),
+	}
+	.to_line()
+	.expect("line");
+	std::fs::write(
+		crate::evidence::chain::day_file(&dir, day),
+		[line.clone(), b"\n".to_vec()].concat(),
+	)
+	.expect("write");
+	line
+}
+
+/// The chain of the test, as it is on disk.
+fn evidence_bytes(data_dir: &std::path::Path) -> Vec<u8> {
+	let dir = crate::evidence::service::root_of(data_dir).join(crate::evidence::chain::CHAIN_DIR);
+	let day = crate::evidence::day::Day::of_epoch(EVIDENCE_DAY);
+	std::fs::read(crate::evidence::chain::day_file(&dir, day)).expect("read")
+}
+
+#[test]
+fn rollback_refuses_incompatible_evidence() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let line = write_acceptance(dir.path(), true);
+	// A release that reads the record may go back.
+	assert!(
+		super::run::refuse_incompatible_evidence("0.18.0", dir.path()).is_ok(),
+		"a release that reads the record may go back"
+	);
+	// One that does not is refused, and the refusal is the first thing the
+	// rollback does: nothing is stopped, prepared or replaced.
+	let error = super::run::refuse_incompatible_evidence("0.17.0", dir.path())
+		.expect_err("a release that cannot read the record must not be put back");
+	assert!(error.contains("0.17.0"), "{error}");
+	assert!(error.contains("identifier of an account"), "{error}");
+	// The chain is left as it is: the records keep the hashes they have.
+	assert_eq!(
+		evidence_bytes(dir.path()),
+		[line, b"\n".to_vec()].concat(),
+		"the evidence was rewritten"
+	);
+}
+
+#[test]
+fn rollback_allows_the_evidence_an_older_release_can_read() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	write_acceptance(dir.path(), false);
+	assert!(
+		super::run::refuse_incompatible_evidence("0.17.0", dir.path()).is_ok(),
+		"a record without the identifier is read by every release"
+	);
+	// No evidence at all is no reason to refuse either.
+	let empty = tempfile::tempdir().expect("tempdir");
+	assert!(
+		super::run::refuse_incompatible_evidence("0.17.0", empty.path()).is_ok(),
+		"a server that wrote no evidence can go back"
+	);
+}
