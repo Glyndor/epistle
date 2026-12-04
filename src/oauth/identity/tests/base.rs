@@ -86,12 +86,32 @@ fn a_token_of_the_built_in_server_names_the_account_in_its_subject() {
 	let token = claims(json!({"sub": "alice"}));
 	assert_eq!(
 		own().identity(&token),
-		Ok(Verified::Account("alice".to_string()))
+		Ok(Verified::Account {
+			name: "alice".to_string(),
+			id: None
+		})
 	);
 	assert_eq!(
 		own().identity(&claims(json!({"email": "a@example.org"}))),
 		Err(Refusal::NoSubject)
 	);
+}
+
+#[test]
+fn a_token_of_the_built_in_server_keeps_the_identifier_it_names() {
+	let id = crate::directory_store::AccountId::new();
+	let token = claims(json!({"sub": "alice", "aid": id.to_string()}));
+	assert_eq!(
+		own().identity(&token),
+		Ok(Verified::Account {
+			name: "alice".to_string(),
+			id: Some(id)
+		})
+	);
+	for aid in [json!(null), json!(7), json!("alice"), json!("")] {
+		let token = claims(json!({"sub": "alice", "aid": aid}));
+		assert_eq!(own().identity(&token), Err(Refusal::BadAccountId), "{aid}");
+	}
 }
 
 #[test]
@@ -112,6 +132,7 @@ fn the_reasons_name_no_value_of_the_token() {
 		Refusal::EmailVerifiedMissing,
 		Refusal::EmailNotVerified,
 		Refusal::NoSubject,
+		Refusal::BadAccountId,
 	] {
 		assert!(!why.reason().contains('@'));
 	}

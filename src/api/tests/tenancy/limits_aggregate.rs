@@ -38,6 +38,7 @@ async fn aggregate_quota_blocks_an_over_cap_upload() {
 			domains: Vec::new(),
 			account: None,
 			auto_submitted: false,
+			account_id: None,
 		})
 		.expect("add key");
 	drop(key_store);
@@ -118,6 +119,7 @@ async fn aggregate_rate_blocks_a_second_send_within_the_window() {
 			domains: Vec::new(),
 			account: None,
 			auto_submitted: false,
+			account_id: None,
 		})
 		.expect("add key");
 	drop(key_store);
@@ -209,6 +211,7 @@ async fn aggregate_rate_charges_per_recipient() {
 			domains: Vec::new(),
 			account: None,
 			auto_submitted: false,
+			account_id: None,
 		})
 		.expect("add key");
 	drop(key_store);

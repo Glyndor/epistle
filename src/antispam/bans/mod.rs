@@ -275,6 +275,22 @@ pub fn subject_pair(account: &str, ip: Option<IpAddr>) -> String {
 	format!("pair:{}|{client}", account.to_ascii_lowercase())
 }
 
+/// The `LIKE` pattern, to use with `ESCAPE '\'`, that matches every
+/// `pair:<login>|<client>` subject of `account`. `_`, `%` and the escape
+/// character are escaped in the login so a name such as `j_smith` matches
+/// only itself and never `jxsmith`.
+pub fn pair_like_pattern(account: &str) -> String {
+	let mut pattern = String::from("pair:");
+	for c in account.to_ascii_lowercase().chars() {
+		if matches!(c, '\\' | '%' | '_') {
+			pattern.push('\\');
+		}
+		pattern.push(c);
+	}
+	pattern.push_str("|%");
+	pattern
+}
+
 /// Build the canonical `'account:<login>'` subject for `account`.
 pub fn subject_account(account: &str) -> String {
 	format!("account:{}", account.to_ascii_lowercase())

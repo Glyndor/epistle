@@ -175,3 +175,12 @@ fn the_domains_lock_is_not_asked_for_under_the_accounts_lock() {
 	let _accounts = FileLock::acquire(&lock_of(dir.path(), "accounts.toml")).expect("accounts");
 	let _domains = FileLock::acquire(&lock_of(dir.path(), "domains.toml"));
 }
+
+/// The lifecycle lock precedes the domain state lock.
+#[test]
+fn the_lifecycle_lock_is_taken_before_the_domains_lock() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let _lifecycle =
+		FileLock::acquire(&dir.path().join(".dkim-lifecycle.lock")).expect("lifecycle");
+	let _domains = FileLock::acquire(&lock_of(dir.path(), "domains.toml")).expect("domains");
+}

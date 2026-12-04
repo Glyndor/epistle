@@ -50,6 +50,70 @@ async fn a_name_taken_by_another_tenant_answers_like_a_name_that_is_not_allowed(
 	assert_eq!(own_status, StatusCode::CONFLICT);
 }
 
+async fn scim_answers(
+	app: &axum::Router,
+	name: &str,
+) -> (
+	(StatusCode, serde_json::Value),
+	(StatusCode, serde_json::Value),
+) {
+	let answer = call(
+		app,
+		"POST",
+		"/scim/v2/Users",
+		tenant_key(),
+		Some(&create_body(name, "new@a.test")),
+	)
+	.await;
+	let invalid = call(
+		app,
+		"POST",
+		"/scim/v2/Users",
+		tenant_key(),
+		Some(&create_body("Not A Name!", "new@a.test")),
+	)
+	.await;
+	(answer, invalid)
+}
+
+#[tokio::test]
+async fn a_sql_or_ldap_account_of_another_tenant_answers_like_a_name_that_is_not_allowed() {
+	let (_dir, state, store) = tenants();
+	store.set_sql_accounts(vec![crate::directory_store::SqlAccount {
+		name: "CAROL-EXT".to_string(),
+		addresses: vec!["external@b.test".to_string()],
+		password_hash: None,
+	}]);
+	let app = router(state);
+	let (answer, invalid) = scim_answers(&app, "carol-ext").await;
+	assert_eq!(answer, invalid, "SQL");
+	store.set_sql_accounts(Vec::new());
+	store.set_ldap_accounts(vec![crate::directory_store::LdapAccount {
+		name: "CAROL-EXT".to_string(),
+		addresses: vec!["external@b.test".to_string()],
+	}]);
+	let (answer, invalid) = scim_answers(&app, "carol-ext").await;
+	assert_eq!(answer, invalid, "LDAP");
+}
+
+#[tokio::test]
+async fn a_name_another_process_took_after_this_one_loaded_answers_like_a_name_that_is_not_allowed()
+{
+	let (dir, state, store) = tenants();
+	let other = AccountStore::open(
+		dir.path(),
+		vec!["a.test".to_string(), "b.test".to_string()],
+		std::collections::HashMap::new(),
+		Vec::new(),
+	)
+	.expect("second store");
+	other.add(account("late", &["late@b.test"])).expect("late");
+	assert!(store.dynamic("late").is_none());
+	let app = router(state);
+	let (answer, invalid) = scim_answers(&app, "late").await;
+	assert_eq!(answer, invalid);
+}
+
 #[tokio::test]
 async fn paging_counts_only_the_callers_own_accounts() {
 	let (_dir, state, _store) = tenants();
@@ -129,6 +193,7 @@ fn two_reachable_tenants() -> (tempfile::TempDir, ApiState, Arc<AccountStore>) {
 		domains: domains.clone(),
 		account: None,
 		auto_submitted: false,
+		account_id: None,
 	})
 	.expect("add key");
 	drop(keys);

@@ -50,6 +50,7 @@ async fn send_key_posts_mail_without_a_static_token_and_anonymous_send_is_refuse
 			ip_cidr: None,
 			domains: Vec::new(),
 			auto_submitted: false,
+			account_id: None,
 		})
 		.unwrap();
 	let store = Arc::new(

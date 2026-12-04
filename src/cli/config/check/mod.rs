@@ -75,6 +75,9 @@ fn warnings(config: &Config) -> Vec<String> {
 	warnings.extend(crate::cli::oauth::advice::advice(config));
 	// A value the file sets below a MUST of an RFC, raised when it loaded.
 	warnings.extend(config.adjusted.iter().cloned());
+	// `senders.deny` and `senders.deny_recipients` of an account scope are
+	// retired in favour of the account's own lists; they still apply.
+	warnings.extend(config.retired_list_warnings());
 	// Domains that still sign their forwarded mail with one shared secret.
 	warnings.extend(config.srs_notices());
 	// Capitals in an address or a domain are accepted (epistle uses the

@@ -2,12 +2,20 @@
 //! record an acceptance or an outcome, and the gate that holds
 //! transactional mail while the evidence does not verify.
 //!
-//! The retention policy is read again on [`EvidenceService::reload`]; a
-//! policy that cannot be read keeps the last good one and is reported, never
-//! replaced by a looser default.
+//! The retention policy is read again on [`EvidenceService::reload`], and
+//! whenever `policy.json` is no longer the file that was read (one `stat`
+//! per question, see `stamp`): the rules of an account that was removed do
+//! not outlive the account in a copy in memory. A policy that cannot be read
+//! is reported, and while it stays so no retention is given:
+//! [`EvidenceService::retention`] fails, so that a message is not accepted
+//! under a lesser rule than the one the file holds and the copy that rule
+//! promised is never lost. The last good rules of the server and of the
+//! tenants stay in memory, those of single accounts do not (a rule that may
+//! have been removed is not applied to whoever holds the name now); the file
+//! reading again lifts the refusal.
 
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+use std::sync::{Mutex, RwLock};
 
 use uuid::Uuid;
 
@@ -19,6 +27,9 @@ use super::record::{
 	bounded, sha256, to_hex,
 };
 use crate::storage::MessageCrypto;
+
+mod stamp;
+use stamp::Stamp;
 
 /// The directory of kept messages, under the evidence root.
 pub const MESSAGES_DIR: &str = "messages";
@@ -37,6 +48,8 @@ pub struct Submitted<'a> {
 	pub spool_id: Uuid,
 	/// The submitting account.
 	pub account: &'a str,
+	/// The identifier of the account, when it holds one.
+	pub account_id: Option<crate::directory_store::AccountId>,
 	/// The class granted.
 	pub class: MailClass,
 	/// The envelope sender.
@@ -91,14 +104,24 @@ struct Gate {
 	open_until: std::time::Instant,
 }
 
+/// The policy in force and why it could not be read again, when it could
+/// not: held together so that a reader sees one state, never the rules of a
+/// failed read next to the absence of its error.
+#[derive(Debug)]
+struct Loaded {
+	policy: Policy,
+	error: Option<String>,
+}
+
 /// The server's evidence service.
 #[derive(Debug)]
 pub struct EvidenceService {
 	root: PathBuf,
 	chain: Chain,
 	tenants: Vec<(String, Vec<String>)>,
-	policy: RwLock<Policy>,
-	policy_error: RwLock<Option<String>>,
+	policy: RwLock<Loaded>,
+	/// What `policy.json` was when `policy` was read from it.
+	policy_stamp: Mutex<Stamp>,
 	gate: RwLock<Gate>,
 	crypto: MessageCrypto,
 	quota: super::quota::Quota,
@@ -160,6 +183,9 @@ impl EvidenceService {
 	) -> std::io::Result<Self> {
 		let root = root_of(data_dir);
 		let chain = Chain::open(&root)?;
+		// Stamped before it is read: a change in between is read at the next
+		// question.
+		let stamp = Stamp::of(&root);
 		let policy = super::policy::load(&root)?;
 		let quota = super::quota::Quota::start(&root, super::quota::Limits::default());
 		// After the log is read, so that this start is judged by the log alone and
@@ -173,8 +199,11 @@ impl EvidenceService {
 			root,
 			chain,
 			tenants,
-			policy: RwLock::new(policy),
-			policy_error: RwLock::new(None),
+			policy: RwLock::new(Loaded {
+				policy,
+				error: None,
+			}),
+			policy_stamp: Mutex::new(stamp),
 			gate: RwLock::new(Gate {
 				reason: Some(NOT_VERIFIED_YET.into()),
 				open_until: std::time::Instant::now(),
@@ -229,33 +258,61 @@ impl EvidenceService {
 		}
 	}
 
-	/// Read the policy again. On failure the last good policy stays in force
-	/// and the error is kept for `epistle status`.
+	/// Read the policy again. On failure no retention is given until it reads
+	/// again (see [`EvidenceService::retention`]); the last good rules of the
+	/// server and of the tenants stay in memory, the rules of single accounts
+	/// do not (the file may be unreadable because they were removed), and the
+	/// error is kept for `epistle status`.
 	pub fn reload(&self) {
+		let stamp = Stamp::of(&self.root);
 		match super::policy::load(&self.root) {
 			Ok(policy) => {
 				if let Ok(mut current) = self.policy.write() {
-					*current = policy;
-				}
-				if let Ok(mut error) = self.policy_error.write() {
-					*error = None;
+					*current = Loaded {
+						policy,
+						error: None,
+					};
 				}
 			}
 			Err(error) => {
-				tracing::warn!(%error, "evidence policy unreadable; keeping the last good one");
-				if let Ok(mut kept) = self.policy_error.write() {
-					*kept = Some(error.to_string());
+				tracing::warn!(
+					%error,
+					"evidence policy unreadable; no message is accepted until it reads again"
+				);
+				if let Ok(mut current) = self.policy.write() {
+					current
+						.policy
+						.rules
+						.retain(|rule| !matches!(rule.scope, super::policy::Scope::Account(_)));
+					current.error = Some(error.to_string());
 				}
 			}
+		}
+		if let Ok(mut seen) = self.policy_stamp.lock() {
+			*seen = stamp;
+		}
+	}
+
+	/// Read the policy again when the file is not the one that was read, so
+	/// that a rule removed from it stops applying at once and not at the next
+	/// periodic reload.
+	fn refresh_policy(&self) {
+		let now = Stamp::of(&self.root);
+		let unchanged = self
+			.policy_stamp
+			.lock()
+			.is_ok_and(|seen| seen.unchanged_since(now));
+		if !unchanged {
+			self.reload();
 		}
 	}
 
 	/// Why the policy could not be reloaded, when it could not.
 	pub fn policy_error(&self) -> Option<String> {
-		self.policy_error
+		self.policy
 			.read()
 			.ok()
-			.and_then(|error| error.clone())
+			.and_then(|current| current.error.clone())
 	}
 
 	/// Hold transactional mail for `reason`, or release it with `None`
@@ -305,14 +362,28 @@ impl EvidenceService {
 	}
 
 	/// The retention for `class` mail from `account` sending as `from`, or
-	/// `None` when no evidence is kept. A poisoned policy lock keeps
-	/// transactional evidence at its default.
-	pub fn retention(&self, account: &str, from: &str, class: MailClass) -> Option<Retention> {
+	/// `None` when no evidence is kept. It fails while the policy cannot be
+	/// read (or its lock is poisoned): the answer would be a lesser rule than
+	/// the one in the file, and what a message was not kept as cannot be
+	/// kept afterwards. The caller refuses or retries.
+	pub fn retention(
+		&self,
+		account: &str,
+		from: &str,
+		class: MailClass,
+	) -> std::io::Result<Option<Retention>> {
 		let tenant = self.tenant_of(from);
-		match self.policy.read() {
-			Ok(policy) => policy.retention(account, tenant.as_deref(), class),
-			Err(_) => Policy::default().retention(account, tenant.as_deref(), class),
+		self.refresh_policy();
+		let current = self
+			.policy
+			.read()
+			.map_err(|_| std::io::Error::other("the evidence policy is unavailable"))?;
+		if let Some(error) = &current.error {
+			return Err(std::io::Error::other(format!(
+				"the evidence policy cannot be read: {error}"
+			)));
 		}
+		Ok(current.policy.retention(account, tenant.as_deref(), class))
 	}
 
 	/// Record the acceptance of `submitted` under `retention`: the message
@@ -351,6 +422,7 @@ impl EvidenceService {
 		let accepted = Accepted {
 			spool_id: submitted.spool_id,
 			account: bounded(submitted.account),
+			account_id: submitted.account_id,
 			tenant: self.tenant_of(&crate::dmarc::author::sole_address(
 				submitted.data,
 				submitted.from,

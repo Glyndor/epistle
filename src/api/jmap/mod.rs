@@ -62,6 +62,7 @@ use sieve::{
 };
 mod vacation_response;
 pub mod websocket;
+mod wire;
 
 mod fold;
 mod query_changes;
@@ -76,6 +77,8 @@ pub use blobs::{account_usage_bytes, backfill_blob_ownership, reclaim_blobs};
 
 #[cfg(test)]
 pub(crate) use blobs::read_blob_owner;
+#[cfg(test)]
+pub(crate) use wire::{after_check_for_tests, before_hold_for_tests};
 
 /// JMAP core capability URN.
 const CORE_CAPABILITY: &str = "urn:ietf:params:jmap:core";
@@ -115,12 +118,12 @@ pub async fn session(
 		"maxEmailQuerySearchHeaderBytes": email_query::MAX_SEARCH_HEADER_BYTES,
 		"mayCreateTopLevelMailbox": true,
 	});
-	let accounts: serde_json::Map<String, Value> = principal
-		.admissible_accounts(&views)
-		.into_iter()
+	let admissible = principal.admissible_accounts(&views);
+	let accounts: serde_json::Map<String, Value> = admissible
+		.iter()
 		.map(|account| {
 			(
-				account.name.clone(),
+				state.store().account_wire_id(&account.name),
 				json!({
 					"name": account.name,
 					"isPersonal": true,
@@ -135,9 +138,13 @@ pub async fn session(
 			)
 		})
 		.collect();
-	let primary: serde_json::Map<String, Value> = accounts
-		.keys()
-		.next()
+	// The primary account is the one whose name sorts first, as it was when
+	// the key of the map was the name.
+	let primary: serde_json::Map<String, Value> = admissible
+		.iter()
+		.map(|account| &account.name)
+		.min()
+		.map(|name| state.store().account_wire_id(name))
 		.into_iter()
 		.flat_map(|id| {
 			[CORE_CAPABILITY, SIEVE_CAPABILITY]
@@ -297,7 +304,7 @@ pub fn dispatch_request(
 		// references push the request's resolved bytes past
 		// maxSizeRequest, is refused with `requestTooLarge`; an
 		// unresolvable reference fails with `invalidResultReference`.
-		let args = match resolver.resolve(&args, &method_responses) {
+		let mut args = match resolver.resolve(&args, &method_responses) {
 			Ok(args) => args,
 			Err(ResolveError::TooLarge) => {
 				method_responses.push(json!([
@@ -335,7 +342,38 @@ pub fn dispatch_request(
 			method_responses.push(response);
 			continue;
 		}
-		let response = match name.as_str() {
+		// A client names an account by its identifier or by its name: the
+		// handlers below see the name, and what they answer is shown with the
+		// identifier. Only the methods that act on an account are touched.
+		// A call that named an account by identifier is checked against the
+		// account that holds the name. A method that writes or deletes keeps
+		// the accounts held until it is answered, so the identifier is still
+		// the one of the account the handler finds under that name: an account
+		// removed and made again under the name cannot be written through an
+		// identifier it no longer holds. A read checks and lets go before it
+		// runs: a window in a read destroys nothing, and holding the lock of
+		// `accounts.toml` (which is read and parsed under it) for every read
+		// would serialise the requests, block `account add` and `remove`,
+		// and let a client exhaust the service.
+		let on_account = required_scope(&name).is_some();
+		let mut held = wire::Held::none();
+		if on_account {
+			let Some(targets) = wire::accept(state, &mut args) else {
+				let response = json!(["error", { "type": "accountNotFound" }, call_id]);
+				method_responses.push(response);
+				continue;
+			};
+			let admitted = if wire::writes(&name) {
+				wire::hold(state, principal, &targets).map(|writer| held = writer)
+			} else {
+				wire::check(state, principal, &targets)
+			};
+			if let Err(kind) = admitted {
+				method_responses.push(json!(["error", { "type": kind }, call_id]));
+				continue;
+			}
+		}
+		let mut response = match name.as_str() {
 			// Core/echo returns its arguments unchanged (RFC 8620 §4).
 			"Core/echo" => json!([name, args, call_id]),
 			"Mailbox/set" => mailbox_set::mailbox_set(state, principal, &args, &call_id),
@@ -369,8 +407,12 @@ pub fn dispatch_request(
 			"Identity/get" => methods::identity_get(state, principal, &args, &call_id),
 			"Quota/get" => methods::quota_get(state, principal, &args, &call_id),
 			"PushSubscription/get" => push_subscription::get(state, principal, &args, &call_id),
-			"VacationResponse/get" => vacation_response::get(state, principal, &args, &call_id),
-			"VacationResponse/set" => vacation_response::set(state, principal, &args, &call_id),
+			"VacationResponse/get" => {
+				vacation_response::get(state, principal, &args, &call_id, &held)
+			}
+			"VacationResponse/set" => {
+				vacation_response::set(state, principal, &args, &call_id, &held)
+			}
 			"SieveScript/get" => sieve_script::get(state, principal, &args, &call_id),
 			"SieveScript/query" => sieve_script_query::query(state, principal, &args, &call_id),
 			"SieveScript/set" => sieve_script_set::set(state, principal, &args, &call_id, uploads),
@@ -379,6 +421,9 @@ pub fn dispatch_request(
 			}
 			_ => json!(["error", { "type": "unknownMethod" }, call_id]),
 		};
+		if on_account {
+			wire::announce(state, &mut response);
+		}
 		method_responses.push(response);
 	}
 	Ok(Response { method_responses })

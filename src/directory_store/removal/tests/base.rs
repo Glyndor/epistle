@@ -104,6 +104,7 @@ pub(in super::super) fn seed(dir: &Path, store: &Arc<AccountStore>, spool: &FsSp
 				expires_at: None,
 				ip_cidr: None,
 				save_sent: None,
+				account_id: None,
 			},
 		)
 		.expect("add app pw");

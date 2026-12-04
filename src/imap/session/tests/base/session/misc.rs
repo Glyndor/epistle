@@ -108,7 +108,7 @@ fn status_reports_deleted_and_mailboxid() {
 	let response = text(&session.command_line("a4 STATUS INBOX (MESSAGES DELETED MAILBOXID)"));
 	assert!(response.contains("MESSAGES 2"), "{response}");
 	assert!(response.contains("DELETED 1"), "{response}");
-	assert!(response.contains("MAILBOXID (M"), "{response}");
+	assert!(response.contains("MAILBOXID ("), "{response}");
 }
 
 #[test]

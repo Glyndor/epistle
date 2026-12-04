@@ -30,6 +30,490 @@ owned by the owner of the spool root are touched. If any path cannot be
 checked or fixed, the server refuses to start rather than run on a spool
 other users may read.
 
+## Account identifier
+
+Every account made through the API or the CLI, every account declared in
+`mail.toml` and every account that the SQL or the LDAP directory lists holds an
+internal identifier: a UUID version 7 given once and never reused. It is
+opaque, it is not a secret or a credential, and nobody is asked for it.
+`epistle account show` prints it as `id`, and `GET /api/v1/accounts` lists it
+as the optional field `id`. Two things read it: the removal of an account
+(see below) and the OAuth tokens the built-in authorization server issues
+(see "OAuth tokens and the identifier"). The stores that name an account keep
+it beside the name (see "Identifier in the records" and "Records that name an
+account"), and the log pseudonym and the satellite folders described below are
+its other two uses.
+
+It is kept in three places for an account made through the API or the CLI:
+
+- the `id` field of its row in `accounts.toml`;
+- the marker file `accounts/<name>/account.id`, at `0600`, holding the
+  identifier and a newline. It is written when the account has a directory,
+  which the first delivery of mail makes: creating an account does not make
+  its directory, and a mailbox that has never received mail has no marker.
+  The start of `serve` writes the marker of a directory that has appeared
+  since;
+- an entry in `data_dir/account-ids.toml`, the registry, which also holds a
+  tombstone (`id`, `name`, `deleted_at`) for every identifier that was retired.
+  It is written through a staging file and a rename, at `0600`, under the lock
+  of `accounts.toml`.
+
+An account declared in `mail.toml` has only the registry entry.
+
+An identifier counts when the registry names one for the account, the marker
+does not name a different one, and `accounts.toml`, when its row has the field,
+agrees. A marker that is absent does not retire the identifier as long as the
+row carries it. In every other case the account gets a new identifier, the old
+ones are retired (never one the registry lists for another account) and the
+server logs a warning that names the account by its log pseudonym. The check
+runs when `serve` starts and whenever an account is created. Removing an
+account retires its identifier, so an account created later with the same name
+never inherits it; an older release that removes or recreates an account while
+it runs gets the same treatment at the next start. A release that rewrites
+`accounts.toml` without the field loses nothing as long as the marker and the
+registry agree: they give it back.
+
+When the identifier of an account is replaced, the application passwords, the
+masked addresses and the API keys that carry the retired one stop matching the
+account and stay invalid. They are not moved to the new identifier on purpose:
+an account that was removed and created again under the same name looks the
+same as an account whose row lost its field, and moving them would hand the
+credentials of the earlier holder to the later one. The account has to get its
+credentials again. An account without a mailbox folder has no marker and is
+the case this reaches when an older release rewrites `accounts.toml` and the
+server is moved forward again.
+
+The registry is written first, then `accounts.toml`, then the marker, so a
+failure between them never leaves a copy that the next start reads as a
+different account.
+
+A registry that cannot be parsed is not treated as empty, because that would
+hand out identifiers that were retired. The server logs the file and starts
+anyway, but accounts can be neither created nor removed until the file is
+repaired or removed; removing it issues every identifier again. A backup of the
+file is worth keeping with the rest of the data directory. The log never
+quotes the file, which holds account names.
+
+JMAP shows the identifier as `accountId` and SCIM shows it as `id`, for an
+account that holds one, and both still take the account name as input. The API
+guide describes both.
+
+### Accounts of the SQL and LDAP directories
+
+The SQL and LDAP directories belong to their operator, so epistle cannot give
+the identifier when the account is created. It gives it the first time a load
+of the directory lists the name, and keeps it in `data_dir/account-ids-external.toml`.
+That file has the shape of the registry (an `[[account]]` entry per live
+account, with `source` set to `sql` or `ldap`, and a `[[tombstone]]` per retired
+identifier) and its own lock, and it is separate from `account-ids.toml` so
+that a release that does not know these sources never has to read them. It is
+written, atomically and at `0600`, only when a load changes it.
+
+- The identifier is read back unchanged on every later load and every start.
+- A name that a load no longer lists is retired. If the name is listed again,
+  it receives a new identifier and does not inherit the old one.
+- A name that a static or a dynamic account holds gets no identifier from a
+  directory, and a name that both directories list belongs to the SQL one.
+- The identifiers a load issued are published to the logs, to `epistle account
+  find-log-id` and to the identifier columns of the database only after the file
+  holds them. A file that cannot be read or written is logged; the accounts
+  already known keep their identifier and a new one has none until a later load
+  succeeds. The file is never treated as empty when it cannot be parsed: the
+  writer refuses to go on over it, while the readers (the identifier columns of
+  the database, `epistle account find-log-id`) log it and go on without the
+  accounts of the external directories.
+- A load that succeeds but lists no account retires every identifier of that
+  directory, so the records that carry one stop matching the accounts that
+  return. The exception is a load that comes back short: when a directory was
+  known by at least 4 live names and the load lists fewer than half of them,
+  nothing is retired and the file keeps those identifiers, because a directory
+  that answers halfway would otherwise invalidate the application and masked
+  passwords that carry them. The names the load does list are still assigned,
+  and a warning with the two counts and the directory (never an account name) is
+  logged. A directory known by 3 names or fewer is not held back, because a
+  partial answer cannot be told from a real removal there, and the credentials of
+  an account retired that way stay invalid until they are issued again.
+- The directories do not report that a row was removed and created again
+  between two loads, or while the server was stopped: such an account keeps its
+  identifier.
+
+### Identifier in the records
+
+Four stores that name an account also keep its identifier, in an optional
+`account_id` field written beside the name. The name stays the key and every
+read still goes through it, so an installation with existing data keeps working
+and a release that predates the field reads the same files: none of these
+formats rejects unknown fields, and a record of an account with no identifier
+is written exactly as before.
+
+- The spool envelope (`spool/new/<id>.json`): `account_id` next to `account`.
+- A held submission of undo send (`undo/pending/`, `undo/inflight/`): `account_id`
+  next to `account` in the metadata. The record of a released submission
+  (`undo/released/<epoch>-<id>.done`) holds the name only, as it always did; the
+  identifier is in a file beside it, `<epoch>-<id>.id`, which a release that
+  predates it does not read and leaves alone. Both go when the record is
+  forgotten after a day.
+- The delivery log (`deliverylog/<day>.jsonl`): `account_id` on the line of a
+  record that names an account. Readers that only show the record parse it as
+  before and ignore the key; `GET /api/v1/deliveries` reads it to decide whom
+  a record is handed to.
+- The vacation setting (`accounts/<name>/.vacation.json`): `account_id` beside
+  the setting.
+
+The identifier written is the one the running server holds for the account at
+that moment, except where a record continues something written earlier: a
+delivery record, and the queue entry of a submission released from undo send,
+carry the identifier of the entry or hold they come from, which the account may
+no longer hold. A command-line run, which does not publish identifiers, and an
+account that has none yet write no field.
+
+Where a name read back could hand a record to a later account of the same name,
+the identifiers are compared: a held submission cannot be cancelled by an
+account whose identifier differs from the one stored (nor learn that it was
+released), removing an account only discards or counts the queue entries and
+held submissions of the identifier it held, a restricted key of
+`GET /api/v1/deliveries` does not see the records of an earlier account of the
+name, and a vacation setting
+written for another identifier is not read (the disabled default applies, and
+the file stays). When either side has no identifier the name alone decides, as
+it did before. The operator can still cancel any held submission.
+
+The directories that are named after a digest of the account name
+(`correspondents/<digest>` and `suppression/accounts/<digest>`), the per-sender
+reply markers under `accounts/<name>/.vacation/`, the signed evidence records
+and `class-bindings.json` (which refuses unknown fields) are not covered by this
+field.
+
+### Records that name an account
+
+Masked addresses (`masked.json`), app passwords (`app_passwords.toml`) and API
+keys bound to an account (`api_keys.toml`) are still looked up by account name.
+Each new record also stores the identifier the account holds at that moment, in
+an optional field written next to the name: `owner_id` for a masked address,
+`account_id` for an app password and for an API key. The field is left out when
+the account has no identifier yet, and for every record made before the field
+existed.
+None of the three files rejects unknown fields, so a release that does not know
+the field reads the file unchanged; if that release rewrites the file, the
+field is dropped and the records are read by name, as before. A value that is
+not an identifier reads as no identifier.
+
+When the identifier of a record and the identifier the account holds under that
+name today are both present and differ, the name has gone to another account:
+the masked address does not resolve, the app password does not authenticate and
+the API key is refused, as for an account that does not exist. A record or an
+account without an identifier is read by name, as before.
+
+### Records made before the identifier
+
+When `serve` starts, after the SQL and LDAP directories are loaded, one pass
+gives the records that have no identifier the one their account holds at that
+moment. It covers the app passwords, the API keys bound to an account, the
+masked addresses, the envelopes of the queue, the vacation settings and the
+delivery log. The app passwords, the API keys and the masked addresses are
+filled before the server starts to read them; the queue, the vacation settings
+and the delivery log are filled in the background. Each store is filled apart
+from the others and in its own atomic write: the whole file is replaced under
+its lock, or for the queue one envelope at a time.
+
+- A record that already holds an identifier is never rewritten, and an account
+  that has no identifier gives none. The pass issues no identifier of its own.
+- A store with nothing to fill is not written, so a start after the first
+  changes nothing.
+- A store that cannot be read or written stops its own pass and is logged
+  without account names; the other stores go on, and the stopped one runs again
+  at the next start.
+- A name that was reused before this pass runs hands its old records to the
+  account that holds the name now: the pass cannot tell who wrote a record that
+  carries no identifier.
+- The delivery log is append-only history, so only the files of days before
+  today are rewritten, a file over 128 MiB is left as it is, and a line that
+  cannot be parsed is copied as it is. A line that is filled is written again,
+  with its keys in the order the JSON writer gives them.
+- Held submissions of undo send, the per-account folders named by a digest, the
+  signed evidence records and the evidence class bindings are not filled: they
+  hold no identifier to fill, or cannot take one without breaking an older
+  release.
+
+### Identifier in the satellite folders
+
+The correspondent store (`correspondents/<sha256(account)>/`) and the
+per-account suppression lists (`suppression/accounts/<sha256(account)>/`) are
+still named by the digest of the account name, and are still read by name. Each
+folder has a file beside it, outside it, named like the folder with
+`.account-id` appended (`correspondents/<sha256>.account-id`), holding the
+identifier of the account the folder was made for. It is written at `0600`,
+through a staging file and a rename, the first time an account that has an
+identifier writes to a folder that is still empty. Because it is not inside the
+folder, it is not counted toward the daily new-recipient cap and is not listed
+as a suppressed address.
+
+A folder whose tag names an identifier other than the one the account holds
+now belongs to a previous owner of the name, for example a directory put back
+from a copy. It is not inherited. The next write for the account, and the
+removal of the account, move the folder and its tag to `correspondents/orphans/`
+or `suppression/orphans/` (named `<digest>-<random id>`), and the account starts
+with an empty folder. They are kept for the operator to inspect or delete. The
+`orphans` folder is made under the data directory and a link in its place that
+leads out of it is refused: the write fails and the folder stays where it was.
+Reads, the daily-cap count and the dry run of the cap (`preview`) never move
+anything: a folder that is not the account's is read as empty, so it grants no
+trust to a correspondent and blocks no recipient, until a write sets it aside.
+
+What cannot be attributed is left as it is. A folder without a tag that already
+holds entries, or an account without an identifier, is read and written by name
+as before and is not tagged: nothing tells whose the entries are. A tag that
+cannot be read (not an identifier, or not openable) or a registry that cannot
+be read is an error: the write stops, the tag is not overwritten and the folder
+is not moved, and a read sees an empty folder. The writes to a suppression
+folder, the removal of an entry or of the account, the counting of a bounce and
+the sweep of expired entries take a lock beside the folder (`<digest>.lock`,
+never removed), so that deciding whose a folder is, setting it aside and
+writing into the new one are one step. A tag that cannot be read also stops the
+removal of the account, and nothing is moved.
+
+The automatic suppression a bounce writes is named by the sender's address, not
+by the account. That list belongs to the address: it is not tagged, it is read
+whoever holds the account name now, and a change of holder never sets it aside,
+so an address that bounced stays suppressed. The bounce counts under
+`suppression/pending/` are the account's: they carry the identifier of the
+account that submitted the message (the account the envelope names), so a new
+owner of the name does not inherit the counts of the previous one. Mail that no
+local account submitted has no account, and its counts are not tagged.
+
+The identifier of an account is read from the registry and kept in memory while
+the file keeps the same inode, size and modification time, so a write does not
+read and parse the whole registry. Removing the account deletes its own folder
+and its tag.
+
+A release that does not know the tag ignores it: it lists and counts only the
+contents of each folder, and the tag is a file next to the folders.
+
+## Tenant identifier
+
+Every named `[[tenant]]` holds an internal identifier: a UUID version 7 that the
+server gives to the name the first time `serve` starts with it, and never
+changes. It is opaque, it is not a secret or a credential, and nobody is asked
+for it. The aggregate storage cap, the submission limiter and the suppression
+list of a tenant are kept by it, so reordering the `[[tenant]]` blocks changes
+nothing about who is charged for what.
+
+It lives in `data_dir/tenant-ids.toml`, not in `mail.toml`. The file has one
+`[[tenant]]` row per tenant (`id`, `name`, `created_at`) and one `[[tombstone]]`
+row (`id`, `name`, `deleted_at`) for every identifier that was retired. It is
+written through a staging file and a rename, at `0600`, under the lock file
+`.tenant-ids.lock`, and only when something changed.
+
+- A name the file lists keeps its identifier, wherever its block sits in
+  `mail.toml`.
+- A name it does not list gets a new identifier.
+- A tenant that is no longer in `mail.toml` is retired: its row becomes a
+  tombstone, and the identifier is never given again. A tenant that comes back
+  under the same name gets a new identifier.
+- `epistle storage tenant-ids rename OLD NEW` gives the row of `OLD` the name
+  `NEW` and keeps the identifier. Without it, a new name is a new tenant.
+- A tenant without a `name` is not written down. It has an identifier made from
+  its position in the file for one run, for the limits that live in memory.
+
+A file that cannot be parsed is not treated as empty, because that would hand
+out new identifiers and move every suppression list to `orphans/`. The server
+logs the problem and does not start until the file is repaired. Removing the
+file gives every tenant a new identifier at the next start and moves every list
+to `orphans/`. The error does not quote the file, which holds tenant names.
+
+### Suppression lists of tenants
+
+The suppression list of a tenant is kept under
+`suppression/tenants/<identifier>/`, one marker file per address. The file
+`suppression/tenants/map` holds one `domain<TAB>identifier` line per domain of a
+named tenant, and is rewritten whenever the server starts: a domain that left a
+tenant stops reaching that tenant's list at once.
+
+When a tenant leaves `mail.toml`, or is renamed without the command above, its
+folder is moved to `suppression/tenants/orphans/<identifier>` (with a numeric
+suffix when that name is taken). Nothing is deleted, and the folder can be
+removed by hand.
+
+A release before the identifiers kept the list under
+`suppression/tenants/<SHA-256 of the lower-case name>/`, with `map` naming the
+tenant instead. The first start of this release moves that folder to the
+identifier's, when the identifier's folder does not exist yet, and writes the
+new `map`. When both folders exist, the entries the identifier's folder lacks
+are written into it; for an address held by both, the entry that blocks longer
+stays, and one added by hand beats an automatic one. The old folder then goes to
+`orphans/` under its old name. A marker that holds no entry (empty, cut short
+or not text) does not stop the start: it is logged by its file name and stays in
+the old folder, which goes to `orphans/` for the operator. A marker that cannot
+be read for another reason (permissions, disk) or written stops the start with
+an error and leaves both folders as they were, so the start can be repeated
+once it is repaired; no entry is dropped. A folder that no tenant
+claims goes to `orphans/` under its old name. Two names that differ only in
+case shared one such folder; the config now refuses such names.
+
+`epistle stack rollback` puts the lists back in that layout before it puts the
+older binary in place, with `mail` stopped: each folder named by identifier
+moves to the digest of the tenant's current name (joined to it when it exists),
+and `map` is rewritten as `domain<TAB>lower-case name`. If that fails, the
+rollback stops and the binary is not changed. It also stops, before it moves
+any folder or touches `map`, when `map` names an identifier the registry does
+not hold: the domain would otherwise leave its tenant's scope and the older
+release would let mail through to the addresses that tenant blocks. It can be
+run again, and the
+first start of this release moves the folders back to their identifiers. A
+release that does not know the identifiers and starts on the new layout without
+this step moves the folders named by identifier to `orphans/`, which is a move,
+not a delete.
+
+The check never takes a failure for "not suppressed". Only a missing marker or a
+missing `map` means that. A marker or a map that cannot be read, or a marker
+that holds no entry, stops the check: the queue leaves the message for the next
+pass and contacts nobody, and a marketing submission is refused as temporary
+(`451` on SMTP, `503 unavailable` on the REST API, `serverFail` on JMAP).
+Markers are written whole in one rename, so a reader never sees one half
+written.
+
+### What removing an account deletes
+
+Removing an account (`epistle account remove`, `DELETE /api/v1/accounts/{name}`
+and SCIM `DELETE /Users/{id}` all run the same removal) deletes everything the
+account owns, so that an account created later with the same name inherits
+none of it:
+
+- its mailbox directory, with the Sieve scripts, vacation state, ACLs and DAV
+  data inside it;
+- its blobs, in its partition of `blobs/accounts/` and in the shared pool older
+  versions wrote (flat and sharded, with their `.type` and `.owner` sidecars)
+  for those whose `.owner` names it, and, with `[storage.blobs]` set to S3, the
+  objects of its partition and the shared keys it owns in the bucket. A store
+  that cannot be listed, read or deleted from stops the removal; the walk of
+  the bucket is bounded by the limits of the backend, so a bucket past them
+  stops it too;
+- its masked addresses, app passwords and the API keys bound to it;
+- its per-account suppression list and correspondent markers;
+- the mail it queued and the mail it holds back by undo send, as the queue
+  policy says;
+- its ban rows and Bayesian rows, when a database is configured;
+- its class binding in `class-bindings.json`;
+- the refresh tokens granted to it in `oauth_refresh.json`, found both by its
+  name and by its identifier (see below), and the retention rules written for
+  it alone in `evidence/policy.json` (the rules of its tenant and of the server
+  stay);
+- its JMAP push subscriptions, kept in memory under its name and identifier;
+- last, its row in `accounts.toml`, whose identifier is retired with a
+  tombstone in the same write.
+
+Before anything is deleted the removal reads the refresh tokens and the
+identifiers beside them, the evidence policy and the class bindings: one that
+cannot be understood stops it with all the account's data in place. The
+reservation of the account stays, and running the removal again, once the file
+is repaired, takes it over.
+
+The list is written by hand in `src/directory_store/removal/`. A test there
+reads the source of the server, finds the data files its literals name and
+fails for one that is neither listed as cleared by the removal nor declared to
+hold nothing that belongs to one account, so a store named in a literal cannot
+be added and left out. It does not see a file named by a computed string, nor a
+directory or memory; for the stores it lists as cleared, each names a test that
+seeds the account's records and another account's, removes the account and
+looks at both. What stays on purpose: the signed evidence records and the
+delivery log (history that cannot be rewritten), the retired identifier in
+`account-ids.toml`, aliases the operator wrote that name the account, and the
+warm-up history's daily list of accounts with bad replies.
+
+The evidence policy is changed under a lock of its own, `.policy.json.lock`
+next to `policy.json`, which `epistle evidence policy set` and the removal both
+hold from the read to the write (and the command until the change is recorded
+in the chain), so a removal and a change made at once both stay. The server
+looks at `policy.json` each time it decides the retention of a message and
+reads it again when it is not the file it read, so a rule removed with its
+account stops applying at once; when the file cannot be read the rules of single
+accounts stop applying and those of the server and the tenants stay, and the
+failure shows in `epistle status`.
+
+### OAuth tokens and the identifier
+
+A token of the built-in authorization server is the token of the account that
+held its identifier when it was issued, and no other with the same name:
+
+- the access token names the identifier in its `aid` claim. The API (JMAP) and
+  the OAUTHBEARER and XOAUTH2 mechanisms of IMAP and SMTP refuse a token whose
+  `aid` is not the identifier the account with that name holds now. An account
+  that holds an identifier refuses a token that names none, so the tokens issued
+  before the identifiers existed stop working when the first start that gives
+  the accounts identifiers has run (a client signs in again, or refreshes: a
+  refresh family begun before is bound to the account at its first refresh).
+  An account of an external directory (SQL, LDAP) holds no identifier, and its
+  tokens carry none;
+- an authorization code and an approved device grant keep the identifier of
+  the account that authorized them, and redeeming one after the account was
+  removed, or when a removal of it is pending, is `invalid_grant` and begins no
+  family. A grant and a refresh hold `accounts.toml` still from the check of the
+  account to the end of the token, so a removal cannot reserve the account in
+  between, and the token is signed with the identifier that was checked, not
+  one looked up again by name;
+- each refresh family keeps the identifier of its account in
+  `oauth_refresh_ids.json` next to `oauth_refresh.json`: a map from family to
+  identifier, at `0600`. The file is a sibling and not a field of the records
+  because the records of `oauth_refresh.json` refuse fields they do not know.
+  A refresh with a family begun with another identifier ends the family.
+
+The effect is a new session for every OAuth client of the server at the first
+start of this version, and not only for the ones that change account.
+
+The two files are written one after the other under the lock of
+`oauth_refresh.json`, each atomically, in an order a failure cannot hurt: first
+the identifiers a step adds, then the store, then the removal of the
+identifiers of families that are gone. A failure between the writes leaves, at
+worst, an identifier whose family does not exist, which the next step drops;
+no failure removes the identifier of a family that is still stored.
+
+A release older than this one reads `oauth_refresh.json` as it always did and
+ignores `oauth_refresh_ids.json`; it also ignores the `aid` claim of an access
+token, because it reads only the claims it knows. Going back to it needs no
+step on these files. While it runs, tokens and families are judged by the name
+alone, and the families it begins have no entry; this release binds such a
+family to the account that holds it at the family's next refresh. The entries
+it leaves behind for families that ended are dropped the next time this release
+changes the store.
+
+### Records that carry the identifier beside the name
+
+Some records are keyed by the account name. Each now also keeps the identifier
+the account held when the record was written, next to the name and never in
+place of it. Reads still go by name; the identifier is compared only where a
+read could otherwise hand a former owner's data to a new account of the same
+name. An account with no identifier writes none, and a record that has none is
+read as it always was.
+
+- The evidence log: an acceptance record carries `account_id` after `account`.
+  The field is omitted when the account has no identifier. Records already
+  written are not changed. A reader that does not know the field does not skip
+  it: it drops the field, writes the record without it, and finds the line it
+  wrote different from the line on disk, so it declares the record malformed
+  and the chain broken at that record. A release older than this one therefore
+  cannot read a chain that holds one, and the transactional mail that chain
+  covers cannot go on. `epistle stack rollback` refuses to go back to such a
+  release while the chain holds one of these records: it stops before it stops
+  a service, prepares a file or puts a binary in place, and the operator has
+  to keep this release or wait for one that reads the record.
+- Class bindings: `class-bindings.json` refuses fields it does not know, so the
+  identifiers live in `class-binding-ids.json` (`0600`), a map from account name
+  to identifier. A binding whose recorded identifier differs from the one the
+  server knows for the name is not read, so a new account of that name does not
+  take the class of the old one. A missing, malformed or unreadable identifiers
+  file means every binding is read by name.
+- Folder roles: `accounts/<name>/.roles` gains an `account-id<TAB><identifier>`
+  line. Its key is not a role, so a release that does not know it skips the
+  line. A file whose line differs from the identifier in the account's
+  `account.id` records nothing; the next change starts a new file.
+- IMAP ACLs: `.acl.account-id` beside each `.acl` holds the identifier and a
+  newline. It is a separate file because a release that does not know it would
+  read an extra line of `.acl` as an entry. An ACL whose identifier differs from
+  the one in `account.id` grants nothing; the next change replaces it.
+
+The daily evidence quota is not stored: it is rebuilt from the day's records
+and has no file to carry an identifier.
+
 ## Envelope encryption
 
 With `encrypt_at_rest = true` the envelope is sealed like the body, with
@@ -105,3 +589,17 @@ The server writes version 1 for everything on the server key, so a downgrade
 keeps reading it. Only mail and blobs under a tenant key are version 2, and
 `epistle storage tenant-keys migrate --rollback` turns them back into version 1
 before a downgrade.
+
+## PostgreSQL account identifiers
+
+Migration `migrations/0010_account_ids.sql` adds nullable UUID `account_id` columns and
+non-unique indexes to the Bayes, authentication failure, ban and known-network
+tables. Names, ban subjects and primary keys remain unchanged; `directory_account`
+is not modified. New writes include the id when the local account registry knows
+it. Shared Bayes scopes and accounts without a known id retain NULL.
+
+When `serve` starts with a database, it fills missing ids from the live local
+registry in committed batches of at most 1000 rows. Progress logs contain only
+batch and row counters. Stopping and restarting resumes from remaining NULLs;
+existing ids are preserved. The pass runs before listeners start, and a backfill
+error stops startup. No separate operator command is required.

@@ -108,6 +108,9 @@ async fn reservation_holds_the_account_while_the_removal_runs() {
 	gate.entered.notified().await;
 	let mut moved = store.dynamic_account("alice").expect("alice");
 	moved.addresses = vec!["elsewhere@example.org".to_string()];
+	// A refused write leaves no tombstone behind.
+	let registry = dir.path().join("account-ids.toml");
+	let registry_before = std::fs::read(&registry).expect("registry");
 	for refused in [
 		store.replace_account("alice", moved, None),
 		store.remove("alice"),
@@ -117,6 +120,11 @@ async fn reservation_holds_the_account_while_the_removal_runs() {
 			"{refused:?}"
 		);
 	}
+	assert_eq!(
+		std::fs::read(&registry).expect("registry"),
+		registry_before,
+		"a refused removal does not retire the identifier"
+	);
 	// A second removal does not run over the first.
 	let spool_again = FsSpool::open(dir.path()).expect("open spool");
 	let second = remove_account(

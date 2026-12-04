@@ -43,25 +43,37 @@ impl DomainRotator {
 		state: &mut RotationState,
 		now: u64,
 	) -> Result<(), RotateError> {
-		// An entry configured by hand may keep its key elsewhere; the
-		// rotation's own files still go to the domain's key directory.
-		crate::dkim::domain_keys::private_dir(&self.dir)?;
-		let dual = self.signer.current().rsa_selector().is_some();
-		let (selector, rsa_selector) =
-			next_selectors(&self.entry, Some(state), &self.reserved, dual, now);
-		let rsa = rsa_selector.map(|selector| RsaKey {
-			key_file: self.dir.join(format!("{selector}.pem")),
-			selector,
-		});
-		state.pending = Some(Pending {
-			key_file: self.dir.join(format!("{selector}.pem")),
-			selector,
-			domains: vec![self.domain()],
-			started_at: now,
-			withdrawing: None,
-			rsa,
-		});
-		save_state(&self.dir, state)?;
+		{
+			let _lock = crate::util::blocking::may_block(|| {
+				crate::dkim::domain_keys::lifecycle_lock(&self.data_dir)
+			})
+			.map_err(RotateError::from_reason)?;
+			// An entry configured by hand may keep its key elsewhere; the
+			// rotation's own files still go to the domain's key directory.
+			crate::dkim::domain_keys::private_dir(&self.dir)?;
+			let dual = self.signer.current().rsa_selector().is_some();
+			let (selector, rsa_selector) = next_selectors(
+				&self.data_dir,
+				&self.entry,
+				Some(state),
+				&self.reserved,
+				dual,
+				now,
+			)?;
+			let rsa = rsa_selector.map(|selector| RsaKey {
+				key_file: self.dir.join(format!("{selector}.pem")),
+				selector,
+			});
+			state.pending = Some(Pending {
+				key_file: self.dir.join(format!("{selector}.pem")),
+				selector,
+				domains: vec![self.domain()],
+				started_at: now,
+				withdrawing: None,
+				rsa,
+			});
+			save_state(&self.dir, state)?;
+		}
 		self.checkpoint(Step::Journaled)?;
 		self.resume(state, now).await
 	}
@@ -80,9 +92,16 @@ impl DomainRotator {
 		if let Some(reason) = &pending.withdrawing {
 			return self.withdraw(state, &pending, reason, now).await;
 		}
-		let txt = pending_key(&pending)?;
-		self.checkpoint(Step::KeyWritten)?;
-		let rsa_txt = match self.pending_rsa_key(&pending) {
+		let (txt, rsa_txt) = {
+			let _lock = crate::util::blocking::may_block(|| {
+				crate::dkim::domain_keys::lifecycle_lock(&self.data_dir)
+			})
+			.map_err(RotateError::from_reason)?;
+			let txt = pending_key(&pending)?;
+			self.checkpoint(Step::KeyWritten)?;
+			(txt, self.pending_rsa_key(&pending))
+		};
+		let rsa_txt = match rsa_txt {
 			Ok(rsa_txt) => rsa_txt,
 			Err(reason) => return self.withdraw(state, &pending, &reason, now).await,
 		};
@@ -144,7 +163,13 @@ impl DomainRotator {
 			pending: None,
 			rsa,
 		};
-		save_state(&self.dir, state)?;
+		{
+			let _lock = crate::util::blocking::may_block(|| {
+				crate::dkim::domain_keys::lifecycle_lock(&self.data_dir)
+			})
+			.map_err(RotateError::from_reason)?;
+			save_state(&self.dir, state)?;
+		}
 		self.checkpoint(Step::Committed)?;
 		self.signer.reload(Arc::new(signer));
 		self.checkpoint(Step::Swapped)?;

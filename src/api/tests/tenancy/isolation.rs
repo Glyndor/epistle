@@ -24,6 +24,7 @@ fn scoped_state(dir: &std::path::Path) -> ApiState {
 			domains: vec!["a.example".to_string()],
 			account: None,
 			auto_submitted: false,
+			account_id: None,
 		})
 		.expect("add key");
 	drop(key_store);

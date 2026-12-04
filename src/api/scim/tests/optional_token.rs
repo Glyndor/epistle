@@ -19,6 +19,7 @@ async fn scim_routes_accept_a_labelled_key_without_a_static_token() {
 		domains: Vec::new(),
 		account: None,
 		auto_submitted: false,
+		account_id: None,
 	})
 	.unwrap();
 	let store = std::sync::Arc::new(

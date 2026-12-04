@@ -161,3 +161,56 @@ fn a_second_request_keeps_the_first_time_and_any_force() {
 	let request = pending_request(dir.path()).expect("pending");
 	assert_eq!((request.force, request.requested_at), (true, 10));
 }
+
+#[tokio::test]
+async fn failed_scheduled_renewal_records_its_reason() {
+	let dir = tempfile::tempdir().expect("dir");
+	let issuer = Recorder::default();
+	issuer.fail.store(true, Ordering::SeqCst);
+	let mut backoff = Backoff::default();
+
+	// A fresh data directory: no certificate, no request, no `acme` directory.
+	let outcome = cycle(&issuer, dir.path(), 30, NOW, &mut backoff).await;
+	assert_eq!(
+		outcome,
+		Outcome::Failed("transport error: CA unreachable".into())
+	);
+	assert_eq!(
+		last_error(dir.path()),
+		Some(format!("{NOW} transport error: CA unreachable"))
+	);
+
+	// Waiting out the back-off keeps the reason.
+	assert_eq!(
+		cycle(&issuer, dir.path(), 30, NOW + 60, &mut backoff).await,
+		Outcome::Idle
+	);
+	assert!(last_error(dir.path()).is_some());
+
+	issuer.fail.store(false, Ordering::SeqCst);
+	let later = NOW + 12 * 3600;
+	assert_eq!(
+		cycle(&issuer, dir.path(), 30, later, &mut backoff).await,
+		Outcome::Issued
+	);
+	assert!(last_error(dir.path()).is_none());
+}
+
+#[tokio::test]
+async fn recorded_reason_is_dropped_once_nothing_is_due() {
+	let dir = tempfile::tempdir().expect("dir");
+	let issuer = Recorder::default();
+	issuer.fail.store(true, Ordering::SeqCst);
+	let mut backoff = Backoff::default();
+	cycle(&issuer, dir.path(), 30, NOW, &mut backoff).await;
+	assert!(last_error(dir.path()).is_some());
+
+	// A usable certificate appears by other means.
+	fresh_certificate(dir.path());
+	assert_eq!(
+		cycle(&issuer, dir.path(), 30, NOW + 60, &mut backoff).await,
+		Outcome::Idle
+	);
+	assert!(last_error(dir.path()).is_none());
+	assert_eq!(issuer.calls.load(Ordering::SeqCst), 1);
+}

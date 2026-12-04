@@ -31,7 +31,7 @@ forward). Policy refusals exited `2` before they had their own code.
 
 | Resource | Actions | Older flat form (hidden, still works) |
 |---|---|---|
-| `account` | `list`, `show`, `add`, `remove`, `password`, `enable`, `disable`, `address add\|remove`, `quota`, `protocols`, `set`, `save-sent`, `find-log-id` | `accounts`, `account-add`, `account-remove` |
+| `account` | `list`, `show`, `add`, `remove`, `purge-trace`, `password`, `enable`, `disable`, `address add\|remove`, `quota`, `protocols`, `set`, `save-sent`, `allow-from`, `allow-to`, `deny-from`, `deny-to`, `rules clear`, `find-log-id` | `accounts`, `account-add`, `account-remove` |
 | `account forward` | `list`, `add`, `remove` | |
 | `account catch-all` | `list`, `add`, `remove` | |
 | `account 2fa` | `show`, `disable` | |
@@ -100,6 +100,7 @@ that never restart accept the option and ignore it.
 | [Every secret and how it is rotated, and rotating them](#secrets-and-credentials-epistle-rotate) | `epistle rotate --all --dry-run`, `epistle rotate --all`, `epistle rotate --accounts-only` |
 | [Blob storage (filesystem or S3)](#blob-storage-epistle-storage-blobs) | `epistle storage blobs …` |
 | [Listing what the cleanup would remove](#cleanup-epistle-storage-cleanup) | `epistle storage cleanup [--json]` |
+| [Renaming a tenant](#tenant-identifiers-epistle-storage-tenant-ids) | `epistle storage tenant-ids rename OLD NEW` |
 | [Keys per tenant and key rotation](#tenant-keys-epistle-storage-tenant-keys) | `epistle storage tenant-keys migrate` |
 | [Rotate DKIM, renew TLS, rotate an API key](#rotations-epistle-dkim-epistle-tls-epistle-api-key) | `epistle dkim rotate`, `epistle dkim cleanup`, `epistle tls renew`, `epistle api-key rotate` |
 | [Containers: up, logs, update](#stack-epistle-stack) | `epistle stack …` |
@@ -158,7 +159,7 @@ a static one with the hint to edit the config file. `relay add
 --password-stdin` and `webhook set --secret-stdin` also read with echo off on
 a terminal. Echo comes back when the read ends, Ctrl-C included.
 
-**Destructive commands.** `account remove`, `account 2fa disable`,
+**Destructive commands.** `account remove`, `account purge-trace`, `account 2fa disable`,
 `app-password revoke`, `app-password rotate`, `relay disable`, `api-key revoke`, `archive purge`, `domain remove`, `domain disable`, `domain alias remove`,
 `alias remove`, `masked remove`, `queue remove`, `dns publish`, `dns publish --undo`,
 `dns lockdown`, `dns lockdown --undo`, `dkim cleanup`, `learning reset`,
@@ -347,7 +348,7 @@ after 5 s. `--config` defaults to `/etc/epistle/mail.toml`.
 
 | Area | `ok` | `warn` | `fail` |
 |---|---|---|---|
-| `config` | file loads | restart pending: `mail.toml` is newer than the `mail` container's start (needs the compose stack; skipped with a note otherwise) | does not load |
+| `config` | file loads | restart pending: `mail.toml` is newer than the `mail` container's start (needs the compose stack; skipped with a note otherwise); a directory under `<data_dir>/accounts/` with files in it belongs to no account of any origin (`mail.toml`, `accounts.toml`, the SQL directory, LDAP): the finding names it and the command that deletes it, `epistle account purge-trace NAME`; an origin that cannot be read is a warning too, and no directory is named | does not load |
 | `ports` | the same check as `epistle probe`: every enabled listener answers on loopback with its greeting (SMTP `220`, IMAP `* OK`, POP3 `+OK`, ManageSieve `OK`, HTTP status line), and TLS listeners present the configured certificate | no listeners | a listener refuses, is silent, greets wrongly or presents another certificate, or `podup ps` does not list a running `mail` container (during a restart, for example) |
 | `tls` | 21 days or more left, hostname in the certificate, the TLSA record (when DNSSEC publishes one) matches it | under 21 days, under 14 days with nothing renewing it (no `[acme]`), the certificates container is down or does not settle (a split stack renews in it), a certificates container the compose file does not name is still running, the TLSA lookup failed | under 7 days, expired, or hostname not in the certificate; unreadable file; a TLSA record that does not match the certificate in use |
 | `dns` | published records match | a lookup was inconclusive, a public address is listed in a DNS blocklist or its blocklist lookup failed (`[own_ip_blocklist]`), or `dkim-rotation.json` is unreadable and the server signs with the last good state in `dkim-rotation.json.bak` | a record is missing, or the published DKIM `p=` is not the public key of the key actually signing (the rotation state in `<data_dir>/dkim-rotation.json` when present, else `[dkim] key_file`) |
@@ -365,6 +366,7 @@ after 5 s. `--config` defaults to `/etc/epistle/mail.toml`.
 | `subid` | the ranges `glyndor-epistle` holds in `/etc/subuid` and `/etc/subgid` overlap no other account's | `glyndor-epistle` has no range in a table | a range overlaps another account's; the finding names that account and the shared interval (see [Moving an overlapping range](#moving-an-overlapping-subordinate-id-range)) |
 | `warmup` | one finding per receiver group (cap, sent today, deferred and bounced share, verdict, next cap, waiting); also `off` when the warm-up is not running | a group's verdict is `very_bad`; the warm-up is off while the address looks new and 200 or more recipients went out today or are queued (see [warm-up](operations/warmup.md)); the warm-up files cannot be read | |
 | `deliverability` | every sender panel is enrolled (the list in `[deliverability] enrolled`) | one finding per panel the operator has not enrolled in, for a provider the server has delivered mail to (`[deliverability] remind = false` turns it off): the panel, what it is and where it lives (see [sender panels](operations/providers.md)) | |
+| `argon2` | always: it shows the argon2id cost configured in `[auth]` for new password hashes (memory, iterations, parallelism; a running server takes it when it starts); informational | | |
 
 The `boot` area reads, without starting or changing anything, what the next
 reboot depends on, as `glyndor-epistle`. Each item is `ok`, `warn` or `fail`
@@ -498,7 +500,7 @@ sudo epistle check subid
 | Command | What it does |
 |---|---|
 | `epistle serve` | Bind the configured listeners and run. |
-| `epistle serve --role mail\|certs` | Run one half of a stack whose certificate work has its own container (see [the split plan](operations/container-split.md)). `mail` binds the listeners, renews nothing and reloads the ACME pair from `<data_dir>/acme` when it changes; `certs` binds nothing and runs only the ACME renewal with `dns-01` through `[dns]` and the TLSA refresh, with the account key read from `secrets/acme_account.key` beside data_dir. `certs` refuses to start without `[acme] challenge = "dns-01"` and a `[dns]` provider. The default, `all`, is both in one process. |
+| `epistle serve --role mail\|certs` | Run one half of a stack whose certificate work has its own container (see [the split plan](operations/container-split.md)). `mail` binds the listeners, renews nothing and reloads the ACME pair from `<data_dir>/acme` when it changes; `certs` binds nothing and runs only the ACME renewal with `dns-01` through `[dns]` and the TLSA refresh, with the account key read from `secrets/acme_account.key` beside data_dir. `certs` reads its own configuration, `<data_dir>/certs-config/mail.toml`, which epistle writes from the one `mail` serves and which holds no account, password hash, API token hash or DKIM key path. `certs` refuses to start without `[acme] challenge = "dns-01"` and a `[dns]` provider. The default, `all`, is both in one process. |
 | `epistle mta-sts-serve --policy-dir DIR --cert FILE --key FILE [--listen ADDR]` | Serve the public MTA-STS policy over HTTPS. |
 | `epistle config-check` | Validate the configuration and exit. Values an older release accepted that the current rules refuse (`public_ipv4`, `public_ipv6`, an alias `list_id`) are ignored with a warning rather than failing; any other validation error fails, and so it does for `backup`, `restore`, `stack rollback` and `serve`. `status` alone still reads such a file and reports the reason in its `config` area. |
 | `epistle verify` | Check on-disk data integrity (run before an upgrade). |
@@ -678,6 +680,7 @@ forwarded the token variable loses it, and the container of every service the
 change touches is recreated, so the change takes effect at once. An override
 that hands the credential back to `mail` is named in a warning: the override is
 merged with the generated file, so what it carries is what the container has.
+The configuration `certs` starts with (`<data_dir>/certs-config/mail.toml`) is written again from the saved configuration under the same lock, so the recreated container reads the new `[dns]` entries.
 `--store-token` keeps `secrets/dns_provider_token` for a configuration with one zone and
 uses `secrets/dns_provider_token_<zone>` (dots as underscores) once there are several, so
 replacing one token never overwrites another. `unset` removes every entry; `unset --zone`
@@ -793,6 +796,27 @@ believes; this command has no such reference, so it judges by the clock of the
 machine it runs on and says so. Without `[storage.cleanup]` nothing is removed
 and it says that. The retention rules are in
 [`[storage.cleanup]`](configuration.md#storagecleanup).
+
+## Tenant identifiers (`epistle storage tenant-ids`)
+
+```sh
+epistle storage tenant-ids rename OLD NEW [--dry-run] [--json]
+```
+
+Keeps a tenant's internal identifier, and what is kept by it (its suppression
+list, its limit counters), when its `name` changes. Without it a new name is a
+new tenant: the old tenant is retired and its suppression list is moved to
+`suppression/tenants/orphans/`.
+
+The order is: change `name` in `mail.toml`, run the command with the old and the
+new name, restart the server. The command checks that `mail.toml` has a
+`[[tenant]]` named `NEW` and none named `OLD`, and that `tenant-ids.toml` in the
+data directory holds an identifier for `OLD` and none for `NEW`. If the server
+already started with `NEW`, that name holds a new identifier and the command
+refuses; the old list is then in `suppression/tenants/orphans/`. `--dry-run`
+checks everything and writes nothing. `--json` prints
+`{"action", "dry_run", "from", "to", "id"}`. Supports `--config FILE`. More in
+[Renaming or removing a tenant](configuration.md#renaming-or-removing-a-tenant).
 
 ## Tenant keys (`epistle storage tenant-keys`)
 
@@ -944,7 +968,7 @@ Without `--dry-run` the command rotates what this server can rotate by itself, i
 
 Before it changes anything it checks what each step will check, so a refusal (a DKIM rotation state that cannot be read, a store that cannot be read) stops the command with nothing changed. A DKIM key the server would not rotate yet is not a refusal: the `[dkim]` key when it already rotated today, and a domain's key while the selector its last rotation replaced is still published. The command leaves that key alone and says so in the notes, with the date after which `dkim rotate --domain` works again, and rotates everything else. Then it asks once, naming what stops working: every client of an old API key or app password, and the webhook receiver until it has the new secret. Without a terminal it is refused with exit code 2 unless `--yes` is given. At the end it prints the new API key, app password and webhook secrets once (the SRS secrets never leave the server), what was queued, and what is left to the operator: the notes about what this server could not rotate (a `[dkim]` key no `[dns]` entry publishes, a webhook secret read from the environment, a tenant's `[tenant.webhook] secret`, domains on the shared `srs_secret`, the static `[api] token_hash`), and every registry row the command does not carry out, with how to do it. `--json` prints one object: `steps` (each `kind`, `item`, `owner` and `result`: `rotated`, `queued`, `reset` or the restart's `reload`), `secrets`, `reload`, `accounts_reset`, `notes`, `then` and `remaining`.
 
-**A run cut short is continued, not repeated.** Each step first writes to a journal, `<data_dir>/rotate/journal.json`, the value it will leave (the hash of the new secret, or the DKIM selector in service), then makes the change, then marks itself done. A new secret is written to `<data_dir>/rotate/secrets.json` before the store or the file that will hold its hash changes. Both files are owner-only, and until the run finishes the new secrets stay in `secrets.json`, so finish an interrupted run soon. Of `<data_dir>/rotate/` a backup archives only `journal.json` and `last-run.json`, never the secrets or their staging copies, and while a rotation runs a backup is refused (and, on a server that has run a rotation before, a rotation is refused while a backup reads the data directory). If the command is killed, or a step fails, the next `epistle rotate --all` asks to continue the same run: a step whose value is already on disk is marked done without being applied again, so no secret is rotated twice and none is left with a hash whose secret nobody was given. The run stops at the first failure and names the step. When every step is done and the secrets are printed, the journal is kept as `last-run.json` and the secrets file is deleted, so the next `rotate --all` is a new rotation. A journal this version cannot read stops the command; it is not replaced. Two runs at once are refused.
+**A run cut short is continued, not repeated.** Each step first writes to a journal, `<data_dir>/rotate/journal.json`, the value it will leave (the hash of the new secret, or the DKIM selector in service), then makes the change, then marks itself done. A new secret is written to `<data_dir>/rotate/secrets.json` before the store or the file that will hold its hash changes. Both files are owner-only, and until the run finishes the new secrets stay in `secrets.json`, so finish an interrupted run soon. Of `<data_dir>/rotate/` a backup archives only `journal.json` and `last-run.json`, never the secrets or their staging copies, and while a rotation runs a backup is refused (and, on a server that has run a rotation before, a rotation is refused while a backup reads the data directory). If the command is killed, or a step fails, the next `epistle rotate --all` asks to continue the same run: a step whose value is already on disk is marked done without being applied again, so no secret is rotated twice and none is left with a hash whose secret nobody was given. The run stops at the first failure and names the step. When every step is done and the secrets are printed, the journal is kept as `last-run.json` and the secrets file is deleted, so the next `rotate --all` is a new rotation. Each step carries an id (a UUID v7) under which its new secret is kept, so two credentials whose account or label holds a `:` never share one. A journal written by an earlier release has no ids and is continued as long as no two of its steps would keep their secret under the same name; if two would, the command stops before it changes anything, and the credentials of those steps have to be rotated by hand. A journal this version cannot read stops the command; it is not replaced. Two runs at once are refused.
 
 ## Web panel (`epistle panel`)
 
@@ -994,7 +1018,8 @@ The hosted domains, their roles, their switches and the domain aliases live
 in `<data_dir>/domains.toml` (see
 [configuration](configuration.md#the-domain-state-file)), not in the
 configuration file. Every command below that changes them writes that file
-and nothing else; the running server reloads it within a few seconds, so no
+and nothing else, except `remove`, which also archives the removed domain's
+key directory (see [DNS](dns.md)); the running server reloads it within a few seconds, so no
 command restarts `mail`. The command waits for the reload the way `account`
 commands do, and the JSON result's `reload` is `loaded`, `no-server` or
 `timed-out`. The first change, or the first start of `serve`, writes the file
@@ -1089,8 +1114,10 @@ of the domain's own means a leaked key signs only as that domain.
 configuration file already names in `[[dkim.domain]]` keeps that key.
 `--dry-run` shows the entry and writes no key. The running server loads the
 new key and the new secret when it reloads the file, and signs the domain's
-mail with them from then on. `remove` leaves the key files, which are yours to
-delete once the record is gone from DNS; an entry of the configuration file for
+mail with them from then on. `remove` moves the domain's key directory to
+`<data_dir>/keys/dkim/removed/<domain>-<timestamp>` and keeps its `selectors`
+file, so the selectors it used stay reserved (see [DNS](dns.md)); the archive
+is yours to delete once the record is gone from DNS; an entry of the configuration file for
 a domain that is no longer hosted is ignored. The records are published by the
 DNS reconcile loop on its next run, which reads the hosted domains again each
 time; the key's rotation is scheduled at the next start of `serve`.
@@ -1174,6 +1201,27 @@ cannot route to; the API takes only accounts of this server.
 
 `enable` and `disable` write `<data_dir>/aliases.json` and do not touch the
 alias file. `--dry-run` prints the diff of the alias file without writing.
+
+### Who may write to an alias
+
+```sh
+epistle alias rules allow-from team@example.org example.org partner@example.net
+epistle alias rules deny-from team@example.org '*.spam.example.net'
+epistle alias rules allow-from team@example.org partner@example.net --remove
+epistle alias rules clear team@example.org [--list allow-from|deny-from]
+```
+
+An alias has the two lists about senders, `allow-from` and `deny-from`, with
+the entries and the meaning described for `epistle account allow-from`: an
+empty `allow-from` accepts everybody, a sender on a non-empty one must also
+have passed SPF or DKIM, a `deny-from` entry wins, and a refusal is a `550
+5.7.1` at `RCPT TO`. They apply besides the lists of each member account, so
+mail to the alias is refused when the alias or any of its members refuses the
+sender. An alias does not send mail, so it has no `allow-to` or `deny-to`.
+`show` prints the lists once the alias has any, and `--dry-run` prints the diff
+of the alias file. The rules are written to `<data_dir>/address-aliases.toml`
+with the alias; a release that predates them refuses a file in which an alias
+has rules, so clear them (`rules clear`) before going back to such a release.
 
 ## Antispam (`epistle antispam`)
 
@@ -1330,10 +1378,10 @@ sequence and its exit code becomes epistle's exit code.
 | `sudo epistle stack restart [SERVICE]` | Restarts the stack or one service, then checks the boot unit like `apply`. |
 | `sudo epistle stack apply` | Applies what commands run with `--no-restart` left waiting: `podup up -d` to recreate what changed, then one restart of `mail`. |
 | `sudo epistle stack stop [SERVICE]` / `sudo epistle stack start [SERVICE]` | Stop or start the whole stack, or one service, without removing containers. `stop` leaves the autostart unit as it is. `start` starts the containers that exist and never recreates, builds or pulls, and then installs the boot unit if it is missing, disabled or out of date. `stack stop mail` is how to take the mail server down for `epistle restore` while the database stays up to receive the dump. |
-| `sudo epistle stack update` | Renders `compose.yaml` again with this release's code, shows what changed and replaces it, then runs `podup up -d` so only changed services are recreated. In default mode it also restarts `mail`, and `certs` when the stack runs it, if `up` did not recreate them, so they run the host binary the new .deb installed, and fails unless each started during the update and reports the installed version (a service whose definition, with `compose.override.yaml` merged in, no longer mounts the host's `/usr/bin/epistle` anywhere is left out of both, and the update says which); in custom image mode it runs `podup pull` first. Before any of that it dumps the stack's database to `<data_dir>/backups/pre-<version>-<timestamp>.sql.gz` (mode 0600, the newest three `pre-*` dumps kept while the update runs), because the new server migrates the schema when it starts; a failed dump stops the update before anything changes. Afterwards it waits up to five minutes for `mail` to report healthy and runs the `config`, `ports` and `db` checks of `epistle status`; on a stack that runs the certificates container it also waits for `certs` to settle, judged the way `stack certs` judges it (two `podup ps` looks fifteen seconds apart, with the same start in both), and runs the `tls` check as well, since that is the check that reports the container; a failure names the area and exits non-zero, and the apt upgrade prints it framed with the rollback command. When all of that passes, it deletes the `pre-<version>-*` dumps it took (a dump `db upgrade` took stays) and the images the previous compose file named and the new one does not, such as an older ClamAV digest or the version-tagged epistle image of a stack created by an earlier release. An image is removed only when no container of the service account uses it, so one that is still in use, or that carries another name, stays and the update says so; a failed update keeps the dumps and the images. Data and volumes are kept. Before it writes the new file it moves the storage and OAuth signing keys out of data_dir (when the configuration is a symlink, the file it points to is the one that is updated and the link stays), and once `db` runs it takes SUPERUSER away from an `epistle` role an older release created (see [the container stack](operations/container.md#the-database-roles)). |
+| `sudo epistle stack update` | Renders `compose.yaml` again with this release's code, shows what changed and replaces it, then runs `podup up -d` so only changed services are recreated. In default mode it also restarts `mail`, and `certs` when the stack runs it, if `up` did not recreate them, so they run the host binary the new .deb installed, and fails unless each started during the update and reports the installed version (a service whose definition, with `compose.override.yaml` merged in, no longer mounts the host's `/usr/bin/epistle` anywhere is left out of both, and the update says which); in custom image mode it runs `podup pull` first. Before any of that it dumps the stack's database to `<data_dir>/backups/pre-<version>-<timestamp>-<id>.sql.gz`, where `<id>` is a UUID v7 that keeps two dumps taken in the same second apart (mode 0600, the newest three `pre-*` dumps kept while the update runs), because the new server migrates the schema when it starts; a failed dump stops the update before anything changes. On a stack that runs the certificates container, the update then writes `<data_dir>/certs-config/mail.toml` again from the configuration `mail` serves, so a missing or stale file is regenerated before the compose file that mounts it; `certs` reads the file at start, so when `up` did not recreate the container the update restarts `certs` (whether or not this run changed the file) and then waits for it to settle. A stack whose compose file predates the read-only mount of `<data_dir>/certs-config` in `mail` has `mail` stopped first, and it comes back with the new mount. Afterwards it waits up to five minutes for `mail` to report healthy and runs the `config`, `ports` and `db` checks of `epistle status`; on a stack that runs the certificates container it also waits for `certs` to settle, judged the way `stack certs` judges it (two `podup ps` looks fifteen seconds apart, with the same start in both), and runs the `tls` check as well, since that is the check that reports the container; a failure names the area and exits non-zero, and the apt upgrade prints it framed with the rollback command. When all of that passes, it deletes the `pre-<version>-*` dumps it took (a dump `db upgrade` took stays) and the images the previous compose file named and the new one does not, such as an older ClamAV digest or the version-tagged epistle image of a stack created by an earlier release. An image is removed only when no container of the service account uses it, so one that is still in use, or that carries another name, stays and the update says so; a failed update keeps the dumps and the images. Data and volumes are kept. Before it writes the new file it moves the storage and OAuth signing keys out of data_dir (when the configuration is a symlink, the file it points to is the one that is updated and the link stays), and once `db` runs it takes SUPERUSER away from an `epistle` role an older release created (see [the container stack](operations/container.md#the-database-roles)). |
 | `sudo epistle stack resources [--json]` | Lists each service's `mem_limit` and `pids_limit` from `compose.yaml`, and their sum. Does not run `podup`. |
 | `sudo epistle stack resources set SERVICE [--memory SIZE] [--pids N] [--json]` | Changes the limit of `mail`, `db`, `clamav` or `freshclam` (`SIZE` is a whole number with `k`, `m` or `g`) in `compose.yaml`; `mail` is refused less than five messages of `max_message_size` and 256 MiB (381 MiB at the default 25 MiB), so the budget derived from its limit holds one message, where `init` records answered limits, so `stack update` keeps it. The running container keeps its old limit until `sudo epistle stack update` recreates it. `set` and `stack update` take the same lock on `compose.yaml` (`.compose.yaml.lock` beside it), so one waits for the other and neither loses the other's change. |
-| `sudo epistle stack certs enable\|disable [--yes]` | Asks before it changes anything (`--yes` skips the question). `enable` moves the ACME renewal, the TLSA refresh and the DNS credential into a `certs` container and recreates `mail` without the credential or the ACME account key; it refuses a configuration without `[acme] challenge = "dns-01"` and a `[dns]` provider, and it refuses a DNS credential it cannot read and an install with no ACME account key anywhere, before it touches the stack. The account key is copied to `secrets/acme_account.key` beside data_dir and the copy under `<data_dir>/acme` is removed only once `mail` and `certs` are up; a failure puts the previous `compose.yaml` back. No command creates an account key: a key that is nowhere is refused, because a new key is a new account with the authority. The compose file is rewritten under the lock beside it (`.compose.yaml.lock`), the same one `stack update`, `stack resources set` and `dns provider set` take, so one waits for the other and none loses the other's change. `disable` copies the key back and returns to one `mail` that renews. See [the split plan](operations/container-split.md). |
+| `sudo epistle stack certs enable\|disable [--yes]` | Asks before it changes anything (`--yes` skips the question). `enable` moves the ACME renewal, the TLSA refresh and the DNS credential into a `certs` container and recreates `mail` without the credential or the ACME account key; it refuses a configuration without `[acme] challenge = "dns-01"` and a `[dns]` provider, and it refuses a DNS credential it cannot read and an install with no ACME account key anywhere, before it touches the stack. The account key is copied to `secrets/acme_account.key` beside data_dir and the copy under `<data_dir>/acme` is removed only once `mail` and `certs` are up; a failure puts the previous `compose.yaml` back. No command creates an account key: a key that is nowhere is refused, because a new key is a new account with the authority. The compose file is rewritten under the lock beside it (`.compose.yaml.lock`), the same one `stack update`, `stack resources set` and `dns provider set` take, so one waits for the other and none loses the other's change. `enable` also writes the configuration the `certs` container starts with (and, on a stack that already runs `certs`, writes it again when it is missing or stale and restarts the container), `<data_dir>/certs-config/mail.toml` (mode 0600, no password hash, no API token hash, no DKIM key path), before the compose file that mounts it; `disable` deletes it, copies the key back and returns to one `mail` that renews. See [the split plan](operations/container-split.md). |
 | `sudo epistle stack rollback [--to VERSION] [--yes]` | Asks before it changes anything (`--yes` skips the question; without a terminal and without `--yes` it exits 2). Puts back the binary the last upgrade replaced (the preinst keeps the two newest under `/var/lib/epistle-rollback`, root:root mode 0700) and, when the new release already migrated the schema, restores the dump `stack update` took before the restart. A stack running the certificates container is first returned to one `mail` with `stack certs disable`, since an older binary may not know `serve --role`. See [Rolling back an upgrade](#rolling-back-an-upgrade). |
 
 ### Boot unit: what starts the stack, and what each command does
@@ -1513,6 +1561,14 @@ Apt shows these lines at the end of the upgrade:
 | `podup-epistle.service exists but is not enabled` | The upgrade did not update the stack, and the stack does not start at boot. | `sudo epistle stack start`, then `sudo epistle stack update` |
 | `could not look up the uid of glyndor-epistle` | The account is missing or the name service did not answer. | `getent passwd glyndor-epistle`, then `sudo dpkg-reconfigure epistle` |
 
+An upgrade to 0.18.0 signs every OAuth client of the server out: an access
+token issued before it carries no `aid` claim, and it stops authenticating as
+soon as the server has given the accounts an identifier, which happens at the
+first start of the server after the update. Each client authenticates again; a
+refresh begun before the update still works, because the family is bound to
+the account at its first refresh. The tokens of IMAP and SMTP (OAUTHBEARER and
+XOAUTH2) are the same.
+
 To diagnose an upgrade that printed one of these, read the lines above it in
 the apt output, then `systemctl status user@$(id -u glyndor-epistle).service`
 and `journalctl -u user@$(id -u glyndor-epistle).service -b` for the manager,
@@ -1529,7 +1585,12 @@ be root-owned and protected from group or other writers, and the store must
 have mode 0700. The version it selects is a directory in the store, and the
 binary and its SHA-256 manifest inside it must be regular root-owned files
 without group or other write permission. Links are rejected, and the digest
-must match before the command proceeds. It asks for confirmation,
+must match before the command proceeds. Before it asks anything, it reads the
+evidence chain: a release older than 0.18.0 cannot read an acceptance that
+carries the identifier of an account, because it drops the field and then
+finds the record different from the line on disk, so the rollback is refused
+while the chain holds one of them, and nothing is stopped, prepared or
+replaced. It asks for confirmation,
 stops `mail`, compares the migrations in the database with those in the newest
 `pre-<this version>-*.sql.gz` dump, and restores the dump only when the schema moved past it. It then copies the
 kept binary over `/usr/bin/epistle` with one rename and starts `mail` on it.
@@ -1601,7 +1662,7 @@ sudo epistle db upgrade
 ```
 
 It counts the rows of every table, stops `mail`, dumps the database into
-`<data_dir>/backups/pre-db-upgrade-<old>-to-<new>-<timestamp>.sql.gz`, stops
+`<data_dir>/backups/pre-db-upgrade-<old>-to-<new>-<timestamp>-<id>.sql.gz`, stops
 `db`, switches its image, starts it, loads the dump in one transaction and
 counts again. The images from PostgreSQL 18 on keep each major's cluster in
 its own directory of the `epistle-pgdata` volume. When the counts match, the
@@ -2057,7 +2118,9 @@ and the server serves it within a minute through the same code as the scheduled
 rotation, removing the file on success. A cleanup removes only what is still
 unused when the server serves it. A request survives a failed publication or issuance (the reason is in
 `dkim-rotate.error` or `acme/renew.error` and in `show`), and a stopped server
-serves it at its next start. DKIM signing switches in process as soon as the
+serves it at its next start. A scheduled certificate renewal that fails leaves
+its reason in `acme/renew.error` too, until a renewal succeeds or nothing is due.
+DKIM signing switches in process as soon as the
 new TXT records are published, so no restart is needed. A forced DKIM rotation
 retires an older previous selector first, since the state holds only one.
 
@@ -2073,7 +2136,7 @@ Addresses, domains and account names are stored in lowercase whatever you type: 
 
 An account name and a mail address are checked by different rules, and they stay different.
 
-- **The account name** is also the folder name under `<data_dir>/accounts/`: lowercase ASCII letters, digits and hyphens, not starting with a hyphen, at most 64 characters. A dot is refused, and so is `_`, a space or any non-ASCII character. One rule (`src/util/account_rule/mod.rs`) serves every command and endpoint that creates an account.
+- **The account name** is also the folder name under `<data_dir>/accounts/`: lowercase ASCII letters, digits and hyphens, not starting with a hyphen, at most 64 characters. A dot is refused, and so is `_`, a space or any non-ASCII character. A new account cannot be named like a UUID (`8-4-4-4-12` hexadecimal digits), which is kept for identifiers; an account that already has such a name keeps working and `epistle status` lists it under `config`. Loading static configuration and SQL/LDAP directory rows does not distinguish existing accounts from newly added rows; those sources continue to accept UUID-shaped names. The status warning inspects static and dynamic accounts. One rule (`src/util/account_rule/mod.rs`) serves every command and endpoint that creates an account.
 - **The address** follows RFC 5322 and 5321: a dot inside the local part is fine (`torre.control@example.org`), not at its start or end, not twice in a row. Stored in lowercase.
 
 Only `epistle init` turns one into the other: it derives the name from the address, with dots becoming hyphens (`torre.control@example.org` gives the account `torre-control` and keeps the address as typed). Nothing else derives a name. `account add torre.control --address torre.control@example.org` is refused, naming the `'.'`, before the password is asked; `account add torre-control --address torre.control@example.org` works and the account sends and receives as `torre.control@example.org`.
@@ -2093,7 +2156,8 @@ Only `epistle init` turns one into the other: it derives the name from the addre
 | `epistle account list [--aliases] [--json]` | List every account, static and dynamic, with its addresses. `--aliases` also shows, under each account, the address aliases that deliver to it (see below). |
 | `epistle account add N --address a@b [--address …] [--display-name TEXT]` | Create a dynamic account. On a terminal the password is asked twice with echo off; piped, it is read from stdin (one line). |
 | `epistle account set-name N TEXT` | Set the person's name used as sender name (JMAP identity, `/api/v1/send` From), kept as written; `""` clears it. |
-| `epistle account remove N --queue discard\|drain [--yes\|-y]` | Remove the account and everything it owns: mailbox, masked addresses, app passwords, per-account suppression, queued mail (`discard` drops it, `drain` leaves it for delivery). Prints the counts removed. Asks first. Refused while a removal of the same account is running, from this command or in the server; one that stopped half way is finished by running the command again. |
+| `epistle account remove N --queue discard\|drain [--yes\|-y]` | Remove the account and everything it owns: mailbox, masked addresses, app passwords, API keys bound to it, OAuth refresh tokens, per-account suppression, queued mail (`discard` drops it, `drain` leaves it for delivery). Prints the counts removed. Asks first. Refused while a removal of the same account is running, from this command or in the server; one that stopped half way is finished by running the command again. |
+| `epistle account purge-trace N [--yes\|-y]` | Delete what a name left behind after its account went away (cut from `mail.toml`, dropped from the SQL or LDAP directory): `accounts/N`, `blobs/accounts/N`, the correspondent markers, the per-account suppression list, the app passwords and API keys bound to N, and the masked addresses owned by N (enabled or not), so a new account of that name starts with none of them. An empty directory is not a trace. `account add` and the API refuse a name that still has any of these, and say which; this is the way to clear it, or choose another name. `N` is taken as written (no lowercasing), so a SQL or LDAP name such as `J_Smith` or `john.doe` can be purged; put `--` before a name that starts with `-`. Refused while any account of any origin holds the name (`Alice` holds `alice`), and when an origin cannot be read, so a name is never purged on a guess. **Needs the server stopped**: it takes the store exclusively, so no account can be created while it runs, and says so when the server or another offline write holds it. Asks first. |
 | `epistle account password N` | Change the password (asked twice with echo off, or one line from stdin). The account is checked before anything is read. |
 | `epistle account disable N` / `enable N` | A disabled account keeps its mailbox but rejects authentication like an unknown login. |
 | `epistle account address add\|remove N a@b` | Add or remove a delivery address. The last address cannot be removed. `add` is refused when the address would put the account in a [tenant](configuration.md#tenant) that already holds its `max_accounts`. |
@@ -2102,8 +2166,13 @@ Only `epistle init` turns one into the other: it derives the name from the addre
 | `epistle account set N --default-class CLASS` | The [mail class](evidence.md) granted to the account's mail when neither the request nor the credential names one: `transactional`, `marketing`, `personal`, or `none` to clear it. |
 | `epistle account set N [--send on\|off] [--receive on\|off]` | Turn sending and receiving on or off for the account, independent of `disable` (sign-in) and of `protocols`. Both are on by default, and a switch left out keeps its state. `--default-class` does not combine with them. Dynamic accounts only; a static one carries `send` and `receive` keys in the configuration. `show` and `list --json` report both. |
 | `epistle account save-sent N on\|off` | Save a copy of every message the account sends into its `Sent` folder. Default on; `off` is the per-account opt-out. The app-password override (`app-password create --save-sent`) wins when set. |
-| `epistle account show N [--json]` | Public view: log id, addresses, disabled, send, receive, quota, protocols, and the at-rest key that protects its new mail (owner and key id, with the reason when a tenant account stays on the server key). Works for static accounts. Never a secret. |
-| `epistle account find-log-id acct-…` | Map a log pseudonym back to its account. |
+| `epistle account allow-from N ENTRY... [--remove] [--dry-run]` | Accept mail to the account only from these envelope senders. `ENTRY` is an address (`user@example.com`), a domain (`example.com`, that domain only) or its subdomains (`*.example.com`), in any case. An empty list accepts everybody. A sender on the list must also have passed SPF or DKIM, or be a local account that signed in; that is only known after the message arrived, so a recipient that lists its senders is left out of an unverified message at the end of the data (no notice, the other recipients still get it) and the refusal is sent when none is left. A sender that is not on the list is refused at `RCPT TO` with `550 5.7.1`, before any data, so nothing is stored and no bounce is sent. The lists apply to every sender, local ones included, and to the null sender `<>`, which is on no list. `--remove` takes entries off, `--dry-run` prints the lists the command would leave and writes nothing. Dynamic accounts only. |
+| `epistle account allow-to N ENTRY... [--remove] [--dry-run]` | Let the account send only to these recipients over SMTP submission. A recipient that is not on the list is refused at `RCPT TO` with `550 5.7.1` naming the recipient, so the message never reaches the queue; `POST /api/v1/send` answers `403 recipient_not_allowed` and JMAP `EmailSubmission/set` `forbiddenToSend` for the same recipient. An empty list allows every recipient. |
+| `epistle account deny-from N ENTRY... [--remove] [--dry-run]` | Refuse mail to the account from these envelope senders, with the same reply. A deny entry wins over an allow entry. Same entries as `allow-from`, and the same as `senders.deny` of an account `[[antispam_scope]]`, which it replaces; unlike that key, it also refuses accounts of this server that sign in. |
+| `epistle account deny-to N ENTRY... [--remove] [--dry-run]` | Forbid the account to send to these recipients. Same effect as `senders.deny_recipients` of an account `[[antispam_scope]]`, which it replaces. |
+| `epistle account rules clear N [--list allow-from\|allow-to\|deny-from\|deny-to] [--dry-run]` | Empty the four lists of the account, or only the one named. |
+| `epistle account show N [--json]` | Public view: log id (the pseudonym of the account identifier, `acct-` and 32 hex characters; the name-derived form of 12 until the account has one), the account identifier (`id`, or `unset` until the server has given one), addresses, disabled, send, receive, quota, protocols, and the at-rest key that protects its new mail (owner and key id, with the reason when a tenant account stays on the server key), and `allow_from`, `allow_to`, `deny_from` and `deny_to` (as arrays under `rules` with `--json`) when the account has any. Works for static accounts. Never a secret. |
+| `epistle account find-log-id acct-…` | Map a log pseudonym back to its account. Takes both forms: `acct-` and 32 hex characters (derived from the account identifier) is looked up in the identifier registry and also finds an account that was removed, printed as `name (removed)` and listed under `removed` in `--json` (`accounts` holds only the ones that still exist); `acct-` and 12 hex characters (derived from the name, as older releases wrote it) is matched against the account names and addresses. A pseudonym that matches nothing prints nothing and exits 2. |
 | `epistle account forward list\|add\|remove N [ADDR]` | Also send the account's mail to `ADDR`. Refuses the account's own addresses, an invalid address, and any forward while neither `srs_secret` nor an `[[srs_domain]]` is set (without SRS the copy fails SPF at the next hop). |
 | `epistle account catch-all list\|add\|remove N [DOMAIN]` | Deliver mail for unknown users of `DOMAIN` to the account. `DOMAIN` must be a configured domain (not an alias) that no other account catches. |
 | `epistle account 2fa show N [--json]` | Whether a TOTP secret is enrolled (never the secret). |
@@ -2316,8 +2385,7 @@ not exist is refused.
 
 ## Authentication bans
 
-With the container stack, `ban` and `account remove` also run inside `mail`
-when the configured database socket directory is absent on the host. Credentials
+With the container stack, `ban`, `account remove` and `account purge-trace` also run inside the `mail` service when the configured database socket directory is absent on the host: `ban` and `account remove` through `podup exec` in the running container, `purge-trace` in a one-off container of `mail` (`podup run`) that does not start the server, so it needs `mail` stopped (`epistle stack stop mail`) and is refused while it runs. Credentials
 stay in the mounted config and password file, never in the exec arguments.
 
 `epistle ban <action>` manages the shared authentication ban store: the client

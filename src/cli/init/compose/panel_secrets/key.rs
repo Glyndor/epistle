@@ -139,6 +139,7 @@ pub(super) fn apply(
 			domains: Vec::new(),
 			account: None,
 			auto_submitted: false,
+			account_id: None,
 		}),
 		KeyAction::Rotate => store.rotate(LABEL, hash),
 		KeyAction::Renew => store.renew(LABEL, hash, expires_at),

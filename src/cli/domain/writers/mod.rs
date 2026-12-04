@@ -132,3 +132,8 @@ pub(super) use state::{Mode, commit_state};
 
 #[cfg(test)]
 mod tests;
+
+/// Warning for a key archive failure after the domain state was saved.
+pub(super) fn archive_note(archived: &Option<String>) -> Option<String> {
+	archived.as_ref().map(|reason| format!("{reason}."))
+}

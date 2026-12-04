@@ -100,6 +100,7 @@ impl Harness {
 			domains: Vec::new(),
 			account: Some("alice".into()),
 			auto_submitted: false,
+			account_id: None,
 		})
 		.expect("account-bound key");
 		drop(keys);

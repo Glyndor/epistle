@@ -1,6 +1,6 @@
 //! Removing an account on a task of its own.
 //!
-//! [`crate::directory_store::removal::remove_account_if`] clears the
+//! [`crate::directory_store::removal::remove_account_on`] clears the
 //! account's footprint in steps, and some of them wait: the ban rows and the
 //! Bayesian corpus live in a database. A client that goes away drops its
 //! handler at one of those waits, and the removal would stop there with the
@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::api::audit::{self, AuditEvent, Carried};
 use crate::api::state::ApiState;
-use crate::directory_store::removal::{QueuePolicy, Removed, remove_account_if};
+use crate::directory_store::removal::{QueuePolicy, Removed, remove_account_on};
 use crate::directory_store::{DynamicAccount, StoreError};
 
 /// Which route removes the account: SCIM writes a second line of its own.
@@ -110,13 +110,14 @@ pub(crate) fn spawn_removal(
 		// The task owns the guard, so it is dropped when the task ends,
 		// however it ends.
 		let mut guard = guard;
-		let removed = remove_account_if(
+		let removed = remove_account_on(
 			state.store(),
 			state.spool(),
 			state.data_dir(),
 			&name,
 			queue,
 			state.bayes_store(),
+			state.blob_backend().as_ref(),
 			move |account: &DynamicAccount| {
 				let allowed = authorize(account);
 				if allowed {

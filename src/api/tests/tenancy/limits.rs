@@ -26,6 +26,7 @@ pub(super) fn unscoped_state(dir: &std::path::Path) -> ApiState {
 			domains: Vec::new(),
 			account: None,
 			auto_submitted: false,
+			account_id: None,
 		})
 		.expect("add key");
 	drop(key_store);
@@ -100,6 +101,7 @@ pub(super) fn capped_state(dir: &std::path::Path, max_accounts: u64) -> ApiState
 			domains: Vec::new(),
 			account: None,
 			auto_submitted: false,
+			account_id: None,
 		})
 		.expect("add key");
 	drop(key_store);

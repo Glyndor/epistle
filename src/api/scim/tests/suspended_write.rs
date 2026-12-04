@@ -139,6 +139,7 @@ fn confine_the_key(world: &World, domains: &[&str]) {
 		domains: domains.iter().map(|domain| (*domain).to_string()).collect(),
 		account: None,
 		auto_submitted: false,
+		account_id: None,
 	})
 	.expect("add key");
 	let text = std::fs::read_to_string(data_dir.join("api_keys.toml")).expect("key file");

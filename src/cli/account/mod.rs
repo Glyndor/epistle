@@ -19,6 +19,7 @@ use std::process::ExitCode;
 
 use clap::Subcommand as ClapSubcommand;
 
+use crate::address_rules::RuleList;
 use crate::cli::style;
 use crate::config::{Config, Protocol};
 use crate::directory_store::{AccountStore, StoreError};
@@ -31,9 +32,12 @@ mod encryption_key;
 mod forward_catch_all;
 pub(super) mod json;
 pub(super) mod list_aliases;
+mod log_id;
 pub(super) mod name;
 mod parse;
+mod purge_trace;
 pub(super) mod reload;
+mod rules;
 mod store_access;
 mod subcommand;
 mod switches;
@@ -41,9 +45,9 @@ mod two_factor;
 #[allow(unused_imports)]
 pub(super) use actions::{
 	address_add_with_store, address_remove_with_store, disable_with_store, enable_with_store,
-	find_log_id_with_store, handle_error, password_with_store, protocols_changed,
-	protocols_with_store, quota_changed, quota_with_store, render, render_protocols,
-	save_sent_with_store, set_name_with_store, show_with_store,
+	handle_error, password_with_store, protocols_changed, protocols_with_store, quota_changed,
+	quota_with_store, render, render_protocols, save_sent_with_store, set_name_with_store,
+	show_with_store,
 };
 pub use args::{
 	AddressArgs, AddressSubcommand, CatchAllArgs, CatchAllSubcommand, ForwardArgs,
@@ -55,12 +59,28 @@ pub(super) use forward_catch_all::{
 	catch_all_add_with_store, catch_all_list, catch_all_remove_with_store, forward_add_with_store,
 	forward_list, forward_remove_with_store,
 };
+pub(super) use log_id::find_log_id_with_store;
 pub(super) use parse::{parse_on_off, parse_protocol_list, parse_quota_size};
+pub use rules::{EntriesArgs, RulesArgs, RulesSubcommand};
 use store_access::{init_log_id, open_store};
 pub(super) use store_access::{prepare, prepare_show};
 pub use subcommand::Subcommand;
 #[allow(unused_imports)]
 pub(super) use two_factor::{two_factor_disable, two_factor_show};
+/// Run one of the four list commands on a dynamic account.
+fn rule_list(
+	config_path: &Path,
+	list: RuleList,
+	args: rules::EntriesArgs,
+	json: bool,
+	out: &mut impl std::io::Write,
+) -> ExitCode {
+	match prepare(config_path, &args.name) {
+		Ok(store) => rules::edit_list(&store, list, &args, out, json),
+		Err(code) => code,
+	}
+}
+
 /// Dispatch every `epistle account …` subcommand. The umbrella exists
 /// so the operator can `tab-complete` from one root and so the
 /// per-action handler signatures stay short.
@@ -124,6 +144,9 @@ pub(super) fn run(
 				}
 			};
 			super::accounts::remove_reporting(&config, &name, queue, yes, out, json)
+		}
+		Subcommand::PurgeTrace { name, yes } => {
+			purge_trace::run(config_path, &name, yes, out, json)
 		}
 		Subcommand::Password { name } => {
 			let store = match prepare(config_path, &name) {
@@ -229,6 +252,17 @@ pub(super) fn run(
 			};
 			save_sent_with_store(&store, &name, value, out, json)
 		}
+		Subcommand::AllowFrom(args) => rule_list(config_path, RuleList::AllowFrom, args, json, out),
+		Subcommand::AllowTo(args) => rule_list(config_path, RuleList::AllowTo, args, json, out),
+		Subcommand::DenyFrom(args) => rule_list(config_path, RuleList::DenyFrom, args, json, out),
+		Subcommand::DenyTo(args) => rule_list(config_path, RuleList::DenyTo, args, json, out),
+		Subcommand::Rules(args) => {
+			let RulesSubcommand::Clear { name, .. } = &args.action;
+			match prepare(config_path, name) {
+				Ok(store) => rules::clear(&store, args.action, out, json),
+				Err(code) => code,
+			}
+		}
 		Subcommand::Show { name, json: leaf } => {
 			let store = match prepare_show(config_path, &name) {
 				Ok(store) => store,
@@ -244,6 +278,9 @@ pub(super) fn run(
 			let code = show_with_store(&store, &name, out);
 			if code == ExitCode::SUCCESS {
 				encryption_key::show_line(out, &key);
+				if let Some(held) = store.rules(&name) {
+					rules::show_lines(&held, out);
+				}
 			}
 			code
 		}

@@ -58,6 +58,7 @@ pub(in super::super) fn build_state() -> (tempfile::TempDir, ApiState) {
 		domains: Vec::new(),
 		account: None,
 		auto_submitted: false,
+		account_id: None,
 	})
 	.expect("add scim key");
 	keys.add(ApiKey {
@@ -70,6 +71,7 @@ pub(in super::super) fn build_state() -> (tempfile::TempDir, ApiState) {
 		domains: Vec::new(),
 		account: None,
 		auto_submitted: false,
+		account_id: None,
 	})
 	.expect("add read key");
 	drop(keys);
@@ -292,7 +294,12 @@ async fn user_lifecycle_create_list_get_patch_delete() {
 	);
 	assert_eq!(body["userName"], "alice");
 	assert_eq!(body["active"], true);
-	assert_eq!(body["id"], "alice");
+	let id = state
+		.store()
+		.account_id("alice")
+		.expect("the account holds an identifier")
+		.to_string();
+	assert_eq!(body["id"], id.as_str());
 	assert_eq!(body["emails"][0]["value"], "alice@example.org");
 	// SCIM §8.2: password is write-only and must not be rendered back.
 	assert!(body.get("password").is_none(), "password leaked: {body}");

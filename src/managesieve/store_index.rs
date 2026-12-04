@@ -1,11 +1,11 @@
 //! The index kept beside an account's scripts: a stable id and a revision
-//! for each, and a counter of changes.
+//! for each, a counter of changes and the opaque state of the whole set.
 //!
 //! The scripts themselves are the files; the index only adds what a file
 //! name cannot give. It is rebuilt from the directory whenever the two
 //! disagree (a script a person dropped in gets an id, one taken out leaves
 //! the index), and an index that cannot be read is the same as none, so the
-//! worst a damaged one costs is fresh ids.
+//! worst a damaged one costs is fresh ids and a fresh state.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -32,10 +32,18 @@ impl Entry {
 	}
 }
 
-/// Every script's entry by name, and the change counter.
+/// Every script's entry by name, the change counter and the state.
+///
+/// The counter is an internal tally. The state is what a client sees: a UUID
+/// v7 minted by every change, so an index that is rebuilt, restored or lost
+/// and counts up to a number it already reached still has a state it never
+/// had before. An index written before the state existed, or one that has
+/// seen no change yet, has none.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(super) struct Index {
 	pub(super) state: u64,
+	#[serde(default)]
+	pub(super) state_id: Option<uuid::Uuid>,
 	pub(super) scripts: BTreeMap<String, Entry>,
 }
 

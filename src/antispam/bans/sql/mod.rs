@@ -13,10 +13,10 @@ use uuid::Uuid;
 mod admin;
 pub use admin::{BanRow, BanTarget, MANUAL_REASON, UnbanTarget, parse_allow, parse_login};
 
-/// The PostgreSQL-backed ban store: the production implementation of
-/// [`BanStore`]. One instance per process, shared across listeners.
+/// PostgreSQL [`BanStore`], shared across listeners.
 pub struct PgBanStore {
 	pool: PgPool,
+	account_ids: crate::db::account_ids::AccountIds,
 	policy: BanPolicy,
 	metrics: Option<Arc<Metrics>>,
 	/// Last time the fail-open path logged a warning, so a flapping pool
@@ -35,11 +35,11 @@ impl std::fmt::Debug for PgBanStore {
 }
 
 impl PgBanStore {
-	/// Build a store with the default policy (the product context's
-	/// 15-minute window, 5-failure threshold, 24-hour cap).
+	/// Build a store with the default policy.
 	pub fn new(pool: PgPool, metrics: Option<Arc<Metrics>>) -> Self {
 		Self {
 			pool,
+			account_ids: crate::db::account_ids::AccountIds::default(),
 			policy: BanPolicy::default(),
 			metrics,
 			last_warn: Mutex::new(None),
@@ -51,10 +51,17 @@ impl PgBanStore {
 	pub fn with_policy(pool: PgPool, metrics: Option<Arc<Metrics>>, policy: BanPolicy) -> Self {
 		Self {
 			pool,
+			account_ids: crate::db::account_ids::AccountIds::default(),
 			policy,
 			metrics,
 			last_warn: Mutex::new(None),
 		}
+	}
+
+	/// Resolve account ids from this store's registry on every write.
+	pub fn with_account_ids(mut self, data_dir: &std::path::Path) -> Self {
+		self.account_ids = crate::db::account_ids::AccountIds::new(data_dir);
+		self
 	}
 
 	/// The live policy. Public so callers (and tests) can assert the
@@ -188,16 +195,18 @@ impl PgBanStore {
 		let id = Uuid::now_v7();
 		let window_start_secs = now_secs.saturating_sub(self.policy.window_secs);
 		let result = async {
+			let account_id = self.account_ids.subject(subject).await?;
 			let mut tx = self.pool.begin().await?;
 			lock_subject(&mut tx, subject).await?;
 			sqlx::query(
-				"INSERT INTO auth_failure (id, subject, protocol, seen_at) \
-				 VALUES ($1, $2, $3, to_timestamp($4))",
+				"INSERT INTO auth_failure (id, subject, protocol, seen_at, account_id) \
+				 VALUES ($1, $2, $3, to_timestamp($4), $5)",
 			)
 			.bind(id)
 			.bind(subject)
 			.bind(protocol)
 			.bind(now_secs as i64)
+			.bind(account_id)
 			.execute(&mut *tx)
 			.await?;
 			let count: i64 = sqlx::query_scalar(
@@ -227,9 +236,10 @@ impl PgBanStore {
 				let until_secs = now_secs.saturating_add(duration.as_secs());
 				sqlx::query(
 					"INSERT INTO auth_ban (subject, strikes, until, reason, \
-					 created_at, updated_at) VALUES ($1, $2, to_timestamp($3), $4, \
-					 to_timestamp($5), to_timestamp($5)) \
+					 created_at, updated_at, account_id) VALUES ($1, $2, to_timestamp($3), $4, \
+					 to_timestamp($5), to_timestamp($5), $6) \
 					 ON CONFLICT (subject) DO UPDATE SET \
+					 account_id = COALESCE(EXCLUDED.account_id, auth_ban.account_id), \
 					 strikes = EXCLUDED.strikes, \
 					 until = EXCLUDED.until, \
 					 reason = EXCLUDED.reason, \
@@ -240,6 +250,7 @@ impl PgBanStore {
 				.bind(until_secs as i64)
 				.bind(&reason)
 				.bind(now_secs as i64)
+				.bind(account_id)
 				.execute(&mut *tx)
 				.await?;
 			}
@@ -384,21 +395,25 @@ impl PgBanStore {
 
 	async fn remove_account_inner(&self, account: &str) {
 		let subject = subject_account(account);
-		// The pairs of this account go too. Account names are lowercase
-		// letters, digits and hyphens, so the prefix holds no LIKE wildcard.
-		let pairs = format!("pair:{}|%", account.to_ascii_lowercase());
+		// The pairs of this account go too. SQL and LDAP names may hold `_`,
+		// so the login is escaped for the ESCAPE clauses below.
+		let pairs = pair_like_pattern(account);
 		let result = async {
 			let mut tx = self.pool.begin().await?;
-			sqlx::query("DELETE FROM auth_ban WHERE subject = $1 OR subject LIKE $2")
-				.bind(&subject)
-				.bind(&pairs)
-				.execute(&mut *tx)
-				.await?;
-			sqlx::query("DELETE FROM auth_failure WHERE subject = $1 OR subject LIKE $2")
-				.bind(&subject)
-				.bind(&pairs)
-				.execute(&mut *tx)
-				.await?;
+			sqlx::query(
+				"DELETE FROM auth_ban WHERE subject = $1 OR subject LIKE $2 ESCAPE E'\\\\'",
+			)
+			.bind(&subject)
+			.bind(&pairs)
+			.execute(&mut *tx)
+			.await?;
+			sqlx::query(
+				"DELETE FROM auth_failure WHERE subject = $1 OR subject LIKE $2 ESCAPE E'\\\\'",
+			)
+			.bind(&subject)
+			.bind(&pairs)
+			.execute(&mut *tx)
+			.await?;
 			sqlx::query("DELETE FROM auth_known_network WHERE account = $1")
 				.bind(account.to_ascii_lowercase())
 				.execute(&mut *tx)
@@ -458,9 +473,10 @@ impl PgBanStore {
 			// round trip per write. The WHERE clause on the UPDATE side
 			// is what the throttle hangs on.
 			sqlx::query(
-				"INSERT INTO auth_known_network (account, network, last_seen, updated_at) \
-				 VALUES ($1, $2, $3, to_timestamp($3)) \
+				"INSERT INTO auth_known_network (account, network, last_seen, updated_at, account_id) \
+				 VALUES ($1, $2, $3, to_timestamp($3), $5) \
 				 ON CONFLICT (account, network) DO UPDATE SET \
+				     account_id = COALESCE(EXCLUDED.account_id, auth_known_network.account_id), \
 				     last_seen = EXCLUDED.last_seen, \
 				     updated_at = EXCLUDED.updated_at \
 				 WHERE auth_known_network.last_seen <= $3 - $4",
@@ -469,6 +485,7 @@ impl PgBanStore {
 			.bind(&network)
 			.bind(now_secs as i64)
 			.bind(KNOWN_NETWORK_WRITE_THROTTLE_SECS as i64)
+			.bind(self.account_ids.account(account).await?)
 			.execute(&mut *tx)
 			.await?;
 			// Cap eviction: keep at most `known_network_max_per_account`
@@ -505,3 +522,6 @@ impl PgBanStore {
 		}
 	}
 }
+
+#[cfg(test)]
+mod account_ids_tests;

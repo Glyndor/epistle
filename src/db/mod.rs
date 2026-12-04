@@ -4,6 +4,10 @@
 //! antispam engine (reputation and, later, the statistical classifier). The
 //! pool is created lazily and migrations are applied at startup.
 
+pub mod account_ids;
+#[cfg(test)]
+pub(crate) mod account_ids_test_support;
+
 use std::path::Path;
 use std::str::FromStr;
 

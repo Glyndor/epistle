@@ -328,7 +328,7 @@ fn handle_request(
 fn build_state_change(
 	state: &ApiState,
 	principal: &Principal,
-	before: &HashMap<String, (u64, u64)>,
+	before: &HashMap<String, (uuid::Uuid, u64)>,
 	push: &PushState,
 ) -> Option<Value> {
 	let types: Vec<_> = TYPES

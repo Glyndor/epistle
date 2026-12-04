@@ -1,17 +1,43 @@
 //! Reading and writing `<account>/.roles`: one `role<TAB>mailbox` per line.
+//!
+//! The file also carries one `account-id<TAB><identifier>` line, the
+//! identifier the account held when the file was written. Its key is not a
+//! role, so a release that does not know the line skips it, and a file with no
+//! such line (an older one, or one written for an account with no
+//! identifier) is read as it always was. When the line is there and the
+//! account's directory now holds another identifier, the file is another
+//! owner's and records nothing.
 
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use super::Role;
+use crate::directory_store::{AccountId, marker_id};
 use crate::util::mailbox_path::{self, canonical};
 use crate::util::path_component::AccountName;
 
 const FILE: &str = ".roles";
+/// The key of the line that names the account the file was written for.
+const ID_KEY: &str = "account-id";
 
 fn file(data_dir: &Path, account: &str) -> io::Result<PathBuf> {
 	AccountName::new(account)?.root(data_dir)?.file(FILE)
+}
+
+/// Whether `text` says it was written for an account other than the one the
+/// directory of `account` belongs to now. Without both identifiers there is
+/// nothing to compare, and the name decides.
+fn written_for_another(text: &str, data_dir: &Path, account: &str) -> bool {
+	let recorded = text
+		.lines()
+		.filter_map(|line| line.split_once('\t'))
+		.find(|(key, _)| *key == ID_KEY)
+		.and_then(|(_, id)| id.parse::<AccountId>().ok());
+	let Some(recorded) = recorded else {
+		return false;
+	};
+	marker_id(data_dir, account).is_some_and(|current| current != recorded)
 }
 
 pub(super) fn read(data_dir: &Path, account: &str) -> BTreeMap<Role, String> {
@@ -26,6 +52,13 @@ pub(super) fn read(data_dir: &Path, account: &str) -> BTreeMap<Role, String> {
 			return BTreeMap::new();
 		}
 	};
+	if written_for_another(&text, data_dir, account) {
+		tracing::warn!(
+			account = %crate::log_id::account(account),
+			"the folder roles were written for another account of this name; ignored"
+		);
+		return BTreeMap::new();
+	}
 	text.lines()
 		.filter_map(|line| line.split_once('\t'))
 		.filter_map(|(role, name)| {
@@ -45,10 +78,13 @@ fn write(data_dir: &Path, account: &str, map: &BTreeMap<Role, String>) -> io::Re
 			_ => Ok(()),
 		};
 	}
-	let text: String = map
+	let mut text: String = map
 		.iter()
 		.map(|(role, name)| format!("{}\t{name}\n", role.key()))
 		.collect();
+	if let Some(id) = marker_id(data_dir, account) {
+		text.push_str(&format!("{ID_KEY}\t{id}\n"));
+	}
 	let staged = root.file(&format!("{FILE}.{}.tmp", uuid::Uuid::now_v7()))?;
 	std::fs::write(&staged, text)?;
 	std::fs::rename(&staged, &path).inspect_err(|_| {

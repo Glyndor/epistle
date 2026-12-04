@@ -96,10 +96,18 @@ fn account_show_json_has_the_same_keys_for_both_sources() {
 			.is_some_and(|id| id.starts_with("acct-"))
 	);
 	bob["log_id"] = Value::Null;
+	// The identifier was issued when `bob` was added; a static account has
+	// none until `serve` has run.
+	assert!(
+		bob["id"]
+			.as_str()
+			.is_some_and(|id| id.parse::<crate::directory_store::AccountId>().is_ok())
+	);
+	bob["id"] = Value::Null;
 	assert_eq!(
 		bob,
 		json!({
-			"name": "bob", "log_id": null, "source": "dynamic", "display_name": null,
+			"name": "bob", "log_id": null, "id": null, "source": "dynamic", "display_name": null,
 			"addresses": ["bob@example.org"], "disabled": false, "send": true, "receive": true,
 			"quota_bytes": null, "protocols": null, "two_factor": true,
 			"forward": ["out@example.com"], "catch_all": ["example.org"],
@@ -172,6 +180,7 @@ fn app_password_list_json() {
 				expires_at: Some(99),
 				ip_cidr: None,
 				save_sent: None,
+				account_id: None,
 			},
 		)
 		.expect("add");

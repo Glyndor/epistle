@@ -48,10 +48,14 @@ pub async fn get(
 		.map(|value| value.to_str().ok().and_then(|id| hub.resume_from(id)))
 	{
 		// Replay what the ring still holds after the id the client last saw.
-		Some(Some(cursor)) => (cursor, false),
-		// An id this server cannot replay from: tell the client to refetch.
-		Some(None) => (hub.head(), true),
-		None => (hub.head(), false),
+		Some(Some(cursor)) => (cursor, None),
+		// An id this server cannot replay from: tell the client to refetch,
+		// from a head and a checkpoint read together.
+		Some(None) => {
+			let (cursor, checkpoint) = hub.checkpoint();
+			(cursor, Some(checkpoint))
+		}
+		None => (hub.head(), None),
 	};
 	let events = Events::open(state.clone(), auth, principal, start, (per_key, per_server));
 	let mut response = Sse::new(events)

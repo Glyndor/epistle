@@ -1,0 +1,96 @@
+Return-Path: <remitente@example.net>
+Received: from relay0.example.net (192.0.2.10) by mail.example.org
+ with ESMTP; Tue, 03 Mar 2026 09:10:00 +0000
+Received: from relay1.example.net (192.0.2.11) by mx.example.net
+ with ESMTP; Tue, 03 Mar 2026 09:11:00 +0000
+Received: from relay2.example.net (192.0.2.12) by relay.example.net
+ with ESMTP; Tue, 03 Mar 2026 09:12:00 +0000
+authentication-results: mx.example.net; dkim=none (message not signed)
+ header.d=none; spf=pass smtp.mailfrom=example.net; dmarc=none
+DKIM-Signature: v=1; a=rsa-sha256; c=relaxed/relaxed; d=example.net; s=sel1;
+ h=from:to:subject:date:message-id; bh=Ln0sA6lQeuJl7PW1NWiFpTOTogKdJBOUmXJloaJa78Y=;
+ b=0PYxyh3bqNs7z8ueBXzcmNA3nxvuAOdaVFFHon2t2YLQ9jHKHduo2zvPy54FfNyY0DefG+4A51pUUUeifa3Zgg==
+ARC-Seal: i=1; a=rsa-sha256; s=arc-20260303; d=example.net; cv=none;
+ b=AhEFlkgdnvDLQAcVVnrRUETzsht3+epwMKfCZatuH1MCEQWWSB2e8MtABxVWetFQRPOyG3f56nAwp8Jlq24fUw==
+ARC-Message-Signature: i=1; a=rsa-sha256; c=relaxed/relaxed; d=example.net;
+ s=arc-20260303; h=from:to:subject:date; bh=A1ZXSZutzNT7L3JgM9RN9Br/wBKpZ2PRECazwZGv4XQ=;
+ b=AhEFlkgdnvDLQAcVVnrRUETzsht3+epwMKfCZatuH1MCEQWWSB2e8MtABxVWetFQRPOyG3f56nAwp8Jlq24fUw==
+ARC-Authentication-Results: i=1; mx1.example.net; dkim=none; spf=pass
+ARC-Seal: i=2; a=rsa-sha256; s=arc-20260303; d=example.net; cv=pass;
+ b=6OO8ux/uo4a00+K9X2mOeXmP9NqKB2Etf1yHiImaysTo47y7H+6jhrTT4r1faY55eY/02ooHYS1/XIeIiZrKxA==
+ARC-Message-Signature: i=2; a=rsa-sha256; c=relaxed/relaxed; d=example.net;
+ s=arc-20260303; h=from:to:subject:date; bh=NAmDSGvbGCQSh6uZuirgrIsz9J5vPAkruY6qBDldD7k=;
+ b=6OO8ux/uo4a00+K9X2mOeXmP9NqKB2Etf1yHiImaysTo47y7H+6jhrTT4r1faY55eY/02ooHYS1/XIeIiZrKxA==
+ARC-Authentication-Results: i=2; mx2.example.net; dkim=none; spf=pass
+From: Remitente Prueba <remitente@example.net>
+To: alice@example.org
+Subject: Cabeceras de Exchange
+Date: Tue, 03 Mar 2026 09:15:00 +0000
+Message-ID: <c3-exchange@example.net>
+MIME-Version: 1.0
+Content-Type: text/plain; charset="us-ascii"
+Content-Language: es-ES
+Accept-Language: es-ES, en-US
+X-MS-TNEF-Correlator:
+msip_labels:
+x-ms-exchange-antispam-messagedata-chunkcount: 1
+x-ms-exchange-antispam-messagedata-0: ca64bd236090;3b6f803fccf2;207d517b8c9e;8d2b302ae784;46fd45e41c37;4ba80bdc614
+	d;e85e462dd911;5ddcb043cc6e;8bd9cbbed852;d546dfa3e71f;de6f86c03b1c;ab332114c
+	a46;a33ee98ee80c;5c719403b0d3;cb27fafc5484;c4c14e8dd9c7;70a856f69b15;babac1f
+	42c12;d492b13c1f07;9312d869c820;671a8ba74d7d;25f713a06163;f629fb19b8da;f82b8
+	ae96a97;51691c6cf9c4;53e53924fde4;663336db2f1a;db94269c7ff5;57c00099ac33;a23
+	bbe085627;9b0c6e40b484;81a3dbcba7fd;8c8320f76f2a;f6b6d9b49137;14b79d77aeba;4
+	0a28f78d866;083588e5d88d;c10674d145a1;370961aa0dba;c795398775ab;5cfde28abbfb
+	;cace1b9f1376;455a1f84ba0f;76cc9803a1a4;3a4ac33d3349;386f2018e261;1dc0c9d8ae
+	c9;14fbb4cf36f4;aa1ceaf89130;467313a416a0;f99482eeefcc;52209a8e4843;7499b135
+	72fe;a811d65fbca3;1b9e511b83eb;e2eac3c02d26;59827a0c4eea;e12d18c95dd1;fc2e65
+	11dd67;3fb4f0ebd344;7e1b6cf778d5;ce057aae5916;5224
+x-ms-exchange-crosstenant-fromentityheader: 133e572155b4;bb85e451e092;a8274014a4c6;eff39ccb2204;ac3d1a916c10;e3011a6950e
+	c;dfa9bda3f5c4;60b0cfe62d69;46ed3fd080ad;5c3f9f2dbbc0;39a68a38cc23;0cbc54cb7
+	819;8972af054e8f;68a01f481b72;ccc5d1b8c68e;d56e6cd13857;95a37da696f8;0b07451
+	9c7be;810a62d895d2;3c1503413146;643406fdc300;205a9cdaa488;b9b4ced11fe8;c8ba9
+	bf924d4;dbac8c5ccbe7;1498480c8c53;76740b59b2ae;92fe4c63d8ad;a4a66ee4f966;861
+	8f0da9cd9;024572424c22;030f2bf56788;8d9762c672ac;ade20c18c3a5;109c864c3853;7
+	72c1c4e4f95;64def8fa3fca;0f9db1931c6b;5342bb42d816;f6565c59c464;1219433f4c5c
+	;d6b3681a75c0;3f660ec0c99c;7d12d2c3c5d2;598780424f5a;0effdff1851e;32ea7d8031
+	6f;fb02b5cebeb1;9cd4e226196a;2855179b00fd;3f6f1fcf2c1a;5f19ca571313;9ee30ba8
+	e93c;d5c1c1de0886;62718dc0ee5c;0e944677a3ca;52a04caeb986;2690fe62cc81;f76796
+	e4d73e;a819d42e8d9c;862945c27a5f;d000c47acd3f
+x-ms-exchange-organization-authsource: v00-d1b536
+x-ms-exchange-organization-authas: v01-97d99a
+x-ms-exchange-organization-authmechanism: v02-22c3e7
+x-ms-exchange-organization-scl: v03-182b7d
+x-ms-exchange-organization-network-message-id: v04-624388
+x-ms-exchange-crosstenant-id: v05-e7257a
+x-ms-exchange-crosstenant-network-message-id: v06-508555
+x-ms-exchange-crosstenant-originalarrivaltime: v07-692274
+x-ms-exchange-crosstenant-authsource: v08-f12a65
+x-ms-exchange-crosstenant-authas: v09-f52652
+x-ms-exchange-transport-crosstenantheadersstamped: v10-f8a02a
+x-ms-exchange-senderadcheck: v11-fc6feb
+x-ms-exchange-antispam-relay: v12-e04eda
+x-ms-exchange-processed-by-bccfoldering: v13-ab8a56
+x-ms-exchange-parent-message-id: v14-9ded3f
+x-ms-exchange-generated-message-source: v15-b05191
+x-ms-has-attach: v16-f79ed3
+x-ms-office365-filtering-correlation-id: v17-444947
+x-ms-publictraffictype: v18-858933
+x-ms-traffictypediagnostic: v19-e7dc67
+x-ms-exchange-transport-forked: v20-187512
+x-ms-exchange-messagesentrepresentingtype: v21-675593
+x-microsoft-antispam: v22-f126f9
+x-forefront-antispam-report: v23-e6beef
+x-originating-ip: v24-e96e75
+thread-topic: v25-4e11a8
+thread-index: v26-40de1f
+x-ms-reactions: v27-d6b8e5
+x-ms-exchange-n1: v28-861f5d
+x-ms-exchange-n2: v29-a6cfea
+x-ms-exchange-n3: v30-ddd62e
+x-ms-exchange-n4: v31-492d93
+x-ms-exchange-n5: v32-d896ff
+x-ms-exchange-n6: v33-ec4698
+x-ms-exchange-n7: v34-04965a
+x-ms-exchange-n8: v35-5af7f8
+
+Mensaje de prueba.

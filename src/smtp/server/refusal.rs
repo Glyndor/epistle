@@ -1,5 +1,5 @@
 //! The reference a final refusal carries (`[smtp] reject_reference`): a
-//! short random identifier at the end of the reply text and the same one in
+//! random identifier at the end of the reply text and the same one in
 //! the log line of that refusal, so a sender can quote it and the operator
 //! finds the line at once. It is drawn fresh for each refusal and is not
 //! derived from the server, the client or the message, so it says nothing
@@ -14,8 +14,8 @@ use crate::smtp::reply::Reply;
 
 use super::{Server, send};
 
-/// Octets of randomness in a reference: six hex digits.
-const REFERENCE_OCTETS: usize = 3;
+/// Octets of randomness in a reference: a whole version 4 UUID.
+const REFERENCE_OCTETS: usize = 16;
 
 /// Where in the conversation a reply is sent, which decides whether a
 /// refusal in it carries a reference.
@@ -63,13 +63,14 @@ impl Site {
 	}
 }
 
-/// A fresh reference: six lowercase hex digits from the system random
-/// source. A server that cannot draw them has no reference to give, and
-/// the refusal goes out without one.
+/// A fresh reference: a version 4 UUID as 32 lowercase hex digits, from the
+/// system random source and not truncated. A server that cannot draw the
+/// bytes has no reference to give, and the refusal goes out without one.
 fn new_reference() -> Option<String> {
 	let mut octets = [0u8; REFERENCE_OCTETS];
 	SystemRandom::new().fill(&mut octets).ok()?;
-	Some(octets.iter().map(|octet| format!("{octet:02x}")).collect())
+	let id = uuid::Builder::from_random_bytes(octets).into_uuid();
+	Some(id.simple().to_string())
 }
 
 impl Server {

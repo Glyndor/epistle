@@ -14,7 +14,10 @@ fn what_an_account_held_is_not_delivered_after_it_is_taken_back() {
 	let rig = rig(ON);
 	let (_, due_at) = submit(&rig, "alice", &["carol@remote.example", "bob@example.org"]);
 	let (bob_id, _) = submit(&rig, "bob", &["dave@remote.example"]);
-	let taken = rig.store.take_back_account("alice").expect("take back");
+	let taken = rig
+		.store
+		.take_back_account("alice", None)
+		.expect("take back");
 	assert_eq!(
 		taken,
 		TakenBack {
@@ -36,7 +39,10 @@ fn a_submission_already_claimed_is_not_counted_as_taken_back() {
 	let held = rig.store.claim(&pending).expect("claim").expect("claimed");
 	assert_eq!(held.id, id);
 	// The claim won: it is past recall, as it is for the sender's own cancel.
-	let taken = rig.store.take_back_account("alice").expect("take back");
+	let taken = rig
+		.store
+		.take_back_account("alice", None)
+		.expect("take back");
 	assert_eq!(
 		taken,
 		TakenBack {
@@ -44,7 +50,7 @@ fn a_submission_already_claimed_is_not_counted_as_taken_back() {
 			claimed: 1
 		}
 	);
-	assert_eq!(rig.store.held_by("alice").expect("held"), 1);
+	assert_eq!(rig.store.held_by("alice", None).expect("held"), 1);
 }
 
 #[test]
@@ -52,7 +58,9 @@ fn a_taken_back_submission_cannot_be_claimed() {
 	let rig = rig(ON);
 	let (_, due_at) = submit(&rig, "alice", &["carol@remote.example"]);
 	let pending = rig.store.due(due_at).expect("due").remove(0);
-	rig.store.take_back_account("alice").expect("take back");
+	rig.store
+		.take_back_account("alice", None)
+		.expect("take back");
 	assert!(rig.store.claim(&pending).expect("claim").is_none());
 }
 
@@ -62,9 +70,9 @@ fn held_by_counts_one_account() {
 	submit(&rig, "alice", &["carol@remote.example"]);
 	submit(&rig, "alice", &["dave@remote.example"]);
 	submit(&rig, "bob", &["carol@remote.example"]);
-	assert_eq!(rig.store.held_by("alice").expect("held"), 2);
-	assert_eq!(rig.store.held_by("bob").expect("held"), 1);
-	assert_eq!(rig.store.held_by("nobody").expect("held"), 0);
+	assert_eq!(rig.store.held_by("alice", None).expect("held"), 2);
+	assert_eq!(rig.store.held_by("bob", None).expect("held"), 1);
+	assert_eq!(rig.store.held_by("nobody", None).expect("held"), 0);
 }
 
 #[test]

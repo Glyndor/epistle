@@ -38,6 +38,19 @@ impl HeldAccounts<'_> {
 			})
 	}
 
+	/// The identifier of the account `name`, static or dynamic, as
+	/// `accounts.toml` has it now; `None` when the account has none yet.
+	pub fn id_of(&self, name: &str) -> Option<super::AccountId> {
+		if self.store.is_static(name) {
+			return self.store.account_id(name);
+		}
+		self.file
+			.accounts
+			.iter()
+			.find(|account| account.name == name)
+			.and_then(|account| account.id)
+	}
+
 	/// Whether a removal of the account `name` has reserved it and has not
 	/// ended, also one that stopped half way and waits to be run again. What
 	/// is bound to the name from then on would outlive the account.
@@ -92,5 +105,20 @@ impl AccountStore {
 		self.static_accounts
 			.iter()
 			.find(|account| account.name == name)
+	}
+
+	/// The name and addresses of every account the SQL or LDAP backend
+	/// loaded. Kept apart from [`Self::account_views`], which the listings
+	/// and counters use, so they do not change.
+	pub(crate) fn directory_account_views(&self) -> Vec<(String, Vec<String>)> {
+		let sql = self.sql_accounts.read().unwrap_or_else(|p| p.into_inner());
+		let ldap = self.ldap_accounts.read().unwrap_or_else(|p| p.into_inner());
+		sql.iter()
+			.map(|account| (account.name.clone(), account.addresses.clone()))
+			.chain(
+				ldap.iter()
+					.map(|account| (account.name.clone(), account.addresses.clone())),
+			)
+			.collect()
 	}
 }

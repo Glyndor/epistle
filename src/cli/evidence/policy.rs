@@ -132,6 +132,19 @@ fn set(root: &Path, rule: Rule, as_json: bool, out: &mut impl Write) -> ExitCode
 			return ExitCode::FAILURE;
 		}
 	};
+	// Held from the read to the end of the undo: a removal of an account that
+	// drops its rules at the same time must not have its change overwritten, or
+	// overwrite this one.
+	let _held = match policy::lock(root) {
+		Ok(held) => held,
+		Err(error) => {
+			crate::cli::style::error(format_args!(
+				"locking the evidence policy: {}",
+				error.kind()
+			));
+			return ExitCode::FAILURE;
+		}
+	};
 	let before = match policy::load(root) {
 		Ok(policy) => policy,
 		Err(error) => {

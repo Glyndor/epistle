@@ -8,23 +8,42 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64URL;
 use tower::ServiceExt;
 
+use super::super::refresh::{Outcome, rotate};
 use super::base::{keys, state_with_authz, state_with_lifetimes};
 use crate::api::{ApiState, router};
 use crate::test_support::fixtures;
 
 /// A valid S256 challenge and the verifier it is the digest of (RFC 7636 appendix B).
-const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
-const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
-const MONTH: u64 = 30 * 24 * 3600;
+pub(super) const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+pub(super) const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+pub(super) const MONTH: u64 = 30 * 24 * 3600;
 
-fn now() -> u64 {
+/// Exchange `token` at the store with a record that every check admits.
+fn rotate_any(dir: &std::path::Path, token: &str, at: u64) -> Outcome {
+	rotate(
+		dir,
+		token,
+		"next",
+		10,
+		at,
+		|_, kept, _| Some(kept),
+		|_| true,
+	)
+	.expect("rotate")
+}
+
+pub(super) fn now() -> u64 {
 	std::time::SystemTime::now()
 		.duration_since(std::time::UNIX_EPOCH)
 		.expect("clock")
 		.as_secs()
 }
 
-async fn post(app: &axum::Router, path: &str, form: &str) -> (StatusCode, serde_json::Value) {
+pub(super) async fn post(
+	app: &axum::Router,
+	path: &str,
+	form: &str,
+) -> (StatusCode, serde_json::Value) {
 	let mut request = Request::builder()
 		.method("POST")
 		.uri(path)
@@ -49,7 +68,7 @@ async fn post(app: &axum::Router, path: &str, form: &str) -> (StatusCode, serde_
 }
 
 /// Sign `login` in through the authorization code grant, asking for `scope`.
-async fn sign_in(app: &axum::Router, login: &str, scope: &str) -> serde_json::Value {
+pub(super) async fn sign_in(app: &axum::Router, login: &str, scope: &str) -> serde_json::Value {
 	let auth = format!(
 		"client_id=cli&code_challenge={CHALLENGE}&code_challenge_method=S256&login={login}\
 		 &password={}&scope={scope}",
@@ -64,7 +83,7 @@ async fn sign_in(app: &axum::Router, login: &str, scope: &str) -> serde_json::Va
 	body
 }
 
-async fn refresh(app: &axum::Router, token: &str) -> (StatusCode, serde_json::Value) {
+pub(super) async fn refresh(app: &axum::Router, token: &str) -> (StatusCode, serde_json::Value) {
 	post(
 		app,
 		"/oauth/token",
@@ -73,7 +92,7 @@ async fn refresh(app: &axum::Router, token: &str) -> (StatusCode, serde_json::Va
 	.await
 }
 
-fn refreshing_app(dir: &std::path::Path) -> (axum::Router, ApiState) {
+pub(super) fn refreshing_app(dir: &std::path::Path) -> (axum::Router, ApiState) {
 	let state = state_with_lifetimes(dir, &keys(), 900, Some(MONTH));
 	(router(state.clone()), state)
 }
@@ -128,10 +147,12 @@ async fn an_access_token_longer_lived_than_the_configured_lifetime_is_refused() 
 			.with_lifetimes(600, None);
 	let scopes = crate::api::oauth::scopes::Scopes::requested(None).expect("scopes");
 	let at = now();
-	let token = long.issue_token("alice", &scopes, at).expect("token");
+	let token = long.issue_token("alice", None, &scopes, at).expect("token");
 	assert!(long.access_claims(&token, at).is_some());
 	assert!(short.access_claims(&token, at).is_none());
-	let own = short.issue_token("alice", &scopes, at).expect("token");
+	let own = short
+		.issue_token("alice", None, &scopes, at)
+		.expect("token");
 	assert!(short.access_claims(&own, at).is_some());
 	assert!(short.access_claims(&own, at + 601).is_none());
 }
@@ -367,6 +388,7 @@ fn an_account_keeps_a_bounded_number_of_families() {
 			token: &token,
 			family: &family,
 			account: "alice",
+			account_id: None,
 			scope: "read",
 			credential: "",
 		};
@@ -381,10 +403,8 @@ fn an_account_keeps_a_bounded_number_of_families() {
 	}
 	assert_eq!(super::super::refresh::live_records(dir.path()), 50);
 	// The family that would have expired first made room.
-	let outcome =
-		super::super::refresh::rotate(dir.path(), "token-0", "next", 10, at, |_, _| true, |_| true)
-			.expect("rotate");
-	assert!(matches!(outcome, super::super::refresh::Outcome::Refused));
+	let outcome = rotate_any(dir.path(), "token-0", at);
+	assert!(matches!(outcome, Outcome::Refused));
 }
 
 /// The files the store keeps in `dir`, with their contents and modification times.
@@ -447,10 +467,8 @@ fn the_store_helpers_refuse_empty_and_oversized_tokens_without_touching_disk() {
 	let at = now();
 	for token in ["", &"a".repeat(129), &"a".repeat(1 << 20)] {
 		super::super::refresh::revoke(dir.path(), token, at).expect("revoke");
-		let outcome =
-			super::super::refresh::rotate(dir.path(), token, "next", 10, at, |_, _| true, |_| true)
-				.expect("rotate");
-		assert!(matches!(outcome, super::super::refresh::Outcome::Refused));
+		let outcome = rotate_any(dir.path(), token, at);
+		assert!(matches!(outcome, Outcome::Refused));
 	}
 	assert!(store_files(dir.path()).is_empty());
 }
@@ -506,40 +524,6 @@ fn a_marker_that_is_absent_or_empty_matches_nothing() {
 		!matches_marker(Some("sha256:ab".into()), ""),
 		"none was kept"
 	);
-}
-
-#[tokio::test]
-async fn an_account_without_a_credential_marker_gets_no_refresh_token_and_none_is_accepted() {
-	let dir = tempfile::tempdir().expect("tempdir");
-	let keys = keys();
-	let state = state_with_lifetimes(dir.path(), &keys, 900, Some(MONTH));
-	// An account of the LDAP directory: its password lives elsewhere.
-	state
-		.store()
-		.set_ldap_accounts(vec![crate::directory_store::LdapAccount {
-			name: "dora".to_string(),
-			addresses: vec!["dora@example.org".to_string()],
-		}]);
-	assert!(state.store().credential_fingerprint("dora").is_none());
-
-	let authz = state.authz().expect("authz");
-	let scopes = crate::api::oauth::scopes::Scopes::requested(None).expect("scopes");
-	let response = super::super::issue::grant_tokens(&state, authz, "dora", &scopes, now());
-	let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-		.await
-		.expect("bytes");
-	let body: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
-	assert!(body["access_token"].is_string());
-	assert!(body.get("refresh_token").is_none(), "{body}");
-	assert!(!dir.path().join("oauth_refresh.json").exists());
-
-	// Nor does a record that kept no marker survive for such an account.
-	assert!(!super::super::refresh::account_unchanged(
-		&state, "dora", ""
-	));
-	assert!(!super::super::refresh::account_unchanged(
-		&state, "dora", "sha256:x"
-	));
 }
 
 #[tokio::test]

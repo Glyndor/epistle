@@ -25,6 +25,7 @@ fn bound_key(dir: &std::path::Path, class: MailClass) -> String {
 			domains: Vec::new(),
 			account: Some("alice".to_string()),
 			auto_submitted: false,
+			account_id: None,
 		})
 		.expect("add key");
 	drop(store);

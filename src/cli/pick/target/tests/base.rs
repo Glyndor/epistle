@@ -35,6 +35,8 @@ fn the_config_defaults_to_the_packaged_path() {
 fn a_name_for_something_new_is_never_picked() {
 	assert!(wanted(&["epistle", "account", "add", "--address", "a@example.org"]).is_none());
 	assert!(wanted(&["epistle", "alias", "add"]).is_none());
+	// Its name is one no account holds, so the existing ones are not offered.
+	assert!(wanted(&["epistle", "account", "purge-trace"]).is_none());
 	assert!(wanted(&["epistle", "domain", "add"]).is_none());
 	assert!(wanted(&["epistle", "api-key", "create"]).is_none());
 }

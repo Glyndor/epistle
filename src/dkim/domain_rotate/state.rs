@@ -144,13 +144,16 @@ pub(super) fn configured_since(entry: &DkimDomain) -> Option<u64> {
 /// selector): publishing a new key there would replace the record of a key
 /// that may still verify mail.
 pub fn next_selectors(
+	data_dir: &Path,
 	entry: &DkimDomain,
 	state: Option<&RotationState>,
 	reserved: &[String],
 	dual_signing: bool,
 	now: u64,
-) -> (String, Option<String>) {
-	let mut taken = reserved.to_vec();
+) -> Result<(String, Option<String>), RotateError> {
+	let mut taken =
+		crate::dkim::domain_keys::with_archived_selectors(data_dir, &entry.name, reserved)
+			.map_err(RotateError::from_reason)?;
 	taken.push(entry.selector.clone());
 	taken.extend(entry.rsa_selector.clone());
 	if let Some(state) = state {
@@ -165,5 +168,5 @@ pub fn next_selectors(
 	let selector = crate::dkim::domain_keys::free_selector("own", day, &taken);
 	taken.push(selector.clone());
 	let rsa = dual_signing.then(|| crate::dkim::domain_keys::free_selector("ownrsa", day, &taken));
-	(selector, rsa)
+	Ok((selector, rsa))
 }

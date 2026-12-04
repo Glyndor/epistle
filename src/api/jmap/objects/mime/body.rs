@@ -1,5 +1,7 @@
 //! RFC 8621 section 4.1.4 body selection, including nested alternatives.
 
+use std::collections::HashSet;
+
 use mail_parser::Message;
 use serde_json::Value;
 
@@ -124,4 +126,51 @@ pub(super) fn preview(message: &Message<'_>, text: &[&Value]) -> String {
 		.chars()
 		.take(256)
 		.collect()
+}
+
+/// How many distinct content ids are collected from the HTML bodies, and how
+/// long one may be.
+const CID_CAP: usize = 4096;
+const CID_SPAN: usize = 998;
+
+/// The content ids that the HTML bodies point at with a `cid:` URL.
+pub(super) fn referenced_cids(message: &Message<'_>, html: &[&Value]) -> HashSet<String> {
+	let parts: Vec<_> = message.root().parts().collect();
+	let mut cids = HashSet::new();
+	for part in html {
+		let Some(text) = part["partId"]
+			.as_str()
+			.and_then(|id| id.parse::<usize>().ok())
+			.and_then(|index| parts.get(index))
+			.and_then(|part| part.text())
+		else {
+			continue;
+		};
+		// ASCII lowercasing keeps byte offsets, so `lower` indexes `text`.
+		let lower = text.to_ascii_lowercase();
+		for (start, _) in lower.match_indices("cid:") {
+			if cids.len() >= CID_CAP {
+				return cids;
+			}
+			let rest = &text[start + 4..];
+			// A content id is a message-id, so one longer than a line is not
+			// one; looking no further keeps a body made of `cid:` bounded.
+			let window = &rest[..rest.floor_char_boundary(CID_SPAN + 1)];
+			let end = window
+				.find(|c: char| {
+					c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '(' | ')')
+				})
+				.unwrap_or(window.len());
+			if end > 0 && end <= CID_SPAN {
+				cids.insert(rest[..end].to_string());
+			}
+		}
+	}
+	cids
+}
+
+/// Whether an entry of `attachments` makes `hasAttachment` true: not an
+/// `inline` part and not a picture the HTML body embeds through its `cid:`.
+pub(super) fn counts_as_attachment(part: &Value, cids: &HashSet<String>) -> bool {
+	part["disposition"] != "inline" && !part["cid"].as_str().is_some_and(|cid| cids.contains(cid))
 }

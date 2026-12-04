@@ -72,7 +72,13 @@ impl AccountStore {
 		let text = read_state(&self.path)?;
 		let parsed: super::DynamicFile =
 			toml::from_str(&text).map_err(|error| StoreError::Invalid(error.to_string()))?;
-		*self.dynamic.write().expect("store lock") = super::normalize::file(parsed).accounts;
+		let accounts = super::normalize::file(parsed).accounts;
+		// A row another process wrote (the CLI adding an account) brings its
+		// identifier with it: publishing it here, under the lock a writer
+		// takes, names the account in the log by that identifier and keeps an
+		// older snapshot from being published after a newer write.
+		self.publish_ids(&accounts);
+		*self.dynamic.write().expect("store lock") = accounts;
 		drop(_lock);
 		self.rebuild_directory();
 		Ok(())

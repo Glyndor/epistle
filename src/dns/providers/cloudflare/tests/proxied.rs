@@ -194,8 +194,8 @@ async fn list_surfaces_proxied_false_for_a_dns_only_record() {
 	assert_eq!(rec.proxied, Some(false));
 }
 
-/// The null MX (RFC 7505) keeps its root target: an empty `host` is not a
-/// null MX.
+/// The null MX (RFC 7505) keeps its root target as the `content`: an empty
+/// host is not a null MX.
 #[tokio::test]
 async fn upsert_sends_the_null_mx_with_the_root_target() {
 	let (provider, state) = proxied_mock(Vec::new()).await;
@@ -206,10 +206,9 @@ async fn upsert_sends_the_null_mx_with_the_root_target() {
 		.await
 		.expect("upsert");
 	let body = body_at(&state, 0);
-	assert_eq!(
-		body["data"],
-		serde_json::json!({ "priority": 0, "host": "." })
-	);
+	assert_eq!(body["content"], serde_json::json!("."));
+	assert_eq!(body["priority"], serde_json::json!(0));
+	assert!(body.get("data").is_none(), "{body}");
 	assert!(body.get("proxied").is_none(), "{body}");
 }
 

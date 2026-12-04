@@ -1,0 +1,61 @@
+From: Oficina Virtual <oficina@example.org>
+To: Carlos Rey <carlos.rey@example.net>
+Subject: Informe final y anexos
+Date: Tue, 03 Mar 2026 09:15:00 +0000
+Message-ID: <b2-nested@example.org>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="_000_MIXED_"
+
+--_000_MIXED_
+Content-Type: multipart/related; boundary="_001_REL_";
+ type="multipart/alternative"
+
+--_001_REL_
+Content-Type: multipart/alternative; boundary="_002_ALT_"
+
+--_002_ALT_
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Adjunto el informe final.
+
+--_002_ALT_
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+<html><body><p>Adjunto el informe final.</p><img src="cid:image001.png@01DC0002.AB12CD34"></body></html>
+
+--_002_ALT_--
+
+--_001_REL_
+Content-Type: image/png; name="image001.png"
+Content-Description: image001.png
+Content-Disposition: inline; filename="image001.png"; size=68;
+ creation-date="Tue, 03 Mar 2026 09:00:00 GMT"
+Content-ID: <image001.png@01DC0002.AB12CD34>
+Content-Transfer-Encoding: base64
+
+iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==
+--_001_REL_--
+
+--_000_MIXED_
+Content-Type: application/vnd.openxmlformats-officedocument.wordprocessingml.document;
+ name="Informe final (3) (1).docx"
+Content-Description: Informe final (3) (1).docx
+Content-Disposition: attachment; filename="Informe final (3) (1).docx"; size=42;
+ creation-date="Tue, 03 Mar 2026 09:00:00 GMT";
+ modification-date="Tue, 03 Mar 2026 09:10:00 GMT"
+Content-Transfer-Encoding: base64
+
+RG9jdW1lbnRvIGRlIHBydWViYSB1bm8uIERhdG9zIGludmVudGFkb3Mu
+--_000_MIXED_
+Content-Type: application/vnd.openxmlformats-officedocument.wordprocessingml.document;
+ name="Anexo datos (v2) (final).docx"
+Content-Description: Anexo datos (v2) (final).docx
+Content-Disposition: attachment; filename="Anexo datos (v2) (final).docx"; size=50;
+ creation-date="Tue, 03 Mar 2026 09:00:00 GMT";
+ modification-date="Tue, 03 Mar 2026 09:10:00 GMT"
+Content-Transfer-Encoding: base64
+
+RG9jdW1lbnRvIGRlIHBydWViYSBkb3MuIERhdG9zIGludmVudGFkb3MgdGFtYmllbi4=
+--_000_MIXED_--

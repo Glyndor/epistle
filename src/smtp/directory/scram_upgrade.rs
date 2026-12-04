@@ -55,6 +55,26 @@ impl super::Directory {
 		}
 	}
 
+	/// [`Self::maybe_rehash_password`] for an app password: `hash` is the one
+	/// that just verified `password` for the app password `label` of
+	/// `account`. Same best-effort rule; the answer to the login is already
+	/// decided.
+	pub(super) fn maybe_rehash_app_password(
+		&self,
+		account: &str,
+		label: &str,
+		hash: &str,
+		password: &str,
+	) {
+		let Some(upgrader) = self.scram_upgrader.as_ref() else {
+			return;
+		};
+		if crate::smtp::auth::cost::rewrite_cost(hash, crate::smtp::auth::cost::current()).is_some()
+		{
+			upgrader.rehash_app_password(account, label, hash, password);
+		}
+	}
+
 	/// Whether the runtime password policy on this directory is unicode
 	/// (so set-time and verify-time normalise via NFKC). The
 	/// `upgrade_scram` callback does not see the directory directly; the

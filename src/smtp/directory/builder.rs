@@ -73,6 +73,17 @@ impl Directory {
 		self
 	}
 
+	/// Attach the masked addresses that belong to an earlier holder of their
+	/// account's name. `resolve` answers them as an address nobody had, so
+	/// they do not fall through to a catch-all.
+	pub fn with_masked_rejected(mut self, entries: impl IntoIterator<Item = String>) -> Self {
+		self.masked_rejected = entries
+			.into_iter()
+			.map(|address| normalize(&address))
+			.collect();
+		self
+	}
+
 	/// Attach multi-target aliases (alias address → spec).
 	pub fn with_aliases(mut self, aliases: impl IntoIterator<Item = (String, AliasSpec)>) -> Self {
 		self.aliases = aliases

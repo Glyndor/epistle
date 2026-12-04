@@ -23,7 +23,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::storage::locked::{EditError, edit};
 
-use super::StoreError;
+use super::{AccountId, StoreError, same_holder};
+
+mod backfill;
 
 /// A single masked email address entry as persisted in `masked.json`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -32,6 +34,17 @@ pub struct MaskedAddress {
 	pub address: String,
 	/// Owning account name (lowercased).
 	pub account: String,
+	/// The identifier the owning account held when the address was made,
+	/// written beside the name. Absent for an address made before the
+	/// identifier existed, for an account that has none and for an account of
+	/// an external directory. A release that does not know the field ignores
+	/// it, so a rollback still reads the file.
+	#[serde(
+		default,
+		skip_serializing_if = "Option::is_none",
+		deserialize_with = "crate::directory_store::lenient_id"
+	)]
+	pub owner_id: Option<AccountId>,
 	/// Human-readable label (the user-supplied part, slugified).
 	pub label: String,
 	/// Creation time as epoch seconds.
@@ -120,6 +133,36 @@ impl MaskedAddressStore {
 			.map(|entry| entry.address.clone())
 	}
 
+	/// [`Self::entries`] without the addresses of an earlier holder of the
+	/// name: one whose `owner_id` differs from the identifier `current` gives
+	/// for its account is not served, so an account made again under the same
+	/// name does not take the addresses of the one that went. An address
+	/// without an `owner_id`, or an account `current` knows no identifier of,
+	/// is served as before.
+	pub fn entries_held(
+		&self,
+		current: impl Fn(&str) -> Option<AccountId>,
+	) -> Vec<(String, String)> {
+		self.entries
+			.values()
+			.filter(|entry| entry.enabled && same_holder(entry.owner_id, current(&entry.account)))
+			.map(|entry| (entry.address.clone(), entry.account.clone()))
+			.collect()
+	}
+
+	/// The addresses, enabled or not, of the entries that belong to an earlier
+	/// holder of their account's name: the ones [`Self::entries_held`] leaves
+	/// out because their `owner_id` differs from the identifier `current`
+	/// gives. The directory answers them as unknown instead of letting them
+	/// fall through to a catch-all.
+	pub fn rejected(&self, current: impl Fn(&str) -> Option<AccountId>) -> Vec<String> {
+		self.entries
+			.values()
+			.filter(|entry| !same_holder(entry.owner_id, current(&entry.account)))
+			.map(|entry| entry.address.clone())
+			.collect()
+	}
+
 	/// Every `(address, account)`, enabled or not.
 	pub(crate) fn all(&self) -> impl Iterator<Item = (String, String)> + '_ {
 		self.entries
@@ -136,10 +179,23 @@ impl MaskedAddressStore {
 	/// list-view rows: `(address, label, enabled, created_at, last_used_at)`.
 	/// Sorted by creation time so the listing is stable across calls.
 	pub fn list_for_account(&self, account: &str) -> Vec<MaskedAddressView> {
+		self.list_for_account_held(account, None)
+	}
+
+	/// [`Self::list_for_account`] without the entries of an earlier holder of
+	/// the name: one whose `owner_id` differs from `current`, the identifier
+	/// the account holds now, is not listed. With no `current` every entry of
+	/// the name is listed.
+	pub fn list_for_account_held(
+		&self,
+		account: &str,
+		current: Option<AccountId>,
+	) -> Vec<MaskedAddressView> {
+		let account = account.to_ascii_lowercase();
 		let mut rows: Vec<MaskedAddressView> = self
 			.entries
 			.values()
-			.filter(|entry| entry.account == account.to_ascii_lowercase())
+			.filter(|entry| entry.account == account && same_holder(entry.owner_id, current))
 			.map(MaskedAddressView::from)
 			.collect();
 		rows.sort_by(|a, b| {
@@ -167,6 +223,19 @@ impl MaskedAddressStore {
 	pub fn add(
 		&mut self,
 		account: &str,
+		label: &str,
+		domain: &str,
+		now: u64,
+	) -> Result<MaskedAddress, StoreError> {
+		self.add_owned(account, None, label, domain, now)
+	}
+
+	/// [`Self::add`] that also records `owner_id`, the identifier the account
+	/// holds, beside its name.
+	pub fn add_owned(
+		&mut self,
+		account: &str,
+		owner_id: Option<AccountId>,
 		label: &str,
 		domain: &str,
 		now: u64,
@@ -208,16 +277,18 @@ impl MaskedAddressStore {
 				let current = state
 					.addresses
 					.values()
-					.filter(|entry| entry.account == account)
+					.filter(|entry| {
+						entry.account == account && same_holder(entry.owner_id, owner_id)
+					})
 					.count();
 				if current >= max_per_account {
 					return Err(StoreError::LimitReached {
 						max: max_per_account,
 					});
 				}
-				let mut entry = Self::fresh_entry(&account, &slug, &label, domain, now)?;
+				let mut entry = Self::fresh_entry(&account, owner_id, &slug, &label, domain, now)?;
 				if state.addresses.contains_key(&entry.address) {
-					entry = Self::fresh_entry(&account, &slug, &label, domain, now)?;
+					entry = Self::fresh_entry(&account, owner_id, &slug, &label, domain, now)?;
 					if state.addresses.contains_key(&entry.address) {
 						return Err(StoreError::Invalid(
 							"cannot generate a unique masked address".to_string(),
@@ -245,6 +316,7 @@ impl MaskedAddressStore {
 	/// immutable for the CSPRNG.
 	fn fresh_entry(
 		account: &str,
+		owner_id: Option<AccountId>,
 		slug: &str,
 		label: &str,
 		domain: &str,
@@ -255,6 +327,7 @@ impl MaskedAddressStore {
 		Ok(MaskedAddress {
 			address,
 			account: account.to_string(),
+			owner_id,
 			label: label.trim().to_string(),
 			created_at: now,
 			enabled: true,
@@ -268,6 +341,19 @@ impl MaskedAddressStore {
 	pub fn set_enabled(
 		&mut self,
 		account: &str,
+		address: &str,
+		enabled: bool,
+	) -> Result<bool, StoreError> {
+		self.set_enabled_held(account, None, address, enabled)
+	}
+
+	/// [`Self::set_enabled`] that also requires the entry to belong to the
+	/// holder of the name now: one whose `owner_id` differs from `current` is
+	/// `NotFound` and is left as it is. With no `current` the name decides.
+	pub fn set_enabled_held(
+		&mut self,
+		account: &str,
+		current: Option<AccountId>,
 		address: &str,
 		enabled: bool,
 	) -> Result<bool, StoreError> {
@@ -290,7 +376,9 @@ impl MaskedAddressStore {
 				let entry = state
 					.addresses
 					.get(&key)
-					.filter(|entry| entry.account == account)
+					.filter(|entry| {
+						entry.account == account && same_holder(entry.owner_id, current)
+					})
 					.ok_or_else(|| StoreError::NotFound(format!("{account}/{address}")))?;
 				let was = entry.enabled;
 				if was == enabled {
@@ -315,6 +403,18 @@ impl MaskedAddressStore {
 	/// Remove an address owned by `account`. `NotFound` when the address does
 	/// not exist or belongs to another account.
 	pub fn remove(&mut self, account: &str, address: &str) -> Result<(), StoreError> {
+		self.remove_held(account, None, address)
+	}
+
+	/// [`Self::remove`] that also requires the entry to belong to the holder
+	/// of the name now: one whose `owner_id` differs from `current` is
+	/// `NotFound` and is kept. With no `current` the name decides.
+	pub fn remove_held(
+		&mut self,
+		account: &str,
+		current: Option<AccountId>,
+		address: &str,
+	) -> Result<(), StoreError> {
 		let account = account.to_ascii_lowercase();
 		let key = crate::util::address::normalize(address);
 		let new_state = edit(
@@ -333,7 +433,9 @@ impl MaskedAddressStore {
 				let address_owned_by_account = state
 					.addresses
 					.get(&key)
-					.filter(|entry| entry.account == account)
+					.filter(|entry| {
+						entry.account == account && same_holder(entry.owner_id, current)
+					})
 					.map(|entry| entry.address.clone())
 					.ok_or_else(|| StoreError::NotFound(format!("{account}/{address}")))?;
 				state.addresses.remove(&address_owned_by_account);
@@ -355,6 +457,17 @@ impl MaskedAddressStore {
 	/// file consistent with the in-memory state when a single account holds
 	/// many masks.
 	pub fn remove_all_for_account(&mut self, account: &str) -> Result<u32, StoreError> {
+		self.remove_all_for_account_held(account, None)
+	}
+
+	/// [`Self::remove_all_for_account`] that keeps the entries of an earlier
+	/// holder of the name: one whose `owner_id` differs from `current` is not
+	/// removed or counted. With no `current` every entry of the name goes.
+	pub fn remove_all_for_account_held(
+		&mut self,
+		account: &str,
+		current: Option<AccountId>,
+	) -> Result<u32, StoreError> {
 		let account = account.to_ascii_lowercase();
 		let mut removed: Option<u32> = None;
 		let new_state = edit(
@@ -371,7 +484,9 @@ impl MaskedAddressStore {
 			MaskedFile::default,
 			|state: &mut MaskedFile| -> Result<(), StoreError> {
 				let before = state.addresses.len();
-				state.addresses.retain(|_, entry| entry.account != account);
+				state.addresses.retain(|_, entry| {
+					entry.account != account || !same_holder(entry.owner_id, current)
+				});
 				removed = Some((before - state.addresses.len()) as u32);
 				Ok(())
 			},

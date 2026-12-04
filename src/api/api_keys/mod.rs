@@ -169,6 +169,17 @@ pub struct ApiKey {
 	/// (the default) leaves the key at the previous behaviour.
 	#[serde(default)]
 	pub account: Option<String>,
+	/// The identifier the account held when the key was made, written beside
+	/// `account`. Absent for a key made before the identifier existed, for a
+	/// key bound to no account and for an account that has none. A release
+	/// that does not know the field ignores it, so a rollback still reads the
+	/// file.
+	#[serde(
+		default,
+		skip_serializing_if = "Option::is_none",
+		deserialize_with = "crate::directory_store::lenient_id"
+	)]
+	pub account_id: Option<crate::directory_store::AccountId>,
 	/// Whether mail sent with this key gets `Auto-Submitted: auto-generated`
 	/// when the request omits the header.
 	#[serde(default)]
@@ -626,6 +637,7 @@ impl ApiKeyStore {
 	}
 }
 
+mod backfill;
 mod binding;
 mod grants;
 pub mod held;

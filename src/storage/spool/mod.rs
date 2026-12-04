@@ -24,6 +24,7 @@ mod recipients;
 pub use recipients::{RecipientState, RecipientStatus};
 mod envelope;
 mod envelope_io;
+mod fill;
 mod page;
 pub use page::Listed;
 mod store;
@@ -409,9 +410,14 @@ impl MessageSink for FsSpool {
 			evidence: None,
 			retain_days: 0,
 		};
-		self.store_with(&message, queue_id, &options)
-			.map(|_| ())
-			.map_err(|error| SinkError::Unavailable(error.to_string()))
+		self.store_stamped(
+			&message,
+			queue_id,
+			&options,
+			submission.account_id.of(account),
+		)
+		.map(|_| ())
+		.map_err(|error| SinkError::Unavailable(error.to_string()))
 	}
 }
 

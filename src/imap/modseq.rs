@@ -48,23 +48,31 @@ pub(super) fn read_counter(root: &Path, account_dir: &Path) -> u64 {
 /// same counter and hand out the same mod-sequence — RFC 7162 wants strictly
 /// increasing values — and the second rename would fail with ENOENT, so the
 /// client would be told the flags could not be stored although they were.
+///
+/// When the lock cannot be taken the call fails and the counter stays as it
+/// was: a value is never handed out without the lock.
+///
+/// A caller that must keep the lock beyond the increment (a STORE publishes
+/// the counter, the message stamp and the flags as one step) takes it with
+/// [`lock`] and calls [`next_counter_locked`] instead.
 pub(super) fn next_counter(root: &Path, account_dir: &Path) -> std::io::Result<u64> {
 	// The guard is held until the end of the function: the counter must not
 	// advance between the read and the write.
-	let _guard = match lock(root, account_dir) {
-		Ok(file) => Some(file),
-		Err(error) => {
-			// The lock cannot be taken: the counter advances without it, as it
-			// did before, and two stores of this mailbox can race.
-			tracing::warn!(
-				%error,
-				mailbox = %crate::log_id::path(account_dir),
-				"could not take the mailbox mod-sequence lock; advancing the counter without it"
-			);
-			None
-		}
-	};
-	let next = read_counter(root, account_dir) + 1;
+	let _guard = lock(root, account_dir)?;
+	next_counter_locked(root, account_dir)
+}
+
+/// [`next_counter`] for a caller that already holds [`lock`] on this mailbox.
+///
+/// The lock is not re-taken (a second handle on the same file would wait for
+/// the first one forever), so calling this without the lock reopens the race
+/// [`next_counter`] closes.
+pub(super) fn next_counter_locked(root: &Path, account_dir: &Path) -> std::io::Result<u64> {
+	// An exhausted counter is an error: wrapping would hand out a value a
+	// client already holds, and zero is not a valid mod-sequence.
+	let next = read_counter(root, account_dir)
+		.checked_add(1)
+		.ok_or_else(|| std::io::Error::other("the mod-sequence counter is exhausted"))?;
 	let path = state_file(account_dir, StateFile::ModseqCounter)?;
 	rooted_write::write_atomic(root, &path, next.to_string().as_bytes())?;
 	Ok(next)

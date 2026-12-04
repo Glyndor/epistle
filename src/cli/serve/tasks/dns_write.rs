@@ -7,6 +7,10 @@
 //! (`crate::dns::handoff`).
 
 use std::path::PathBuf;
+use std::sync::Arc;
+
+use crate::cli::serve::ServeRole;
+use crate::config::Config;
 
 /// Where the rotations write their records.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,5 +48,47 @@ impl DnsWrite {
 	/// every zone.
 	pub(in crate::cli) fn holds_credential(&self) -> bool {
 		matches!(self, DnsWrite::Direct)
+	}
+}
+
+/// Where the DKIM rotations write their records in this role.
+///
+/// The certificates container holds the DNS credential, so the `mail` role
+/// holds none: its rotations publish through the hand-off the other
+/// container serves, and the keys stay where they are.
+pub(in crate::cli::serve) fn dns_write_for_role(
+	role: ServeRole,
+	data_dir: &std::path::Path,
+) -> DnsWrite {
+	match role {
+		ServeRole::All => DnsWrite::Direct,
+		ServeRole::Mail => DnsWrite::Handoff(crate::dns::handoff::dir(data_dir)),
+		ServeRole::Certs => DnsWrite::Direct,
+	}
+}
+
+/// Start the shared-key and domain-key rotations for this server role.
+pub(in crate::cli::serve) fn spawn_rotations(
+	config: &Config,
+	role: ServeRole,
+	dkim_signer: &Option<crate::dkim::ReloadableSigner>,
+	domain_signers: &[crate::dkim::DomainSigner],
+	webhook: Option<&Arc<crate::webhook::Webhook>>,
+	live: &Arc<crate::editable::LiveConfig>,
+) {
+	if role.writes_dns() || config.dkim.is_some() {
+		// The rotations publish their records through the provider this
+		// process holds, or, with the certificates container on, through
+		// the hand-off the other container serves: that one holds the DNS
+		// credential, and this one holds the keys.
+		let write = dns_write_for_role(role, &config.data_dir);
+		super::spawn_dkim_rotation(config, dkim_signer, webhook.map(Arc::clone), &write);
+		super::spawn_domain_rotations(
+			config,
+			domain_signers,
+			webhook.map(Arc::clone),
+			&write,
+			live,
+		);
 	}
 }

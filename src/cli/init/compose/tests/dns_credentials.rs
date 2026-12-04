@@ -64,3 +64,58 @@ fn managed_dns_secret_is_mounted_only_in_mail() {
 			.is_none()
 	);
 }
+
+/// A provider that reads a credential from a file of its own (the
+/// service-account key of Google Cloud) needs it where the container that
+/// writes the zone reads it, next to the token file, now that `certs` no
+/// longer mounts the configuration directory the key may live in.
+#[test]
+fn the_credentials_file_of_a_provider_is_mounted_read_only_where_the_zone_is_written() {
+	let dir = tempfile::tempdir().unwrap();
+	let config = dir.path().join("mail.toml");
+	std::fs::write(
+		&config,
+		"hostname = 'mail.example.org'\ndata_dir = '/var/lib/epistle'\n\
+		 [dns]\nprovider = 'gcloud'\nzone = 'example.org'\n\
+		 token_file = '/etc/epistle/gcloud.token'\n\
+		 credentials_file = '/etc/epistle/gcloud-sa.json'\n",
+	)
+	.unwrap();
+	let mount = |path: &str| json!({"type": "bind", "source": path, "target": path, "read_only": true, "bind": {"selinux": "Z"}});
+	let mut answers = minimal_answers();
+	answers.config_path = config;
+	answers.dns = Some(DnsAnswers {
+		provider: "gcloud".into(),
+		zone: "example.org".into(),
+		token_file: Some("/etc/epistle/gcloud.token".into()),
+		..Default::default()
+	});
+
+	let whole = render(&answers, false);
+	let mounts = whole["services"]["mail"]["volumes"].as_array().unwrap();
+	assert!(
+		mounts.contains(&mount("/etc/epistle/gcloud.token")),
+		"{mounts:?}"
+	);
+	assert!(
+		mounts.contains(&mount("/etc/epistle/gcloud-sa.json")),
+		"{mounts:?}"
+	);
+
+	answers.services.certs = true;
+	let split = render(&answers, false);
+	let mounts = split["services"]["certs"]["volumes"].as_array().unwrap();
+	assert!(
+		mounts.contains(&mount("/etc/epistle/gcloud.token")),
+		"{mounts:?}"
+	);
+	assert!(
+		mounts.contains(&mount("/etc/epistle/gcloud-sa.json")),
+		"{mounts:?}"
+	);
+	let mail = split["services"]["mail"]["volumes"].as_array().unwrap();
+	assert!(
+		!mail.contains(&mount("/etc/epistle/gcloud-sa.json")),
+		"mail must not keep the credentials file once certs holds it: {mail:?}"
+	);
+}

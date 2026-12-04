@@ -129,9 +129,19 @@ pub async fn create(
 	// password was derived.
 	state
 		.store()
-		.add_if(account, || {
-			Principal::still_reaches_addresses(&state, &auth, Scope::ManageWrite, &addresses)
-		})
+		.add_if_with_name_conflict(
+			account,
+			|| Principal::still_reaches_addresses(&state, &auth, Scope::ManageWrite, &addresses),
+			// Decided on the account that holds the name under the store's
+			// lock: one outside the key's reach is not named.
+			|known, held| {
+				if !principal.is_unrestricted() && !principal.admits_account(known, held) {
+					StoreError::Invalid(super::scope::UNAVAILABLE.to_string())
+				} else {
+					StoreError::Duplicate(name.clone())
+				}
+			},
+		)
 		.map_err(store_error)?;
 	Ok(Json(Created { created: name }))
 }

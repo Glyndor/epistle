@@ -49,6 +49,29 @@ async fn invalid_signed_claims_are_401_with_an_identical_generic_body() {
 }
 
 #[tokio::test]
+async fn a_claim_naming_another_account_identifier_is_401_with_the_generic_body() {
+	let dir = tempfile::tempdir().unwrap();
+	let state = world(dir.path());
+	let valid = claims(&state);
+	let app = router(state.clone());
+	let (_, expected) = request(&app, "GET", "/jmap/session", "invalid-bearer", Value::Null).await;
+	for replacement in [
+		Value::Null,
+		json!(7),
+		json!("not-an-identifier"),
+		// A well-formed identifier that the account does not hold.
+		json!(crate::directory_store::AccountId::new().to_string()),
+	] {
+		let mut invalid = valid.clone();
+		invalid["aid"] = replacement;
+		let token = signed(&state, &invalid);
+		let (status, body) = request(&app, "GET", "/jmap/session", &token, Value::Null).await;
+		assert_eq!(status, StatusCode::UNAUTHORIZED);
+		assert_eq!(body, expected);
+	}
+}
+
+#[tokio::test]
 async fn another_key_tampering_and_algorithm_downgrades_fail_closed() {
 	let dir = tempfile::tempdir().unwrap();
 	let state = world(dir.path());
@@ -199,4 +222,20 @@ fn oauth_principal_diagnostics_do_not_print_token_or_claim_contents() {
 	] {
 		assert!(!diagnostic.contains(secret));
 	}
+}
+
+#[tokio::test]
+async fn a_token_that_names_no_identifier_is_refused_for_an_account_that_holds_one() {
+	let dir = tempfile::tempdir().unwrap();
+	let state = world(dir.path());
+	let app = router(state.clone());
+	let (_, expected) = request(&app, "GET", "/jmap/session", "invalid-bearer", Value::Null).await;
+	// As the release before the identifiers issued it.
+	let legacy = issued_with(&state, "bob", None, "read");
+	let (status, body) = request(&app, "GET", "/jmap/session", &legacy, Value::Null).await;
+	assert_eq!(status, StatusCode::UNAUTHORIZED);
+	assert_eq!(body, expected);
+	let current = issued(&state, "bob", "read");
+	let (status, _) = request(&app, "GET", "/jmap/session", &current, Value::Null).await;
+	assert_eq!(status, StatusCode::OK);
 }

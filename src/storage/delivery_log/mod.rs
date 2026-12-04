@@ -170,7 +170,26 @@ impl DeliveryLog {
 	/// the first write of the day; subsequent writes reuse it. A no-op
 	/// when the log is disabled, so callers can keep the call site the
 	/// same regardless of configuration.
+	///
+	/// The identifier the record's account holds is written next to its name
+	/// (`account_id`) when the process knows one.
 	pub fn append(&self, record: &DeliveryRecord) -> std::io::Result<()> {
+		let account_id = record
+			.account
+			.as_deref()
+			.and_then(crate::directory_store::current_id);
+		self.append_stamped(record, account_id)
+	}
+
+	/// [`DeliveryLog::append`] writing `account_id` next to the account name:
+	/// the identifier the record's account held when what it records happened
+	/// (a queue entry keeps the one it was queued under), not the one whoever
+	/// holds the name now has. `None` writes none.
+	pub(crate) fn append_stamped(
+		&self,
+		record: &DeliveryRecord,
+		account_id: Option<crate::directory_store::AccountId>,
+	) -> std::io::Result<()> {
 		if !self.is_enabled() {
 			return Ok(());
 		}
@@ -195,7 +214,7 @@ impl DeliveryLog {
 		let mut file = options.open(&path)?;
 		// The record and its newline go out in one write: `O_APPEND` makes a
 		// single write atomic against another writer of the same file, not two.
-		let mut line = serde_json::to_vec(record).map_err(std::io::Error::other)?;
+		let mut line = stamp::json(record, account_id).map_err(std::io::Error::other)?;
 		line.push(b'\n');
 		file.write_all(&line)?;
 		file.sync_all()?;
@@ -284,11 +303,38 @@ impl DeliveryLog {
 	pub fn list_between<F>(
 		&self,
 		limit: Option<usize>,
-		(since, until): (Option<u64>, Option<u64>),
+		window: (Option<u64>, Option<u64>),
 		mut filter: F,
 	) -> std::io::Result<Vec<DeliveryRecord>>
 	where
 		F: FnMut(&DeliveryRecord) -> bool,
+	{
+		self.scan(limit, window, |record, _| filter(record))
+	}
+
+	/// [`DeliveryLog::list`] whose `filter` also sees the identifier the line
+	/// kept for the account it names (`None` for a line that holds none), so
+	/// that a reader who hands records to the account that reaches them can
+	/// tell the account that wrote one from a later one of the same name.
+	pub fn list_with_ids<F>(
+		&self,
+		limit: Option<usize>,
+		filter: F,
+	) -> std::io::Result<Vec<DeliveryRecord>>
+	where
+		F: FnMut(&DeliveryRecord, Option<crate::directory_store::AccountId>) -> bool,
+	{
+		self.scan(limit, (None, None), filter)
+	}
+
+	fn scan<F>(
+		&self,
+		limit: Option<usize>,
+		(since, until): (Option<u64>, Option<u64>),
+		mut filter: F,
+	) -> std::io::Result<Vec<DeliveryRecord>>
+	where
+		F: FnMut(&DeliveryRecord, Option<crate::directory_store::AccountId>) -> bool,
 	{
 		let mut out: Vec<DeliveryRecord> = Vec::new();
 		if !self.root.is_dir() {
@@ -336,17 +382,17 @@ impl DeliveryLog {
 				if line.is_empty() {
 					continue;
 				}
-				let record: DeliveryRecord = match serde_json::from_slice(&line) {
-					Ok(record) => record,
+				let stored: Stored = match serde_json::from_slice(&line) {
+					Ok(stored) => stored,
 					Err(error) => {
 						tracing::warn!(file = %file.display(), %error, "delivery log line did not parse");
 						continue;
 					}
 				};
-				if !filter(&record) {
+				if !filter(&stored.record, stored.account_id) {
 					continue;
 				}
-				out.push(record);
+				out.push(stored.record);
 				if let Some(cap) = limit
 					&& out.len() >= cap
 				{
@@ -358,8 +404,12 @@ impl DeliveryLog {
 	}
 }
 
+mod fill;
 mod lines;
+mod read;
+mod stamp;
 use lines::{Line, MAX_LINE_BYTES, day_in_window, read_capped_line};
+use read::Stored;
 
 mod day;
 pub use day::{MAX_LINE, day_name};

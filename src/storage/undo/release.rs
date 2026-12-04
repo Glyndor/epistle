@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use super::UndoStore;
 use super::frame::Held;
-use crate::smtp::sink::{MessageSink, SinkError};
+use crate::smtp::sink::{MessageSink, SinkError, Submission, SubmitterId};
 
 /// How often the releaser looks for submissions that are due.
 const TICK: Duration = Duration::from_secs(1);
@@ -104,10 +104,13 @@ impl Releaser {
 
 	fn release_one(&self, held: &Held, now: u64) -> std::io::Result<Outcome> {
 		let copy = held.message.clone();
-		match self
-			.inner
-			.submit(copy, held.id, &held.account, &held.submission)
-		{
+		// The queue entry is written under the identifier the account held
+		// when it submitted, not the one whoever holds the name has now.
+		let submission = Submission {
+			account_id: SubmitterId::Captured(held.account_id),
+			..held.submission.clone()
+		};
+		match self.inner.submit(copy, held.id, &held.account, &submission) {
 			Ok(()) => {
 				self.store.finish(held, now)?;
 				Ok(Outcome::Released)

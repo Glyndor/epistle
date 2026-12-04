@@ -12,8 +12,13 @@
 //! The authorization server built into epistle is the exception. It signs
 //! with a key of its own, names the account in `sub` and has already asked
 //! for the second factor when it issued the token, so a verifier configured
-//! with that key reads `sub` as the account and counts the factor as met.
+//! with that key reads `sub` as the account and counts the factor as met. The
+//! token also carries, in `aid`, the internal identifier the account held when
+//! it was issued, and the identity keeps it: the account that takes a removed
+//! one's name holds another identifier, and the token is not its token (see
+//! [`Verified::account`]).
 
+use crate::directory_store::AccountId;
 use crate::jwt::Claims;
 
 /// What the operator declared about the identity provider, and whether the
@@ -36,29 +41,41 @@ pub(super) struct IdentityPolicy {
 pub enum Verified {
 	/// A mailbox address the provider vouched for.
 	Address(String),
-	/// An account name that epistle's own authorization server issued the
-	/// token for.
-	Account(String),
+	/// An account that epistle's own authorization server issued the token for.
+	Account {
+		/// The name of the account.
+		name: String,
+		/// The identifier the account held when the token was issued, when it
+		/// held one.
+		id: Option<AccountId>,
+	},
 }
 
 impl Verified {
 	/// The text of the identity, whichever kind it is.
 	pub fn as_str(&self) -> &str {
 		match self {
-			Verified::Address(text) | Verified::Account(text) => text,
+			Verified::Address(text) | Verified::Account { name: text, .. } => text,
 		}
 	}
 
 	/// The local account this identity names, by an exact lookup: an address
 	/// only through the address of an account, and never through a
-	/// catch-all, a masked address or a sub-address.
+	/// catch-all, a masked address or a sub-address. A token of the built-in
+	/// server names the account that held its identifier: when the account
+	/// with that name holds another one now, or one where the token names
+	/// none, it is the token of an account that no longer exists and names
+	/// nobody.
 	pub fn account(&self, directory: &crate::smtp::directory::Directory) -> Option<String> {
 		match self {
 			Verified::Address(text) => {
 				let address = crate::smtp::address::Address::parse(text).ok()?;
 				directory.resolve_exact(&address)
 			}
-			Verified::Account(name) => directory.named_account(name),
+			Verified::Account { name, id } => {
+				let account = directory.named_account(name)?;
+				directory.holds_identity(&account, *id).then_some(account)
+			}
 		}
 	}
 }
@@ -74,6 +91,8 @@ pub(super) enum Refusal {
 	EmailNotVerified,
 	/// A token of the built-in server with no `sub`.
 	NoSubject,
+	/// A token of the built-in server whose `aid` is not an account identifier.
+	BadAccountId,
 }
 
 impl Refusal {
@@ -86,6 +105,7 @@ impl Refusal {
 			}
 			Refusal::EmailNotVerified => "the provider says the email is not verified",
 			Refusal::NoSubject => "the token has no sub claim",
+			Refusal::BadAccountId => "the token's aid claim is not an account identifier",
 		}
 	}
 }
@@ -94,10 +114,20 @@ impl IdentityPolicy {
 	/// The identity of `claims` under this policy.
 	pub(super) fn identity(&self, claims: &Claims) -> Result<Verified, Refusal> {
 		if self.own_tokens {
-			return claims
-				.string("sub")
-				.map(|name| Verified::Account(name.to_string()))
-				.ok_or(Refusal::NoSubject);
+			let name = claims.string("sub").ok_or(Refusal::NoSubject)?;
+			let id = match claims.raw.get("aid") {
+				None => None,
+				Some(value) => Some(
+					value
+						.as_str()
+						.and_then(|text| text.parse::<AccountId>().ok())
+						.ok_or(Refusal::BadAccountId)?,
+				),
+			};
+			return Ok(Verified::Account {
+				name: name.to_string(),
+				id,
+			});
 		}
 		let email = claims.string("email").ok_or(Refusal::NoEmail)?;
 		match claims.raw.get("email_verified") {

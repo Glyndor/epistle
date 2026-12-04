@@ -31,6 +31,7 @@ fn accept_aged(root: &std::path::Path, id: &str, recipients: &[&str], age: u64) 
 			Entry::Accepted(Accepted {
 				spool_id: id.parse().expect("uuid"),
 				account: "notices".into(),
+				account_id: None,
 				tenant: None,
 				class: MailClass::Transactional,
 				from: "notices@example.org".into(),

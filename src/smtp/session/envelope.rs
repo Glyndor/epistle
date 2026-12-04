@@ -211,6 +211,9 @@ impl Session {
 		if let Some(refusal) = self.scope_refusal(&address, &resolution) {
 			return Action::Continue(refusal);
 		}
+		if let Some(refusal) = self.rules_refusal(&address, &resolution) {
+			return Action::Continue(refusal);
+		}
 		match &resolution {
 			// Foreign domains are relayed only for authenticated users.
 			Resolution::NotLocal => {

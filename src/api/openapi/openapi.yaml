@@ -309,7 +309,7 @@ paths:
         keyed by area (`config`, `ports`, `tls`, `dns`, `db`, `api_keys`,
         `antivirus`, `antispam`, `queue`, `disk`, `spool`, `storage_keys`,
         `subid`, `boot`, `warmup`, `resources`, `clock`, `evidence`,
-        `deliverability`), each with `status` (`ok`, `warn`, `fail`), a
+        `deliverability`, `argon2`), each with `status` (`ok`, `warn`, `fail`), a
         `detail` and its `items`. The answer is `200` whatever the areas find:
         the command's exit code has no HTTP counterpart. The areas run against
         the configuration the server runs with, each is cut off after 60
@@ -1338,7 +1338,10 @@ paths:
         key's domains, name available, tenant `max_accounts`, password policy
         (12 to 64 printable ASCII characters, not in the bundled breach
         list), then the store (duplicate name or address, unknown domain,
-        malformed name). Answers `200`, not `201`.
+        malformed name, or a name that still has data on disk from an
+        account that no longer exists, which is `400 invalid_input` naming
+        what is left; `epistle account purge-trace` clears it). Answers
+        `200`, not `201`.
       x-epistle-scope: [manage:write]
       requestBody:
         required: true
@@ -2896,8 +2899,13 @@ paths:
         "403":
           description: |-
             `forbidden_from`: the sender is not an address the credential may
-            act for. `sending_off`: the account's send switch is off. Also
-            `forbidden` when the bound account is disabled or gone.
+            act for. `sending_off`: the account's send switch is off.
+            `recipient_not_allowed`: a recipient is not admitted by the
+            account's `allow-to` list or is on its `deny-to` list, a
+            `deny_recipients` list of its scopes names it, or a local
+            recipient's `allow_from` or `deny_from` list does not accept the
+            sender. Also `forbidden` when the bound account is disabled or
+            gone.
           content:
             application/json:
               schema:
@@ -4357,6 +4365,9 @@ components:
       type: object
       required: [changed, domain, reload]
       properties:
+        archived:
+          type: string
+          description: Present only when removed domain DKIM keys could not be archived; the server log holds the reason and server paths, never the response.
         changed:
           type: boolean
         domain:
@@ -4500,8 +4511,8 @@ components:
               type: string
               description: |-
                 Stable, for programs. One of `unauthenticated` (401),
-                `forbidden`, `forbidden_from` and `sending_off` (403), `not_found` (404),
-                `invalid_input` (400), `conflict`, `already_sent` and `limit_reached`
+                `forbidden`, `forbidden_from`, `sending_off` and
+                `recipient_not_allowed` (403), `not_found` (404), `invalid_input` (400), `conflict`, `already_sent` and `limit_reached`
                 (409), `message_too_large`
                 and `scan_too_large` (413), `virus_detected`,
                 `attachment_refused`, `too_many_header_fields` and
@@ -5028,6 +5039,10 @@ components:
       type: object
       required: [name, display_name, addresses, dynamic]
       properties:
+        id:
+          type: string
+          format: uuid
+          description: The account's internal identifier, a UUID version 7 given once and never reused. Left out for an account that has none yet and for one of an external directory. Opaque; not a credential, and no request takes it.
         name:
           type: string
         display_name:

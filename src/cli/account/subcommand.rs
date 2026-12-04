@@ -62,6 +62,22 @@ pub enum Subcommand {
 		#[arg(long, short = 'y')]
 		yes: bool,
 	},
+	/// Delete the data a name left on disk after its account went away.
+	///
+	/// An account removed outside `account remove` (cut from `mail.toml`,
+	/// dropped from the SQL or LDAP directory) leaves its mailbox, blobs,
+	/// correspondents and suppression list. A new account cannot take the name
+	/// until they are gone, and so are the app passwords and API keys bound to
+	/// it. Refused while any account holds the name. Needs the server stopped.
+	PurgeTrace {
+		/// The name the data was left under.
+		#[arg(value_name = "NAME", value_parser = crate::cli::account::name::parse_exact)]
+		name: String,
+		/// Skip the interactive confirmation. A non-interactive run without
+		/// `--yes` is refused with exit code 2.
+		#[arg(long, short = 'y')]
+		yes: bool,
+	},
 	/// Change an account's password.
 	///
 	/// Update the password for an account: asked twice with echo off on a
@@ -157,6 +173,30 @@ pub enum Subcommand {
 		#[arg(value_name = "STATE")]
 		state: String,
 	},
+	/// Accept mail to the account only from these senders.
+	///
+	/// Adds addresses (`user@example.com`), domains (`example.com`) or
+	/// subdomains (`*.example.com`) to the list of envelope senders the account
+	/// accepts. An empty list accepts everybody. A sender on the list must also
+	/// have passed SPF or DKIM, or be a local account that signed in. `--remove`
+	/// takes entries off.
+	AllowFrom(EntriesArgs),
+	/// Let the account send only to these recipients.
+	///
+	/// Adds addresses, domains or subdomains to the list of recipients the
+	/// account may send to, over SMTP submission. An empty list allows every
+	/// recipient. `--remove` takes entries off.
+	AllowTo(EntriesArgs),
+	/// Refuse mail to the account from these senders.
+	///
+	/// A deny entry wins over an allow entry. `--remove` takes entries off.
+	DenyFrom(EntriesArgs),
+	/// Forbid the account to send to these recipients.
+	///
+	/// A deny entry wins over an allow entry. `--remove` takes entries off.
+	DenyTo(EntriesArgs),
+	/// Manage the allow and deny lists as a whole.
+	Rules(RulesArgs),
 	/// Print the public view of an account, never its secrets.
 	///
 	/// Print the public view of an account (addresses, disabled, quota,
@@ -171,8 +211,10 @@ pub enum Subcommand {
 	},
 	/// Map a log pseudonym back to the account it stands for.
 	///
-	/// Map a log pseudonym (`acct-` plus 12 hex characters) back to the account
-	/// it stands for, using this server's pseudonym key.
+	/// Map a log pseudonym (`acct-` plus 32 hex characters, or 12 for the
+	/// older name-derived form) back to the account it stands for, using this
+	/// server's pseudonym key. A pseudonym of a removed account answers with
+	/// its name marked `(removed)`.
 	FindLogId {
 		/// The pseudonym as it appears in the server log.
 		#[arg(value_name = "LOG_ID")]

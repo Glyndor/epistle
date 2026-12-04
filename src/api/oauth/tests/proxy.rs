@@ -176,6 +176,7 @@ async fn oauth_retry_after_matches_poll_deadline_and_grant_expiry() {
 					scopes: crate::api::oauth::scopes::Scopes::requested(None).unwrap(),
 					user_code: format!("USER-{n}"),
 					approved_account: None,
+					approved_id: None,
 					expires_at: now + 47 + n,
 					next_poll_at: now + 47,
 					client: Some(device::client_bucket("192.0.2.1".parse().unwrap())),
@@ -227,6 +228,7 @@ async fn oauth_password_checks_use_the_forwarded_client_address() {
 				expires_at: None,
 				ip_cidr: Some("198.51.100.0/24".into()),
 				save_sent: None,
+				account_id: None,
 			},
 		)
 		.unwrap();
@@ -240,6 +242,7 @@ async fn oauth_password_checks_use_the_forwarded_client_address() {
 			scopes: crate::api::oauth::scopes::Scopes::requested(None).unwrap(),
 			user_code: "USER-CODE".into(),
 			approved_account: None,
+			approved_id: None,
 			expires_at: now + 600,
 			next_poll_at: 0,
 			client: None,

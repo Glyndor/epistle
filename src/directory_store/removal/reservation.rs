@@ -16,7 +16,7 @@
 
 use std::path::Path;
 
-use super::super::{AccountStore, DynamicAccount, DynamicFile, StoreError};
+use super::super::{AccountId, AccountStore, DynamicAccount, DynamicFile, StoreError};
 use crate::storage::lock::FileLock;
 use crate::util::path_component::DigestName;
 use crate::util::path_containment::contained;
@@ -30,6 +30,9 @@ pub(super) struct Reserved {
 	pub(super) token: String,
 	/// The addresses the account held when it was reserved.
 	pub(super) addresses: Vec<String>,
+	/// The identifier the account held when it was reserved, which tells its
+	/// queue from that of an earlier or later account of the same name.
+	pub(super) id: Option<AccountId>,
 }
 
 /// The accounts a write must leave where they are, each with its token, its
@@ -97,24 +100,42 @@ impl AccountStore {
 	pub(super) fn reserve_removal(
 		&self,
 		name: &str,
+		data_dir: &Path,
 		authorize: impl FnOnce(&DynamicAccount) -> bool,
 	) -> Result<Reserved, StoreError> {
 		let token = uuid::Uuid::now_v7().to_string();
 		let mut addresses = Vec::new();
+		let mut id = None;
 		self.mutate_store_except(Some(name), |state| {
 			let account = state
 				.accounts
 				.iter()
 				.find(|account| account.name == name)
 				.ok_or_else(|| StoreError::NotFound(name.to_string()))?;
+			// Asked first, so a caller that may not remove the account learns
+			// nothing about the stores it would have to read.
 			if !authorize(account) {
 				return Err(StoreError::NotFound(name.to_string()));
 			}
+			// Read under the same lock as the reservation and before it is made:
+			// a store that cannot be understood stops the removal before anything
+			// of the account changes, the account included. Reading writes nothing,
+			// so a failure leaves the file as it was.
+			super::check_stores(data_dir)?;
+			// Found out before anything is destroyed: the removal retires the
+			// account's identifier at its end and cannot do it with a
+			// registry that cannot be read.
+			self.check_account_id_registry()?;
 			addresses.clone_from(&account.addresses);
+			id = account.id;
 			state.removals.insert(name.to_string(), token.clone());
 			Ok(())
 		})?;
-		Ok(Reserved { token, addresses })
+		Ok(Reserved {
+			token,
+			addresses,
+			id,
+		})
 	}
 
 	/// Remove the account the removal named `token` holds, and its
@@ -124,11 +145,19 @@ impl AccountStore {
 			if state.removals.get(name).map(String::as_str) != Some(token) {
 				return Err(StoreError::BeingRemoved(name.to_string()));
 			}
+			let held = state
+				.accounts
+				.iter()
+				.find(|account| account.name == name)
+				.and_then(|account| account.id);
 			let before = state.accounts.len();
 			state.accounts.retain(|account| account.name != name);
 			if state.accounts.len() == before {
 				return Err(StoreError::NotFound(name.to_string()));
 			}
+			// The identifier is retired in the same critical section, so a
+			// name taken again after this removal starts with a new one.
+			self.retire_account_id(name, held)?;
 			state.removals.remove(name);
 			Ok(())
 		})

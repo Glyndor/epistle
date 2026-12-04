@@ -1,5 +1,6 @@
 //! A self-referring directory must fail closed, without chasing its URL.
 mod limits;
+mod origin_stall;
 mod peer;
 mod raw;
 

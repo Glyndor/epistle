@@ -7,7 +7,9 @@ use super::address_tokenizer::{find_angle_addr, split_top_level};
 use crate::util::encoded_word;
 pub(super) use crate::util::header::header_value;
 use crate::util::header::sanitize_header_value;
+use message_ids::message_ids;
 
+pub(super) mod message_ids;
 pub(super) mod mime;
 
 #[cfg(test)]
@@ -115,7 +117,9 @@ pub(super) fn email_object(
 		"bcc": address_list(header("bcc").as_deref()),
 		"replyTo": address_list(header("reply-to").as_deref()),
 		"sender": address_list(header("sender").as_deref()),
-		"messageId": header("message-id").map(|m| vec![m]),
+		"messageId": message_ids(header("message-id").as_deref()),
+		"inReplyTo": message_ids(header("in-reply-to").as_deref()),
+		"references": message_ids(header("references").as_deref()),
 	});
 	// Move the bounded MIME tree without recursively serializing it again.
 	if let (Some(email), Value::Object(mime)) = (email.as_object_mut(), mime) {

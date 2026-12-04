@@ -105,7 +105,11 @@ pub(crate) fn regenerate_in(
 	let running_certs = document["services"]
 		.get("certs")
 		.filter(|certs| certs.is_object());
-	let forwarding = dns_forwarding(running_certs.unwrap_or(mail), &config_dir, data_dir);
+	// The token the configuration names for a single `[dns]` table is the
+	// one in effect: what the compose file carried is only the fallback for
+	// a configuration that cannot be read or names none.
+	let forwarding = super::compose::dns_credentials::single_table(&config_path)
+		.or_else(|| dns_forwarding(running_certs.unwrap_or(mail), &config_dir, data_dir));
 	let mut answers = Answers {
 		mode: Mode::Manual,
 		hostname: String::new(),
@@ -205,7 +209,7 @@ pub(crate) fn regenerate_in(
 
 /// The config path `mail` serves: the argument after `--config` in its
 /// command.
-fn served_config(mail: &Value) -> Result<PathBuf, String> {
+pub(in crate::cli::init) fn served_config(mail: &Value) -> Result<PathBuf, String> {
 	let command: Vec<&str> = mail["command"]
 		.as_array()
 		.map(|items| items.iter().filter_map(Value::as_str).collect())
@@ -235,6 +239,7 @@ fn dns_forwarding(service: &Value, config_dir: &Path, data_dir: &Path) -> Option
 			.parent()
 			.map(Path::to_path_buf)
 			.unwrap_or_default(),
+		crate::cli::init::certs_config::dir(data_dir),
 	];
 	let token_env = mail["environment"].as_object().and_then(|environment| {
 		environment

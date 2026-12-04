@@ -20,6 +20,8 @@ use super::BlobError;
 use super::{BlobAccount, BlobBackend};
 use crate::api::jmap::blob_path;
 
+mod purge;
+
 /// `Send + Sync` future alias specific to this module, kept narrow so the
 /// trait surface in `blob_backend.rs` does not grow boilerplate. Uses
 /// `'static` because the `BlobBackend` methods take borrowed args that get
@@ -136,5 +138,25 @@ impl BlobBackend for FsBackend {
 			let walked = blob_path::walk(&inner.data_dir);
 			Ok(walked.into_iter().map(|(id, _)| id).collect())
 		})
+	}
+
+	fn check_usable(&self) -> BoxFuture<'static, ()> {
+		let inner = self.inner.clone();
+		Box::pin(async move {
+			// A store never written to has no folder yet: that is a store
+			// that can be listed. Anything else that stops the folder from
+			// being read is what `list` and `purge_account` would hit.
+			match std::fs::read_dir(blob_path::blob_root(&inner.data_dir)) {
+				Ok(_) => Ok(()),
+				Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+				Err(error) => Err(BlobError::Io(error)),
+			}
+		})
+	}
+
+	fn purge_account(&self, account: &BlobAccount) -> BoxFuture<'static, u64> {
+		let account = account.clone();
+		let inner = self.inner.clone();
+		Box::pin(async move { purge::account(&inner.data_dir, &account).map_err(BlobError::Io) })
 	}
 }

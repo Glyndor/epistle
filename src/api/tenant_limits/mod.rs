@@ -18,7 +18,8 @@
 //! - **`submission_rate_limit_per_min`**: aggregate submission rate, on top
 //!   of the existing per-account limiter. Both must pass.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt;
 use std::sync::{Arc, Mutex};
 
 use crate::api::jmap;
@@ -27,12 +28,17 @@ use crate::directory_store::AccountStore;
 use crate::limits::TenantAccountCaps;
 use crate::smtp::ratelimit::SendLimiter;
 use crate::storage::MessageCrypto;
+use crate::tenant_ids::{TenantId, TenantIds};
 
 /// The runtime view of one tenant: the static limits plus a per-tenant
 /// aggregate submission limiter shared across every SMTP listener and the
 /// built-in OAuth submission path.
 #[derive(Clone, Debug)]
 pub struct TenantRuntime {
+	/// The tenant's identifier. For a tenant without a name it is made from
+	/// the tenant's position in the configuration and lasts one run: see
+	/// [`crate::tenant_ids`].
+	pub id: TenantId,
 	/// The configured limit values (immutable after startup).
 	pub config: Tenant,
 	/// Aggregate submission limiter, present only when
@@ -75,7 +81,7 @@ impl Drop for AggregateReservation {
 
 impl TenantRuntime {
 	/// Build the runtime from the static config.
-	fn from_config(config: Tenant) -> Self {
+	fn from_config(id: TenantId, config: Tenant) -> Self {
 		let domains_lc = config
 			.domains
 			.iter()
@@ -88,6 +94,7 @@ impl TenantRuntime {
 			.submission_rate_limit_per_min
 			.map(|_| Arc::new(SendLimiter::for_authenticated_keys(60)));
 		TenantRuntime {
+			id,
 			config,
 			send_limiter,
 			domains_lc,
@@ -114,35 +121,56 @@ impl TenantRuntime {
 /// returns `Ok` because the search map is empty.
 #[derive(Default, Clone, Debug)]
 pub struct TenantLimits {
-	/// One entry per `[[tenant]]`. The order mirrors the config file, which
-	/// matters only for deterministic error messages.
-	tenants: Vec<TenantRuntime>,
-	/// Reverse index: domain (lowercased) → position in `tenants`.
-	by_domain: HashMap<String, usize>,
+	/// One entry per `[[tenant]]`, by the tenant's identifier. Nothing is
+	/// indexed by the position of the block in the configuration, so
+	/// reordering the blocks does not change which tenant a counter belongs
+	/// to.
+	tenants: BTreeMap<TenantId, TenantRuntime>,
+	/// Reverse index: domain (lowercased) → the tenant that owns it.
+	by_domain: HashMap<String, TenantId>,
 	/// The cap each tenant puts on the accounts it holds. The same rule the
 	/// account store applies inside the write that adds one, so the early
 	/// check and the locked write refuse alike.
 	accounts: TenantAccountCaps,
 }
 
+/// No configured tenant holds this identifier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnknownTenant(pub TenantId);
+
+impl fmt::Display for UnknownTenant {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		write!(f, "no configured tenant holds the identifier {}", self.0)
+	}
+}
+
+impl std::error::Error for UnknownTenant {}
+
 impl TenantLimits {
-	/// Build the runtime from the static config. An empty `tenants` slice
+	/// Build the runtime from the static config, with identifiers that no
+	/// registry stores (see [`TenantIds::derived`]): for tests and for
+	/// callers that run without a data directory. The server builds it with
+	/// [`TenantLimits::from_config_with_ids`].
+	pub fn from_config(tenants: &[Tenant]) -> Self {
+		Self::from_config_with_ids(tenants, &TenantIds::derived(tenants))
+	}
+
+	/// Build the runtime from the static config, each tenant under the
+	/// identifier `ids` holds for its position. An empty `tenants` slice
 	/// produces the identity `TenantLimits`, which short-circuits every check
 	/// to "no cap" — the pre-tenancy behaviour is preserved bit for bit.
-	pub fn from_config(tenants: &[Tenant]) -> Self {
+	pub fn from_config_with_ids(tenants: &[Tenant], ids: &TenantIds) -> Self {
 		if tenants.is_empty() {
 			return TenantLimits::default();
 		}
-		let runtimes: Vec<TenantRuntime> = tenants
-			.iter()
-			.cloned()
-			.map(TenantRuntime::from_config)
-			.collect();
-		let mut by_domain: HashMap<String, usize> = HashMap::new();
-		for (index, runtime) in runtimes.iter().enumerate() {
+		let mut runtimes: BTreeMap<TenantId, TenantRuntime> = BTreeMap::new();
+		let mut by_domain: HashMap<String, TenantId> = HashMap::new();
+		for (position, tenant) in tenants.iter().enumerate() {
+			let runtime = TenantRuntime::from_config(ids.at(position), tenant.clone());
 			for domain in &runtime.domains_lc {
-				by_domain.insert(domain.clone(), index);
+				by_domain.insert(domain.clone(), runtime.id);
 			}
+			runtimes.insert(runtime.id, runtime);
 		}
 		TenantLimits {
 			tenants: runtimes,
@@ -157,38 +185,39 @@ impl TenantLimits {
 		self.tenants.is_empty()
 	}
 
-	/// All configured tenants, in config-file order.
-	pub fn tenants(&self) -> &[TenantRuntime] {
+	/// All configured tenants, by identifier.
+	pub fn tenants(&self) -> &BTreeMap<TenantId, TenantRuntime> {
 		&self.tenants
 	}
 
-	/// The index of the configured tenant that owns `domain` (any case), or
-	/// `None` when no configured tenant owns it. The index names the tenant
-	/// itself, not the domain: every domain of one tenant answers the same,
-	/// so a caller can tell one tenant from another whatever domains it
+	/// The identifier of the configured tenant that owns `domain` (any case),
+	/// or `None` when no configured tenant owns it. The identifier names the
+	/// tenant itself, not the domain: every domain of one tenant answers the
+	/// same, so a caller can tell one tenant from another whatever domains it
 	/// looks at.
-	pub fn tenant_index_of_domain(&self, domain: &str) -> Option<usize> {
+	pub fn tenant_id_of_domain(&self, domain: &str) -> Option<TenantId> {
 		self.by_domain.get(&domain.to_ascii_lowercase()).copied()
 	}
 
-	/// Every tenant that owns at least one of `addresses`, in config order.
-	/// Used by quota and rate-limit paths: an account straddling two tenants
-	/// counts against both, matching the existing all-vs-any rule for reach
-	/// (`src/api/authorization/mod.rs`).
+	/// Every tenant that owns at least one of `addresses`, in the order the
+	/// addresses reach them. Used by quota and rate-limit paths: an account
+	/// straddling two tenants counts against both, matching the existing
+	/// all-vs-any rule for reach (`src/api/authorization/mod.rs`).
 	fn tenants_for_addresses<'a, I>(&'a self, addresses: I) -> Vec<&'a TenantRuntime>
 	where
 		I: IntoIterator<Item = &'a str>,
 	{
-		let mut seen: HashSet<usize> = HashSet::new();
+		let mut seen: HashSet<TenantId> = HashSet::new();
 		let mut result = Vec::new();
 		for raw in addresses {
 			let Some((_, domain)) = raw.rsplit_once('@') else {
 				continue;
 			};
-			if let Some(index) = self.by_domain.get(&domain.to_ascii_lowercase())
-				&& seen.insert(*index)
+			if let Some(id) = self.by_domain.get(&domain.to_ascii_lowercase())
+				&& seen.insert(*id)
+				&& let Some(tenant) = self.tenants.get(id)
 			{
-				result.push(&self.tenants[*index]);
+				result.push(tenant);
 			}
 		}
 		result
@@ -197,10 +226,16 @@ impl TenantLimits {
 	/// Count accounts whose addresses touch the tenant's domains. A static or
 	/// dynamic account counts as one regardless of how many of its addresses
 	/// land in the tenant.
-	pub fn tenant_account_count(&self, tenant_index: usize, store: &AccountStore) -> u64 {
-		let tenant = &self.tenants[tenant_index];
+	///
+	/// A tenant that is not configured is an error, never a count of zero.
+	pub fn tenant_account_count(
+		&self,
+		tenant: TenantId,
+		store: &AccountStore,
+	) -> Result<u64, UnknownTenant> {
+		let tenant = self.tenants.get(&tenant).ok_or(UnknownTenant(tenant))?;
 		let views = store.account_views();
-		views
+		Ok(views
 			.into_iter()
 			.filter(|(_, addresses, _)| {
 				addresses.iter().any(|raw| {
@@ -208,7 +243,7 @@ impl TenantLimits {
 						.is_some_and(|(_, domain)| tenant.owns_domain(domain))
 				})
 			})
-			.count() as u64
+			.count() as u64)
 	}
 
 	/// Reject the creation of a new account whose addresses touch a tenant
@@ -257,31 +292,18 @@ impl TenantLimits {
 	}
 
 	/// The aggregate storage used (bytes) by every account whose addresses
-	/// touch `tenant_index`. Each account is counted once even if multiple
-	/// of its addresses are in the tenant.
+	/// touch `tenant`. Each account is counted once even if multiple of its
+	/// addresses are in the tenant. A tenant that is not configured is an
+	/// error, never a usage of zero.
 	pub fn tenant_usage_bytes(
 		&self,
-		tenant_index: usize,
+		tenant: TenantId,
 		store: &AccountStore,
 		data_dir: &std::path::Path,
 		crypto: &MessageCrypto,
-	) -> u64 {
-		let tenant = &self.tenants[tenant_index];
-		let mut total: u64 = 0;
-		let mut counted: HashSet<String> = HashSet::new();
-		for (name, addresses, _) in store.account_views() {
-			if !addresses.iter().any(|raw| {
-				raw.rsplit_once('@')
-					.is_some_and(|(_, domain)| tenant.owns_domain(domain))
-			}) {
-				continue;
-			}
-			if !counted.insert(name.clone()) {
-				continue;
-			}
-			total = total.saturating_add(jmap::account_usage_bytes(data_dir, &name, crypto));
-		}
-		total
+	) -> Result<u64, UnknownTenant> {
+		let tenant = self.tenants.get(&tenant).ok_or(UnknownTenant(tenant))?;
+		Ok(usage_bytes(tenant, store, data_dir, crypto))
 	}
 
 	/// Reject an upload that would push the tenant (if any) owning
@@ -325,8 +347,7 @@ impl TenantLimits {
 				continue;
 			};
 			let reserved = guard.hold(&tenant.reserved, additional);
-			let index = tenant_index_of(&self.tenants, tenant);
-			let usage = self.tenant_usage_bytes(index, store, data_dir, crypto);
+			let usage = usage_bytes(tenant, store, data_dir, crypto);
 			if usage.saturating_add(reserved) > cap {
 				return Err(format!(
 					"tenant \"{}\" has reached its aggregate storage cap of {cap} bytes",
@@ -337,12 +358,12 @@ impl TenantLimits {
 		Ok(guard)
 	}
 
-	/// Every per-tenant aggregate submission limiter, in config order. Empty
+	/// Every per-tenant aggregate submission limiter, by identifier. Empty
 	/// when no tenant configures a rate limit; the SMTP and OAuth paths
 	/// check each one in turn.
 	pub fn aggregate_send_limiters(&self) -> impl Iterator<Item = &Arc<SendLimiter>> {
 		self.tenants
-			.iter()
+			.values()
 			.filter_map(|tenant| tenant.send_limiter.as_ref())
 	}
 
@@ -353,7 +374,7 @@ impl TenantLimits {
 
 	/// `(limiter, key, per-minute cap)` of every tenant that owns one of
 	/// `account_addresses` and configures a submission rate limit. The key
-	/// is the tenant's own label; each tenant has its own limiter, so two
+	/// is the tenant's identifier; each tenant has its own limiter, so two
 	/// tenants never share a count. Feeds
 	/// [`Budget`](crate::smtp::submission_budget::Budget), which charges
 	/// them together with the per-account limit.
@@ -366,7 +387,7 @@ impl TenantLimits {
 			.filter_map(|tenant| {
 				let limiter = tenant.send_limiter.as_ref()?;
 				let per_min = tenant.config.submission_rate_limit_per_min?;
-				Some((Arc::clone(limiter), tenant.label(), per_min))
+				Some((Arc::clone(limiter), tenant.id.to_string(), per_min))
 			})
 			.collect()
 	}
@@ -399,16 +420,29 @@ fn account_addresses(store: &AccountStore) -> Vec<Vec<String>> {
 		.collect()
 }
 
-/// Index lookup helper: `tenants_for_addresses` returns borrowed references
-/// that cannot carry their own index, so the public helpers recover it here.
-fn tenant_index_of(tenants: &[TenantRuntime], target: &TenantRuntime) -> usize {
-	// Pointer identity is enough — the slice never reorders after `from_config`.
-	for (index, candidate) in tenants.iter().enumerate() {
-		if std::ptr::eq(candidate as *const _, target as *const _) {
-			return index;
+/// The aggregate storage used (bytes) by every account whose addresses touch
+/// `tenant`, each counted once.
+fn usage_bytes(
+	tenant: &TenantRuntime,
+	store: &AccountStore,
+	data_dir: &std::path::Path,
+	crypto: &MessageCrypto,
+) -> u64 {
+	let mut total: u64 = 0;
+	let mut counted: HashSet<String> = HashSet::new();
+	for (name, addresses, _) in store.account_views() {
+		if !addresses.iter().any(|raw| {
+			raw.rsplit_once('@')
+				.is_some_and(|(_, domain)| tenant.owns_domain(domain))
+		}) {
+			continue;
 		}
+		if !counted.insert(name.clone()) {
+			continue;
+		}
+		total = total.saturating_add(jmap::account_usage_bytes(data_dir, &name, crypto));
 	}
-	0
+	total
 }
 
 #[cfg(test)]

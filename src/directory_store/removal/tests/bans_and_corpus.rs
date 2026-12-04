@@ -35,6 +35,7 @@ async fn a_recreated_account_does_not_inherit_the_previous_app_passwords() {
 				expires_at: None,
 				ip_cidr: None,
 				save_sent: None,
+				account_id: None,
 			},
 		)
 		.expect("add app pw");

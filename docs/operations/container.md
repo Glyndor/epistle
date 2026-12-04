@@ -107,7 +107,7 @@ podman run --rm \
   -p 143:143 -p 993:993 -p 995:995 \
   -v /etc/glyndor/epistle:/etc/epistle:ro \
   -v /var/lib/glyndor/epistle/data:/var/lib/glyndor/epistle/data \
-  ghcr.io/glyndor/epistle:0.17.0
+  ghcr.io/glyndor/epistle:0.18.0
 ```
 
 The `/etc/glyndor/epistle` mount carries `mail.toml`; the
@@ -136,7 +136,7 @@ The compose form is the same flag under the `userns_mode:` key:
 ```yaml
 services:
   epistle:
-    image: ghcr.io/glyndor/epistle:0.17.0
+    image: ghcr.io/glyndor/epistle:0.18.0
     userns_mode: "keep-id:uid=65532,gid=65532"
     volumes:
       - /etc/glyndor/epistle:/etc/epistle:ro
@@ -579,10 +579,11 @@ Where the certificates container departs from a separation by uid:
 
 - `certs` runs with the same uid and the same `keep-id` mapping as `mail`, so a
   file one of them can read under a path both mount is readable by the other.
-- `certs` mounts the whole configuration directory read-only. The process drops
-  the `[database]`, `[accounts]`, `[api]`, `[storage]`, `[oauth]` and `[dkim]`
-  tables before it parses the file, but the file it can read still carries the
-  account hashes and the API token hash.
+- `certs` does not mount the configuration directory of `mail`. It reads
+  `<data_dir>/certs-config/mail.toml`, which epistle writes from that
+  configuration with the host name, the domains, `[acme]` and `[dns]` and
+  nothing else, so it holds no account hash, no API token hash and no DKIM key
+  path. `mail` mounts that directory read-only.
 - `mail` reaches the hand-off directory through its read-write `data_dir`, so
   it can write results as well as requests. Only its own rotation reads the
   results, so a forged result can stall or mislead that rotation and nothing
@@ -678,15 +679,15 @@ is absent (a bare host deployment without the container stack).
 The release job pushes per-arch images plus a multi-arch manifest list with
 three floating tags:
 
-- `ghcr.io/glyndor/epistle:0.17.0-amd64`, `…:0.17.0-arm64` per-arch, built
+- `ghcr.io/glyndor/epistle:0.18.0-amd64`, `…:0.18.0-arm64` per-arch, built
   natively on the matching runner.
-- `ghcr.io/glyndor/epistle:0.17.0` the full release.
-- `ghcr.io/glyndor/epistle:0.17` the latest patch release in the `0.17` line.
+- `ghcr.io/glyndor/epistle:0.18.0` the full release.
+- `ghcr.io/glyndor/epistle:0.18` the latest patch release in the `0.18` line.
 - `ghcr.io/glyndor/epistle:0` the latest minor release in the `0.x` line.
 
-`podman pull ghcr.io/glyndor/epistle:0.17` keeps getting patches;
+`podman pull ghcr.io/glyndor/epistle:0.18` keeps getting patches;
 `…:0` keeps getting minors. A consumer that wants to pin a specific build
-uses `gh attestation verify oci://ghcr.io/glyndor/epistle:0.17.0 …` (below);
+uses `gh attestation verify oci://ghcr.io/glyndor/epistle:0.18.0 …` (below);
 that command resolves the tag itself, so a separate digest lookup is
 not needed. `podman pull --quiet` only prints the local image id and is
 not a digest, so it has no place in the verification path.
@@ -698,7 +699,7 @@ Sigstore. The signed envelope is published as a GitHub attestation, so a
 consumer does not need a separate signer key:
 
 ```sh
-gh attestation verify oci://ghcr.io/glyndor/epistle:0.17.0 \
+gh attestation verify oci://ghcr.io/glyndor/epistle:0.18.0 \
   --repo Glyndor/epistle \
   --signer-workflow Glyndor/epistle/.github/workflows/release.yml \
   --deny-self-hosted-runners
@@ -708,7 +709,7 @@ A green `Verification succeeded` line proves four things and only four
 things:
 
 1. An attestation exists in `Glyndor/epistle` for the manifest list
-   that resolves from `oci://ghcr.io/glyndor/epistle:0.17.0`.
+   that resolves from `oci://ghcr.io/glyndor/epistle:0.18.0`.
 2. The signer workflow is `Glyndor/epistle/.github/workflows/release.yml`,
    identified by the `SubjectAlternativeName` of the Sigstore-issued
    certificate. Not just any workflow in this repository -- specifically
@@ -742,3 +743,17 @@ is what podup's update path uses.
 The `Containerfile` and `.containerignore` at the repository root build it; the
 image holds the same binary as the `.deb`, and `epistle stack` pulls the image
 of the installed version.
+
+## PostgreSQL account identifiers
+
+Migration `migrations/0010_account_ids.sql` adds nullable UUID `account_id` columns and
+non-unique indexes to the Bayes, authentication failure, ban and known-network
+tables. Names, ban subjects and primary keys remain unchanged; `directory_account`
+is not modified. New writes include the id when the local account registry knows
+it. Shared Bayes scopes and accounts without a known id retain NULL.
+
+When `serve` starts with a database, it fills missing ids from the live local
+registry in committed batches of at most 1000 rows. Progress logs contain only
+batch and row counters. Stopping and restarting resumes from remaining NULLs;
+existing ids are preserved. The pass runs before listeners start, and a backfill
+error stops startup. No separate operator command is required.

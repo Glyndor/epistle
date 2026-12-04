@@ -129,7 +129,7 @@ fn the_record_of_a_release_is_forgotten_after_a_day() {
 	rig.releaser.release_due(release_at).expect("pass");
 	let almost = release_at + crate::storage::undo::RELEASED_KEPT_SECS;
 	rig.releaser.release_due(almost).expect("pass");
-	assert!(rig.store.released_account(id).expect("read").is_some());
+	assert!(rig.store.released_holder(id).expect("read").is_some());
 	rig.releaser.release_due(almost + 1).expect("pass");
-	assert!(rig.store.released_account(id).expect("read").is_none());
+	assert!(rig.store.released_holder(id).expect("read").is_none());
 }

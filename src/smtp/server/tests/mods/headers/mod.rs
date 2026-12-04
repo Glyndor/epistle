@@ -20,3 +20,6 @@ pub(super) mod tests_inbound_arc;
 
 #[cfg(test)]
 pub(super) mod tests_inbound_leading_colon;
+
+#[cfg(test)]
+pub(super) mod tests_inbound_real_shapes;

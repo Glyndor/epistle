@@ -15,8 +15,9 @@ use crate::directory_store::{DynamicAccount, NewPassword};
 
 use super::audit::Changes;
 use super::{
-	check_password, derive_scram, hash_password, lookup, lookup_in_scope, render_user,
-	require_addresses_in_scope, resolve_addresses, scim_resource, store_to_scim,
+	check_password, derive_scram, hash_password, is_the_same_account, lookup, lookup_in_scope,
+	path_target, render_user, require_addresses_in_scope, resolve_addresses, scim_resource,
+	store_to_scim,
 };
 
 /// `PUT /Users/{id}` — replace the account. We refuse to change `userName`
@@ -31,7 +32,10 @@ pub async fn put_user(
 	Json(body): Json<User>,
 ) -> Result<impl IntoResponse, ScimError> {
 	let principal = Principal::for_token(&state, &auth);
-	let existing = lookup_in_scope(&state, &principal, &id)?;
+	let target = path_target(&state, &id)?;
+	let existing = lookup_in_scope(&state, &principal, &target)?;
+	// From here `id` is the account name, whichever of the two the path held.
+	let id = existing.name.clone();
 	if crate::directory_store::account_name(&body.user_name) != id {
 		return Err(ScimError::invalid(
 			"userName cannot be changed via PUT; use DELETE then POST",
@@ -67,11 +71,16 @@ pub async fn put_user(
 	// `Sent` copy, the send and receive switches, the allowed protocols) stays
 	// as it is, and so do the addresses when the request names none. The key
 	// is read again there too, and asked about the account as it is and as it
-	// would become, and about the suspension it would undo.
+	// would become, and about the suspension it would undo. It is asked, first,
+	// whether that account is the one this request read: a name that went to
+	// another account while the password was hashed is not replaced.
 	let password_sent = new_password.is_some();
 	let previous = state
 		.store()
 		.replace_account_if(&id, new_password, |current| {
+			if !is_the_same_account(&target, &existing, current) {
+				return None;
+			}
 			let addresses = if body.emails.is_empty() {
 				current.addresses.clone()
 			} else {

@@ -20,7 +20,7 @@ fn directory() -> DirectoryHandle {
 	))
 }
 
-fn message(recipients: &[&str]) -> AcceptedMessage {
+pub(super) fn message(recipients: &[&str]) -> AcceptedMessage {
 	AcceptedMessage {
 		reverse_path: "notices@example.org".into(),
 		recipients: recipients.iter().map(|r| r.to_string()).collect(),
@@ -33,7 +33,7 @@ fn message(recipients: &[&str]) -> AcceptedMessage {
 	}
 }
 
-fn sink(dir: &Path) -> (SplitDelivery, Arc<EvidenceService>) {
+pub(super) fn sink(dir: &Path) -> (SplitDelivery, Arc<EvidenceService>) {
 	let service = Arc::new(
 		EvidenceService::open(dir, Vec::new(), MessageCrypto::disabled()).expect("evidence"),
 	);
@@ -45,7 +45,7 @@ fn sink(dir: &Path) -> (SplitDelivery, Arc<EvidenceService>) {
 	(split, service)
 }
 
-fn records(dir: &Path) -> Vec<Record> {
+pub(super) fn records(dir: &Path) -> Vec<Record> {
 	let root = dir.join("evidence");
 	let mut out = Vec::new();
 	for day in Chain::open(&root).expect("chain").days().expect("days") {
@@ -54,7 +54,7 @@ fn records(dir: &Path) -> Vec<Record> {
 	out
 }
 
-fn transactional() -> Submission {
+pub(super) fn transactional() -> Submission {
 	Submission::of_class(MailClass::Transactional)
 }
 

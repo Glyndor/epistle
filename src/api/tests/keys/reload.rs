@@ -25,6 +25,7 @@ fn read_key(secret: &str) -> crate::api::ApiKey {
 		domains: Vec::new(),
 		account: None,
 		auto_submitted: false,
+		account_id: None,
 	}
 }
 

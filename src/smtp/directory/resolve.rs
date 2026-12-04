@@ -47,6 +47,32 @@ impl Directory {
 		self.accounts_by_address.get(&key).cloned()
 	}
 
+	/// Attach the identifier of each account that holds one, as
+	/// `(account, id)`.
+	pub fn with_account_ids(
+		mut self,
+		ids: impl IntoIterator<Item = (String, crate::directory_store::AccountId)>,
+	) -> Self {
+		self.account_ids = ids
+			.into_iter()
+			.map(|(account, id)| (account.to_ascii_lowercase(), id))
+			.collect();
+		self
+	}
+
+	/// Whether a token that names `claimed` as the identifier of its account
+	/// is the token of the account `account` is now: both hold the same one,
+	/// or neither holds one (an account of an external directory). A token
+	/// with none for an account that holds one is refused, as is one with an
+	/// identifier for an account that holds none.
+	pub fn holds_identity(
+		&self,
+		account: &str,
+		claimed: Option<crate::directory_store::AccountId>,
+	) -> bool {
+		self.account_ids.get(&account.to_ascii_lowercase()).copied() == claimed
+	}
+
 	/// The account called `name`, when it exists and can hold a password.
 	pub fn named_account(&self, name: &str) -> Option<String> {
 		let name = name.to_ascii_lowercase();
@@ -181,6 +207,12 @@ impl Directory {
 				.collect();
 			return Resolution::Alias(accounts);
 		}
+		// A masked address of an earlier holder of its account's name is
+		// refused here, before the sub-address and the catch-all, which would
+		// hand the mail to another account.
+		if self.masked_rejected.contains(&key) {
+			return Resolution::UnknownUser;
+		}
 		// Enabled masked email address: deliver to its owner. Disabled masks
 		// are absent here, so they reject identically to unknown users.
 		if let Some(account) = self.masked_by_address.get(&key) {
@@ -202,7 +234,7 @@ impl Directory {
 	/// The base `local@domain` key (lowercased) once the earliest sub-address
 	/// separator and everything after it are removed, or `None` if the
 	/// local part carries no tag.
-	fn strip_subaddress(&self, local: &str, domain: &str) -> Option<String> {
+	pub(super) fn strip_subaddress(&self, local: &str, domain: &str) -> Option<String> {
 		let cut = self
 			.subaddress_separators
 			.iter()

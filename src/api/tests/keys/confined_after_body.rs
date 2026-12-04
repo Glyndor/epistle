@@ -54,6 +54,7 @@ fn put_key(
 			domains: Vec::new(),
 			account: account.map(str::to_string),
 			auto_submitted: false,
+			account_id: None,
 		})
 		.expect("add key");
 	let text = std::fs::read_to_string(dir.join("api_keys.toml")).expect("key file");

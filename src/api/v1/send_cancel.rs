@@ -33,11 +33,19 @@ pub async fn cancel(
 	let Some((account, _)) = store.lookup(id).map_err(|_| ApiError::internal())? else {
 		// No longer pending: handed on, if the record of its release names an
 		// account this key reaches; unknown to this key otherwise.
+		// A name that has changed hands since is not the account that sent it.
 		let released = store
-			.released_account(id)
+			.released_holder(id)
 			.map_err(|_| ApiError::internal())?;
 		return Err(match released {
-			Some(account) if reaches(&state, &principal, &account) => ApiError::already_sent(),
+			Some((account, stored))
+				if crate::directory_store::same_owner(
+					stored,
+					crate::directory_store::current_id(&account),
+				) && reaches(&state, &principal, &account) =>
+			{
+				ApiError::already_sent()
+			}
 			_ => not_found(),
 		});
 	};

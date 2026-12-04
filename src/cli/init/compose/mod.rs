@@ -39,8 +39,9 @@ use super::apply::{ApplyError, Report, ReportStep, listeners_to_write};
 use super::compose_publish;
 use crate::config::AcmeChallenge;
 
+pub(crate) mod certs_config;
 pub(super) mod challenge;
-mod dns_credentials;
+pub(in crate::cli::init) mod dns_credentials;
 mod host_binary;
 pub(super) mod panel_package;
 pub(super) mod panel_secrets;
@@ -175,12 +176,36 @@ pub(super) fn write_compose_step_with_host_binary(
 	{
 		return Err(ApplyError::HostBinaryInvalid(message));
 	}
-	// The certificates container mounts its account key and two directories
+	// The compose file and the configuration of `certs` are written together,
+	// under the lock every other writer of the compose file takes, so
+	// `stack update`, `stack certs` and `stack resources set` cannot
+	// interleave with them. The common lock is held already by the apply
+	// phase, and this one comes after it, as everywhere else.
+	let folder = answers.data_dir.join("compose");
+	fs::create_dir_all(&folder).map_err(|error| ApplyError::ConfigDir(folder.clone(), error))?;
+	#[cfg(unix)]
+	{
+		use std::os::unix::fs::PermissionsExt;
+		fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700))
+			.map_err(|error| ApplyError::ConfigDir(folder.clone(), error))?;
+	}
+	let lock = crate::storage::locked::lock_path(&compose_file_path(&answers.data_dir));
+	let _held = crate::cli::compose::lock::acquire(&lock)
+		.map_err(|error| ApplyError::ConfigWrite(lock.clone(), std::io::Error::other(error)))?;
+	// The certificates container mounts its account key and three directories
 	// of data_dir; podup refuses a bind or a secret whose source is missing.
 	if answers.services.certs {
 		super::host_secrets::acme::place(&answers.data_dir, true).map_err(|error| {
 			ApplyError::KeyWrite(
 				super::host_secrets::acme_account_key(&answers.data_dir),
+				std::io::Error::other(error),
+			)
+		})?;
+		// `certs` reads a configuration of its own, not the one `mail`
+		// serves, and the compose file mounts its directory.
+		certs_config::write(&answers.data_dir, &answers.config_path).map_err(|error| {
+			ApplyError::ConfigWrite(
+				certs_config::file(&answers.data_dir),
 				std::io::Error::other(error),
 			)
 		})?;

@@ -11,6 +11,7 @@
 #![deny(missing_docs)]
 
 pub mod acme;
+pub mod address_rules;
 pub mod alerts;
 pub mod aliases;
 pub mod antispam;
@@ -58,6 +59,7 @@ pub mod smtp;
 pub mod spf;
 pub mod storage;
 pub(crate) mod suppression;
+pub mod tenant_ids;
 pub mod tls;
 pub mod tlsrpt;
 pub mod totp;

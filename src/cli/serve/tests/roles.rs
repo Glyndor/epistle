@@ -3,7 +3,7 @@
 //! starts only with what it renews with.
 
 use super::*;
-use crate::cli::serve::tasks::DnsWrite;
+use crate::cli::serve::tasks::{DnsWrite, dns_write_for_role};
 use std::path::Path;
 use std::time::Duration;
 

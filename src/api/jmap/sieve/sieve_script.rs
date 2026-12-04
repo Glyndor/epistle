@@ -19,9 +19,9 @@ pub(in crate::api::jmap) fn method_error(kind: &str, call_id: &str) -> Value {
 	json!(["error", { "type": kind }, call_id])
 }
 
-/// The state string for the store's change counter.
-pub(in crate::api::jmap) fn state_string(counter: u64) -> String {
-	counter.to_string()
+/// The state string for the store's opaque state: its UUID, in text form.
+pub(in crate::api::jmap) fn state_string(state: uuid::Uuid) -> String {
+	state.to_string()
 }
 
 /// A failure of the script store, as a method error. The cause stays in the
@@ -78,7 +78,7 @@ pub(crate) fn get(state: &ApiState, principal: &Principal, args: &Value, call_id
 		},
 		Some(_) => return method_error("invalidArguments", call_id),
 	};
-	let (counter, scripts) = match sieve_blob::store(state.data_dir(), &account).snapshot() {
+	let (store_state, scripts) = match sieve_blob::store(state.data_dir(), &account).snapshot() {
 		Ok(snapshot) => snapshot,
 		Err(error) => return store_failure(&error, call_id),
 	};
@@ -103,7 +103,7 @@ pub(crate) fn get(state: &ApiState, principal: &Principal, args: &Value, call_id
 		"SieveScript/get",
 		{
 			"accountId": account,
-			"state": state_string(counter),
+			"state": state_string(store_state),
 			"list": list,
 			"notFound": not_found,
 		},

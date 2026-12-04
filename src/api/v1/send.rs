@@ -185,6 +185,13 @@ pub async fn send(
 	if !state.can_send(&account) {
 		return Err(ApiError::sending_off());
 	}
+	// The account writes only to the recipients its `allow_to` and `deny_to`
+	// lists and the `deny_recipients` lists of its scopes admit, as on SMTP
+	// submission: refused before anything is spent, and nothing reaches the
+	// queue.
+	if let Some(recipient) = state.refused_recipient(&account, &recipients) {
+		return Err(ApiError::recipient_not_allowed(recipient));
+	}
 	// `Sender` names who actually sent the message and `envelope_from` is the
 	// address bounces return to: the same rule as From for all three. An
 	// address an account owns through a list can sit in a domain a confined
@@ -196,6 +203,14 @@ pub async fn send(
 		if !principal.admits_sender(sender) {
 			return Err(ApiError::forbidden_from());
 		}
+	}
+	// What the recipient's own lists say about the envelope sender, as on SMTP
+	// at `RCPT TO`: asked only now that the sender is known to be the
+	// account's, so a key cannot read another account's lists with an address
+	// it does not own.
+	let reverse_path = request.envelope_from.as_deref().unwrap_or(&request.from);
+	if let Some(recipient) = state.recipient_refusing_sender(reverse_path, &recipients) {
+		return Err(ApiError::recipient_not_allowed(recipient));
 	}
 
 	// The optional headers are read now, and a message with nothing in it is
@@ -329,7 +344,13 @@ pub async fn send(
 		state.identification(),
 		state.directory_snapshot().as_deref(),
 	)
-	.map_err(|refusal| ApiError::marketing_refused(refusal.message()))?;
+	.map_err(|refusal| {
+		if refusal.is_temporary() {
+			ApiError::unavailable(refusal.message())
+		} else {
+			ApiError::marketing_refused(refusal.message())
+		}
+	})?;
 	if message.recipients.is_empty() {
 		return Err(ApiError::marketing_refused(
 			"every recipient is on the suppression list",
@@ -363,6 +384,7 @@ pub async fn send(
 	let submission = crate::smtp::sink::Submission {
 		extra,
 		class: prepared.class,
+		account_id: crate::smtp::sink::SubmitterId::Current,
 	};
 	let id = match state.submit(&account, message, &submission) {
 		Ok(id) => id,

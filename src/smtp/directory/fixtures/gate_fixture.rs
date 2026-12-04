@@ -115,6 +115,7 @@ pub(crate) fn gate_directory_with_app_passwords() -> (Directory, &'static str, &
 		expires_at,
 		ip_cidr: ip_cidr.map(str::to_string),
 		save_sent: None,
+		account_id: None,
 	};
 	let directory = gate_directory().with_app_passwords([
 		(
@@ -213,13 +214,27 @@ pub(crate) fn own_bearer_response(
 	rng: &SystemRandom,
 	account: &str,
 ) -> String {
+	own_bearer_response_for(pair, rng, account, None)
+}
+
+/// [`own_bearer_response`] for a token that also names `id`, the identifier
+/// the account held when the token was issued, in its `aid` claim.
+pub(crate) fn own_bearer_response_for(
+	pair: &EcdsaKeyPair,
+	rng: &SystemRandom,
+	account: &str,
+	id: Option<crate::directory_store::AccountId>,
+) -> String {
 	let header = B64URL.encode(br#"{"alg":"ES256","typ":"JWT"}"#);
-	let claims = serde_json::json!({
+	let mut claims = serde_json::json!({
 		"iss": "https://idp.example",
 		"aud": "mail",
 		"sub": account,
 		"exp": 99_999_999_999u64,
 	});
+	if let Some(id) = id {
+		claims["aid"] = id.to_string().into();
+	}
 	let payload = B64URL.encode(serde_json::to_vec(&claims).expect("claims"));
 	let input = format!("{header}.{payload}");
 	let sig = pair.sign(rng, input.as_bytes()).expect("sign token");

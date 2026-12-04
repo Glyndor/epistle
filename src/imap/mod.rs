@@ -20,6 +20,7 @@ mod list_tree;
 pub mod mailbox;
 pub mod metadata;
 mod modseq;
+pub mod object_id;
 mod scan;
 pub mod server;
 pub mod session;

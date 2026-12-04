@@ -5,11 +5,19 @@
 //! account itself) implicitly holds [`ALL_RIGHTS`] and is never stored, so an
 //! ACL can never lock the owner out — administer rights cannot be revoked from
 //! the owner.
+//!
+//! Beside the sidecar sits `.acl.account-id`, one line with the identifier the
+//! account held when the ACL was written. It is a file of its own because a
+//! release that does not know it would read an extra line of `.acl` as an
+//! entry. An ACL whose identifier differs from the one the account's
+//! directory holds now was written for another owner of the name and grants
+//! nothing; one with no identifier file is read as it always was.
 
 use std::fs;
 use std::path::PathBuf;
 
 use super::mailbox::mailbox_dir;
+use crate::directory_store::{AccountId, marker_id};
 
 /// The full RFC 4314 rights set the server recognises and grants the owner:
 /// lookup, read, seen, write, insert, post, create, delete-messages,
@@ -20,6 +28,46 @@ pub const ALL_RIGHTS: &str = "lrswipkxtea";
 fn acl_path(data_dir: &std::path::Path, account: &str, mailbox: &str) -> Option<PathBuf> {
 	let new_dir = mailbox_dir(data_dir, account, mailbox)?;
 	Some(new_dir.parent()?.join(".acl"))
+}
+
+/// The file that names the account the sidecar `acl` was written for.
+fn owner_path(acl: &std::path::Path) -> PathBuf {
+	acl.with_file_name(".acl.account-id")
+}
+
+/// Whether the sidecar `acl` was written for an account other than the one
+/// the directory of `account` belongs to now. Without both identifiers there
+/// is nothing to compare, and the name decides.
+fn written_for_another(data_dir: &std::path::Path, account: &str, acl: &std::path::Path) -> bool {
+	let Ok(text) = fs::read_to_string(owner_path(acl)) else {
+		return false;
+	};
+	let Ok(recorded) = text.trim().parse::<AccountId>() else {
+		return false;
+	};
+	marker_id(data_dir, account).is_some_and(|current| current != recorded)
+}
+
+/// Record, beside the sidecar `acl`, the identifier of `account`; with none,
+/// drop a record an earlier owner left.
+fn record_owner(
+	data_dir: &std::path::Path,
+	account: &str,
+	acl: &std::path::Path,
+) -> std::io::Result<()> {
+	let path = owner_path(acl);
+	match marker_id(data_dir, account) {
+		Some(id) => crate::storage::write_secret(&path, format!("{id}\n").as_bytes()),
+		None => remove(&path),
+	}
+}
+
+/// Remove a file; one that is not there is already removed.
+fn remove(path: &std::path::Path) -> std::io::Result<()> {
+	match fs::remove_file(path) {
+		Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+		_ => Ok(()),
+	}
 }
 
 /// Whether every character of `rights` is a recognised RFC 4314 right.
@@ -42,6 +90,9 @@ pub fn get(data_dir: &std::path::Path, account: &str, mailbox: &str) -> Vec<(Str
 	let Ok(text) = fs::read_to_string(&path) else {
 		return Vec::new();
 	};
+	if written_for_another(data_dir, account, &path) {
+		return Vec::new();
+	}
 	text.lines()
 		.filter_map(|line| {
 			let (id, rights) = line.split_once(' ')?;
@@ -130,17 +181,17 @@ fn write(
 	let path =
 		acl_path(data_dir, account, mailbox).ok_or_else(|| std::io::Error::other("bad mailbox"))?;
 	if entries.is_empty() {
-		match fs::remove_file(&path) {
-			Ok(()) => return Ok(()),
-			Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-			Err(error) => return Err(error),
-		}
+		remove(&owner_path(&path))?;
+		return remove(&path);
 	}
 	let body: String = entries
 		.iter()
 		.map(|(id, rights)| format!("{id} {rights}\n"))
 		.collect();
-	fs::write(path, body)
+	// The owner first: an ACL that cannot be attributed is not written at all.
+	record_owner(data_dir, account, &path)?;
+	fs::write(&path, body)?;
+	Ok(())
 }
 
 #[cfg(test)]

@@ -67,6 +67,10 @@ impl SwitchHost for FileHost {
 		Ok(Vec::new())
 	}
 
+	fn refresh_certs_config(&mut self) -> Result<bool, String> {
+		Ok(false)
+	}
+
 	fn write_compose(&mut self, text: &str) -> Result<(), String> {
 		self.steps.lock().expect("steps").push("write".to_string());
 		crate::storage::write_secret(&self.compose, text.as_bytes())

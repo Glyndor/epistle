@@ -113,6 +113,7 @@ fn two_app_password_handles_lose_no_writes() {
 				expires_at: None,
 				ip_cidr: None,
 				save_sent: None,
+				account_id: None,
 			},
 		)
 		.expect("cli add phone");
@@ -132,6 +133,7 @@ fn two_app_password_handles_lose_no_writes() {
 				expires_at: None,
 				ip_cidr: None,
 				save_sent: None,
+				account_id: None,
 			},
 		)
 		.expect("server add laptop");
@@ -173,6 +175,7 @@ fn two_api_key_handles_lose_no_writes() {
 			domains: Vec::new(),
 			account: None,
 			auto_submitted: false,
+			account_id: None,
 		})
 		.expect("cli add reader");
 	});
@@ -189,6 +192,7 @@ fn two_api_key_handles_lose_no_writes() {
 			domains: Vec::new(),
 			account: None,
 			auto_submitted: false,
+			account_id: None,
 		})
 		.expect("server add writer");
 

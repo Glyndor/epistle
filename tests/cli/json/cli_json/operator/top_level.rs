@@ -200,14 +200,16 @@ fn restore_dry_run_lists_the_entries() {
 	assert_eq!(code, 0);
 	// The archive is rooted at `data/`, and the dry run prefixes each entry
 	// with the `data/` it lands under. Creating the account takes the lock of
-	// `domains.toml` too, so its lock file is in the data directory.
+	// `domains.toml` too, so its lock file is in the data directory, and the
+	// registry of account identifiers is written beside `accounts.toml`.
 	assert_eq!(
 		value,
 		json!({
-			"result": "dry-run", "action": "restore", "entries": 3,
+			"result": "dry-run", "action": "restore", "entries": 4,
 			"paths": [
 				"data/data/.accounts.toml.lock",
 				"data/data/.domains.toml.lock",
+				"data/data/account-ids.toml",
 				"data/data/accounts.toml",
 			],
 		})

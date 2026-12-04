@@ -10,7 +10,7 @@ use axum::response::{IntoResponse, Response};
 
 use super::refresh::{self, FirstToken, MAX_REFRESH_TOKEN_CHARS, Outcome, SessionCap, Started};
 use super::scopes::Scopes;
-use super::{AuthzServer, oauth_error};
+use super::{Authorized, AuthzServer, oauth_error};
 use crate::api::ApiState;
 use crate::config::SessionsWhenFull;
 
@@ -62,17 +62,35 @@ fn access_denied(reached: &crate::limits::LimitReached) -> Response {
 	(StatusCode::BAD_REQUEST, Json(body)).into_response()
 }
 
-/// Answer a redeemed device or authorization-code grant for `account`: sign the
-/// access token and, when refresh tokens are enabled, start a family for it.
+/// Answer a redeemed device or authorization-code grant: sign the access
+/// token and, when refresh tokens are enabled, start a family for it.
 /// Fails closed: a store that cannot be written means no token at all.
+///
+/// The account is held still from the check that it is the one that
+/// authorized the grant to the end of the family: a removal of it cannot
+/// reserve the account in between, and one already pending refuses the grant.
+/// The identifier that authorized it signs the token and names the family; it
+/// is not looked up again by name, so a new account that took the name since
+/// gets neither.
 pub(super) fn grant_tokens(
 	state: &ApiState,
 	authz: &AuthzServer,
-	account: &str,
-	scopes: &Scopes,
+	authorized: &Authorized,
 	now: u64,
 ) -> Response {
-	let Some(access) = authz.issue_token(account, scopes, now) else {
+	let Authorized {
+		account,
+		account_id,
+		scopes,
+	} = authorized;
+	let account = account.as_str();
+	let Ok(held) = state.store().hold_accounts() else {
+		return super::oauth_temporarily_unavailable(5);
+	};
+	if held.removal_pending(account) || held.id_of(account) != *account_id {
+		return oauth_error("invalid_grant");
+	}
+	let Some(access) = authz.issue_token(account, *account_id, scopes, now) else {
 		return oauth_error("server_error");
 	};
 	let Some(ttl) = authz.refresh_ttl else {
@@ -92,6 +110,7 @@ pub(super) fn grant_tokens(
 		token: &token,
 		family: &family,
 		account,
+		account_id: *account_id,
 		scope: &scope,
 		credential: &credential,
 	};
@@ -104,12 +123,12 @@ pub(super) fn grant_tokens(
 		&session,
 	) {
 		Err(_) => return super::oauth_temporarily_unavailable(5),
-		Ok(Started::Full { held, cap }) => {
+		Ok(Started::Full { held: count, cap }) => {
 			let reached = crate::limits::LimitReached {
 				kind: crate::limits::Kind::Sessions,
 				cap,
 				subject: format!("account {account}"),
-				current: held as u64,
+				current: count as u64,
 			};
 			reached.log(account);
 			return access_denied(&reached);
@@ -148,21 +167,39 @@ pub(super) fn redeem_refresh_token(
 	let Some(next) = authz.random_code() else {
 		return oauth_error("server_error");
 	};
+	// The account is held still from the check of the family to the signature
+	// of the token: a removal cannot reserve it in between, and one that is
+	// pending refuses the refresh. The token is signed with the identifier the
+	// check validated, never with one looked up by name afterwards.
+	let Ok(held) = state.store().hold_accounts() else {
+		return super::oauth_temporarily_unavailable(5);
+	};
 	let outcome = refresh::rotate(
 		state.data_dir(),
 		presented,
 		&next,
 		ttl,
 		now,
-		|account, credential| refresh::account_unchanged(state, account, credential),
+		|account, kept, credential| {
+			if held.removal_pending(account)
+				|| !refresh::account_unchanged(state, account, credential)
+			{
+				return None;
+			}
+			refresh::bind(kept, held.id_of(account))
+		},
 		|granted| {
 			requested.as_ref().is_none_or(|wanted| {
 				Scopes::parse(granted).is_some_and(|granted| wanted.is_subset_of(&granted))
 			})
 		},
 	);
-	let (account, scope) = match outcome {
-		Ok(Outcome::Rotated { account, scope }) => (account, scope),
+	let (account, scope, account_id) = match outcome {
+		Ok(Outcome::Rotated {
+			account,
+			scope,
+			account_id,
+		}) => (account, scope, account_id),
 		Ok(Outcome::ScopeTooWide) => return oauth_error("invalid_scope"),
 		Ok(Outcome::Refused | Outcome::Reuse | Outcome::AccountChanged) => {
 			return oauth_error("invalid_grant");
@@ -176,7 +213,7 @@ pub(super) fn redeem_refresh_token(
 			None => return oauth_error("invalid_grant"),
 		},
 	};
-	match authz.issue_token(&account, &scopes, now) {
+	match authz.issue_token(&account, account_id, &scopes, now) {
 		Some(access) => token_response(authz, &access, &scopes, Some(&next)),
 		None => oauth_error("server_error"),
 	}

@@ -54,7 +54,7 @@ impl Session {
 				if Some(name.as_str()) == selected || seen.contains(&name) {
 					continue;
 				}
-				if let Some(parts) = self.status_parts(account, &name, &items) {
+				if let Ok(parts) = self.status_parts(account, &name, &items) {
 					let name_wire = self.mailbox_astring(&name);
 					response.push_str(&format!("* STATUS {name_wire} ({parts})\r\n"));
 				}

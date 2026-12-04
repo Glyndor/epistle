@@ -116,14 +116,15 @@ impl Worker {
 	) -> std::io::Result<()> {
 		// The outcome keeps what the acceptance was given, not what the
 		// policy says by the time it arrives; an envelope from before the
-		// acceptance's days were kept in it follows the policy.
+		// acceptance's days were kept in it follows the policy, and waits for
+		// it while the policy cannot be read: the outcome stays owed.
 		let retain_days = match envelope.retain_days {
 			0 => service
 				.retention(
 					envelope.account.as_deref().unwrap_or_default(),
 					&envelope.reverse_path,
 					envelope.class,
-				)
+				)?
 				.map_or(crate::evidence::policy::DEFAULT_DAYS, |retention| {
 					retention.days
 				}),

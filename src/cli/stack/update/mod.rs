@@ -317,6 +317,30 @@ impl execute::UpdateHost for Live<'_> {
 		crate::cli::db::harden::run(self.compose)
 	}
 
+	fn mail_unprotected(&self) -> bool {
+		// A compose file written before this release carries `certs` but no
+		// read-only mount of its configuration directory in `mail`, so `mail`
+		// can still write data_dir under it.
+		let Ok(Some(bytes)) = crate::cli::init::compose_read::read(self.compose) else {
+			return false;
+		};
+		let Ok(document) = serde_json::from_slice::<Value>(&bytes) else {
+			return false;
+		};
+		if document["services"].get("certs").is_none() {
+			return false;
+		}
+		let folder = crate::cli::init::certs_config::dir(&self.config.data_dir);
+		!document["services"]["mail"]["volumes"]
+			.as_array()
+			.is_some_and(|mounts| {
+				mounts.iter().any(|mount| {
+					mount["source"].as_str().map(Path::new) == Some(folder.as_path())
+						&& mount["read_only"].as_bool() == Some(true)
+				})
+			})
+	}
+
 	fn prepare_keys(&mut self, panel: bool) -> Result<Vec<String>, String> {
 		crate::cli::init::prepare_keys_for_update(
 			&self.config.data_dir,

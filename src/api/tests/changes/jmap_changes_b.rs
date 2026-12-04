@@ -154,6 +154,7 @@ async fn jmap_email_changes_for_a_foreign_account_is_account_not_found() {
 		domains: Vec::new(),
 		account: Some("alice".into()),
 		auto_submitted: false,
+		account_id: None,
 	})
 	.expect("add");
 	keys.add(ApiKey {
@@ -166,6 +167,7 @@ async fn jmap_email_changes_for_a_foreign_account_is_account_not_found() {
 		domains: Vec::new(),
 		account: Some("bob".into()),
 		auto_submitted: false,
+		account_id: None,
 	})
 	.expect("add");
 	drop(keys);

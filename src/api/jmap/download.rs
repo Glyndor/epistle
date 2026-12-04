@@ -10,18 +10,20 @@ use super::{ApiState, DEFAULT_BLOB_TYPE, blobs, jmap_error, objects, sieve_blob}
 
 /// `GET /jmap/download/{accountId}/{blobId}/{name}` (RFC 8620 §6.2): return the
 /// transfer-decoded bytes of a MIME leaf, a stored message or an uploaded blob.
+/// `accountId` is the account's identifier, or its name.
 pub async fn download(
 	State(state): State<ApiState>,
 	Extension(auth): Extension<MatchedAuth>,
 	Path((account, blob_id, _name)): Path<(String, String, String)>,
 ) -> impl IntoResponse {
 	let principal = Principal::for_token(&state, &auth);
-	let Some(view) = state.accounts().into_iter().find(|a| a.name == account) else {
-		return jmap_error(StatusCode::NOT_FOUND, "notFound", "account not found");
+	// The URL names the account by its identifier or, as older clients stored
+	// it, by its name.
+	let named = match super::upload_api::reach(&state, &principal, &account) {
+		Ok(named) => named,
+		Err(refused) => return *refused,
 	};
-	if !principal.admits_account(&view.name, &view.addresses) {
-		return jmap_error(StatusCode::NOT_FOUND, "notFound", "account not found");
-	}
+	let account = named.name.clone();
 	// A script's content is a blob of the account's script store.
 	if let Some(bytes) = sieve_blob::content(state.data_dir(), &account, &blob_id) {
 		return ([(header::CONTENT_TYPE, sieve_blob::MEDIA_TYPE)], bytes).into_response();
@@ -52,7 +54,7 @@ pub async fn download(
 	};
 	// The blob store may have taken its time: the credential and its reach are
 	// asked again before the bytes are handed over.
-	if let Err(refused) = super::upload_api::recheck(&state, &auth, &principal, &account) {
+	if let Err(refused) = super::upload_api::recheck(&state, &auth, &principal, &named) {
 		return *refused;
 	}
 	match blob {

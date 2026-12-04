@@ -3,6 +3,7 @@
 //! in `src/config/validate/tests/c.rs`.
 
 use super::base::config_from;
+use crate::config::{Config, ConfigError};
 
 #[test]
 fn a_tenant_with_no_caps_loads() {
@@ -56,6 +57,59 @@ domains = ["acme-mail.example"]
 	);
 	let message = result.expect_err("duplicate tenant name").to_string();
 	assert!(message.contains("more than once"), "{message}");
+}
+
+fn tenants_named(first: &str, second: &str) -> Result<Config, ConfigError> {
+	config_from(&format!(
+		r#"
+hostname = "mail.example.org"
+data_dir = "/var/lib/mail"
+domains = ["acme.example", "acme-mail.example"]
+
+[[tenant]]
+name = "{first}"
+domains = ["acme.example"]
+
+[[tenant]]
+name = "{second}"
+domains = ["acme-mail.example"]
+"#
+	))
+}
+
+#[test]
+fn tenant_names_that_differ_only_in_case_are_rejected_naming_both() {
+	let message = tenants_named("Acme", "acme")
+		.expect_err("names differing in case")
+		.to_string();
+	assert!(message.contains("\"Acme\""), "{message}");
+	assert!(message.contains("\"acme\""), "{message}");
+	assert!(message.contains("differ only in case"), "{message}");
+}
+
+#[test]
+fn tenant_names_that_differ_only_in_spacing_are_rejected_naming_both() {
+	let message = tenants_named(" acme", "acme")
+		.expect_err("names differing in spacing")
+		.to_string();
+	assert!(message.contains("\" acme\""), "{message}");
+	assert!(message.contains("\"acme\""), "{message}");
+	assert!(message.contains("differ only in case"), "{message}");
+}
+
+#[test]
+fn tenant_names_that_differ_only_in_unicode_case_are_rejected_naming_both() {
+	let message = tenants_named("Ärger", "ärger")
+		.expect_err("names differing in unicode case")
+		.to_string();
+	assert!(message.contains("\"Ärger\""), "{message}");
+	assert!(message.contains("\"ärger\""), "{message}");
+	assert!(message.contains("differ only in case"), "{message}");
+}
+
+#[test]
+fn tenant_names_that_differ_are_accepted() {
+	tenants_named("acme", "other").expect("distinct names load");
 }
 
 #[test]

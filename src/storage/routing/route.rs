@@ -1,11 +1,28 @@
 //! Where a message goes: local mailboxes or the outbound spool.
 
 use super::*;
+use crate::smtp::sink::SubmitterId;
 
 impl SplitDelivery {
+	/// Queue `message` with `options`, writing next to `options.account` the
+	/// identifier `submitter` says: the one the account holds now, or the one
+	/// it held when the submission was accepted.
+	pub(super) fn store_attributed(
+		&self,
+		message: &AcceptedMessage,
+		id: uuid::Uuid,
+		options: &crate::storage::spool::StoreOptions<'_>,
+		submitter: SubmitterId,
+	) -> std::io::Result<uuid::Uuid> {
+		let account_id = options.account.and_then(|account| submitter.of(account));
+		self.outbound
+			.store_stamped(message, id, options, account_id)
+	}
+
 	/// Route `message`: local recipients to their mailboxes, the rest to the
 	/// outbound spool under `queue_id`, DKIM-signed when a signer is set.
-	/// `account` is the local account that submitted, when known; `extra` is
+	/// `account` is the local account that submitted, when known, with the
+	/// identifier its queue entries are written under; `extra` is
 	/// the caller-supplied correlation map (the API may attach one).
 	/// `presigned` is the exact outbound copy when the caller recorded
 	/// evidence over it.
@@ -13,7 +30,7 @@ impl SplitDelivery {
 		&self,
 		message: AcceptedMessage,
 		queue_id: uuid::Uuid,
-		account: Option<&str>,
+		account: Option<(&str, SubmitterId)>,
 		extra: &BTreeMap<String, String>,
 		class: (crate::evidence::MailClass, Option<u32>),
 		presigned: Option<Vec<u8>>,
@@ -33,11 +50,19 @@ impl SplitDelivery {
 	pub(super) fn route_reporting(
 		&self,
 		message: AcceptedMessage,
-		(queue_id, account, extra): (uuid::Uuid, Option<&str>, &BTreeMap<String, String>),
+		(queue_id, account, extra): (
+			uuid::Uuid,
+			Option<(&str, SubmitterId)>,
+			&BTreeMap<String, String>,
+		),
 		(class, evidence): (crate::evidence::MailClass, Option<u32>),
 		presigned: Option<Vec<u8>>,
 		done: &mut Option<LocalDone>,
 	) -> Result<(), SinkError> {
+		let (account, submitter) = match account {
+			Some((name, submitter)) => (Some(name), submitter),
+			None => (None, SubmitterId::Current),
+		};
 		let mut local = Vec::new();
 		let mut remote = Vec::new();
 		let mut srs_returns = Vec::new();
@@ -153,20 +178,20 @@ impl SplitDelivery {
 					})
 					.flatten()
 				{
-					self.outbound
-						.store_with(
-							&bounce,
-							uuid::Uuid::now_v7(),
-							&crate::storage::spool::StoreOptions {
-								account: inherited_account,
-								extra: inherited_extra,
-								owner: local_owner.as_deref(),
-								class: crate::evidence::MailClass::Personal,
-								evidence: None,
-								retain_days: 0,
-							},
-						)
-						.map_err(|error| SinkError::Unavailable(error.to_string()))?;
+					self.store_attributed(
+						&bounce,
+						uuid::Uuid::now_v7(),
+						&crate::storage::spool::StoreOptions {
+							account: inherited_account,
+							extra: inherited_extra,
+							owner: local_owner.as_deref(),
+							class: crate::evidence::MailClass::Personal,
+							evidence: None,
+							retain_days: 0,
+						},
+						submitter,
+					)
+					.map_err(|error| SinkError::Unavailable(error.to_string()))?;
 				}
 			}
 			let full: Vec<_> = delivered
@@ -212,20 +237,20 @@ impl SplitDelivery {
 			self.bounce_loops(&message, &delivered.looped)?;
 			for mut reply in delivered.replies {
 				self.sign_reply(&mut reply);
-				self.outbound
-					.store_with(
-						&reply,
-						uuid::Uuid::now_v7(),
-						&crate::storage::spool::StoreOptions {
-							account: inherited_account,
-							extra: inherited_extra,
-							owner: local_owner.as_deref(),
-							class: crate::evidence::MailClass::Personal,
-							evidence: None,
-							retain_days: 0,
-						},
-					)
-					.map_err(|error| SinkError::Unavailable(error.to_string()))?;
+				self.store_attributed(
+					&reply,
+					uuid::Uuid::now_v7(),
+					&crate::storage::spool::StoreOptions {
+						account: inherited_account,
+						extra: inherited_extra,
+						owner: local_owner.as_deref(),
+						class: crate::evidence::MailClass::Personal,
+						evidence: None,
+						retain_days: 0,
+					},
+					submitter,
+				)
+				.map_err(|error| SinkError::Unavailable(error.to_string()))?;
 				if let Some(metrics) = &self.metrics {
 					metrics.vacation_sent();
 				}
@@ -260,8 +285,7 @@ impl SplitDelivery {
 				evidence: None,
 				retain_days: 0,
 			};
-			self.outbound
-				.store_with(&returned, uuid::Uuid::now_v7(), &options)
+			self.store_attributed(&returned, uuid::Uuid::now_v7(), &options, submitter)
 				.map_err(|error| SinkError::Unavailable(error.to_string()))?;
 		}
 		if !remote.is_empty() {
@@ -286,8 +310,7 @@ impl SplitDelivery {
 				evidence: evidence.map(|_| &recorded as &dyn Fn(&[u8]) -> std::io::Result<()>),
 				retain_days: evidence.unwrap_or(0),
 			};
-			self.outbound
-				.store_with(&outbound_message, queue_id, &options)
+			self.store_attributed(&outbound_message, queue_id, &options, submitter)
 				.map_err(|error| SinkError::Unavailable(error.to_string()))?;
 		}
 		Ok(())

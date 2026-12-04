@@ -140,6 +140,7 @@ impl BayesStore {
 		pool_wait: &AtomicU64,
 	) -> Result<LearnOutcome, sqlx::Error> {
 		let limits = self.limits;
+		let account_id = self.account_ids.scope(scope).await?;
 		// The wait for a pooled connection is not the lesson's own time.
 		let asked = Instant::now();
 		let connection = self.pool.acquire().await;
@@ -155,10 +156,12 @@ impl BayesStore {
 		// taken while another transaction removes the account would be of
 		// rows that are about to go.
 		sqlx::query(
-			"INSERT INTO bayes_learning (scope, token_rows) VALUES ($1, -1) \
-			 ON CONFLICT (scope) DO NOTHING",
+			"INSERT INTO bayes_learning (scope, token_rows, account_id) VALUES ($1, -1, $2) \
+			 ON CONFLICT (scope) DO UPDATE SET \
+			 account_id = COALESCE(EXCLUDED.account_id, bayes_learning.account_id)",
 		)
 		.bind(scope)
+		.bind(account_id)
 		.execute(&mut *tx)
 		.await?;
 		// The row lock serializes every lesson of the account, in this
@@ -221,13 +224,14 @@ impl BayesStore {
 					LearnOutcome::Throttled
 				} else {
 					let (ham, spam_delta) = if spam { (-1, 1) } else { (1, -1) };
-					adjust(&mut tx, scope, &back, ham, spam_delta).await?;
+					adjust(&mut tx, scope, &back, ham, spam_delta, account_id).await?;
 					sqlx::query(
-						"UPDATE bayes_learned SET spam = $3, learned_at = now() WHERE scope = $1 AND digest = $2",
+						"UPDATE bayes_learned SET spam = $3, account_id = COALESCE($4, account_id), learned_at = now() WHERE scope = $1 AND digest = $2",
 					)
 					.bind(scope)
 					.bind(digest)
 					.bind(spam)
+					.bind(account_id)
 					.execute(&mut *tx)
 					.await?;
 					spend(&mut tx, scope, 0, counted).await?;
@@ -256,16 +260,17 @@ impl BayesStore {
 						make_room(&mut tx, scope, limits.ledger_entries).await?;
 					}
 					sqlx::query(
-						"INSERT INTO bayes_learned (scope, digest, spam, tokens) VALUES ($1, $2, $3, $4)",
+						"INSERT INTO bayes_learned (scope, digest, spam, tokens, account_id) VALUES ($1, $2, $3, $4, $5)",
 					)
 					.bind(scope)
 					.bind(digest)
 					.bind(spam)
 					.bind(i32::try_from(tokens.len()).unwrap_or(i32::MAX))
+					.bind(account_id)
 					.execute(&mut *tx)
 					.await?;
 					let (ham, spam_delta) = if spam { (0, 1) } else { (1, 0) };
-					adjust(&mut tx, scope, tokens, ham, spam_delta).await?;
+					adjust(&mut tx, scope, tokens, ham, spam_delta, account_id).await?;
 					spend(&mut tx, scope, new_rows, tokens.len()).await?;
 					bump(&mut tx, scope, Counter::Learned { spam }).await?;
 					LearnOutcome::Learned
@@ -388,11 +393,13 @@ async fn adjust(
 	tokens: &[String],
 	ham: i64,
 	spam: i64,
+	account_id: Option<uuid::Uuid>,
 ) -> Result<(), sqlx::Error> {
 	sqlx::query(
-		"INSERT INTO bayes_corpus (scope, ham_messages, spam_messages) \
-		 VALUES ($1, GREATEST($2::bigint, 0), GREATEST($3::bigint, 0)) \
+		"INSERT INTO bayes_corpus (scope, ham_messages, spam_messages, account_id) \
+		 VALUES ($1, GREATEST($2::bigint, 0), GREATEST($3::bigint, 0), $4) \
 		 ON CONFLICT (scope) DO UPDATE SET \
+		     account_id = COALESCE(EXCLUDED.account_id, bayes_corpus.account_id), \
 		     ham_messages = GREATEST(bayes_corpus.ham_messages + $2::bigint, 0), \
 		     spam_messages = GREATEST(bayes_corpus.spam_messages + $3::bigint, 0), \
 		     updated_at = now()",
@@ -400,6 +407,7 @@ async fn adjust(
 	.bind(scope)
 	.bind(ham)
 	.bind(spam)
+	.bind(account_id)
 	.execute(&mut **tx)
 	.await?;
 	if tokens.is_empty() {
@@ -407,10 +415,11 @@ async fn adjust(
 	}
 	let ids: Vec<uuid::Uuid> = tokens.iter().map(|_| uuid::Uuid::now_v7()).collect();
 	sqlx::query(
-		"INSERT INTO bayes_token (id, scope, token, ham_count, spam_count) \
-		 SELECT t.id, $2, t.token, GREATEST($3::bigint, 0), GREATEST($4::bigint, 0) \
+		"INSERT INTO bayes_token (id, scope, token, ham_count, spam_count, account_id) \
+		 SELECT t.id, $2, t.token, GREATEST($3::bigint, 0), GREATEST($4::bigint, 0), $6::uuid \
 		 FROM UNNEST($1::uuid[], $5::text[]) AS t(id, token) \
 		 ON CONFLICT (scope, token) DO UPDATE SET \
+		     account_id = COALESCE(EXCLUDED.account_id, bayes_token.account_id), \
 		     ham_count = GREATEST(bayes_token.ham_count + $3::bigint, 0), \
 		     spam_count = GREATEST(bayes_token.spam_count + $4::bigint, 0), \
 		     updated_at = now()",
@@ -420,6 +429,7 @@ async fn adjust(
 	.bind(ham)
 	.bind(spam)
 	.bind(tokens)
+	.bind(account_id)
 	.execute(&mut **tx)
 	.await?;
 	Ok(())

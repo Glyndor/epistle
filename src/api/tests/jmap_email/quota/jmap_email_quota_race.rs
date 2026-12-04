@@ -51,6 +51,7 @@ fn state(dir: &std::path::Path, limit: u64) -> Router {
 		domains: Vec::new(),
 		account: None,
 		auto_submitted: false,
+		account_id: None,
 	})
 	.expect("add key");
 	drop(keys);

@@ -1,38 +1,94 @@
 //! The JMAP blob upload endpoint.
 
 use super::*;
+use crate::directory_store::AccountId;
+
+/// The account a blob route was asked for, as the request first found it.
+pub(super) struct Reached {
+	/// The name of the account, which the blobs are kept under.
+	pub(super) name: String,
+	/// The identifier the account held when the request named it, or the one
+	/// the request asked by. The account that takes the name after a removal
+	/// holds another, so a request that waited does not reach it.
+	pinned: Option<AccountId>,
+}
+
+/// The answer for an account that does not exist, that the credential does not
+/// reach, or that the request named by an identifier it no longer holds. The
+/// three read the same.
+fn account_not_found() -> Box<axum::response::Response> {
+	Box::new(jmap_error(
+		StatusCode::NOT_FOUND,
+		"notFound",
+		"account not found",
+	))
+}
+
+/// The account `raw` names in the URL of a blob route, by its identifier or,
+/// as older clients stored it, by its name, when `principal` reaches it, or
+/// the answer to give instead.
+pub(super) fn reach(
+	state: &ApiState,
+	principal: &Principal,
+	raw: &str,
+) -> Result<Reached, Box<axum::response::Response>> {
+	let target = state
+		.store()
+		.resolve_wire(raw)
+		.map_err(|_| account_not_found())?;
+	let view = state
+		.accounts()
+		.into_iter()
+		.find(|view| view.name == target.name())
+		.ok_or_else(account_not_found)?;
+	let asked_for_it = target.id().is_none_or(|id| view.id == Some(id));
+	if !asked_for_it || !principal.admits_account(&view.name, &view.addresses) {
+		return Err(account_not_found());
+	}
+	Ok(Reached {
+		pinned: target.id().or(view.id),
+		name: view.name,
+	})
+}
+
+impl Reached {
+	/// What a client is shown for the account: its identifier as the request
+	/// first found it, not the one the name holds by the time of the answer.
+	fn shown(&self) -> String {
+		crate::directory_store::wire_id(&self.name, self.pinned)
+	}
+}
 
 /// Whether the credential that opened a blob request is still good and still
-/// reaches `account` as it is now, or the answer to give instead.
+/// reaches `account` as it is now, and the account is still the one the
+/// request found, or the answer to give instead.
 pub(super) fn recheck(
 	state: &ApiState,
 	auth: &MatchedAuth,
 	principal: &Principal,
-	account: &str,
+	account: &Reached,
 ) -> Result<(), Box<axum::response::Response>> {
 	if !super::websocket::credential_still_valid(state, auth, principal) {
 		return Err(Box::new(
 			crate::api::error::ApiError::credential_no_longer_valid().into_response(),
 		));
 	}
-	let reached = state
-		.accounts()
-		.into_iter()
-		.any(|view| view.name == account && principal.admits_account(&view.name, &view.addresses));
+	let reached = state.accounts().into_iter().any(|view| {
+		view.name == account.name
+			&& account.pinned.is_none_or(|id| view.id == Some(id))
+			&& principal.admits_account(&view.name, &view.addresses)
+	});
 	if reached {
 		Ok(())
 	} else {
-		Err(Box::new(jmap_error(
-			StatusCode::NOT_FOUND,
-			"notFound",
-			"account not found",
-		)))
+		Err(account_not_found())
 	}
 }
 
 /// `POST /jmap/upload/{accountId}` (RFC 8620 §6.1): store an uploaded blob and
 /// return its id, type and size. Blobs live in the account's partition,
-/// `<data_dir>/blobs/accounts/<account>/`.
+/// `<data_dir>/blobs/accounts/<account>/`. `accountId` is the account's
+/// identifier, or its name.
 pub async fn upload(
 	State(state): State<ApiState>,
 	Extension(auth): Extension<MatchedAuth>,
@@ -48,12 +104,15 @@ pub async fn upload(
 	{
 		return jmap_error(StatusCode::UNAUTHORIZED, "forbidden", "missing write scope");
 	}
-	let Some(view) = state.accounts().into_iter().find(|a| a.name == account) else {
-		return jmap_error(StatusCode::NOT_FOUND, "notFound", "account not found");
+	// The URL names the account by its identifier or, as older clients stored
+	// it, by its name. The identifier is kept to the end: the body may take
+	// as long as the client wishes, and the name may go to another account
+	// meanwhile.
+	let named = match reach(&state, &principal, &account) {
+		Ok(named) => named,
+		Err(refused) => return *refused,
 	};
-	if !principal.admits_account(&view.name, &view.addresses) {
-		return jmap_error(StatusCode::NOT_FOUND, "notFound", "account not found");
-	}
+	let account = named.name.clone();
 	let Some(_slot) = CallerSlot::take(
 		&state,
 		&principal,
@@ -76,10 +135,10 @@ pub async fn upload(
 		}
 		Err(rejection) => return rejection.into_response(),
 	};
-	// The body may have taken as long as the client wished: the credential and
-	// its reach over the account are asked again before anything is reserved or
-	// stored.
-	if let Err(refused) = recheck(&state, &auth, &principal, &account) {
+	// The body may have taken as long as the client wished: the credential, its
+	// reach over the account and the identifier of the account are asked again
+	// before anything is reserved or stored.
+	if let Err(refused) = recheck(&state, &auth, &principal, &named) {
 		return *refused;
 	}
 	// The size cap of this account, its tenant and its domains, below the
@@ -200,6 +259,14 @@ pub async fn upload(
 			"cannot store blob",
 		);
 	};
+	// Asked once more right before the write, now that everything the write
+	// needed has been prepared. A removal that lands while the backend writes
+	// is not excluded: that takes a guard held across the backend's await, and
+	// the removal's lock is not one a slow backend may hold. The answer below
+	// names the account the request found, not the one that took its name.
+	if let Err(refused) = recheck(&state, &auth, &principal, &named) {
+		return *refused;
+	}
 	if backend.put(&partition, blob_id, "", &stored).await.is_err()
 		|| backend
 			.put(&partition, blob_id, ".type", content_type.as_bytes())
@@ -222,7 +289,7 @@ pub async fn upload(
 	(
 		StatusCode::OK,
 		Json(json!({
-			"accountId": account,
+			"accountId": named.shown(),
 			"blobId": blob_id,
 			"type": content_type,
 			"size": body.len(),

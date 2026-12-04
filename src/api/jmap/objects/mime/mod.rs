@@ -45,10 +45,11 @@ pub(super) fn email_body(id: &str, raw: &[u8], args: &Value) -> Value {
 	let tree = part_tree(id, &message);
 	let (text, html, attachments) = body::lists(&tree);
 	let preview = body::preview(&message, &text);
+	let cids = body::referenced_cids(&message, &html);
 	let mut result = json!({"textBody":text.iter().map(|p| project((*p).clone(),args)).collect::<Vec<_>>(),
 		"htmlBody":html.iter().map(|p| project((*p).clone(),args)).collect::<Vec<_>>(),
 		"attachments":attachments.iter().map(|p| project((*p).clone(),args)).collect::<Vec<_>>(),
-		"hasAttachment":attachments.iter().any(|p| p["disposition"] != "inline"),
+		"hasAttachment":attachments.iter().any(|p| body::counts_as_attachment(p, &cids)),
 		"preview":preview,"bodyValues":values::body_values(&message,&tree,&text,&html,args)});
 	result["bodyStructure"] = project(tree, args);
 	result

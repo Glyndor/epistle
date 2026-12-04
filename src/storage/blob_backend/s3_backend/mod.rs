@@ -21,12 +21,14 @@ use uuid::Uuid;
 use super::BlobError;
 use super::sigv4;
 use super::{BlobAccount, BlobBackend};
-use limits::{Limits, read_capped};
+use limits::Limits;
 
 pub(crate) mod limits;
+mod listing;
 mod object;
+mod purge;
 mod wire;
-use wire::{current_epoch, parse_list, urlencode};
+use wire::{current_epoch, urlencode};
 
 /// `Send + Sync` future alias specific to this module. Uses `'static` (with
 /// the per-call state cloned into the `async move`) so the four verbs have
@@ -245,120 +247,30 @@ impl BlobBackend for S3Backend {
 	fn list(&self) -> BoxFuture<'static, Vec<Uuid>> {
 		let inner = self.inner.clone();
 		Box::pin(async move {
-			// `ListObjectsV2` paginates; walk until the response stops
-			// handing back a continuation token. The mock tests against the
-			// same JSON shape.
-			let mut next_continuation: Option<String> = None;
-			let mut out = Vec::new();
-			let mut pages = 0usize;
-			loop {
-				pages += 1;
-				if pages > inner.limits.pages {
-					return Err(BlobError::Remote(format!(
-						"the listing is longer than {} pages",
-						inner.limits.pages
-					)));
+			// Sidecars end with `.type` or `.owner`; skip them so `list`
+			// returns payload ids only. The check happens before the id is
+			// read because the payload stem (a UUID) is also a valid UUID stem
+			// for `<uuid>.type`, so a naive `split('.')` would land both on
+			// the same id. Partitioned keys end in the id after the last `/`;
+			// shared keys are the bare id.
+			let payload_id = |key: &str| {
+				if key.ends_with(".type") || key.ends_with(".owner") {
+					return None;
 				}
-				let host_header = Self::host_header(&inner);
-				let (url_with_query, canonical_query) = match &next_continuation {
-					Some(token) => (
-						format!(
-							"{}/{}/?continuation-token={}&list-type=2",
-							inner.endpoint.trim_end_matches('/'),
-							inner.bucket,
-							urlencode(token),
-						),
-						format!("continuation-token={}&list-type=2", urlencode(token)),
-					),
-					None => (
-						format!(
-							"{}/{}/?list-type=2",
-							inner.endpoint.trim_end_matches('/'),
-							inner.bucket,
-						),
-						"list-type=2".to_string(),
-					),
-				};
-				let epoch = current_epoch();
-				let (amz_date, date_stamp) = sigv4::timestamps(epoch);
-				let payload_hash = sigv4::sha256_hex(&[]);
-				let canonical_uri = format!("/{}/", inner.bucket);
-				let canonical_headers = format!(
-					"host:{host_header}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\n"
-				);
-				let signed = "host;x-amz-content-sha256;x-amz-date";
-				let canonical_request = format!(
-					"GET\n{canonical_uri}\n{canonical_query}\n{canonical_headers}\n{signed}\n{payload_hash}"
-				);
-				let scope = format!("{date_stamp}/{}/{}/aws4_request", inner.region, "s3");
-				let string_to_sign = format!(
-					"AWS4-HMAC-SHA256\n{amz_date}\n{scope}\n{}",
-					sigv4::sha256_hex(canonical_request.as_bytes())
-				);
-				let key_material =
-					sigv4::signing_key(&inner.secret_access_key, &date_stamp, &inner.region, "s3");
-				let sig = sigv4::signature(&key_material, &string_to_sign);
-				let authorization = format!(
-					"AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={signed}, Signature={sig}",
-					inner.access_key_id
-				);
-
-				let response = inner
-					.client
-					.get(&url_with_query)
-					.header("x-amz-date", &amz_date)
-					.header(reqwest::header::AUTHORIZATION, &authorization)
-					.header("x-amz-content-sha256", &payload_hash)
-					.header(reqwest::header::HOST, &host_header)
-					.send()
-					.await
-					.map_err(|error| BlobError::Remote(error.to_string()))?;
-				if response.status() == reqwest::StatusCode::UNAUTHORIZED
-					|| response.status() == reqwest::StatusCode::FORBIDDEN
-				{
-					return Err(BlobError::Auth);
-				}
-				if !response.status().is_success() {
-					return Err(BlobError::Remote(format!("HTTP {}", response.status())));
-				}
-				let body_bytes = read_capped(response, inner.limits.listing).await?;
-				let body = parse_list(&body_bytes)?;
-				for entry in body.contents {
-					// Sidecars end with `.type` or `.owner`; skip them so
-					// `list` returns payload ids only. The check happens
-					// before splitting because the payload stem (a UUID) is
-					// also a valid UUID stem for `<uuid>.type`, so a naive
-					// `split('.')` would land both on the same id.
-					if entry.key.ends_with(".type") || entry.key.ends_with(".owner") {
-						continue;
-					}
-					// Partitioned keys end in the id after the last `/`;
-					// shared keys are the bare id.
-					let name = entry.key.rsplit('/').next().unwrap_or_default();
-					if let Ok(id) = Uuid::parse_str(name) {
-						if out.len() >= inner.limits.keys {
-							return Err(BlobError::Remote(format!(
-								"the listing holds more than {} objects",
-								inner.limits.keys
-							)));
-						}
-						out.push(id);
-					}
-				}
-				match body.next_continuation_token {
-					// A token the peer hands back unchanged is a page that
-					// never advances: the walk would not end.
-					Some(token) if next_continuation.as_ref() == Some(&token) => {
-						return Err(BlobError::Remote(
-							"the listing repeats its continuation token".to_string(),
-						));
-					}
-					Some(token) if !token.is_empty() => next_continuation = Some(token),
-					_ => break,
-				}
-			}
-			Ok(out)
+				Uuid::parse_str(key.rsplit('/').next().unwrap_or_default()).ok()
+			};
+			let keys = Self::list_keys(&inner, |key| payload_id(key).is_some()).await?;
+			Ok(keys.iter().filter_map(|key| payload_id(key)).collect())
 		})
+	}
+
+	fn check_usable(&self) -> BoxFuture<'static, ()> {
+		let inner = self.inner.clone();
+		Box::pin(async move { Self::probe(&inner).await })
+	}
+
+	fn purge_account(&self, account: &BlobAccount) -> BoxFuture<'static, u64> {
+		Self::purge(self.inner.clone(), account.clone())
 	}
 }
 #[cfg(test)]

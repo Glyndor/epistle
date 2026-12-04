@@ -86,6 +86,9 @@ impl Directory {
 					self.burn_refusal(password, 2 + index);
 					return None;
 				}
+				// The form `admits` just verified: the policy's own.
+				let app_form = self.password_policy.login_form(password);
+				self.maybe_rehash_app_password(&account, &app.label, &app.hash, &app_form);
 				return Some((account.clone(), Some(app.label.clone())));
 			}
 		}

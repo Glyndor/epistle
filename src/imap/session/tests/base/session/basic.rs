@@ -141,7 +141,7 @@ fn fetch_objectid_returns_stable_ids() {
 	let mut session = logged_in(dir.path());
 	// SELECT exposes a stable MAILBOXID and CAPABILITY advertises OBJECTID.
 	let response = text(&session.command_line("a2 SELECT INBOX"));
-	assert!(response.contains("[MAILBOXID (M"), "{response}");
+	assert!(response.contains("[MAILBOXID ("), "{response}");
 	assert!(
 		text(&session.command_line("a3 CAPABILITY")).contains("OBJECTID"),
 		"objectid"

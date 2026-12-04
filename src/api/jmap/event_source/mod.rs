@@ -153,15 +153,22 @@ impl Options {
 }
 
 /// The journal position (epoch, position) of every account `principal`
-/// reaches. An account whose journal cannot be read is left out until it can.
-pub(super) fn positions(state: &ApiState, principal: &Principal) -> HashMap<String, (u64, u64)> {
+/// reaches, keyed by the `accountId` the Session shows for it. An account
+/// whose journal cannot be read is left out until it can.
+pub(super) fn positions(
+	state: &ApiState,
+	principal: &Principal,
+) -> HashMap<String, (uuid::Uuid, u64)> {
 	principal
 		.admissible_accounts(&state.accounts())
 		.into_iter()
 		.filter_map(|account| {
 			let root = account_root(state.data_dir(), &account.name)?;
 			let position = crate::imap::changelog::current(&root).ok()?;
-			Some((account.name.clone(), (position.epoch, position.current)))
+			Some((
+				state.store().account_wire_id(&account.name),
+				(position.epoch, position.current),
+			))
 		})
 		.collect()
 }
@@ -172,8 +179,8 @@ pub(super) fn positions(state: &ApiState, principal: &Principal) -> HashMap<Stri
 /// accepts. Accounts not in `before` are left out; so is everything when
 /// `types` is empty.
 pub(super) fn changed_states(
-	before: &HashMap<String, (u64, u64)>,
-	now: &HashMap<String, (u64, u64)>,
+	before: &HashMap<String, (uuid::Uuid, u64)>,
+	now: &HashMap<String, (uuid::Uuid, u64)>,
 	types: &[(&str, Kind)],
 ) -> Map<String, Value> {
 	let mut changed = Map::new();
@@ -210,7 +217,7 @@ struct Events {
 	auth: MatchedAuth,
 	principal: Principal,
 	options: Options,
-	known: HashMap<String, (u64, u64)>,
+	known: HashMap<String, (uuid::Uuid, u64)>,
 	poll: tokio::time::Interval,
 	/// When the last event was sent (or the stream opened).
 	quiet_since: tokio::time::Instant,

@@ -42,6 +42,7 @@ fn with_an_app_password(secret: &str) -> Directory {
 		expires_at: None,
 		ip_cidr: None,
 		save_sent: None,
+		account_id: None,
 	};
 	gate_directory().with_app_passwords([
 		(OPEN.to_string(), entry.clone()),

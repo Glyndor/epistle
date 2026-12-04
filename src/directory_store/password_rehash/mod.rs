@@ -21,6 +21,8 @@ use serde::{Deserialize, Serialize};
 use super::credential_reset::hash_digest;
 use super::{AccountStore, DynamicAccount, StoreError};
 
+mod app;
+
 #[cfg(test)]
 mod tests;
 
@@ -99,7 +101,7 @@ impl AccountStore {
 		// every other reader of the store.
 		let fresh = match crate::smtp::auth::upgraded_hash(verified_hash, password) {
 			Some(Ok(fresh)) => fresh,
-			Some(Err(error)) => return failed(account, &error),
+			Some(Err(error)) => return failed("password.rehash.failed", account, &error),
 			None => return,
 		};
 		let result = self.mutate_store(|state| {
@@ -136,15 +138,16 @@ impl AccountStore {
 			// A concurrent sign-in or a password change got there first, or the
 			// account is gone: nothing to write, nothing to say.
 			Err(StoreError::Invalid(_)) => {}
-			Err(error) => failed(account, &error.to_string()),
+			Err(error) => failed("password.rehash.failed", account, &error.to_string()),
 		}
 	}
 }
 
-fn failed(account: &str, error: &str) {
+/// Log a rewrite that could not be written, under `event`.
+fn failed(event: &str, account: &str, error: &str) {
 	tracing::warn!(
 		target: "epistle::auth",
-		event = "password.rehash.failed",
+		event = %event,
 		account = %crate::log_id::account(account),
 		error = %error,
 		"could not rewrite a password hash at the configured argon2id cost; the sign-in is not affected"

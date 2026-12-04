@@ -1,6 +1,6 @@
 [package]
 name = "epistle"
-version = "0.17.0"
+version = "0.18.0"
 edition = "2024"
 # The floor CI builds on, and the one `epistle` claims to support. It now comes
 # from mail-parser 1.0's own `rust-version` (1.98), so it is a derived floor rather
@@ -488,6 +488,10 @@ path = "tests/contracts/headers_system_mail.rs"
 [[test]]
 name = "limits_docs"
 path = "tests/contracts/limits_docs.rs"
+
+[[test]]
+name = "rotation_journal"
+path = "tests/contracts/rotation_journal.rs"
 
 [[test]]
 name = "mta_sts_serve"

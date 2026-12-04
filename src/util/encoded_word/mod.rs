@@ -10,8 +10,9 @@
 //!
 //! - encodings `B` (base64) and `Q` (the quoted-printable variant of
 //!   section 4.2), in either case;
-//! - charsets `UTF-8`, `US-ASCII` and `ISO-8859-1`, in either case, with an
-//!   optional RFC 2231 `*language` suffix. A word in any other charset is
+//! - charsets `UTF-8`, `US-ASCII`, `ISO-8859-1`, `ISO-8859-15` (`latin9`)
+//!   and `windows-1252` (`cp1252`), in either case, with an optional RFC 2231
+//!   `*language` suffix. A word in any other charset is
 //!   left exactly as it arrived;
 //! - a malformed word (unterminated, empty part, invalid base64, a dangling
 //!   `=` in Q text, bytes that are not valid in the declared charset) is
@@ -237,8 +238,69 @@ fn bytes_to_text(charset: &str, bytes: Vec<u8>) -> Option<String> {
 			.flatten()
 	} else if name.eq_ignore_ascii_case("iso-8859-1") {
 		Some(bytes.into_iter().map(char::from).collect())
+	} else if name.eq_ignore_ascii_case("windows-1252") || name.eq_ignore_ascii_case("cp1252") {
+		Some(bytes.into_iter().map(windows_1252).collect::<String>())
+	} else if name.eq_ignore_ascii_case("iso-8859-15") || name.eq_ignore_ascii_case("latin9") {
+		Some(bytes.into_iter().map(iso_8859_15).collect::<String>())
 	} else {
 		None
+	}
+}
+
+/// Character for one byte of windows-1252. Bytes 0x80-0x9F hold punctuation
+/// and symbols in that charset; every other byte matches ISO-8859-1.
+fn windows_1252(byte: u8) -> char {
+	match byte {
+		0x80 => '€',
+		0x81 => '\u{81}',
+		0x82 => '‚',
+		0x83 => 'ƒ',
+		0x84 => '„',
+		0x85 => '…',
+		0x86 => '†',
+		0x87 => '‡',
+		0x88 => 'ˆ',
+		0x89 => '‰',
+		0x8A => 'Š',
+		0x8B => '‹',
+		0x8C => 'Œ',
+		0x8D => '\u{8D}',
+		0x8E => 'Ž',
+		0x8F => '\u{8F}',
+		0x90 => '\u{90}',
+		0x91 => '‘',
+		0x92 => '’',
+		0x93 => '“',
+		0x94 => '”',
+		0x95 => '•',
+		0x96 => '–',
+		0x97 => '—',
+		0x98 => '˜',
+		0x99 => '™',
+		0x9A => 'š',
+		0x9B => '›',
+		0x9C => 'œ',
+		0x9D => '\u{9D}',
+		0x9E => 'ž',
+		0x9F => 'Ÿ',
+		_ => char::from(byte),
+	}
+}
+
+/// Character for one byte of ISO-8859-15. It differs from ISO-8859-1 in
+/// eight positions, the euro sign and the letters that replace the
+/// currency and fraction signs.
+fn iso_8859_15(byte: u8) -> char {
+	match byte {
+		0xA4 => '€',
+		0xA6 => 'Š',
+		0xA8 => 'š',
+		0xB4 => 'Ž',
+		0xB8 => 'ž',
+		0xBC => 'Œ',
+		0xBD => 'œ',
+		0xBE => 'Ÿ',
+		_ => char::from(byte),
 	}
 }
 

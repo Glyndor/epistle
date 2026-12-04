@@ -13,6 +13,8 @@ use crate::storage::{FsSpool, MessageCrypto, SplitDelivery};
 
 pub(super) const ANN: &str = "ann";
 pub(super) const BOB: &str = "bob";
+/// An account whose identifier a test may change, which no other does.
+pub(super) const EVE: &str = "undo-rest-eve";
 
 pub(super) fn secret(account: &str) -> String {
 	format!("{account}-secret")
@@ -70,6 +72,7 @@ fn build(delay_secs: u32, scopes: &[&str], confined: bool) -> Rig {
 	for (name, scopes) in [
 		(ANN, vec!["read", "write", "send"]),
 		(BOB, vec!["read", "write", "send"]),
+		(EVE, vec!["read", "write", "send"]),
 		("ann-read", vec!["read"]),
 	] {
 		keys.add(crate::api::api_keys::ApiKey {
@@ -82,6 +85,7 @@ fn build(delay_secs: u32, scopes: &[&str], confined: bool) -> Rig {
 			domains: Vec::new(),
 			account: Some(name.trim_end_matches("-read").to_string()),
 			auto_submitted: false,
+			account_id: None,
 		})
 		.expect("add key");
 	}
@@ -97,6 +101,7 @@ fn build(delay_secs: u32, scopes: &[&str], confined: bool) -> Rig {
 				domains: vec!["example.org".to_string()],
 				account: Some(name.to_string()),
 				auto_submitted: false,
+				account_id: None,
 			})
 			.expect("add key");
 		}
@@ -116,7 +121,11 @@ fn build(delay_secs: u32, scopes: &[&str], confined: bool) -> Rig {
 			dir.path(),
 			domains.clone(),
 			std::collections::HashMap::new(),
-			vec![account(ANN, ann_extra), account(BOB, &[])],
+			vec![
+				account(ANN, ann_extra),
+				account(BOB, &[]),
+				account(EVE, &[]),
+			],
 		)
 		.expect("open store"),
 	);
@@ -170,4 +179,37 @@ fn build(delay_secs: u32, scopes: &[&str], confined: bool) -> Rig {
 /// The ids of the messages the remote part of mail left in the spool.
 pub(super) fn queued(dir: &std::path::Path) -> Vec<uuid::Uuid> {
 	FsSpool::open(dir).expect("spool").list().expect("list")
+}
+
+/// A submission of `account` made under `account_id` and already handed on,
+/// as the releaser leaves it: its id.
+pub(super) fn released(
+	dir: &std::path::Path,
+	account: &str,
+	account_id: Option<crate::directory_store::AccountId>,
+) -> uuid::Uuid {
+	let store = UndoStore::open(dir, MessageCrypto::disabled()).expect("held store");
+	let held = crate::storage::undo::Held {
+		id: uuid::Uuid::now_v7(),
+		account: account.to_string(),
+		account_id,
+		accepted_at: 0,
+		release_at: 10,
+		message: crate::smtp::session::AcceptedMessage {
+			reverse_path: format!("{account}@example.org"),
+			recipients: vec!["carol@remote.example".to_string()],
+			data: b"Subject: s\r\n\r\nt\r\n".to_vec(),
+			require_tls: false,
+			mailbox: None,
+			tlsrpt_verified: false,
+			sender_verified: true,
+			no_dsn: Vec::new(),
+		},
+		submission: crate::smtp::sink::Submission::default(),
+	};
+	store.hold(&held).expect("hold");
+	let pending = store.due(10).expect("due").remove(0);
+	let claimed = store.claim(&pending).expect("claim").expect("held");
+	store.finish(&claimed, 10).expect("finish");
+	held.id
 }

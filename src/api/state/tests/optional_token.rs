@@ -56,6 +56,7 @@ async fn every_scope_key_is_not_the_static_identity() {
 			.map(str::to_owned)
 			.to_vec(),
 		auto_submitted: false,
+		account_id: None,
 	})
 	.unwrap();
 	state = state.with_api_keys(std::sync::Arc::new(

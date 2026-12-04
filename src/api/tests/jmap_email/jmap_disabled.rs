@@ -14,25 +14,12 @@ const CAROL: &str = "carol-http-secret";
 /// `test_state` plus `carol`, a dynamic account (so she can be disabled or
 /// removed) with a key bound to her holding every account scope.
 fn state_with_carol(dir: &std::path::Path) -> ApiState {
-	let mut key_store = crate::api::ApiKeyStore::open(dir).expect("open key store");
-	key_store
-		.add(crate::api::api_keys::ApiKey {
-			grants: Vec::new(),
-			label: "carol-key".to_string(),
-			hash: crate::api::api_keys::sha256_hash(CAROL),
-			expires_at: None,
-			ip_cidr: None,
-			scopes: vec!["read".into(), "write".into(), "send".into()],
-			domains: Vec::new(),
-			account: Some("carol".to_string()),
-			auto_submitted: false,
-		})
-		.expect("add key");
-	drop(key_store);
 	let state = test_state(dir, 0);
 	state
 		.store()
 		.add(crate::directory_store::DynamicAccount {
+			rules: Default::default(),
+			id: None,
 			send: None,
 			receive: None,
 			display_name: None,
@@ -51,6 +38,26 @@ fn state_with_carol(dir: &std::path::Path) -> ApiState {
 			rehashed: None,
 		})
 		.expect("add carol");
+	// The key is bound to the name, so it comes after the account.
+	let mut key_store = crate::api::ApiKeyStore::open(dir).expect("open key store");
+	key_store
+		.add(crate::api::api_keys::ApiKey {
+			grants: Vec::new(),
+			label: "carol-key".to_string(),
+			hash: crate::api::api_keys::sha256_hash(CAROL),
+			expires_at: None,
+			ip_cidr: None,
+			scopes: vec!["read".into(), "write".into(), "send".into()],
+			domains: Vec::new(),
+			account: Some("carol".to_string()),
+			auto_submitted: false,
+			account_id: None,
+		})
+		.expect("add key");
+	drop(key_store);
+	// The state read the keys when it was made: hand it these.
+	let text = std::fs::read_to_string(dir.join("api_keys.toml")).expect("key file");
+	state.api_keys().reload_from(&text).expect("reload keys");
 	state
 }
 
@@ -379,6 +386,7 @@ async fn losing_the_send_scope_while_the_body_arrives_refuses_the_send() {
 				domains: Vec::new(),
 				account: Some("carol".to_string()),
 				auto_submitted: false,
+				account_id: None,
 			})
 			.expect("add key");
 		let text = std::fs::read_to_string(dir.path().join("api_keys.toml")).expect("key file");
@@ -416,6 +424,8 @@ async fn an_account_replaced_while_the_body_arrives_is_not_written_to() {
 		state
 			.store()
 			.add(crate::directory_store::DynamicAccount {
+				rules: Default::default(),
+				id: None,
 				send: None,
 				receive: None,
 				display_name: None,

@@ -10,6 +10,7 @@ use crate::smtp::auth::cost::Argon2Cost;
 use crate::smtp::auth::hash_password_with_cost;
 use crate::test_support::fixtures;
 
+mod app;
 mod identity;
 mod rewrite;
 

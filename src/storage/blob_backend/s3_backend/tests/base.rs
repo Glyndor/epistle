@@ -432,3 +432,92 @@ async fn an_account_name_stays_one_key_segment_and_lists_back() {
 	);
 	assert_eq!(backend.list().await.expect("list"), vec![blob_id]);
 }
+
+fn object(bytes: &[u8]) -> StoredObject {
+	StoredObject {
+		bytes: bytes.to_vec(),
+	}
+}
+
+#[tokio::test]
+async fn purging_an_account_deletes_its_partition_and_the_shared_keys_it_owns() {
+	let own = id("0010aaaa");
+	let older = id("0011bbbb");
+	let bobs = id("0012cccc");
+	let older_bobs = id("0013dddd");
+	let unowned = id("0014eeee");
+	let (backend, state) = mock_with(|s| {
+		for (key, bytes) in [
+			(format!("accounts/alice/{own}"), &b"payload"[..]),
+			(format!("accounts/alice/{own}.type"), b"text/plain"),
+			(format!("accounts/alice/{own}.owner"), b"alice"),
+			(format!("accounts/bob/{bobs}"), b"payload"),
+			(older.to_string(), b"payload"),
+			(format!("{older}.type"), b"text/plain"),
+			(format!("{older}.owner"), b"alice"),
+			(older_bobs.to_string(), b"payload"),
+			(format!("{older_bobs}.owner"), b"bob"),
+			(unowned.to_string(), b"payload"),
+		] {
+			s.objects.insert(key, object(bytes));
+		}
+	})
+	.await;
+
+	let removed = backend.purge_account(&alice()).await.expect("purge");
+
+	assert_eq!(removed, 2, "the payload of the partition and the older one");
+	let mut left: Vec<String> = state.lock().unwrap().objects.keys().cloned().collect();
+	left.sort();
+	let mut expected = vec![
+		format!("accounts/bob/{bobs}"),
+		older_bobs.to_string(),
+		format!("{older_bobs}.owner"),
+		unowned.to_string(),
+	];
+	expected.sort();
+	assert_eq!(left, expected);
+}
+
+#[tokio::test]
+async fn purging_an_account_whose_name_needs_encoding_deletes_its_objects() {
+	let blob_id = id("0015ffff");
+	let spaced = crate::storage::BlobAccount::new("ann b?#").expect("plain component");
+	let (backend, state) = mock().await;
+	backend.put(&spaced, blob_id, "", b"x").await.expect("put");
+	backend
+		.put(&spaced, blob_id, ".owner", b"ann b?#")
+		.await
+		.expect("put owner");
+
+	assert_eq!(backend.purge_account(&spaced).await.expect("purge"), 1);
+	assert!(state.lock().unwrap().objects.is_empty());
+}
+
+#[tokio::test]
+async fn a_purge_that_cannot_read_an_owner_is_an_error_not_a_smaller_purge() {
+	let older = id("0016abab");
+	let (backend, state) = mock_with(|s| {
+		s.objects.insert(format!("{older}.owner"), object(b"alice"));
+		s.objects.insert(older.to_string(), object(b"payload"));
+		s.forbid_bucket = true;
+	})
+	.await;
+
+	let result = backend.purge_account(&alice()).await;
+
+	assert!(matches!(result, Err(BlobError::Auth)), "{result:?}");
+	assert_eq!(
+		state.lock().unwrap().objects.len(),
+		2,
+		"nothing was deleted"
+	);
+}
+
+#[tokio::test]
+async fn check_usable_asks_the_bucket_for_a_page_of_one_key() {
+	let (backend, state) = mock().await;
+	backend.check_usable().await.expect("usable");
+	let s = state.lock().unwrap();
+	assert_eq!(s.last_query, "list-type=2&max-keys=1");
+}

@@ -12,6 +12,7 @@ pub(super) mod jmap_eventsource;
 pub(super) mod jmap_framing;
 pub(super) mod jmap_submission;
 pub(super) mod quota;
+pub(super) mod real_shapes;
 
 pub(super) mod numbered;
 pub(super) use numbered::jmap_f;

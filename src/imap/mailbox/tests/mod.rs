@@ -6,3 +6,4 @@ pub(super) mod hierarchy;
 pub(super) mod path;
 pub(super) mod remove;
 pub(super) mod rooted;
+pub(super) mod store_race;

@@ -82,3 +82,38 @@ fn mime_body_preview_decodes_charset_and_limits_characters() {
 		"preview must decode the charset and cap at 256 characters"
 	);
 }
+
+fn related_image(html: &str, image_headers: &str) -> Value {
+	let raw = format!(
+		"Content-Type: multipart/related; boundary=r\r\n\r\n--r\r\nContent-Type: text/html\r\n\r\n{html}\r\n--r\r\nContent-Type: image/png\r\n{image_headers}\r\npng\r\n--r--\r\n"
+	);
+	email(raw.as_bytes())
+}
+
+#[test]
+fn mime_body_related_image_referenced_by_cid_is_not_an_attachment() {
+	let email = related_image("<img src=\"cid:logo@x\">", "Content-ID: <logo@x>\r\n");
+	assert_eq!(
+		email["hasAttachment"], false,
+		"an image the HTML embeds with cid: must not set hasAttachment"
+	);
+}
+
+#[test]
+fn mime_body_related_image_not_referenced_still_counts() {
+	let email = related_image("<p>no picture</p>", "Content-ID: <logo@x>\r\n");
+	assert_eq!(
+		email["hasAttachment"], true,
+		"an image no cid: points at must still count as an attachment"
+	);
+}
+
+#[test]
+fn mime_body_named_attachment_still_counts_next_to_a_cid_image() {
+	let raw = b"Content-Type: multipart/mixed; boundary=m\r\n\r\n--m\r\nContent-Type: multipart/related; boundary=r\r\n\r\n--r\r\nContent-Type: text/html\r\n\r\n<img src=cid:logo@x>\r\n--r\r\nContent-Type: image/png\r\nContent-ID: <logo@x>\r\n\r\npng\r\n--r--\r\n--m\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=doc.pdf\r\n\r\npdf\r\n--m--\r\n";
+	assert_eq!(
+		email(raw)["hasAttachment"],
+		true,
+		"a real attachment must count even when another part is a cid image"
+	);
+}

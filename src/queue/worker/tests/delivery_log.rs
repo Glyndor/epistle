@@ -221,4 +221,56 @@ async fn a_disabled_log_writes_no_records() {
 	assert!(!dir.path().join("deliverylog").exists());
 }
 
+#[tokio::test]
+async fn a_record_keeps_the_identifier_the_entry_was_queued_under() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let spool = FsSpool::open(dir.path()).expect("spool");
+	let queued_as = crate::directory_store::AccountId::new();
+	// The name has changed hands since the entry was queued.
+	crate::log_id::set_for_tests("worker-id-alice", crate::directory_store::AccountId::new());
+	spool
+		.store_stamped(
+			&AcceptedMessage {
+				reverse_path: "alice@sender.example".into(),
+				recipients: vec!["bob@remote.example".into()],
+				data: b"Subject: hi\r\n\r\nbody\r\n".to_vec(),
+				require_tls: false,
+				mailbox: None,
+				tlsrpt_verified: false,
+				sender_verified: false,
+				no_dsn: Vec::new(),
+			},
+			uuid::Uuid::now_v7(),
+			&crate::storage::StoreOptions {
+				account: Some("worker-id-alice"),
+				extra: &BTreeMap::new(),
+				owner: None,
+				class: crate::evidence::MailClass::Personal,
+				evidence: None,
+				retain_days: 0,
+			},
+			Some(queued_as),
+		)
+		.expect("store");
+	let remote = FakeRemote::default();
+	remote.script(
+		"remote.example",
+		Script::rcpt("bob@remote.example", "250 OK"),
+	);
+	let worker = Worker::new(spool, Arc::new(remote), "mail.sender.example")
+		.with_bounce_sink(Arc::new(MemorySink::new()) as Arc<dyn MessageSink>)
+		.with_delivery_log(DeliveryLog::open(dir.path(), 30));
+	worker.pass().await.expect("pass");
+
+	let mut lines = Vec::new();
+	for entry in std::fs::read_dir(dir.path().join("deliverylog")).expect("log") {
+		let text = std::fs::read_to_string(entry.expect("entry").path()).expect("read");
+		lines.extend(text.lines().map(str::to_string));
+	}
+	assert_eq!(lines.len(), 1, "{lines:?}");
+	let line: serde_json::Value = serde_json::from_str(&lines[0]).expect("json");
+	assert_eq!(line["account"], "worker-id-alice");
+	assert_eq!(line["account_id"], queued_as.to_string());
+}
+
 mod dedup;

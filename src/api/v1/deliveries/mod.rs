@@ -6,9 +6,11 @@
 //! decides, so a key confined to a domain sees the records of the accounts
 //! inside that domain and nothing else. Records with no account tag are
 //! visible only to admins, the same way `/api/v1/queue` treats unattributed
-//! entries.
+//! entries. A record also keeps the identifier its account held when it was
+//! written: a restricted key does not see the records of an earlier account
+//! that held the same name.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::Json;
@@ -18,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use super::super::Principal;
 use super::super::state::{ApiState, MatchedAuth};
 use crate::api::error::ApiError;
+use crate::directory_store::{AccountId, same_owner};
 use crate::storage::{DEFAULT_DELIVERY_LOG_DAYS, DeliveryLog, DeliveryOutcome, DeliveryRecord};
 
 /// Hard ceiling on page size: list endpoints are never unbounded.
@@ -137,7 +140,7 @@ pub async fn list(
 	let account_filter = match &scope {
 		Scope::Admin => account_filter,
 		Scope::Tenant { reachable, .. } => {
-			account_filter.filter(|account| reachable.contains(account))
+			account_filter.filter(|account| reachable.contains_key(account))
 		}
 	};
 
@@ -147,9 +150,9 @@ pub async fn list(
 	let account_ref = account_filter.as_deref();
 	let recipient_ref = recipient_filter.as_deref();
 	let records = log
-		.list(Some(limit), |record| {
+		.list_with_ids(Some(limit), |record, stored| {
 			match_filters(
-				record,
+				(record, stored),
 				&scope,
 				account_ref,
 				recipient_ref,
@@ -166,7 +169,7 @@ pub async fn list(
 }
 
 fn match_filters(
-	record: &DeliveryRecord,
+	(record, stored): (&DeliveryRecord, Option<AccountId>),
 	scope: &Scope,
 	account: Option<&str>,
 	recipient: Option<&str>,
@@ -180,7 +183,14 @@ fn match_filters(
 		let Some(tag) = record.account.as_deref() else {
 			return false;
 		};
-		if !reachable.contains(tag) {
+		// The name must be one the caller reaches, and the account that holds
+		// it now the one that wrote the record: a name that has changed hands
+		// does not hand its records over. A record with no identifier, or an
+		// account with none, is decided by the name alone.
+		let Some(current) = reachable.get(tag) else {
+			return false;
+		};
+		if !same_owner(stored, *current) {
 			return false;
 		}
 		// The sender of the record must also sit inside the caller's
@@ -242,7 +252,7 @@ enum Scope {
 	/// reach. The account names are resolved against the directory once,
 	/// before the log is read, so the filter never has to walk it again.
 	Tenant {
-		reachable: std::collections::HashSet<String>,
+		reachable: HashMap<String, Option<AccountId>>,
 		caller: Box<Principal>,
 	},
 }
@@ -257,7 +267,7 @@ impl Scope {
 				.accounts()
 				.into_iter()
 				.filter(|account| principal.admits_account(&account.name, &account.addresses))
-				.map(|account| account.name)
+				.map(|account| (account.name, account.id))
 				.collect(),
 			caller: Box::new(principal.clone()),
 		}

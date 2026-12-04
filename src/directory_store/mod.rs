@@ -21,8 +21,8 @@ pub use app_passwords::{AppPassword, AppPasswordStore};
 pub mod aliases;
 pub mod masked;
 mod names;
-pub(crate) use names::validate_name;
-use names::with_safe_names;
+pub(crate) use names::{validate_name, validate_new_name};
+use names::{warn_case_duplicates, with_safe_names};
 mod account_views;
 pub use account_views::HeldAccounts;
 mod app_passwords_api;
@@ -31,7 +31,8 @@ mod reload_api;
 pub use masked::{MaskedAddress, MaskedAddressStore, MaskedAddressView};
 
 pub mod removal;
-pub use removal::{QueuePolicy, Removed, remove_account, remove_account_if};
+pub mod trace;
+pub use removal::{QueuePolicy, Removed, remove_account, remove_account_if, remove_account_on};
 
 pub mod sql;
 pub use sql::{SqlAccount, load_sql_accounts};
@@ -40,6 +41,14 @@ pub mod ldap;
 pub use ldap::{LdapAccount, LdapAuthenticator, LdapBusy, load_ldap_accounts};
 
 mod account;
+mod account_id;
+pub(crate) use account_id::folder as account_folder;
+pub(crate) use account_id::lenient as lenient_id;
+pub(crate) use account_id::sql_account_ids;
+pub use account_id::{
+	AccountId, IdMatch, IdSummary, WireRefusal, WireTarget, current_id, marker_id, same_holder,
+	same_owner, stored_id, wire_id,
+};
 mod address_edit;
 mod build;
 mod builders;
@@ -51,6 +60,7 @@ pub use handle::DirectoryHandle;
 mod hosted;
 pub use hosted::HostedDomains;
 mod rebuild;
+mod rules;
 mod store_debug;
 
 mod forward_catch_all_mutators;
@@ -135,6 +145,22 @@ pub struct AccountStore {
 	/// without a server restart.
 	app_passwords: RwLock<Vec<(String, AppPassword)>>,
 	dynamic: RwLock<Vec<DynamicAccount>>,
+	/// The identifier of each static account, from the registry. Filled when
+	/// the store opens and again by [`AccountStore::assign_account_ids`].
+	static_ids: RwLock<std::collections::HashMap<String, AccountId>>,
+	/// Whether this store tells [`crate::log_id`] which identifier each account
+	/// holds. Only the store that runs [`AccountStore::assign_account_ids`] in a
+	/// process whose pseudonym key is open does (the server's), so a store a
+	/// command or a test opens beside it never replaces what it published.
+	publishes_ids: std::sync::atomic::AtomicBool,
+	/// The identifier of each account of the SQL and LDAP directories, from
+	/// `account-ids-external.toml`. Filled by the loads of those directories
+	/// once [`AccountStore::assign_account_ids`] has run.
+	external_ids: RwLock<account_id::ExternalIds>,
+	/// Whether the loads of the SQL and LDAP directories settle identifiers.
+	/// Set by [`AccountStore::assign_account_ids`], so a store a command or a
+	/// test opens never writes the registry of the external directories.
+	keeps_external_ids: std::sync::atomic::AtomicBool,
 	/// Accounts loaded from the SQL directory backend, refreshed periodically.
 	/// Static config and dynamic accounts take precedence over these on a name
 	/// or address conflict.
@@ -230,6 +256,7 @@ impl AccountStore {
 			..DynamicAccount::default()
 		};
 		normalize::account(&mut account);
+		validate_new_name(&account.name)?;
 		self.check_name_and_addresses(&account)
 	}
 
@@ -248,67 +275,6 @@ impl AccountStore {
 				)));
 			}
 		}
-		Ok(())
-	}
-
-	/// Add a dynamic account. `password_hash` must already be argon2id.
-	pub fn add(&self, account: DynamicAccount) -> Result<(), StoreError> {
-		self.add_if(account, || true)
-	}
-
-	/// [`add`](Self::add) for a caller whose authority was decided before the
-	/// account was prepared: `authorize` is asked under the store's lock, and a
-	/// refusal answers like an account that does not exist.
-	pub fn add_if(
-		&self,
-		mut account: DynamicAccount,
-		authorize: impl FnOnce() -> bool,
-	) -> Result<(), StoreError> {
-		account.name = normalize::account_name(&account.name);
-		normalize::account(&mut account);
-		account.display_name = display_name::stored(account.display_name.as_deref())?;
-		self.mutate_store_hosted(|state| {
-			if !authorize() {
-				return Err(StoreError::NotFound(account.name.clone()));
-			}
-			self.check_name_and_addresses(&account)?;
-			let name_taken = self
-				.static_accounts
-				.iter()
-				.map(|existing| existing.name.as_str())
-				.chain(state.accounts.iter().map(|existing| existing.name.as_str()))
-				.any(|existing| existing == account.name)
-				|| self
-					.directory_names()
-					.any(|existing| existing.eq_ignore_ascii_case(&account.name));
-			if name_taken {
-				return Err(StoreError::Duplicate(account.name.clone()));
-			}
-			for raw in &account.addresses {
-				if self.address_taken(&state.accounts, None, raw) {
-					return Err(StoreError::Duplicate(raw.to_string()));
-				}
-			}
-			self.admit_addresses(&account.name, &account.addresses, account.addresses.len())?;
-			// The tenant's cap on accounts is counted here, under the lock,
-			// over the accounts the file holds now: the count and the
-			// insert are one step, so two writers cannot both take the last
-			// place.
-			self.admit_tenant_accounts(
-				&account.addresses,
-				self.static_accounts
-					.iter()
-					.map(|fixed| fixed.addresses.as_slice())
-					.chain(
-						state
-							.accounts
-							.iter()
-							.map(|dynamic| dynamic.addresses.as_slice()),
-					),
-			)?;
-			state.accounts.push(account);
-			Ok(())
-		})?;
 		Ok(())
 	}
 
@@ -353,6 +319,8 @@ impl AccountStore {
 			let mut fresh = replace(&state.accounts[slot])
 				.ok_or_else(|| StoreError::NotFound(name.to_string()))?;
 			fresh.name = name.to_string();
+			// The identifier is the account's, not the replacement's.
+			fresh.id = state.accounts[slot].id;
 			credential_reset::carry(&state.accounts[slot], &mut fresh, new_password);
 			normalize::account(&mut fresh);
 			// A name the account already has stays: refusing it here would
@@ -465,12 +433,31 @@ impl AccountStore {
 			.masked
 			.read()
 			.expect("masked lock")
-			.entries()
-			.collect::<Vec<_>>();
+			.entries_held(|name| self.account_id_in(&dynamic, name));
+		let masked_rejected = self
+			.masked
+			.read()
+			.expect("masked lock")
+			.rejected(|name| self.account_id_in(&dynamic, name));
 		let hosted = self.hosted.read().expect("hosted lock").clone();
+		// A static account's identifier first, so a dynamic one of the same
+		// name takes its place, as the other per-account maps do.
+		let account_ids = self
+			.static_ids
+			.read()
+			.expect("store lock")
+			.iter()
+			.map(|(name, id)| (name.clone(), *id))
+			.chain(
+				dynamic
+					.iter()
+					.filter_map(|account| account.id.map(|id| (account.name.clone(), id))),
+			)
+			.collect::<Vec<_>>();
 		let mut dir = Directory::new(hosted.domains, address_accounts)
 			.with_password_hashes(hashes)
 			.with_display_names(display_names)
+			.with_account_ids(account_ids)
 			.with_catch_all(catch_all)
 			.with_domain_aliases(hosted.domain_aliases)
 			.with_disabled_domains(hosted.disabled)
@@ -481,6 +468,7 @@ impl AccountStore {
 			.with_disabled(disabled)
 			.with_credential_reset(credential_reset::names(&dynamic))
 			.with_switches(send_off, receive_off)
+			.with_rules(rules::account_rules(&dynamic), rules::alias_rules(&held))
 			.with_account_quotas(account_quotas)
 			.with_domain_quotas(hosted.domain_quotas)
 			.with_domain_submission_limits(hosted.domain_submission_limits)
@@ -492,11 +480,15 @@ impl AccountStore {
 					.read()
 					.expect("app-passwords lock")
 					.iter()
+					.filter(|(name, app)| {
+						same_holder(app.account_id, self.account_id_in(&dynamic, name))
+					})
 					.cloned(),
 			)
 			.with_ldap(self.ldap_auth.clone())
 			.with_masked(masked)
 			.with_masked_paused(self.masked.read().expect("masked lock").paused())
+			.with_masked_rejected(masked_rejected)
 			.with_allowed_protocols(allowed_protocols)
 			.with_limits(Arc::clone(&self.limits));
 		if let Some(metrics) = self.metrics.clone() {

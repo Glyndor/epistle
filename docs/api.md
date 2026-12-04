@@ -339,6 +339,7 @@ curl -s -H "Authorization: Bearer $KEY" "$API/api/v1/status"
 | `403` `forbidden` | The key is bound to one account and the route is administrative outside its suppression list, or the bound account is disabled or gone |
 | `403` `forbidden_from` | `POST /api/v1/send` from an address the credential may not act for |
 | `403` `sending_off` | `POST /api/v1/send` for an account whose sending is switched off (`epistle account set NAME --send off`) |
+| `403` `recipient_not_allowed` | `POST /api/v1/send` to a recipient the account's `allow-to` or `deny-to` list does not admit (`epistle account allow-to`, `deny-to`). The message names the recipient |
 | `429` `rate_limited` | The client address made 20 requests with credentials that did not hold in the last 60 seconds. Every request from it is refused, valid or not, until the window passes. The `Retry-After` header gives the remaining window in seconds, rounded up. When too many credential checks are already waiting, the answer is the same `429` with `Retry-After: 1` and the request is not counted as a failure. The same code answers a stream refused by the caps of [Live updates](#live-updates) |
 
 A valid call does not use up the budget, and it does not clear failures already
@@ -456,7 +457,7 @@ The codes the API itself sends:
 | Code | Status | Meaning |
 |---|---|---|
 | `unauthenticated` | 401 | See above |
-| `forbidden`, `forbidden_from`, `sending_off` | 403 | See above, and a confined key on the global suppression list |
+| `forbidden`, `forbidden_from`, `sending_off`, `recipient_not_allowed` | 403 | See above, and a confined key on the global suppression list |
 | `not_found` | 404 | The thing is not there, or is outside the key's reach |
 | `invalid_input` | 400 | The message says which field |
 | `conflict` | 409 | A limit that waiting will not lift: the tenant is at `max_accounts`, the account at its masked-address cap, a queue entry with evidence still to write |
@@ -580,6 +581,21 @@ bound to it, or any other key whose `from` names one of its addresses, gets
 refusal names the account's own state and tells nothing about other addresses.
 Signing in and reading mail are not affected. The same switch is what SMTP
 submission, JMAP and the account's own forwarding and auto-replies follow.
+
+**Recipients an account may not write to.** An account whose `allow-to` list
+does not name a recipient, or whose `deny-to` list does
+(`epistle account allow-to`, `deny-to`), gets `403 recipient_not_allowed` when
+any `to`, `cc` or `bcc` address is one of those, and the message says which.
+The whole request is refused, before any rate limit is spent, and nothing
+reaches the queue. A dry run is refused the same way. JMAP `EmailSubmission/set`
+refuses the submission with the `forbiddenToSend` set error, whose description
+starts with `recipient_not_allowed:` and names the recipient. SMTP submission
+answers `550 5.7.1` at `RCPT TO` for the same recipient.
+
+The same code answers a recipient that a `deny_recipients` list of the
+account's scopes names, written as it is or as an alias or sub-address that
+reaches it, and a local recipient whose `allow_from` or `deny_from` list does
+not accept the sender.
 
 ### Dry run
 
@@ -822,7 +838,7 @@ curl -sN -H "Authorization: Bearer $KEY" "$API/api/v1/events"
 ```
 
 ```text
-id: 1792346437.12
+id: 019a1b2c-3d4e-7f50-8a6b-7c8d9e0f1a2b
 event: queue
 data: {"topic":"queue"}
 ```
@@ -838,7 +854,11 @@ data: {"topic":"queue"}
 
 No address, subject, message content or credential is ever in an event. The
 `data` is `{"topic": "<name>"}` and the `id` is opaque: keep it, and send it
-back as `Last-Event-ID` when you reconnect.
+back as `Last-Event-ID` when you reconnect. It is a UUID that the server mints
+for each notification, so an id only means something to the server that sent
+it: another server, or the same one after a restart, does not know it and
+answers with the full refetch below. An id of the form `<number>.<number>`,
+sent before ids were UUIDs, is treated the same way.
 
 - **Coalescing.** Changes are looked for once a second, so a burst of queue
   activity is one `queue` event, and a reader that was slow gets one event per
@@ -848,7 +868,9 @@ back as `Last-Event-ID` when you reconnect.
   from it (the ring moved past it, the server restarted, or nobody was
   connected for a while, because nothing is watched without a stream) it sends
   one event for each topic the key may be told about, which means "fetch
-  everything again". A new connection without the header is told only what
+  everything again". Only the last of those events carries an id the
+  server can resume from: a connection that drops before it has them all
+  reconnects with an id the server does not know and gets the whole set again. A new connection without the header is told only what
   happens from then on.
 - **What a key sees.** An unconfined key gets every topic. A key confined to
   some domains gets only `status`, `accounts` and `domains`, and only when the
@@ -879,6 +901,8 @@ carries `X-Accel-Buffering: no` for nginx.
 
 All of these use JSON, the `write` scope for changes and `read` for reads.
 Names are lowercase letters, digits and hyphens, up to 64 characters.
+New account names cannot have the UUID shape (8-4-4-4-12 hexadecimal digits).
+Existing UUID-shaped names remain valid.
 Passwords are 12 to 64 printable ASCII characters and not in the bundled
 breach list.
 
@@ -911,7 +935,7 @@ curl -s -X DELETE -H "Authorization: Bearer $KEY" "$API/api/v1/accounts/ana?queu
 | `DELETE /api/v1/aliases/{alias}` | Remove an address alias; scope `alias` |
 | `GET`, `POST /api/v1/bans`, `DELETE /api/v1/bans/{subject}`, `GET`, `POST /api/v1/bans/allow`, `DELETE /api/v1/bans/allow/{cidr}` | The bans in force, banning, lifting, and the allow list; scope `ban`. See [Bans](#bans) |
 | `GET`, `POST /api/v1/keys`, `DELETE /api/v1/keys/{label}` | List, make and revoke API keys, never reaching further than the key that asks; scope `key`. See [API keys](#api-keys) |
-| `GET`, `POST /api/v1/accounts` | List (not paged), create. A duplicate name or address is `400 invalid_input` |
+| `GET`, `POST /api/v1/accounts` | List (not paged), create. A duplicate name or address is `400 invalid_input`, and so is a name that still has data on disk from an account that no longer exists (mailbox, blobs, correspondents, suppression list, app passwords, bound API keys): the message names what is left, and `epistle account purge-trace` clears it. Each listed account carries an optional `id`, its internal identifier (a UUID); it is left out for an account that has none yet (an account of the SQL or LDAP directory gets one when a load of the directory first lists it), and no request takes it |
 | `DELETE /api/v1/accounts/{name}` | Removes the account and its data. Only accounts made through the API; one declared in the configuration file is `404 no such dynamic account`. A suspended account is removed only by a key that is not confined (see [Suspending an account](#suspending-an-account)). The removal runs to its end even if the client goes away. A removal that finishes writes `account.removed` on `epistle::api::audit`. One that stops after it began to clear the account, because a step failed or the server dropped the task, writes `account.removal_incomplete` instead: the account may still exist, and running the removal again takes it over. |
 | `PUT /api/v1/accounts/{name}/password` | New password. The change writes `account.password_reset` on `epistle::api::audit`, with the account and the client address; the password and its hash are never in it |
 | `PUT /api/v1/accounts/{name}/display_name` | `{"display_name": "..."}`; empty clears it |
@@ -1005,7 +1029,10 @@ domains but any request naming `quota` or `submission_rate`, even a null that
 clears one, is `403 forbidden`; an empty body is `400 invalid_input`.
 
 Every successful mutation returns `{"changed":true,"domain":"example.net",
-"reload":"watcher"}` (the target domain for alias routes). A no-op returns
+"reload":"watcher"}` (the target domain for alias routes). The optional
+`archived` field is absent unless the DKIM keys of a removed domain could not
+be archived; then it reports the failure. The reason, including server paths,
+is in the server log, never in the response. A no-op returns
 `changed: false` and `reload: "none"`, succeeds with `200`, and does not create
 or replace the state file. Already-hosted domains and existing aliases are
 CLI refusals, `409 conflict`, rather than no-ops. Domain-in-use and
@@ -1026,7 +1053,7 @@ same code, and `GET /api/v1/health/{area}` what `epistle check <area> --json`
 prints: one object keyed by the name of the area (`config`, `ports`, `tls`,
 `dns`, `db`, `api_keys`, `antivirus`, `antispam`, `queue`, `disk`, `spool`,
 `storage_keys`, `subid`, `boot`, `warmup`, `resources`, `clock`, `evidence`,
-`deliverability`), each with `status` (`ok`, `warn` or `fail`), a `detail` and
+`deliverability`, `argon2`), each with `status` (`ok`, `warn` or `fail`), a `detail` and
 its `items`. The answer is `200` whatever the areas find; a failing area is in
 the body, and the command's exit code has no HTTP counterpart. A name that is
 not an area is `404 no such area`.
@@ -1428,8 +1455,8 @@ posts a `test` event and reports the status the endpoint answered.
 ## JMAP
 
 JMAP accepts the same keys and local OAuth access tokens (see [OAuth](#oauth)). `GET /jmap/session` (or `/.well-known/jmap`) returns
-the Session resource: the accounts the key reaches (the JMAP account id is the
-account name), the capabilities and the limits; its URLs are relative.
+the Session resource: the accounts the key reaches (keyed by `accountId`, see
+below), the capabilities and the limits; its URLs are relative.
 `POST /jmap/api` runs method calls. The scope is checked per call: a call the
 key does not cover answers a `forbidden` method error inside a `200`.
 
@@ -1456,6 +1483,18 @@ key does not cover answers a `forbidden` method error inside a `200`.
   `forbidden`, to turn a reply on or to store or activate a script that
   redirects, replies or rejects: those would send for the account. Mail
   already in the account's mailbox and every read are untouched.
+- `accountId` is the identifier of the account (a UUID), the same one
+  `epistle account show` prints. The Session, every method response, the
+  `changed` map of a `StateChange` and the upload response show it, and so do
+  the `{accountId}` of the two URLs below. An account that holds no identifier
+  (one of an SQL or LDAP directory, or one declared in the configuration file
+  before the server first started) is shown by its name. The account name is
+  still accepted wherever an `accountId` is read: in a method, in `fromAccountId`
+  of `Email/copy` and in both URLs. An identifier no account holds is
+  `accountNotFound`, as an unknown name is. A client that stored the name before
+  the identifier was shown sees the account under a new `accountId`, so it
+  drops what it cached for the old one and synchronises again; the Session
+  carries the `name` to show. `Mailbox` ids, blob ids and states do not change.
 - Upload with `POST /jmap/upload/{accountId}` (scope `write`) and download with
   `GET /jmap/download/{accountId}/{blobId}/{name}`.
 - `GET /jmap/ws` is JMAP over WebSocket. It accepts the upgrade but does not
@@ -1485,9 +1524,13 @@ value escaped as `\"`, `startIndex`, `count` up to 200), `POST`, and on
 `/Users/{id}` `GET`, `PUT`, `PATCH` (`replace` or `add` of `active`, `password`
 or `displayName` only, at most 20 operations and 3 password changes per request, and all of them are
 checked before the first is applied) and
-`DELETE` (`204`, queued mail is kept). `id` is the account name. Only
-API-managed accounts appear. `totalResults` is the number of users on the
-page, not the number that match. `/Groups` answers `501`. A `POST` and `PUT`
+`DELETE` (`204`, queued mail is kept). `id` is the identifier of the account (a
+UUID), and `userName` is the account name; an account that holds no identifier
+yet is shown with its name as `id`. A route that takes an `{id}` also takes the
+account name, so an identity provider that stored the name keeps working, but
+it sees the user under a new `id` in the next response and updates what it
+holds. `userName` cannot be changed. Only API-managed accounts appear.
+`totalResults` is the number of users on the page, not the number that match. `/Groups` answers `501`. A `POST` and `PUT`
 need `active`; without it the answer is a plain-text `422`. A `PUT` replaces
 what SCIM models (`active`, `emails`, `displayName`, `password` when sent) and
 leaves the quota, forwards, catch-all and the other account settings as they
@@ -1568,6 +1611,13 @@ recheck on each frame, and event sources on each poll.
 Bodies are form-encoded or JSON; errors are `{"error": "<code>"}` as in
 RFC 6749 and 8628. Wrong credentials and a wrong code give the same answer.
 
+An access token issued before version 0.18.0 carries no `aid` claim, and it
+stops authenticating as soon as the server has given the accounts an
+identifier, which happens at the first start of the server after the update.
+The client authenticates again; a refresh begun before the update still
+works, because the family is bound to the account at its first refresh. The
+tokens of IMAP and SMTP (OAUTHBEARER and XOAUTH2) are the same.
+
 ## What can go wrong
 
 | Symptom | Likely cause |
@@ -1578,6 +1628,7 @@ RFC 6749 and 8628. Wrong credentials and a wrong code give the same answer.
 | `403` on `/api/v1/accounts` | The key is bound to one account; use a key without `--account` |
 | `403 forbidden_from` | `from` or `sender` is not an address of the account the key acts for |
 | `403 sending_off` | The account's `send` switch is off; turn it on with `epistle account set NAME --send on` |
+| `403 recipient_not_allowed` | A recipient is not admitted by the account's `allow-to` list or is on its `deny-to` list; see `epistle account show NAME` |
 | `422` with text/plain and `missing field` | The body lacks a required field (`from`, `to`; for SCIM, `userName`, `active`) |
 | `422` with text/plain and `unknown field` | `POST /api/v1/send` got a field it does not have, such as a misspelled one; correct or remove it |
 | `422` with text/plain and `did not match any variant` | A recipient object in `to`, `cc`, `bcc` or `reply_to` has a key other than `name` and `address`, or lacks one of them |

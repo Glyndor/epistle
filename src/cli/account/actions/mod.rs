@@ -13,7 +13,7 @@ use serde_json::json;
 
 use crate::cli::json_out::{Reload, Report};
 use crate::config::Protocol;
-use crate::directory_store::{AccountStore, DynamicAccount, StoreError};
+use crate::directory_store::{AccountId, AccountStore, DynamicAccount, StoreError};
 
 use super::style;
 use crate::cli::prompt;
@@ -24,7 +24,12 @@ use crate::cli::prompt;
 /// deliberately omitted.
 pub(crate) fn render(account: &DynamicAccount, out: &mut impl std::io::Write) {
 	let _ = writeln!(out, "name: {}", account.name);
-	let _ = writeln!(out, "log_id: {}", crate::log_id::account(&account.name));
+	let _ = writeln!(
+		out,
+		"log_id: {}",
+		super::log_id::shown(&account.name, account.id)
+	);
+	let _ = writeln!(out, "id: {}", shown_id(account.id));
 	let _ = writeln!(out, "source: dynamic");
 	let _ = writeln!(
 		out,
@@ -81,6 +86,12 @@ fn render_targets(targets: &[String]) -> String {
 	} else {
 		targets.join(",")
 	}
+}
+
+/// The identifier for `account show`, or `unset` for an account that has none
+/// yet (`serve` gives it one at its next start).
+fn shown_id(id: Option<AccountId>) -> String {
+	id.map_or_else(|| "unset".to_string(), |id| id.to_string())
 }
 
 /// A display name for `account show`, or `unset`.
@@ -363,39 +374,6 @@ pub(crate) fn save_sent_with_store(
 	}
 }
 
-/// Print the name of every account whose log pseudonym is `id`. A login
-/// that was an address (SMTP and IMAP clients often present one) is
-/// pseudonymised as a whole, so an account also matches when one of its
-/// addresses does. A miss prints nothing and fails.
-pub(crate) fn find_log_id_with_store(
-	store: &AccountStore,
-	id: &str,
-	out: &mut dyn Write,
-	json: bool,
-) -> ExitCode {
-	let id = id.trim().to_ascii_lowercase();
-	let mut views = store.account_views();
-	views.sort_by(|a, b| a.0.cmp(&b.0));
-	let found: Vec<&String> = views
-		.iter()
-		.filter(|(name, addresses, _)| {
-			crate::log_id::account(name) == id
-				|| addresses
-					.iter()
-					.any(|address| crate::log_id::account(address) == id)
-		})
-		.map(|(name, _, _)| name)
-		.collect();
-	if found.is_empty() {
-		return crate::cli::exit::refused("no account matches that log id on this server");
-	}
-	let mut report = Report::new(out, json);
-	for name in &found {
-		report.line(name);
-	}
-	report.object(json!({ "log_id": id, "accounts": found }))
-}
-
 pub(crate) fn show_with_store(
 	store: &AccountStore,
 	name: &str,
@@ -406,7 +384,7 @@ pub(crate) fn show_with_store(
 		return ExitCode::SUCCESS;
 	}
 	if let Some(account) = store.static_view(name) {
-		render_static(account, out);
+		render_static(account, store.account_id(name), out);
 		return ExitCode::SUCCESS;
 	}
 	crate::cli::exit::refused(format_args!("no such account: {name}"))
@@ -418,9 +396,14 @@ pub(crate) fn show_with_store(
 /// `disabled: no` by definition (the loader never sets it) and
 /// `two_factor: no` (TOTP is dynamic-only). The password hash is
 /// never printed (matches the dynamic viewer's contract).
-fn render_static(account: &crate::config::Account, out: &mut impl std::io::Write) {
+fn render_static(
+	account: &crate::config::Account,
+	id: Option<AccountId>,
+	out: &mut impl std::io::Write,
+) {
 	let _ = writeln!(out, "name: {}", account.name);
-	let _ = writeln!(out, "log_id: {}", crate::log_id::account(&account.name));
+	let _ = writeln!(out, "log_id: {}", super::log_id::shown(&account.name, id));
+	let _ = writeln!(out, "id: {}", shown_id(id));
 	let _ = writeln!(out, "source: static");
 	let _ = writeln!(
 		out,

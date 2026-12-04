@@ -360,6 +360,23 @@ async fn if_in_state_guards_the_whole_call() {
 }
 
 #[tokio::test]
+async fn a_decimal_counter_is_not_a_state() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let app = app(dir.path());
+	let blob = blob(&app, KEEP).await;
+	for counter in ["0", "1", "42", ""] {
+		let stale = set(
+			&app,
+			json!({"ifInState": counter, "create": {"a": {"name": "x", "blobId": blob}}}),
+		)
+		.await;
+		assert_eq!(stale[0], "error", "{counter}");
+		assert_eq!(stale[1]["type"], "stateMismatch", "{counter}");
+	}
+	assert!(store(dir.path(), "alice").list().expect("list").is_empty());
+}
+
+#[tokio::test]
 async fn malformed_arguments_are_invalid_arguments() {
 	let dir = tempfile::tempdir().expect("tempdir");
 	let app = app(dir.path());

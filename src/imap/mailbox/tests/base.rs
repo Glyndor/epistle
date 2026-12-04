@@ -1,7 +1,7 @@
 use super::*;
 use crate::storage::MessageCrypto;
 
-fn deliver(dir: &Path, account: &str, body: &[u8]) -> Uuid {
+pub(super) fn deliver(dir: &Path, account: &str, body: &[u8]) -> Uuid {
 	let new_dir = dir.join("accounts").join(account).join("new");
 	std::fs::create_dir_all(&new_dir).expect("create dirs");
 	let id = Uuid::now_v7();

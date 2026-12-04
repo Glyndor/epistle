@@ -727,6 +727,31 @@ rules accept nested names, and `epistle export --maildir` writes
 `Work/Project` as the Maildir++ folder `.Work.Project` (an import reads a
 `.` in a Maildir++ folder name as a level).
 
+### IMAP mailbox ids
+
+`OBJECTID` (RFC 8474) gives every mailbox an id that `SELECT` and `EXAMINE`
+send as `MAILBOXID` and that `STATUS (MAILBOXID)` and `LIST ... RETURN
+(STATUS (MAILBOXID))` repeat. The id is a UUID v4 written without hyphens, in
+lower case: 32 characters from `0-9a-f`, with no prefix. Each mailbox records
+its own in a `.mailbox-id` file inside its message directory, owner-only, the
+first time anything asks for it. The file is written once and never changed,
+so the id stays the same after a restart and after `RENAME`, which carries the
+file with the folder. `DELETE` removes the file with the folder, so a mailbox
+created again under the same name gets another id. A mailbox made by an older
+version has no file and gets its id the first time it is opened. A restore
+from a backup that predates the file does the same.
+
+A `.mailbox-id` file that cannot be read or does not hold a UUID is never replaced
+or worked around: `SELECT`, `EXAMINE`, `STATUS (MAILBOXID)` and `LIST ... RETURN
+(STATUS (MAILBOXID))` answer `NO` with `mailbox id unavailable` until the file
+is fixed or removed (a removed file is written again on the next open).
+
+Before this version the id was `M` followed by the mailbox's UIDVALIDITY. A
+client that kept that value sees a new mailbox with a new id on its next
+`SELECT` and reads it again from scratch; nothing is lost on the server. The
+JMAP `Mailbox` id is not changed by this and still follows the folder name.
+`EMAILID` and `THREADID` are the message UUID and did not change.
+
 ### IMAP keywords
 
 `SELECT` advertises the system flags (`\Seen`, `\Answered`, `\Flagged`,
@@ -782,7 +807,10 @@ and `.jmap_lock`); it is trimmed to its newer half past 1 MiB.
   type or account, one older than the trimmed journal, and one ahead of
   it. `epistle restore` never brings back the journal header
   (`.jmap_state`), so after a restore every JMAP client resyncs once
-  instead of trusting positions the restore rewound.
+  instead of trusting positions the restore rewound. The header names the
+  journal's generation with a UUID; a state carries it, so a state from
+  another generation or another account is refused. A journal started with a
+  numeric generation keeps it, and the states clients hold stay valid.
 - Push over an event source (RFC 8620 §7.3) is served at
   `/jmap/eventsource?types=..&closeafter=..&ping=..`. It reads the same
   journal once a second for every account the key reaches, sends a
@@ -1541,7 +1569,7 @@ temporary are the same at every level.
 | Key | Default | Meaning |
 |---|---|---|
 | `reject_detail` | `"standard"` | `"terse"`, `"standard"` or `"verbose"`; any other value is refused on load. See the table below. |
-| `reject_reference` | `true` | Put a reference such as `(ref 7f3a9c)` at the end of a final refusal and in the log line of the same refusal. `false` leaves the text as it was and logs no such line. |
+| `reject_reference` | `true` | Put a reference such as `(ref 7f3a9c0e4b2d4a1e8c5d6b7a90f12345)` at the end of a final refusal and in the log line of the same refusal. `false` leaves the text as it was and logs no such line. |
 | `trusted_networks` | `[]` | CIDR blocks of the operator's own relays: a secondary MX, an internal gateway. See [trusted networks](#trusted-networks). |
 | `mailbox_full` | `"temporary"` | `"temporary"` answers a full mailbox `452 4.2.2` and the sender retries until room is made, which is what RFC 3463 describes; `"permanent"` answers `552 5.2.2`, a bounce at once. The same answer at `RCPT TO`, at the end of DATA and when the store refuses the copy. When only some recipients of a message are full the others still receive it and the sender gets the failure report, whatever this says. |
 
@@ -1561,7 +1589,8 @@ temporary one stays `4xx`, so a legitimate sender is never told to retry what
 can never succeed. A blocklist zone is named by its public name only, at every
 level; the key a zone can carry in a leading label is never in a reply.
 
-The reference is six random hexadecimal digits drawn for each refusal. It is
+The reference is a random version 4 UUID, written as 32 lowercase hexadecimal digits
+and drawn for each refusal; the log line carries the same 32 digits. It is
 not a counter and it is not derived from the server, the client or the
 message, so it says nothing about any of them. It goes on a `5xx` answer to
 `MAIL`, `RCPT` and `DATA`, and on any `4xx` or `5xx` after the message body
@@ -2627,7 +2656,7 @@ Addresses and domains here are used in lowercase (`config-check` names any writt
 
 | Key | Meaning |
 |---|---|
-| `name` | Lowercase letters, digits and hyphens, no hyphen first, 64 characters at most; becomes the mailbox directory name. |
+| `name` | Lowercase letters, digits and hyphens, no hyphen first, 64 characters at most; becomes the mailbox directory name. A new account cannot be named like a UUID; one that already is keeps working. Loading static configuration and SQL/LDAP directory rows does not distinguish existing accounts from newly added rows; those sources continue to accept UUID-shaped names. The status warning inspects static and dynamic accounts. |
 | `addresses` | One or more addresses (each in a configured domain). |
 | `password_hash` | argon2id PHC string. Omit for receive-only. |
 | `catch_all` | Domains for which this account receives mail to unknown local users. |
@@ -2669,7 +2698,7 @@ submission_rate_limit_per_min = 200   # recipients per minute for the whole tena
 
 | Key | Meaning |
 |---|---|
-| `name` | Stable identifier shown in error messages. Operators see it; the network never does. |
+| `name` | The tenant's name, shown in error messages. Operators see it; the network never does. The first time the server starts with a name, it gives the tenant an internal identifier and keeps everything it stores per tenant under that identifier, not under the name or the position of the block; see [renaming or removing a tenant](#renaming-or-removing-a-tenant). Optional, but a tenant without a name has no stable identifier. |
 | `domains` | Domains that belong to the tenant. Every entry must also appear under the top-level `domains` list. |
 | `quota_bytes` | Aggregate storage cap (bytes) across every account in every domain of the tenant. Absent means no aggregate cap; the per-account and per-domain quotas still apply. |
 | `max_accounts` | Maximum number of accounts (static + dynamic) this tenant may hold. Absent means no cap. |
@@ -2681,10 +2710,118 @@ submission_rate_limit_per_min = 200   # recipients per minute for the whole tena
 Rules:
 
 - A domain can only belong to one tenant. A config that lists the same domain under two `[[tenant]]` blocks fails to load, with both tenant names in the message.
+- Two tenant names that differ only in case, or only in the spaces around them, are refused, so a name cannot be taken for another when it is typed on the command line. The message names both as they are written in the file.
 - `quota_bytes` smaller than the sum of `domain_quotas` entries that fall inside the tenant is rejected at load time: a cap that cannot be reached would be a lie on the reseller agreement.
 - `max_accounts` is enforced on `POST /api/v1/accounts` as `409 Conflict` (not `429`): waiting will not lift it, the cap lifts when an account is deleted or the operator raises it. Adding an address that would make an account count against the tenant is refused the same way, by `epistle account address add` and by `POST /api/v1/accounts/{name}/addresses`.
 - `quota_bytes` is enforced on `POST /jmap/upload` alongside the per-account quota, with the JMAP limit problem type (`urn:ietf:params:jmap:error:limit`, `limit: "tenant_storage"`, HTTP `507`).
 - `submission_rate_limit_per_min` is enforced on SMTP submission, `POST /api/v1/send` and JMAP `EmailSubmission/set` with one counter per tenant shared by the three, counted and charged like the per-account limit (one unit per recipient, once, when the message is accepted, together with the per-account limit or not at all). An account with addresses in two tenants is charged by both. On SMTP submission a tenant is also charged for a message sent under one of its addresses that the account may send as, such as a list it belongs to in another domain: the envelope sender, asked at `MAIL FROM`, and the addresses in `From` and `Sender`, asked at the end of the data. Only addresses the account may send as are counted. The refusal is the one the per-account limit gives and does not name the tenant.
+
+#### Renaming or removing a tenant
+
+The server tells tenants apart by an identifier (a UUID version 7), not by `name` and not by the order of the `[[tenant]]` blocks. It gives one to each name the first time `serve` starts with it and records it in `tenant-ids.toml` under the data directory (see [Storage](storage.md#tenant-identifier)); nothing in `mail.toml` holds it.
+
+- **Reordering the blocks** changes nothing: each tenant keeps its identifier, so its aggregate storage cap, its submission limiter and its suppression list stay with it.
+- **Renaming a tenant** takes the explicit command. Change `name` in `mail.toml`, run `epistle storage tenant-ids rename OLD NEW` (it checks that `mail.toml` has `NEW` and no longer has `OLD`, and takes `--dry-run`), then restart. The tenant keeps its identifier and its suppression list. If you only edit the name and restart, the new name is a new tenant with an empty list, the old tenant is retired, and its suppression list is moved to `suppression/tenants/orphans/`, not deleted. If the server has already started with the new name, the command refuses, because the old identifier is retired and the new name holds another one.
+- **Removing a tenant** retires its identifier. Its suppression list is moved to `suppression/tenants/orphans/`. A tenant that comes back with the same name is a new tenant with a new identifier and an empty list; the old list stays in the folder of orphans, and the server does not put it back.
+- **A tenant without a `name`** works, but it has no name to be recognised by. For the limits that live in memory it gets an identifier made from its position in the file for that run, which is never stored, and which names another tenant if the blocks are reordered. It has no suppression list of its own. Give the tenant a `name` to make it stable.
+
+Mail encryption is not affected: a tenant's key is told apart by the key itself, and renaming a tenant never makes stored mail unreadable.
+
+### Rules of an account or an alias
+
+Who may write to an account or an alias, and to whom an account may write, is
+kept as four lists per account (`accounts.toml`, in the data directory) and two
+per multi-target alias (`address-aliases.toml`). They are set with `epistle
+account allow-from`, `allow-to`, `deny-from` and `deny-to`, and with `epistle
+alias rules`; see [the CLI reference](cli.md#accounts). Only a dynamic account
+has them: the file `accounts.toml` is the one the commands write.
+
+```toml
+# <data_dir>/accounts.toml, written by the commands; do not copy it into mail.toml
+[[accounts]]
+name = "invoices"
+addresses = ["invoices@example.org"]
+password_hash = "..."
+
+[accounts.rules]
+allow_from = ["billing.example.net", "ap@supplier.example.com"]
+deny_to = ["*.blocked.example.net"]
+```
+
+| List | Meaning |
+|---|---|
+| `allow_from` | Envelope senders accepted for mail addressed to the account or alias. Empty means everybody. A sender on it must also have passed SPF or DKIM, or be a local account that signed in. |
+| `deny_from` | Envelope senders refused for mail addressed to the account or alias. Wins over `allow_from`. |
+| `allow_to` | Recipients the account may send to over SMTP submission. Empty means every recipient. Accounts only. |
+| `deny_to` | Recipients the account may not send to. Wins over `allow_to`. Accounts only. |
+
+Entries have the shapes of the [`[[antispam_scope]]`](#antispam_scope) lists
+below: `user@example.com` (that address), `example.com` (that domain and not its
+subdomains) and `*.example.com` (every subdomain). They are stored lower case,
+with a Unicode domain as its A-label. A list holds up to 4096 entries. An empty
+list is not written, so an account that never had rules keeps a file with no new
+key. A release that does not know the lists reads `accounts.toml` without them,
+and the next time it rewrites the file for any change it drops the lists
+without a notice, so write them down before going back to an older release and
+set them again after. A key that is not one of the four lists (a misspelt
+`allow_form`, which would leave the list empty and allow everybody) is refused
+when the file is read, with the name of the key, and the server does not start
+until it is fixed. An entry that is not an address or a domain is not refused:
+its list keeps restricting, so the account refuses everybody it names, and the
+log (`epistle config-check` for an alias) says so until `epistle account rules
+clear`, or `epistle alias rules clear`, or the file, is fixed. The same happens
+in `deny_from` and `deny_to`: a list whose entries do not parse refuses
+everybody, and the log says so. The comparison is
+without regard to case, also for the local part, so an entry for
+`bob@example.org` also accepts `BOB@example.org`, although RFC 5321 makes the
+local part case-sensitive.
+
+The lists apply to every sender, a local one included, and an alias with rules
+applies them in addition to the rules of each member account: mail to the alias
+is refused when the alias or any member refuses the sender. The null sender
+`<>` is on no list, so it is refused by a non-empty `allow_from`. An entry names
+the address as written in the envelope: `ana@example.org` does not match
+`ana+tag@example.org`.
+
+A refusal is a permanent `550 5.7.1` before any data: `sender not accepted for
+this recipient` at `RCPT TO`, `sending to ADDRESS is not allowed for this
+account` for a recipient the account may not write to, and `sender not verified
+for this recipient` at the end of the message when the sender is on an
+`allow_from` list and neither SPF nor DKIM passed for it. That is only known
+after the message arrived, when SMTP can no longer refuse one recipient: the
+recipients that list their senders are left out of the message, without a
+notice, because a bounce would go to a sender nobody verified, and the other
+recipients of the same message get it. The refusal is sent when no recipient is
+left. Nothing is stored for a refused message and no bounce is sent. Mail from a relay in `[smtp]
+trusted_networks` is never verified, so a recipient with an `allow_from` list
+refuses it. Each refusal writes a log line with the pseudonym of the account
+(see "Logs and account names" in the security guide) and no address.
+
+The lists about senders are checked by the SMTP server, on port 25 and on
+submission. The lists about recipients (`allow_to`, `deny_to`) are checked on
+SMTP submission, by `POST /api/v1/send` (`403 recipient_not_allowed`) and by JMAP
+`EmailSubmission/set` (`forbiddenToSend`, with the same code in the
+description). The two API routes also hold the account to the `deny_recipients`
+lists of its scopes, as SMTP submission does, and judge mail an account sends to
+another account of this server by that account's `allow_from` and `deny_from`
+lists, or by those of an alias and its members, with the same `403
+recipient_not_allowed` or `forbiddenToSend`. A recipient written as an alias, a
+sub-address or an address of a domain alias is judged by the addresses it
+reaches, so naming the alias does not get around a list that names a member.
+
+`senders.deny` and `senders.deny_recipients` of an `[[antispam_scope]]` entry
+with `account` take the same entries as `deny_from` and `deny_to`, and are
+retired in their favour for a dynamic account. Both keys stay valid in this
+release and keep their effect: the configuration file is the operator's, so the
+server does not edit it. `epistle config-check` names, for each entry that uses
+one, the command that sets the list in the account, and the server writes the
+number of such entries to the log when it starts. The two pairs differ in one
+respect: `senders.deny` refuses only mail that comes from outside, so an
+account of this server that signed in is not refused by it, while `deny_from`
+applies to every sender. `deny_recipients` and `deny_to` act alike. Entries of a
+domain, tenant or server scope are not affected, a static account keeps the keys
+because it has no lists of its own, and `senders.allow` is a different list (it
+favours a verified sender and refuses nobody).
 
 ### `[[antispam_scope]]`
 
@@ -2712,8 +2849,8 @@ max_attachment_bytes = 5000000
 |---|---|
 | `tenant` / `domain` / `account` | The target, exactly one. A tenant is the `name` of a `[[tenant]]`; a domain must be in `domains`; an account is a name from any source (the file, the API, a directory), and a name that does not exist has no effect. |
 | `senders.allow` | Envelope senders favoured when this server verified them. See "Allow lists never override authentication". |
-| `senders.deny` | Envelope senders refused at `RCPT TO` with `550 5.7.1 sender not accepted for this recipient`, before any data, so nothing is stored and no bounce goes to a forged address. |
-| `senders.deny_recipients` | Recipients an authenticated account may not write to, refused at `RCPT TO` with `550 5.7.1 sending to this recipient is not allowed`, with no queue entry. Unlike `[[transport]] kind = "fail"` it covers subdomains and answers at once. |
+| `senders.deny` | Envelope senders refused at `RCPT TO` with `550 5.7.1 sender not accepted for this recipient`, before any data, so nothing is stored and no bounce goes to a forged address. In an entry with `account` for a dynamic account, the key is retired in favour of `epistle account deny-from` (see [Rules of an account or an alias](#rules-of-an-account-or-an-alias)); it still applies, and `epistle config-check` names the command. For a static account the key stays, as the account has no lists of its own. |
+| `senders.deny_recipients` | Recipients an authenticated account may not write to, refused at `RCPT TO` with `550 5.7.1 sending to this recipient is not allowed`, with no queue entry. `POST /api/v1/send` and JMAP `EmailSubmission/set` refuse them too (`403 recipient_not_allowed`, `forbiddenToSend`). Unlike `[[transport]] kind = "fail"` it covers subdomains and answers at once. In an entry with `account` for a dynamic account, the key is retired in favour of `epistle account deny-to`; it still applies, and `epistle config-check` names the command. For a static account the key stays. |
 | `bayes_junk_at`, `bayes_reject_at` | The junk and reject thresholds of the `[antispam]` section for the mail of this scope. Absent keeps the next wider scope's value. A reject threshold below the junk one in the same entry is refused at load; after resolution it is raised to the junk one, so the rejected band stays inside the junked one. |
 | `greylist_delay_secs` | Greylisting for this scope, in seconds (at most 86400). `0` turns it off here even when the server greylists; a number turns it on here even when the server does not (the greylist store is then built at start). |
 | `first_time_sender_delay_secs` | The wait of a sender never seen before (at most 300, the connection waits it out). Needs `[database]` like the server-wide key. |
@@ -2978,15 +3115,15 @@ Outbound queue settings. Absent keeps the secure defaults.
 | Key | Meaning |
 |---|---|
 | `outbound_tls` | STARTTLS certificate authentication for a hop that is **not** otherwise mandated or DANE-protected. `strict` (the default) verifies the certificate against the public trust anchors and the MX hostname, exactly like a browser — a self-signed/expired certificate with no DANE/MTA-STS defers the message. `opportunistic` completes the handshake with any certificate (encryption without authentication): it stops passive eavesdropping but not an active man-in-the-middle, and is the historical SMTP norm. |
-| `tlsrpt_reports` | Send TLS-RPT reports (RFC 8460) about our outbound TLS, default `true`. Each direct delivery to a recipient MX records its TLS outcome (success, or the failure type: `starttls-not-supported`, `certificate-expired`, `certificate-host-mismatch`, `certificate-not-trusted`, `tlsa-invalid`, `sts-policy-invalid`, `validation-failure`) under `data_dir/reports/tlsrpt-outbound/`. Once a UTC day is over, every domain with sessions that publishes a `_smtp._tls` TXT record gets one report per `rua=`: `mailto:` as a message from `postmaster@<hostname>` with the gzip report attached, queued and DKIM-signed like other mail; `https:` as a POST with `Content-Type: application/tlsrpt+gzip` (30 s timeout, no redirects, at most 1 MiB). Domains without the record get nothing, and the day's sessions are deleted once reported. Mail through a `[[transport]]` relay is not recorded. `false` records and sends nothing. |
-| `dmarc_reports` | Send DMARC aggregate reports (RFC 7489) about the mail we receive, default `true`. Every inbound message with one From domain leaves one delivery record under `data_dir/dmarc-reports/{YYYYMMDD}/{from domain}.jsonl`. Once a UTC day is over, the records of each domain that asks for reports (`rua=`) become one gzip XML report per `rua=`, queued like any other outbound mail; the report quotes the `p=`, `sp=` and `pct=` of the record that was evaluated, so the receiver sees what its own record says. A `rua=` on another domain only receives the report when the policy domain authorizes it (RFC 7489 section 7.1). `false` records nothing and sends nothing; a journal written before the switch was turned off stays on disk until reports are turned back on. |
+| `tlsrpt_reports` | Send TLS-RPT reports (RFC 8460) about our outbound TLS, default `true`. Each direct delivery to a recipient MX records its TLS outcome (success, or the failure type: `starttls-not-supported`, `certificate-expired`, `certificate-host-mismatch`, `certificate-not-trusted`, `tlsa-invalid`, `sts-policy-invalid`, `validation-failure`) under `data_dir/reports/tlsrpt-outbound/`. Once a UTC day is over, every domain with sessions that publishes a `_smtp._tls` TXT record gets one report per `rua=`: `mailto:` as a message from `postmaster@<hostname>` with the gzip report attached, queued and DKIM-signed like other mail; `https:` as a POST with `Content-Type: application/tlsrpt+gzip` (30 s timeout, no redirects, at most 1 MiB). Domains without the record get nothing, and the day's sessions are deleted once reported. The `report-id` of each report is a fresh UUID version 7 (one per report, the same for every `rua=` of it), and the `Message-ID` of the message is `<report-id@hostname>`. Mail through a `[[transport]]` relay is not recorded. `false` records and sends nothing. |
+| `dmarc_reports` | Send DMARC aggregate reports (RFC 7489) about the mail we receive, default `true`. Every inbound message with one From domain leaves one delivery record under `data_dir/dmarc-reports/{YYYYMMDD}/{from domain}.jsonl`. Once a UTC day is over, the records of each domain that asks for reports (`rua=`) become one gzip XML report per `rua=`, queued like any other outbound mail; the report quotes the `p=`, `sp=` and `pct=` of the record that was evaluated, so the receiver sees what its own record says. The `report_id` of each report is a fresh UUID version 7 (one per report, the same for every `rua=` of it), and the `Message-ID` of the message is `<report_id@hostname>`. A `rua=` on another domain only receives the report when the policy domain authorizes it (RFC 7489 section 7.1). `false` records nothing and sends nothing; a journal written before the switch was turned off stays on disk until reports are turned back on. |
 | `dmarc_report_from` | Address the DMARC aggregate reports come from, and the contact the report XML names. Absent uses `postmaster@<hostname>`. It must be one plain mailbox (`local@domain`, printable ASCII, no display name, quotes, spaces, commas or angle brackets) with a valid domain name: the value goes into the `From:` header, so anything else is refused when the configuration loads. The envelope sender of the queued message stays `postmaster@<hostname>`, so a report sent from another domain still leaves from the server's own domain. |
 | `concurrency` | Outbound SMTP conversations running at once, all destinations together, default `8`, between 1 and 1024. A slow or silent destination holds its own conversations and no others. Read and change it with `epistle limits show` and `epistle limits set queue-concurrency N`. |
 | `per_domain_concurrency` | Outbound conversations running at once with any one recipient domain, default `2`, between 1 and `concurrency`. The cap covers every exchanger of the domain together. `epistle limits set queue-per-domain-concurrency N`. |
 | `per_group_concurrency` | Outbound conversations running at once with any one receiver group, in a table of its own: `per_group_concurrency = { gmail = 2, outlook = 2 }`, or one entry per line under `[queue.per_group_concurrency]`. The group is the provider behind the exchanger that answers, read from its MX name the same way the [IP warm-up](operations/warmup.md) reads it: `gmail`, `outlook`, `yahoo`, `icloud`, `gmx`, `mailru`. A provider judges a sender by the traffic it sees, so the domains it hosts share one queue: fifty recipient domains hosted by one provider open one set of conversations towards it, not fifty. The value is the number of conversations the group may have at once, between 1 and `concurrency`, or a table with `concurrency` and `min_wait_secs` (the minimum wait between two connections to the group, between 0 and 3600 seconds). A group with no entry is not limited, and `other` (every receiver that is not one of those providers) cannot be limited, because its domains share nothing. The table is absent on a server that existed before this setting, and `epistle init` writes it for a new installation. |
 | `backoff_steps` | How long a destination that asks to slow down is held off, in seconds, one step per deferral in a row with the last repeating: default `[60, 300, 900, 3600]` (1, 5, 15 and 60 minutes), 1 to 16 steps of 1 to 86400 seconds each. `epistle limits set queue-backoff 1m,5m,15m,1h`. |
 | `provider_pause_secs` | Minimum pause in seconds after `4.7.28` or a temporary Yahoo `TSS04` reply, default `600` (10 minutes), from 1 to 86400. The queue waits for the greater of this value and the current `backoff_steps` step. Known receiver groups share the pause across their MX hosts and resume with at most one connection while rate-limit replies remain pending. See [provider rejection causes](operations/queue.md). |
-| `suppression_scopes` | Where a permanent bounce that proves an address bad suppresses it: any of `"account"` (the sending account), `"tenant"` (kept under the sender's `[[tenant]]` by its `name`, which the server publishes at start; a sender whose domain is in no named tenant has none, a domain that moves to another tenant does not hand the old tenant's entries to it, and the entries of a tenant removed from the configuration are removed at the next start) and `"server"` (every sender). Default `["account", "tenant"]`: one customer's typo, or a misconfiguration at the remote side, no longer blocks every other customer, which the earlier behaviour (the server list and the account list) did. A message is stopped when the address is in any of the three lists, so entries made by hand, and the server entries an earlier release wrote, still hold. A sender with no address, such as a bounce, has no account to record against. |
+| `suppression_scopes` | Where a permanent bounce that proves an address bad suppresses it: any of `"account"` (the sending account), `"tenant"` (kept under the sender's `[[tenant]]` by its identifier, which the server publishes at start with the domains of each named tenant; a sender whose domain is in no named tenant has none, a domain that moves to another tenant does not hand the old tenant's entries to it, and the entries of a tenant removed from the configuration, or renamed, are moved at the next start to `suppression/tenants/orphans/<identifier of the tenant>` under the data directory, never deleted, unless the rename was done with `epistle storage tenant-ids rename`, which keeps the list; a name already taken there gets a numeric suffix, and the folder can be removed by hand; a tenant that comes back with the same name starts with an empty list, because its old list is in the folder of orphans and the server does not put it back) and `"server"` (every sender). Default `["account", "tenant"]`: one customer's typo, or a misconfiguration at the remote side, no longer blocks every other customer, which the earlier behaviour (the server list and the account list) did. A message is stopped when the address is in any of the three lists, so entries made by hand, and the server entries an earlier release wrote, still hold. A sender with no address, such as a bounce, has no account to record against. |
 | `suppression_days` | Days an automatic suppression lasts, after which the address is tried again, and the window in which bounces are counted. Default `90`; `0` keeps them for ever. An entry a bounce wrote while there was no lifetime gets one counted from its own date at the first sweep, and is removed then if that has passed; one that already has an end keeps it. The hourly sweep removes the expired entries on a clock the time reference believes, and an expired entry stops blocking at once whether or not it has been removed. Entries added by hand never expire and a bounce never replaces one. |
 | `suppression_threshold` | Permanent bounces of mail from one sender to one address before it is suppressed, 1 to 100. Default `1`: the first one does. The counts are kept apart from the entries (`<data_dir>/suppression/pending/`) and only bounces inside `suppression_days` count, unless it is `0`. |
 
@@ -3055,6 +3192,18 @@ singleton (`ids` and `properties` work as for any `/get`) and
 The account check is the one every JMAP method uses: an `accountId` the
 credential cannot reach is `accountNotFound`.
 
+`state` is a UUID stored with the setting, replaced by every `/set` that
+changes it (one that leaves every property as it is keeps the state); it does
+not depend on the file's modification time. An account that
+has stored nothing reports the nil UUID. A setting saved by an earlier
+version is given its state the first time it is read, and keeps it. `/set`
+compares `ifInState` and writes under one lock per account, so of several
+calls carrying the same state exactly one that changes the setting is
+accepted and the others get `stateMismatch`. A setting file that cannot be
+read is `serverFail` and is left as it is; it is never shown as the disabled
+default. A dynamic account that is gone or being removed is `accountNotFound`. A `state` from an earlier version, a number, is a
+`stateMismatch` once.
+
 `/set` refuses with `invalidProperties` a date that is not a UTCDate, a
 `fromDate` after `toDate`, a `textBody` or `htmlBody` over 64 KiB, and a
 `subject` with a line break or other control character or longer than 998
@@ -3120,8 +3269,12 @@ answer in full because it holds at most 50 scripts.
 the same scripts under `<data_dir>/accounts/<account>/sieve/`, with the same
 checks, so a script written by either is listed, valid and active in the
 other. Each script has an id of 32 hex digits that survives a rewrite and a
-rename through either protocol. `state` (and `queryState`) is a counter that
-moves on every change by either protocol and at no other time. Every
+rename through either protocol. `state` (and `queryState`) is a UUID that
+changes on every change by either protocol and at no other time; an account
+that has never had a script reports the nil UUID. It is stored in the
+account's script index, so an index that is lost and rebuilt never goes back
+to a state a client already holds. A state from an earlier version, a
+decimal number, is a `stateMismatch` once. Every
 operation runs under a lock per account, and a whole `/set` is one step under
 it: `ifInState` is compared where the changes are made, so of several calls
 carrying one state exactly one runs. Waiting for the lock does not hold a

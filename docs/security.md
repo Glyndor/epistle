@@ -34,7 +34,12 @@ control, its test and the residual risks, see the [threat model](threat-model.md
 ## Authentication
 
 - **Passwords** are stored as **argon2id** PHC hashes — never plaintext, never
-  reversible.
+  reversible. The cost is explicit: 19456 KiB of memory, 2 iterations and 1
+  lane by default (the OWASP minimum), raised with `[auth] argon2_*` (the
+  server takes it when it starts) and the configured cost is shown by
+  `epistle status` (area `argon2`). A hash below the cost in force, account
+  password or app password, is rewritten at the next correct sign-in; a
+  stronger one is never lowered.
 - **Breached / common passwords are refused locally**, with no network call.
   The bundled set merges the curated starter list under `src/password/`
   with the NCSC top-100k most-used passwords from `danielmiessler/SecLists`
@@ -91,7 +96,12 @@ control, its test and the residual risks, see the [threat model](threat-model.md
   stored for new passwords, so `accounts.toml` holds only argon2id hashes
   once every account has changed its password.
 - **OAuth2/OIDC** (OAUTHBEARER/XOAUTH2) bearer tokens are verified against the
-  configured issuer/audience/key.
+  configured issuer/audience/key. The tokens of the built-in authorization
+  server carry the internal identifier of their account, which JMAP, IMAP and
+  SMTP check against the account that holds the name now, and removing an
+  account deletes its refresh tokens, so a token does not outlive the account
+  to sign in whoever takes its name (see "Account identifier" in
+  `docs/storage.md`).
 - **TOTP** two-factor (RFC 6238) is checked in the IMAP/SMTP auth paths. The
   secret is encrypted at rest only when at-rest encryption is on (see "Data at
   rest").
@@ -616,6 +626,51 @@ instead of being read as whichever primitive the verifier happened to use.
   person will read; keep it short and human, because the alternative is a
   real person hitting a wall.
 
+### Allow and deny lists of an account or an alias
+
+An account can limit who writes to it and to whom it writes
+(`epistle account allow-from`, `allow-to`, `deny-from`, `deny-to`), and an alias
+can limit who writes to it (`epistle alias rules`). The lists are checked when
+the SMTP server accepts the message, before anything is stored, and a refusal is
+a permanent `550 5.7.1` with no bounce, so a forged sender gets no backscatter
+and a stolen credential cannot mail the world from the domain's reputation.
+
+- **The sender is a claim.** An envelope sender on `allow_from` is accepted only
+  when this server verified it: a local account signed in, or SPF passed for its
+  domain, or a DKIM signature of the same organization did. That is known after
+  the message arrived, so it is decided at the end of the message, with the
+  reply `550 5.7.1 sender not verified for this recipient` when no recipient
+  is left. SMTP cannot refuse one recipient after the data, so the recipients
+  that list their senders are left out of the message without a notice (a bounce
+  would go to a sender nobody verified) and the others get it. Without a DNS resolver (`[dns]`), and for a relay in
+  `[smtp] trusted_networks`, nothing is verified, so such a recipient accepts
+  mail only from local accounts.
+- **The lists apply to everybody**, local accounts included, and an empty allow
+  list allows everybody. A deny entry wins over an allow entry. The null sender
+  is on no list. The local part is compared without regard to case, as the
+  antispam lists do: `Bob@example.net` and `bob@example.net` are one entry, even
+  though RFC 5321 makes the local part case-sensitive.
+- **An alias adds to its members.** Mail to an alias is refused when the alias
+  or any member account refuses the sender.
+- **The server's own sending is not covered**: forwards, Sieve redirects,
+  vacation replies and delivery notices are not messages submitted by the
+  account. SMTP submission, `POST /api/v1/send` and JMAP `EmailSubmission/set`
+  check `allow_to`, `deny_to` and the `deny_recipients` lists of the account's
+  scopes, and refuse a local recipient whose `allow_from` or `deny_from` do not
+  accept the sender, as `RCPT TO` does.
+- **A misspelt list name is refused**, not ignored: a key other than the four
+  lists makes the file unreadable, because ignoring it would leave the list
+  empty, and an empty list allows everybody.
+- **Nothing leaves the log but a pseudonym.** A refusal logs the account's
+  `acct-` pseudonym and, for a refused recipient, its domain; never an address.
+
+The lists are held in `accounts.toml` and `address-aliases.toml` and are edited
+by commands, so a change needs no restart. An `[[antispam_scope]]` entry for an
+account with `senders.deny` or `senders.deny_recipients` is the same kind of
+list in the configuration file and keeps working (`senders.deny` does not
+refuse accounts of this server that sign in, which `deny_from` does); see
+[the configuration reference](configuration.md#rules-of-an-account-or-an-alias).
+
 ## Data at rest
 
 epistle does not encrypt the data volume itself, and its own message
@@ -740,14 +795,30 @@ queue has drained and the evidence it sealed has aged out; until then
 ## Logs and account names
 
 Server logs never carry an account name. A log line identifies an account by a
-stable pseudonym, `acct-<12 hex>`: an HMAC-SHA256 of the name under a per-server
-key that lives in `<data_dir>/log-pseudonym.key` (created `0600` on first use,
-like the other data-directory keys). The same account always maps to the same
-pseudonym on one server, so its lines can still be followed, but the log alone
-does not reveal who it is about. Paths under an account directory are logged
-with that directory replaced by the pseudonym. The operator, who holds the key,
-maps in either direction with `epistle account show` and
-`epistle account find-log-id` (see [the CLI reference](cli.md#accounts)).
+stable pseudonym, `acct-<32 hex>`: the first 16 bytes of an HMAC-SHA256 of the
+account's internal identifier (the `id` that `epistle account show` prints)
+under a per-server key that lives in `<data_dir>/log-pseudonym.key` (created
+`0600` on first use, like the other data-directory keys). The pseudonym follows
+the account, not its name: the same account always maps to the same pseudonym
+on one server, so its lines can still be followed, but an account that is
+removed and created again under the same name gets a different one, and the log
+alone does not reveal who it is about. Two cases write the older form, `acct-<12 hex>`: the first 6 bytes of an
+HMAC-SHA256 of the name under the same key. A log site that has only a name and
+no identifier to look up writes it (an account that has none yet), and so does
+a site that has an address rather than a name: a login that arrives as
+`user@example.org` (SMTP and IMAP clients often present one) is pseudonymised
+as a whole. An account can therefore carry two pseudonyms in one log, and only
+the identifier form follows the account. The form also changes twice in an
+account's life: the first start after an upgrade gives the accounts that
+predate the identifier one, so their lines before and after cannot be joined by
+the pseudonym, and a removal retires the identifier, so later lines carry the
+name-derived form. Releases before this one wrote only that form, so old logs
+carry it. Paths under an account directory are
+logged with that directory replaced by the pseudonym. The operator, who holds
+the key, maps in either direction with `epistle account show` and
+`epistle account find-log-id` (see [the CLI reference](cli.md#accounts)); the
+second command takes both forms and says when the account it finds has been
+removed.
 Test diagnostics follow the same rule: an assertion message names the field,
 never the credential or account data it checked.
 
@@ -828,3 +899,30 @@ Backups copy stored credentials and ciphertext verbatim: apply the same access
 controls and retire obsolete backups after planned credential replacement.
 External OAuth bearer tokens and pending authorization grants are held in memory;
 they are not durable credential stores and must be renewed after expiry/restart.
+
+## What protects what
+
+Each secret or channel below, the algorithm that protects it, its parameters, where the code or
+configuration fixes them, and how to change them. Unless a cell says otherwise, the parameters are
+the ones the build ships with. Replacement steps for stored credentials are in
+"Stored secrets and upgrade compatibility" above.
+
+| Protects | Algorithm | Parameters | Where they are set | How to change them |
+| --- | --- | --- | --- | --- |
+| Account and app passwords | Argon2id, version 0x13, PHC string | 19456 KiB memory, 2 passes, 1 lane. Each `[auth]` value may only be raised, up to 1 GiB, 20 passes and 16 lanes | Defaults in `src/smtp/auth/cost.rs`; hashing in `src/smtp/auth/mod.rs`; keys in `src/config/auth/mod.rs` | Set `argon2_memory_kib`, `argon2_iterations` or `argon2_parallelism` under `[auth]`. A stored hash weaker than the new values is rewritten on the next successful login (`src/directory_store/password_rehash/mod.rs`). Other hashes keep their own parameters until then |
+| SCRAM-SHA-256 and SCRAM-SHA-256-PLUS verifiers | PBKDF2-HMAC-SHA256 for the verifier; SCRAM with `tls-server-end-point` channel binding for PLUS | 600000 iterations | `SCRAM_ITERATIONS` in `src/smtp/scram/mod.rs`; `[auth] scram_iterations` in `src/config/auth/mod.rs` | Raise `[auth] scram_iterations`. It cannot go below 600000 (`src/smtp/scram/iterations.rs`). A verifier with fewer iterations is raised on the next successful PLAIN or LOGIN login (`src/smtp/directory/scram_upgrade.rs`). PLUS is offered only inside TLS |
+| API keys and the `sha256:` form of the static API token | SHA-256 digest, stored as `sha256:<hex>` | No parameters; unsalted digest | `src/api/api_keys/mod.rs` | Not a setting. Rotate with `epistle api-key rotate LABEL`, or generate a new static token and run `epistle token-hash` |
+| Second factor (TOTP) | HMAC-SHA1 inside the RFC 6238 TOTP construction | 30-second step, 6 digits, one step of clock skew accepted on each side | `src/totp/mod.rs` | Not a setting. HMAC-SHA1 stays because authenticator apps implement RFC 6238 with it by default, and a different hash would fail for them. Reset a secret with DELETE then POST `/api/v1/accounts/{name}/totp` |
+| Message storage at rest (`[storage] encrypt_at_rest`) | ChaCha20-Poly1305 (`ring`) | 256-bit key; off by default | `src/storage/crypto/mod.rs`; switch in `src/config/storage/mod.rs` | Set `encrypt_at_rest = true` and a key source (`encryption_key_file` or `encryption_key_env`). Key rotation is in "Stored secrets and upgrade compatibility" |
+| TLS for the listeners | rustls on the `ring` crypto provider; TLS 1.3 and TLS 1.2 only | Minimum TLS 1.2. Key exchange: X25519, P-256 and P-384 | `src/tls/mod.rs` | Not a setting: both the protocol list and the provider are compiled in. `epistle limits show` reports the minimum. `epistle tls show` prints the certificate, not the protocol |
+| DKIM signatures | Ed25519-SHA256 (RFC 8463); optional rsa-sha256 as a second signature | Ed25519 keys; RSA keys of 2048 bits when a dual-signing key is created, and the generator accepts 2048 or 4096 | `src/dkim/sign/mod.rs`; `src/dkim/domain_keys/mod.rs`; `src/dkim/rsa_keygen.rs`; `[dkim]` `rsa_selector` and `rsa_key_file` in `src/config/dkim/mod.rs` | `epistle dkim rotate`; for overrides, `epistle dkim-keygen`. Publish the new selector in DNS before the key is used |
+| OAuth access tokens | Verification: ES256 or RS256. Issuing (when epistle is the issuer): ES256 only | Signing key is a PKCS#8 ES256 private key | `algorithm` and `signing_key` in `src/config/oauth/mod.rs` | Set `algorithm` to match the issuer's key. To issue, run `epistle oauth-keygen`, restart, and renew issued tokens |
+| Evidence log | SHA-256 digests of each record (`src/evidence/record/mod.rs`); Ed25519 signatures on checkpoints and acknowledgements (`src/evidence/ack/mod.rs`, `src/evidence/key`) | 32-byte digests; Ed25519 keys | Signing key under `<evidence>/key.pk8` | `epistle evidence key rotate`. Old public keys and signed hand-over records are kept so that historical evidence still verifies |
+| Webhook signatures | HMAC-SHA256 over the request body, sent as `X-Webhook-Signature: sha256=<hex>` | 32-byte tag; one secret per webhook | `src/webhook/mod.rs`; header in `src/webhook/endpoint.rs` | Set `[webhook] secret` or `[tenant.webhook] secret`, then replace it at the sender and the receiver together |
+
+Not available today: the hybrid post-quantum key exchange X25519MLKEM768 is not negotiated in TLS.
+epistle installs the `ring` crypto provider as the process default (`src/tls/mod.rs`). The `ring`
+provider in the pinned rustls version offers only X25519, secp256r1 and secp384r1 as key exchange
+groups, and X25519MLKEM768 is available only in the aws-lc-rs provider. `Cargo.lock` still pins
+rustls 0.23.46 and aws-lc-rs 1.19.0. aws-lc-rs is in the build to generate RSA DKIM keys, and no
+listener uses it for TLS. Clients therefore use classical key exchange only.

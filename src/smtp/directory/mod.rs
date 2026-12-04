@@ -82,6 +82,11 @@ pub struct Directory {
 	subaddress_separators: Vec<char>,
 	/// The display name of each account that has one (account lowercased).
 	display_names: HashMap<String, String>,
+	/// The internal identifier of each account that holds one (account
+	/// lowercased): what a token of the built-in authorization server is
+	/// checked against, so one issued to a removed account does not open the
+	/// account that took its name.
+	account_ids: HashMap<String, crate::directory_store::AccountId>,
 	/// Per-domain catch-all account: mail for an otherwise-unknown local user
 	/// in this domain is delivered here. Absent means unknown users are
 	/// rejected (the secure default).
@@ -105,6 +110,12 @@ pub struct Directory {
 	/// Accounts whose receiving is switched off: mail addressed to them
 	/// resolves like an address that does not exist (lowercased).
 	receive_off: HashSet<String>,
+	/// The rules of the accounts that have any: who may write to them and to
+	/// whom they may write (account name lowercased).
+	account_rules: HashMap<String, crate::address_rules::Compiled>,
+	/// The rules of the multi-target aliases that have any, keyed like
+	/// `aliases`.
+	alias_rules: HashMap<String, crate::address_rules::Compiled>,
 	/// SCRAM credentials per account name, for SCRAM-SHA-256 authentication.
 	scram: HashMap<String, super::scram::ScramStored>,
 	/// Base32 TOTP secret per account name, for two-factor auth (RFC 6238).
@@ -158,6 +169,10 @@ pub struct Directory {
 	/// Masked addresses that are switched off (lowercased). Only
 	/// [`Directory::is_paused`] reads them: resolution treats them as unknown.
 	masked_paused: std::collections::HashSet<String>,
+	/// Masked addresses of an earlier holder of their account's name
+	/// (lowercased), enabled or not. They resolve as unknown, and not through
+	/// a sub-address or a catch-all to another account.
+	masked_rejected: std::collections::HashSet<String>,
 	/// Shared metrics handle for the audit counters (`auth_login_succeeded`
 	/// / `auth_login_failed`). `None` in tests that do not need the
 	/// counters — a `Directory::new(...)` without `with_metrics(...)` still
@@ -222,6 +237,7 @@ impl Directory {
 				.collect(),
 			password_hashes: HashMap::new(),
 			display_names: HashMap::new(),
+			account_ids: HashMap::new(),
 			// The `+` separator is the de-facto standard, enabled by default.
 			subaddress_separators: DEFAULT_SUBADDRESS_SEPARATORS.to_vec(),
 			catch_all: HashMap::new(),
@@ -231,6 +247,8 @@ impl Directory {
 			send_off_domains: HashSet::new(),
 			send_off: HashSet::new(),
 			receive_off: HashSet::new(),
+			account_rules: HashMap::new(),
+			alias_rules: HashMap::new(),
 			scram: HashMap::new(),
 			totp: HashMap::new(),
 			disabled: HashSet::new(),
@@ -247,6 +265,7 @@ impl Directory {
 			ldap: None,
 			masked_by_address: HashMap::new(),
 			masked_paused: std::collections::HashSet::new(),
+			masked_rejected: std::collections::HashSet::new(),
 			metrics: None,
 			allowed_protocols: HashMap::new(),
 			ban_store: None,
@@ -429,7 +448,9 @@ mod switches;
 
 mod limits;
 
+mod destinations;
 mod resolve;
+mod rules;
 
 mod list_fields;
 

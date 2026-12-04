@@ -16,7 +16,7 @@ use super::renew::needs_renewal;
 
 /// Request file name under `<data_dir>/acme/`.
 pub const REQUEST_FILE: &str = "renew.request";
-/// Last failure of a requested renewal, written by the server.
+/// Last failure of a renewal, requested or scheduled, written by the server.
 pub const ERROR_FILE: &str = "renew.error";
 /// Seconds before a failed operator request is tried again (CAs rate-limit
 /// failed validations, so this is deliberately slow).
@@ -67,7 +67,7 @@ pub fn pending_request(data_dir: &Path) -> Option<RenewRequest> {
 	}))
 }
 
-/// The reason the last attempt at a requested renewal failed, if it did.
+/// The reason the last renewal attempt failed, if it did.
 pub fn last_error(data_dir: &Path) -> Option<String> {
 	std::fs::read_to_string(file(data_dir, ERROR_FILE))
 		.ok()
@@ -118,6 +118,10 @@ pub async fn cycle(
 		tracing::info!("requested renewal dropped: certificate is not inside its renewal window");
 		return Outcome::NotDue;
 	}
+	if request.is_none() && !due {
+		// Nothing is left to renew, so an earlier failure no longer applies.
+		let _ = std::fs::remove_file(file(data_dir, ERROR_FILE));
+	}
 	let retry_at = if request.is_some() {
 		backoff.requested
 	} else {
@@ -137,11 +141,23 @@ pub async fn cycle(
 			let message = error.to_string();
 			if request.is_some() {
 				backoff.requested = now.saturating_add(REQUEST_RETRY);
-				let _ = std::fs::write(file(data_dir, ERROR_FILE), format!("{now} {message}\n"));
 			} else {
 				backoff.scheduled = now.saturating_add(SCHEDULED_RETRY);
 			}
+			record_error(data_dir, now, &message);
 			Outcome::Failed(message)
 		}
+	}
+}
+
+/// Keep the reason of a failed attempt where `status` and `tls show` read it.
+fn record_error(data_dir: &Path, now: u64, message: &str) {
+	let target = file(data_dir, ERROR_FILE);
+	let written = target
+		.parent()
+		.map_or(Ok(()), std::fs::create_dir_all)
+		.and_then(|()| std::fs::write(&target, format!("{now} {message}\n")));
+	if let Err(error) = written {
+		tracing::warn!(%error, "the renewal failure could not be recorded");
 	}
 }

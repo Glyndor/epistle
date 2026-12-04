@@ -16,7 +16,16 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::directory_store::AccountId;
 use crate::util::path_component::{AccountName, AccountRoot};
+
+mod fill;
+mod stamp;
+mod versioned;
+
+pub use fill::fill_account_id;
+
+pub use versioned::{EditResult, Versioned, edit, read_versioned};
 
 /// Maximum octets allowed for the `textBody` and `htmlBody` properties
 /// (RFC 8621 §8.1: "a fixed maximum size chosen by the server"). 64 KiB is
@@ -88,36 +97,70 @@ pub fn vacation_file(data_dir: &Path, account: &str) -> io::Result<PathBuf> {
 /// Read the account's stored setting, or the disabled default when the file
 /// is missing. A parse error is propagated so an unreadable file does not
 /// silently disable the user's auto-responder.
+///
+/// A setting written for an account that held another identifier than the
+/// account holds now (the name changed hands) is not read: the default comes
+/// back, and the file is left where it is.
 pub fn read(data_dir: &Path, account: &str) -> io::Result<VacationSetting> {
+	read_as(
+		data_dir,
+		account,
+		crate::directory_store::current_id(account),
+	)
+}
+
+fn read_as(
+	data_dir: &Path,
+	account: &str,
+	current: Option<AccountId>,
+) -> io::Result<VacationSetting> {
 	let path = vacation_file(data_dir, account)?;
 	match fs::read(&path) {
 		Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(VacationSetting::disabled()),
 		Err(error) => Err(error),
-		Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
+		// Only the operative fields: the state beside them is not the reply
+		// sender's business, and one that is damaged must not switch it off.
+		Ok(bytes) => Ok(stamp::setting_for(&bytes, current)
+			.map_err(io::Error::other)?
+			.unwrap_or_else(VacationSetting::disabled)),
 	}
 }
 
 /// Persist `setting` for `account`, owner-only, through a uniquely named
 /// sibling temporary file renamed into place, so a crash leaves either the
 /// old file or the new one, never a half-written one a concurrent reader
-/// could parse as JSON and trust.
+/// could parse as JSON and trust. The write goes through [`edit`]: it takes
+/// the account's vacation lock and publishes the setting under a new UUID v7
+/// state, or keeps the file and its state when `setting` is what is stored.
+/// The identifier the account holds is written next to the setting when the
+/// process knows one.
 pub fn write(data_dir: &Path, account: &str, setting: &VacationSetting) -> io::Result<()> {
-	let path = vacation_file(data_dir, account)?;
-	if let Some(parent) = path.parent() {
-		fs::create_dir_all(parent)?;
-	}
-	let bytes = serde_json::to_vec(setting).map_err(io::Error::other)?;
-	super::write_secret(&path, &bytes)
+	write_as(
+		data_dir,
+		account,
+		setting,
+		crate::directory_store::current_id(account),
+	)
 }
 
-/// Wipe the stored setting (revert to the disabled default).
+fn write_as(
+	data_dir: &Path,
+	account: &str,
+	setting: &VacationSetting,
+	account_id: Option<AccountId>,
+) -> io::Result<()> {
+	versioned::edit_as(data_dir, account, account_id, None, |_| {
+		Ok::<_, std::convert::Infallible>(setting.clone())
+	})
+	.map(|_| ())
+}
+
+/// Revert the account to the disabled default, through a versioned write: the
+/// setting is replaced by the disabled one under the vacation lock, and a
+/// setting that was stored gets a new state rather than going back to the
+/// state of an account that never stored one.
 pub fn clear(data_dir: &Path, account: &str) -> io::Result<()> {
-	let path = vacation_file(data_dir, account)?;
-	match fs::remove_file(&path) {
-		Ok(()) => Ok(()),
-		Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-		Err(error) => Err(error),
-	}
+	write(data_dir, account, &VacationSetting::disabled())
 }
 
 /// Parse a UTCDate (`YYYY-MM-DDThh:mm:ss[.fraction]Z`, RFC 8620 §1.4) to

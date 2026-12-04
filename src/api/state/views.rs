@@ -96,12 +96,26 @@ impl ApiState {
 			.account_views()
 			.into_iter()
 			.map(|(name, addresses, dynamic)| AccountView {
+				id: self.inner.store.account_id(&name),
 				display_name: self.inner.store.display_name(&name),
 				name,
 				addresses,
 				dynamic,
 			})
 			.collect()
+	}
+
+	/// Whether an account called `name` exists, in any source, and `principal`
+	/// may not act on it. The comparison ignores ASCII case, as the store's
+	/// own check does for the accounts a directory source lists.
+	pub fn name_held_outside(&self, principal: &crate::api::Principal, name: &str) -> bool {
+		self.accounts()
+			.into_iter()
+			.map(|account| (account.name, account.addresses))
+			.chain(self.inner.store.directory_account_views())
+			.any(|(known, addresses)| {
+				known.eq_ignore_ascii_case(name) && !principal.admits_account(&known, &addresses)
+			})
 	}
 
 	/// The account directory this state was built over. Exposed for handlers

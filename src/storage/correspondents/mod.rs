@@ -17,11 +17,22 @@
 //! suppression list. The digest is computed over the ASCII-lowercased
 //! address so the lookup is case-insensitive and the filename is always
 //! safe.
+//!
+//! Each account folder has a `<digest>.account-id` file beside it (outside it,
+//! like the lock files, so it is never counted) with the identifier of the
+//! account it was made for (`AccountId`), written the first time the account
+//! has one and uses a folder that is still empty. A folder whose file names
+//! another identifier belongs to a previous owner of the name: a write moves it
+//! to `correspondents/orphans/`, and a read, the removal of the account or a
+//! preview sees it as empty instead of reading or clearing it as the account's
+//! own, and none of them moves anything but a write. Lookups are still by
+//! name, and a folder without the file is read as before, whatever it holds.
 
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use crate::directory_store::account_folder;
 use crate::util::path_component::DigestName;
 use crate::util::path_containment::contained;
 
@@ -87,6 +98,18 @@ impl CorrespondentStore {
 		DigestName::of(account).in_dir(&self.dir)
 	}
 
+	/// Make the folder of `account` its own: set aside the folder of a previous
+	/// owner of the name and tag the folder with the account's identifier. The
+	/// caller holds the account lock.
+	fn claim(&self, account: &str) -> std::io::Result<()> {
+		account_folder::claim(
+			&self.data_dir,
+			&self.dir.join("orphans"),
+			&self.account_dir(account)?,
+			account,
+		)
+	}
+
 	/// The marker path for one address under one account.
 	fn marker(&self, account: &str, address: &str) -> std::io::Result<PathBuf> {
 		DigestName::of(address).in_dir(&self.account_dir(account)?)
@@ -110,8 +133,19 @@ impl CorrespondentStore {
 	/// Whether `account` has previously written to `address`. Lookup is
 	/// case-insensitive (the digest is over the lowercased value).
 	pub fn knows(&self, account: &str, address: &str) -> bool {
-		self.marker(account, address)
-			.is_ok_and(|path| path.exists())
+		self.readable(account)
+			&& self
+				.marker(account, address)
+				.is_ok_and(|path| path.exists())
+	}
+
+	/// Whether the folder of `account` may be read as the account's own: it is
+	/// not the one a previous owner of the name left (see `account_folder`). A
+	/// read never moves anything; a folder that is not the account's is read
+	/// as empty until a write sets it aside.
+	fn readable(&self, account: &str) -> bool {
+		self.account_dir(account)
+			.is_ok_and(|dir| account_folder::readable(&self.data_dir, &dir, account))
 	}
 
 	/// Mark every address in `recipients` as one `account` has written to.
@@ -134,6 +168,7 @@ impl CorrespondentStore {
 	fn record_locked(&self, account: &str, recipients: &[&str]) -> std::io::Result<Recorded> {
 		let dir = self.account_dir(account)?;
 		fs::create_dir_all(&dir)?;
+		self.claim(account)?;
 		let mut recorded = Recorded { new: 0, known: 0 };
 		for address in recipients {
 			let path = self.marker(account, address)?;
@@ -167,6 +202,9 @@ impl CorrespondentStore {
 	/// a marker created milliseconds ago counts.
 	pub fn new_in_last_day(&self, account: &str) -> std::io::Result<u32> {
 		let dir = self.account_dir(account)?;
+		if !account_folder::owns(&self.data_dir, &dir, account)? {
+			return Ok(0);
+		}
 		let entries = match crate::util::fs_walk::rooted::read_dir(&self.data_dir, &dir) {
 			Ok(entries) => entries,
 			Err(error) if error.kind() == ErrorKind::NotFound => return Ok(0),
@@ -210,6 +248,7 @@ impl CorrespondentStore {
 			return Ok(CapOutcome::Uncapped);
 		}
 		let _lock = self.lock_account(account)?;
+		self.claim(account)?;
 		let outcome = self.decide(account, recipients, limit)?;
 		if !matches!(outcome, CapOutcome::Limited { .. }) {
 			self.record_locked(account, recipients)?;
@@ -217,9 +256,11 @@ impl CorrespondentStore {
 		Ok(outcome)
 	}
 
-	/// What [`Self::enforce_new_recipient_cap`] would answer for the same
-	/// arguments, without writing a marker: a dry run asks the question and
-	/// leaves the account's footprint, and so its daily cap, as it was.
+	/// What `enforce_new_recipient_cap` would answer for the same arguments,
+	/// without writing anything: no marker, no tag, no folder and no archive. A
+	/// dry run asks the question and leaves the account's footprint, and so its
+	/// daily cap, as it was. A folder a previous owner left is counted as the
+	/// empty folder a real send would start from.
 	pub fn preview_new_recipient_cap(
 		&self,
 		account: &str,
@@ -237,12 +278,13 @@ impl CorrespondentStore {
 	/// account has never written to.
 	pub fn unknown_count(&self, account: &str, recipients: &[&str]) -> std::io::Result<u32> {
 		let dir = self.account_dir(account)?;
+		let foreign = !account_folder::owns(&self.data_dir, &dir, account)?;
 		Ok(recipients
 			.iter()
 			.map(|address| DigestName::of(address))
 			.collect::<std::collections::HashSet<_>>()
 			.iter()
-			.filter(|name| !name.in_dir(&dir).is_ok_and(|path| path.exists()))
+			.filter(|name| foreign || !name.in_dir(&dir).is_ok_and(|path| path.exists()))
 			.count() as u32)
 	}
 
@@ -278,9 +320,22 @@ impl CorrespondentStore {
 	pub fn remove_all_for(&self, account: &str) -> std::io::Result<u32> {
 		let _lock = self.lock_account(account)?;
 		let dir = self.account_dir(account)?;
+		// A folder of a previous owner is not this account's to clear: it is
+		// kept, set aside, for the operator.
+		if account_folder::archive_if_foreign(
+			&self.data_dir,
+			&self.dir.join("orphans"),
+			&dir,
+			account,
+		)? {
+			return Ok(0);
+		}
 		let entries = match fs::read_dir(&dir) {
 			Ok(entries) => entries,
-			Err(error) if error.kind() == ErrorKind::NotFound => return Ok(0),
+			Err(error) if error.kind() == ErrorKind::NotFound => {
+				account_folder::forget(&dir)?;
+				return Ok(0);
+			}
 			Err(error) => return Err(error),
 		};
 		let mut removed = 0u32;
@@ -291,6 +346,9 @@ impl CorrespondentStore {
 				Err(error) => return Err(error),
 			}
 		}
+		// The account is going: its tag goes with its folder, after the
+		// entries, so a failure above leaves the folder with its tag.
+		account_folder::forget(&dir)?;
 		match fs::remove_dir(&dir) {
 			Ok(()) => {}
 			Err(error) if error.kind() == ErrorKind::NotFound => {}

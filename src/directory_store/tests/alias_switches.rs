@@ -7,6 +7,7 @@ use crate::smtp::directory::Resolution;
 
 pub(super) fn alias_for_team() -> crate::config::Alias {
 	crate::config::Alias {
+		rules: Default::default(),
 		address: "team@example.org".to_string(),
 		members: vec!["alice@example.org".to_string()],
 		senders: Vec::new(),
@@ -84,6 +85,7 @@ fn disabled_alias_falls_through_to_catch_all_in_account_store() {
 	)
 	.expect("open store");
 	let store = store.with_aliases(vec![crate::config::Alias {
+		rules: Default::default(),
 		address: "team@example.org".to_string(),
 		members: vec!["alice@example.org".to_string()],
 		senders: Vec::new(),

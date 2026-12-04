@@ -46,9 +46,29 @@ const EXEMPT: &[&str] = &[
 	"autodiscover",
 ];
 
+/// Why the commands that edit the address lists are not run here.
+const ACCOUNT_LISTS: &str = "edits the lists of a dynamic account, which the sweep has none of; src/cli/account/rules/tests/mod.rs";
+const ALIAS_LISTS: &str = "edits the lists of a multi-target alias, which the sweep has none of; src/cli/alias/tests/rules.rs";
+
 /// Leaves not run here, each with the test that covers it or the reason it
 /// cannot run on a bare temporary setup.
 const SKIPPED: &[(&str, &str)] = &[
+	(
+		"account purge-trace",
+		"takes the store exclusively and deletes what a removed account left; src/cli/account/purge_trace/tests.rs",
+	),
+	("account allow-from", ACCOUNT_LISTS),
+	("account allow-to", ACCOUNT_LISTS),
+	("account deny-from", ACCOUNT_LISTS),
+	("account deny-to", ACCOUNT_LISTS),
+	("account rules clear", ACCOUNT_LISTS),
+	("alias rules allow-from", ALIAS_LISTS),
+	("alias rules clear", ALIAS_LISTS),
+	("alias rules deny-from", ALIAS_LISTS),
+	(
+		"storage tenant-ids rename",
+		"needs a tenant in mail.toml and the registry of identifiers the server writes at start; src/cli/storage/tenant_ids/tests/mod.rs",
+	),
 	(
 		"deliverability test",
 		"sends mail and reads the network's DNS; src/cli/deliverability/tests",
@@ -276,6 +296,9 @@ const CASES: &[(&str, &[&str], Expect)] = &[
 	("storage cleanup", &[], Done),
 	("storage blobs set fs", &[], Done),
 	("storage blobs set s3", &["--endpoint", "https://s3.example.net", "--bucket", "mail", "--region", "us-east-1", "--access-key-id", "AKIAEXAMPLE", "--secret-env", "EPISTLE_SWEEP_S3", "--force"], Done),
+	// Back to the filesystem: the removal of an account below opens the blob store
+	// of the configuration, and the secret of this one is not in the environment.
+	("storage blobs set fs", &[], Done),
 	// The sweep has no [storage] key, so the run is refused before touching
 	// anything; the runs themselves are src/cli/storage/tenant_keys/tests.
 	("storage tenant-keys migrate", &["--dry-run"], Refused(1)),

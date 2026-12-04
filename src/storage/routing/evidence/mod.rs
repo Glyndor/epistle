@@ -30,7 +30,10 @@ impl SplitDelivery {
 
 	/// The retention this submission keeps, `None` when it keeps none. A
 	/// transactional submission is refused when there is no service or its
-	/// gate holds transactional mail.
+	/// gate holds transactional mail, and any submission is refused while the
+	/// retention policy cannot be read: the message would be kept under a
+	/// lesser rule than the one that applies, and that cannot be repaired
+	/// afterwards.
 	pub(super) fn evidence_for(
 		&self,
 		account: &str,
@@ -51,7 +54,10 @@ impl SplitDelivery {
 		// The tenant is the author's, not the envelope sender's, which the
 		// submitter chooses among the addresses it owns.
 		let author = crate::dmarc::author::sole_address(&message.data, &message.reverse_path);
-		Ok(service.retention(account, &author, class))
+		service.retention(account, &author, class).map_err(|error| {
+			tracing::warn!(%error, %class, "the evidence policy cannot be read; the message is refused");
+			SinkError::EvidenceUnavailable("the evidence policy cannot be read".into())
+		})
 	}
 
 	/// How many recipients leave the server.
@@ -98,6 +104,7 @@ impl SplitDelivery {
 			let submitted = Submitted {
 				spool_id: queue_id,
 				account,
+				account_id: submission.account_id.of(account),
 				class,
 				from: &message.reverse_path,
 				recipients: &message.recipients,
@@ -107,7 +114,11 @@ impl SplitDelivery {
 			let mut local = None;
 			let routed = self.route_reporting(
 				message,
-				(queue_id, Some(account), &submission.extra),
+				(
+					queue_id,
+					Some((account, submission.account_id)),
+					&submission.extra,
+				),
 				(class, Some(retention.days)),
 				Some(signed),
 				&mut local,
@@ -131,6 +142,7 @@ impl SplitDelivery {
 			let submitted = Submitted {
 				spool_id: queue_id,
 				account,
+				account_id: submission.account_id.of(account),
 				class,
 				from: &message.reverse_path,
 				recipients: &message.recipients,
@@ -156,7 +168,7 @@ impl SplitDelivery {
 			evidence: Some(&record),
 			retain_days: retention.days,
 		};
-		match self.outbound.store_with(&message, queue_id, &options) {
+		match self.store_attributed(&message, queue_id, &options, submission.account_id) {
 			Ok(_) => Ok(()),
 			Err(error) if hook_failed.get() => {
 				Err(SinkError::EvidenceUnavailable(error.kind().to_string()))

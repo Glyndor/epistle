@@ -122,7 +122,7 @@ pub(crate) fn domain(raw: &str) -> Option<String> {
 /// Whether `name` (already in its stored, lowercase form) is a name the
 /// account store accepts; the reason when it is not.
 pub(crate) fn account_name(name: &str) -> Result<(), String> {
-	crate::directory_store::validate_name(name).map_err(|error| error.to_string())
+	crate::directory_store::validate_new_name(name).map_err(|error| error.to_string())
 }
 
 /// An address with its domain in lowercase ASCII and its local part

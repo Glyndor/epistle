@@ -36,6 +36,7 @@ pub(in super::super) fn push_state(dir: &std::path::Path) -> Router {
 				domains: Vec::new(),
 				account: account.map(str::to_string),
 				auto_submitted: false,
+				account_id: None,
 			})
 			.expect("add key");
 	}

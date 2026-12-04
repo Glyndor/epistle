@@ -14,6 +14,7 @@ use serde::Deserialize;
 use super::{AttachmentMode, Config, ContentAction, ForwardPolicy};
 
 mod checks;
+mod retired;
 mod validate;
 
 pub use checks::{CheckPolicy, CheckScope};

@@ -43,6 +43,7 @@ fn state_with(dir: &Path, scope: &str) -> crate::api::ApiState {
 		domains: Vec::new(),
 		account: None,
 		auto_submitted: false,
+		account_id: None,
 	})
 	.expect("add key");
 	drop(keys);

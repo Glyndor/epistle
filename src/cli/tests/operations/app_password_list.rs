@@ -22,6 +22,7 @@ fn seeded(data_dir: &std::path::Path) -> Config {
 					expires_at: None,
 					ip_cidr: None,
 					save_sent: None,
+					account_id: None,
 				},
 			)
 			.expect("add app password");
@@ -87,6 +88,7 @@ fn the_expiry_is_an_rfc3339_instant_and_the_json_keeps_the_epoch() {
 				expires_at: Some(1_700_000_000),
 				ip_cidr: None,
 				save_sent: None,
+				account_id: None,
 			},
 		)
 		.expect("add app password");

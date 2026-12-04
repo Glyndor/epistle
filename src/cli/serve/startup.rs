@@ -20,6 +20,27 @@ pub(super) fn api_keys(config: &Config) -> Arc<crate::api::ApiKeySet> {
 	)
 }
 
+/// Give every named `[[tenant]]` its identifier (see [`crate::tenant_ids`]).
+/// The start stops when the registry cannot be read or written: the lists kept
+/// by identifier would otherwise be taken for another tenant's, or retired.
+pub(super) fn assign_tenant_ids(config: &Config) -> std::io::Result<crate::tenant_ids::TenantIds> {
+	let (ids, done) = crate::tenant_ids::TenantIds::assign(&config.data_dir, &config.tenants)
+		.map_err(|error| {
+			std::io::Error::new(
+				error.kind(),
+				format!("cannot assign the tenant identifiers: {error}"),
+			)
+		})?;
+	if done.changed() {
+		tracing::info!(
+			created = done.created,
+			retired = done.retired,
+			"tenant identifiers updated"
+		);
+	}
+	Ok(ids)
+}
+
 pub(super) fn ipv4_any_ports(config: &Config) -> std::collections::HashSet<u16> {
 	config
 		.listeners

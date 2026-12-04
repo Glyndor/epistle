@@ -73,10 +73,18 @@ async fn a_burst_is_one_event_per_topic() {
 	let frames = reader.collect(QUIET * 2).await;
 	let names: Vec<_> = frames.iter().filter_map(|f| f.event.as_deref()).collect();
 	assert_eq!(names, ["status", "queue"], "{frames:?}");
-	// Each carries the id of the last notification of its topic: the queue
-	// was last at 45, the status at 43.
-	let seq = |i: usize| frames[i].id.as_deref().unwrap().split_once('.').unwrap().1;
-	assert_eq!((seq(0), seq(1)), ("43", "45"));
+	// Each carries the id of the last notification of its topic, the status
+	// one placed before the last queue one.
+	let held = state.events().held_ids();
+	let last = |topic: Topic| {
+		held.iter()
+			.rev()
+			.find(|(held_topic, _)| *held_topic == topic)
+			.map(|(_, id)| id.to_string())
+			.expect("held")
+	};
+	assert_eq!(frames[0].id.as_deref(), Some(last(Topic::Status).as_str()));
+	assert_eq!(frames[1].id.as_deref(), Some(last(Topic::Queue).as_str()));
 }
 
 #[tokio::test]

@@ -27,6 +27,7 @@ fn code(account: &str, client: Option<(bool, u64)>, expires_at: u64) -> super::A
 	super::AuthCode {
 		scopes: crate::api::oauth::scopes::Scopes::requested(None).unwrap(),
 		account: account.to_string(),
+		account_id: None,
 		code_challenge: CHALLENGE.to_string(),
 		expires_at,
 		redirect_uri: None,

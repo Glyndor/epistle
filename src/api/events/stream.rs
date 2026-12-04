@@ -6,6 +6,7 @@ use std::task::{Context, Poll};
 
 use axum::response::sse::Event;
 use serde_json::json;
+use uuid::Uuid;
 
 use super::hub::Window;
 use super::topic::{Topic, visible_at_resync};
@@ -47,24 +48,33 @@ pub(super) struct Events {
 }
 
 impl Events {
-	/// A stream that starts at `cursor`; with `resync` it first names every
-	/// topic the credential may be told about, because it cannot be known
-	/// what it missed.
+	/// A stream that starts at `cursor`; with a `resync` checkpoint it first
+	/// names every topic the credential may be told about, because it cannot
+	/// be known what it missed. Only the last of those events carries the
+	/// checkpoint: a connection that drops before it has them all reconnects
+	/// with an id the server does not know and gets the whole set again.
 	pub(super) fn open(
 		state: ApiState,
 		auth: MatchedAuth,
 		principal: Principal,
-		(cursor, resync): (u64, bool),
+		(cursor, resync): (u64, Option<Uuid>),
 		slots: (CallerSlot, ServerSlot),
 	) -> Self {
 		let hub = state.events();
 		let mut pending = VecDeque::new();
-		if resync {
-			let id = hub.id(hub.head().saturating_sub(1));
-			for topic in Topic::ALL {
-				if visible_at_resync(topic, &principal) {
-					pending.push_back(event(&id, topic));
-				}
+		if let Some(checkpoint) = resync {
+			let topics: Vec<Topic> = Topic::ALL
+				.into_iter()
+				.filter(|topic| visible_at_resync(*topic, &principal))
+				.collect();
+			let last = topics.len().saturating_sub(1);
+			for (place, topic) in topics.into_iter().enumerate() {
+				let id = if place == last {
+					checkpoint
+				} else {
+					Uuid::now_v7()
+				};
+				pending.push_back(event(&id.to_string(), topic));
 			}
 		}
 		let now = tokio::time::Instant::now();
@@ -107,14 +117,17 @@ impl Events {
 			return false;
 		};
 		// One event per topic, however many times it moved: the last id.
-		let mut last: BTreeMap<Topic, u64> = BTreeMap::new();
-		for (seq, topic) in entries {
-			last.insert(topic, seq);
+		let mut last: BTreeMap<Topic, (u64, Uuid)> = BTreeMap::new();
+		for (seq, id, topic) in entries {
+			last.insert(topic, (seq, id));
 		}
-		let mut ordered: Vec<(u64, Topic)> = last.into_iter().map(|(t, s)| (s, t)).collect();
+		let mut ordered: Vec<(u64, Uuid, Topic)> = last
+			.into_iter()
+			.map(|(topic, (seq, id))| (seq, id, topic))
+			.collect();
 		ordered.sort();
-		for (seq, topic) in ordered {
-			self.pending.push_back(event(&hub.id(seq), topic));
+		for (_, id, topic) in ordered {
+			self.pending.push_back(event(&id.to_string(), topic));
 		}
 		true
 	}

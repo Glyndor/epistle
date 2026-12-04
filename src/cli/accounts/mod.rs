@@ -6,7 +6,7 @@ use std::sync::Arc;
 use super::term::table::Table;
 use crate::cli::account::reload as account_reload;
 use crate::config::Config;
-use crate::directory_store::removal::{QueuePolicy, remove_account};
+use crate::directory_store::removal::{QueuePolicy, remove_account_on};
 use crate::directory_store::{AccountStore, DynamicAccount, StoreError};
 use crate::storage::{FsSpool, MessageCrypto};
 
@@ -398,13 +398,31 @@ pub(super) fn remove_with_bayes(
 	err: &mut impl std::io::Write,
 	json: bool,
 ) -> ExitCode {
-	let result = runtime.block_on(remove_account(
+	// The account's blobs are deleted from the store the server keeps them
+	// in, the data directory or the bucket of `[storage.blobs]`.
+	let blobs = {
+		let _entered = runtime.enter();
+		crate::storage::build_blob_backend(
+			&config.data_dir,
+			config.storage.as_ref().and_then(|s| s.blobs.as_ref()),
+		)
+	};
+	let blobs = match blobs {
+		Ok(blobs) => blobs,
+		Err(error) => {
+			super::style::error_to(err, format_args!("opening the blob store: {error}"));
+			return ExitCode::FAILURE;
+		}
+	};
+	let result = runtime.block_on(remove_account_on(
 		store,
 		spool,
 		&config.data_dir,
 		name,
 		queue,
 		bayes_store,
+		blobs.as_ref(),
+		|_| true,
 	));
 	match result {
 		Ok(counts) => {

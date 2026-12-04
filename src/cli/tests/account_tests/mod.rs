@@ -5,6 +5,7 @@ pub(super) mod account_catch_all_rules;
 pub(super) mod account_forward_catch_all;
 pub(super) mod account_forward_rules;
 pub(super) mod account_log_id;
+pub(super) mod account_log_id_ids;
 pub(super) mod account_parsing;
 pub(super) mod account_resource;
 pub(super) mod account_scram;

@@ -1,10 +1,14 @@
 //! The `config` check: the configuration file loads, as `config-check` does,
 //! and the running server is not older than the file ("restart pending").
 
+mod orphans;
+
 use super::Ctx;
 use super::clock::epoch;
 use super::report::{AreaReport, Item, Level};
 use crate::cli::stack::started::mail_started_at;
+
+mod uuid_names;
 
 /// Report whether the configuration loaded and whether a restart is pending.
 pub(super) async fn check(ctx: &Ctx) -> AreaReport {
@@ -43,6 +47,14 @@ pub(super) async fn check(ctx: &Ctx) -> AreaReport {
 		n => summary.push_str(&format!(", {n} addresses with two owners")),
 	}
 	let mut items: Vec<_> = std::iter::once(restart).chain(addresses).collect();
+	let uuid_named = uuid_names::items(config);
+	if !uuid_named.is_empty() {
+		summary.push_str(&format!(
+			"; {} account names have the shape of a UUID",
+			uuid_named.len()
+		));
+		items.extend(uuid_named);
+	}
 	if config
 		.api
 		.as_ref()
@@ -85,6 +97,10 @@ pub(super) async fn check(ctx: &Ctx) -> AreaReport {
 		summary.push_str("; ");
 		summary.push_str(line);
 		items.push(Item::new("adjusted value", Level::Warn, line.clone()));
+	}
+	if let Some(line) = orphans::check(ctx, config, &mut items).await {
+		summary.push_str("; ");
+		summary.push_str(&line);
 	}
 	AreaReport::from_items(items, summary)
 }

@@ -6,14 +6,23 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::directory_store::AccountId;
 use crate::smtp::session::AcceptedMessage;
-use crate::smtp::sink::Submission;
+use crate::smtp::sink::{Submission, SubmitterId};
 
 /// What is kept about a held submission besides the message bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Meta {
 	id: Uuid,
 	account: String,
+	/// Written next to `account`; absent for an account without an
+	/// identifier and in a file an older release wrote, which reads the same.
+	#[serde(
+		default,
+		skip_serializing_if = "Option::is_none",
+		deserialize_with = "crate::directory_store::stored_id"
+	)]
+	account_id: Option<AccountId>,
 	accepted_at: u64,
 	release_at: u64,
 	reverse_path: String,
@@ -35,6 +44,10 @@ pub struct Held {
 	pub id: Uuid,
 	/// The account that submitted it, recorded by the server.
 	pub account: String,
+	/// The identifier that account held when it submitted, when it had one.
+	/// Kept so that an account made later under the same name cannot take
+	/// the submission back.
+	pub account_id: Option<AccountId>,
 	/// Epoch seconds at which it was accepted.
 	pub accepted_at: u64,
 	/// Epoch seconds before which nothing is delivered and the sender may
@@ -52,6 +65,7 @@ impl Held {
 		let meta = Meta {
 			id: self.id,
 			account: self.account.clone(),
+			account_id: self.account_id,
 			accepted_at: self.accepted_at,
 			release_at: self.release_at,
 			reverse_path: self.message.reverse_path.clone(),
@@ -88,6 +102,7 @@ impl Held {
 		Ok(Held {
 			id: meta.id,
 			account: meta.account,
+			account_id: meta.account_id,
 			accepted_at: meta.accepted_at,
 			release_at: meta.release_at,
 			message: AcceptedMessage {
@@ -103,6 +118,7 @@ impl Held {
 			submission: Submission {
 				extra: meta.extra,
 				class: meta.class,
+				account_id: SubmitterId::Current,
 			},
 		})
 	}

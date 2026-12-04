@@ -8,6 +8,23 @@ use super::changelog::{Change, Op};
 use super::mailbox::Snapshot;
 use crate::util::path_component::{AccountName, AccountRoot, MessageExt, message_file};
 
+#[cfg(test)]
+thread_local! {
+	/// Test hook: runs once inside [`Snapshot::store_flags`], after the message
+	/// is stamped and before its flags are written, with the lock taken.
+	pub(super) static AFTER_STAMP: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+		const { std::cell::RefCell::new(None) };
+}
+
+/// Run and clear the [`AFTER_STAMP`] hook of this thread.
+#[cfg(test)]
+fn run_after_stamp() {
+	let hook = AFTER_STAMP.with(|slot| slot.borrow_mut().take());
+	if let Some(run) = hook {
+		run();
+	}
+}
+
 impl Snapshot {
 	/// Build the snapshot of any existing mailbox, decoding message bodies
 	/// through `crypto` on read. Use [`crate::storage::MessageCrypto::disabled`]
@@ -52,6 +69,14 @@ impl Snapshot {
 		// mailbox generation lets us skip the per-message sidecar reads. Any
 		// doubt (missing, stale, corrupt, wrong version) falls through to the
 		// authoritative scan below — the filesystem is always the truth.
+		//
+		// The generation, the load or the scan and the index write run under the
+		// mailbox's mod-sequence lock, which a STORE keeps from the moment it
+		// advances the counter until its flags are written. Without it an open
+		// could read the new counter next to the old flags and publish that pair.
+		// A mailbox that has no directory yet cannot hold the lock file; the
+		// open then scans and, with nothing locked, publishes no index.
+		let guard = super::modseq::lock(data_dir, &account_dir).ok();
 		let generation = super::index::current_generation(data_dir, &account_dir);
 		if let Some(loaded) = super::index::load(data_dir, &account_dir, generation) {
 			let uid_next = super::uid::read_counter(data_dir, &account_dir) + 1;
@@ -81,7 +106,10 @@ impl Snapshot {
 		// the stamp is unchanged). A failed index write must not fail the
 		// open — the snapshot already succeeded from the scan, which is
 		// canonical.
-		let _ = super::index::write(data_dir, &account_dir, generation, &scanned);
+		if guard.is_some() {
+			let _ = super::index::write(data_dir, &account_dir, generation, &scanned);
+		}
+		drop(guard);
 		Ok(Snapshot {
 			account_dir,
 			account_root,
@@ -164,6 +192,15 @@ impl Snapshot {
 		self.uid_validity
 	}
 
+	/// The mailbox's id as IMAP announces it (`MAILBOXID`, RFC 8474): it does
+	/// not change when the mailbox is renamed or the server restarts, and it
+	/// changes when the mailbox is deleted and created again. It fails when
+	/// the id is not recorded and cannot be: nothing else is announced.
+	pub fn mailbox_id(&self) -> std::io::Result<String> {
+		super::object_id::read_or_init(&self.account_dir, &self.account_root)
+			.map(super::object_id::announce)
+	}
+
 	/// Iterator over all messages in sequence order.
 	pub fn messages(&self) -> impl Iterator<Item = &super::mailbox::MessageRef> {
 		self.messages.iter()
@@ -229,15 +266,26 @@ impl Snapshot {
 			return Ok(&self.messages[index].flags);
 		}
 		let id = self.messages[index].id;
-		super::flags::write_flags(&self.account_dir, id, &flags)?;
-		// A flag change advances the mailbox mod-sequence and stamps the message.
-		let modseq = super::modseq::next_counter(self.account_root.data_dir(), &self.account_dir)?;
-		let _ = super::modseq::write_message(
-			self.account_root.data_dir(),
-			&self.account_dir,
-			id,
-			modseq,
-		);
+		// The mod-sequence is reserved and stamped before the flags change, so a
+		// failure to take the lock or to write the stamp leaves the flags as they
+		// were. A failure of the flag write after that leaves a stamp one step
+		// ahead of the flags, which only makes a client re-fetch the message;
+		// the writes are not atomic across files.
+		//
+		// The lock stays taken until the flags are written. The mailbox
+		// generation that `open` stamps its index with is the counter, and the
+		// flags are not part of it: an `open` that read the new counter before
+		// the new flags would publish an index no later STORE can invalidate.
+		let modseq = {
+			let data_dir = self.account_root.data_dir();
+			let _guard = super::modseq::lock(data_dir, &self.account_dir)?;
+			let modseq = super::modseq::next_counter_locked(data_dir, &self.account_dir)?;
+			super::modseq::write_message(data_dir, &self.account_dir, id, modseq)?;
+			#[cfg(test)]
+			run_after_stamp();
+			super::flags::write_flags(&self.account_dir, id, &flags)?;
+			modseq
+		};
 		self.highest_modseq = self.highest_modseq.max(modseq);
 		let seen = super::mailbox::Flag::Seen;
 		let unread_changed = self.messages[index].flags.contains(&seen) != flags.contains(&seen);

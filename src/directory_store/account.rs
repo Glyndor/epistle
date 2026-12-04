@@ -12,6 +12,17 @@ use crate::password::Policy;
 /// (`AccountStore::add` requires a password hash and an address).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DynamicAccount {
+	/// The account's internal identifier, given when it is created and kept
+	/// for as long as it exists (see [`super::AccountId`]). `None` on rows
+	/// written before the field existed and on rows an older release rewrote;
+	/// `serve` gives those one at its next start. Never set by a caller of
+	/// `AccountStore::add`, which issues a new one.
+	#[serde(
+		default,
+		skip_serializing_if = "Option::is_none",
+		deserialize_with = "super::account_id::lenient"
+	)]
+	pub id: Option<super::AccountId>,
 	/// Account login name (the local part used by IMAP/SMTP AUTH, without
 	/// the `@domain`). Lowercase ASCII, no leading hyphen; validated by
 	/// `AccountStore::add`.
@@ -95,6 +106,15 @@ pub struct DynamicAccount {
 	/// does not stop working: see [`super::Rehashed`]. `None` otherwise.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub rehashed: Option<super::Rehashed>,
+	/// Who may write to the account and whom it may write to (`epistle
+	/// account allow-from` and the other list commands). Empty lists, which
+	/// allow everybody, are not written, so an untouched file gains no key and
+	/// a release that does not know the field ignores it.
+	#[serde(
+		default,
+		skip_serializing_if = "crate::address_rules::AddressRules::is_empty"
+	)]
+	pub rules: crate::address_rules::AddressRules,
 }
 
 impl DynamicAccount {
@@ -130,6 +150,8 @@ impl DynamicAccount {
 			None
 		};
 		Ok(DynamicAccount {
+			rules: Default::default(),
+			id: None,
 			name,
 			addresses,
 			password_hash,

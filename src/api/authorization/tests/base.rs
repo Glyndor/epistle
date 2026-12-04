@@ -11,11 +11,13 @@ fn key(domains: &[&str], account: Option<&str>) -> ApiKey {
 		domains: domains.iter().map(|d| (*d).to_string()).collect(),
 		account: account.map(str::to_string),
 		auto_submitted: false,
+		account_id: None,
 	}
 }
 
 fn view(name: &str, addresses: &[&str]) -> AccountView {
 	AccountView {
+		id: None,
 		name: name.to_string(),
 		addresses: addresses.iter().map(|a| (*a).to_string()).collect(),
 		dynamic: false,

@@ -6,6 +6,7 @@ mod api_listener;
 mod connection_limits;
 pub(super) mod dkim;
 mod evidence;
+mod fill_ids;
 mod listeners;
 mod live_domains;
 mod metrics;
@@ -24,38 +25,7 @@ use ratelimit::RateLimiters;
 use smtp_state::SmtpSharedState;
 use tls::TlsStack;
 mod run;
-pub use run::{run, run_from};
-
-/// The tables of the configuration the certificates role never reads: the
-/// accounts and their password hashes, the API token hash, the OAuth
-/// configuration, the storage key and the DKIM key paths. Their validation
-/// opens files that container does not mount (the `[database]` password, the
-/// OAuth signing key), and giving it those tables would hand it credentials
-/// it does not use.
-const NOT_FOR_CERTS: [&str; 6] = ["database", "accounts", "api", "storage", "oauth", "dkim"];
-
-/// Load the configuration `role` runs with: strictly, as every command that
-/// acts on the data does, and for the certificates role without the tables
-/// it never reads.
-pub fn load(path: &std::path::Path, role: ServeRole) -> Result<Config, crate::config::ConfigError> {
-	match role {
-		ServeRole::Certs => Config::load_without(path, &NOT_FOR_CERTS),
-		ServeRole::All | ServeRole::Mail => Config::load(path),
-	}
-}
-
-/// Where the DKIM rotations write their records in this role.
-///
-/// The certificates container holds the DNS credential, so the `mail` role
-/// holds none: its rotations publish through the hand-off the other
-/// container serves, and the keys stay where they are.
-fn dns_write_for_role(role: ServeRole, data_dir: &std::path::Path) -> tasks::DnsWrite {
-	match role {
-		ServeRole::All => tasks::DnsWrite::Direct,
-		ServeRole::Mail => tasks::DnsWrite::Handoff(crate::dns::handoff::dir(data_dir)),
-		ServeRole::Certs => tasks::DnsWrite::Direct,
-	}
-}
+pub use run::{load, run, run_from};
 
 async fn serve(
 	config: Config,
@@ -88,7 +58,12 @@ async fn serve(
 	store = store.with_metrics(metrics.clone());
 	let policy = ban_policy::ban_policy_for(&config);
 	if let Some(pool) = &reputation_pool {
-		store = store.with_ban_store(ban_policy::pg_ban_store(pool, &metrics, policy));
+		store = store.with_ban_store(ban_policy::pg_ban_store(
+			pool,
+			&metrics,
+			policy,
+			&config.data_dir,
+		));
 	}
 	let ban_admin = reputation_pool
 		.as_ref()
@@ -131,6 +106,7 @@ async fn serve(
 		inbound_ip_limit,
 		inbound_sender_limit,
 	} = ratelimit::build_rate_limiters(&config);
+	let tenant_ids = startup::assign_tenant_ids(&config)?;
 	let SmtpSharedState {
 		tenant_limits,
 		correspondents,
@@ -147,7 +123,7 @@ async fn serve(
 		clamd,
 		llm_hook,
 		attachment_policy,
-	} = smtp_state::build_smtp_shared_state(&config, &metrics)?;
+	} = smtp_state::build_smtp_shared_state(&config, &metrics, &tenant_ids)?;
 	let scopes = Arc::new(crate::antispam::scopes::Scopes::from_config(&config));
 	let mailbox_limits = connection_limits::MailboxLimits::from_config(&config);
 	let http_limits = connection_limits::http_limits(&config);
@@ -165,6 +141,12 @@ async fn serve(
 	let bayes = tasks::open_bayes(&config, &reputation_pool, &crypto, &metrics)?;
 	tasks::spawn_sql_directory(&config, &reputation_pool, Arc::clone(&account_store)).await?;
 	tasks::spawn_ldap_directory(&config, Arc::clone(&account_store)).await?;
+	if let Some(pool) = &reputation_pool {
+		crate::db::account_ids::backfill(pool, &config.data_dir)
+			.await
+			.map_err(std::io::Error::other)?;
+	}
+	fill_ids::run(&config, &account_store, &crypto).await;
 	let api_keys_set = startup::api_keys(&config);
 	let warmup = queue::open_warmup(&config, &metrics, webhook.as_ref());
 	let watcher = FileWatcher::new(config.data_dir.clone(), Arc::clone(&account_store))
@@ -187,28 +169,18 @@ async fn serve(
 		webhook.as_ref(),
 		warmup,
 		Arc::clone(&evidence.service),
+		&tenant_ids,
 	)?;
 	tasks::spawn_dmarc_flush(&config, Arc::clone(&spf_dns), Arc::clone(&sink))?;
 	tasks::spawn_tlsrpt_reports(&config, Arc::clone(&spf_dns), Arc::clone(&sink))?;
-	if role.writes_dns() || config.dkim.is_some() {
-		// The rotations publish their records through the provider this
-		// process holds, or, with the certificates container on, through
-		// the hand-off the other container serves: that one holds the DNS
-		// credential, and this one holds the keys.
-		let write = dns_write_for_role(role, &config.data_dir);
-		tasks::spawn_dkim_rotation(
-			&config,
-			&dkim_signer,
-			webhook.as_ref().map(Arc::clone),
-			&write,
-		);
-		tasks::spawn_domain_rotations(
-			&config,
-			&domain_signers,
-			webhook.as_ref().map(Arc::clone),
-			&write,
-		);
-	}
+	tasks::spawn_rotations(
+		&config,
+		role,
+		&dkim_signer,
+		&domain_signers,
+		webhook.as_ref(),
+		&live,
+	);
 	if role.writes_dns() {
 		tasks::dns_reconcile::spawn(&config);
 	}
@@ -256,6 +228,7 @@ async fn serve(
 						correspondents: &correspondents,
 						evidence: &evidence,
 						sink: &sink,
+						scopes: &scopes,
 						webhook: &webhook,
 						max_message_size,
 						max_recipients,
