@@ -73,6 +73,16 @@ it runs gets the same treatment at the next start. A release that rewrites
 `accounts.toml` without the field loses nothing as long as the marker and the
 registry agree: they give it back.
 
+When the identifier of an account is replaced, the application passwords, the
+masked addresses and the API keys that carry the retired one stop matching the
+account and stay invalid. They are not moved to the new identifier on purpose:
+an account that was removed and created again under the same name looks the
+same as an account whose row lost its field, and moving them would hand the
+credentials of the earlier holder to the later one. The account has to get its
+credentials again. An account without a mailbox folder has no marker and is
+the case this reaches when an older release rewrites `accounts.toml` and the
+server is moved forward again.
+
 The registry is written first, then `accounts.toml`, then the marker, so a
 failure between them never leaves a copy that the next start reads as a
 different account.
@@ -120,7 +130,9 @@ written, atomically and at `0600`, only when a load changes it.
   that answers halfway would otherwise invalidate the application and masked
   passwords that carry them. The names the load does list are still assigned,
   and a warning with the two counts and the directory (never an account name) is
-  logged. A directory known by 3 names or fewer is not held back.
+  logged. A directory known by 3 names or fewer is not held back, because a
+  partial answer cannot be told from a real removal there, and the credentials of
+  an account retired that way stay invalid until they are issued again.
 - The directories do not report that a row was removed and created again
   between two loads, or while the server was stopped: such an account keeps its
   identifier.
