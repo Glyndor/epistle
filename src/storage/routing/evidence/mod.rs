@@ -30,7 +30,10 @@ impl SplitDelivery {
 
 	/// The retention this submission keeps, `None` when it keeps none. A
 	/// transactional submission is refused when there is no service or its
-	/// gate holds transactional mail.
+	/// gate holds transactional mail, and any submission is refused while the
+	/// retention policy cannot be read: the message would be kept under a
+	/// lesser rule than the one that applies, and that cannot be repaired
+	/// afterwards.
 	pub(super) fn evidence_for(
 		&self,
 		account: &str,
@@ -51,7 +54,10 @@ impl SplitDelivery {
 		// The tenant is the author's, not the envelope sender's, which the
 		// submitter chooses among the addresses it owns.
 		let author = crate::dmarc::author::sole_address(&message.data, &message.reverse_path);
-		Ok(service.retention(account, &author, class))
+		service.retention(account, &author, class).map_err(|error| {
+			tracing::warn!(%error, %class, "the evidence policy cannot be read; the message is refused");
+			SinkError::EvidenceUnavailable("the evidence policy cannot be read".into())
+		})
 	}
 
 	/// How many recipients leave the server.
