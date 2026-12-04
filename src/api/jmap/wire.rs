@@ -73,13 +73,23 @@ pub(super) fn accept(state: &ApiState, args: &mut Value) -> Option<Targets> {
 	Some(targets)
 }
 
+/// Whether a method writes or deletes: `/set`, `/copy` and `/import` (RFC 8620
+/// sections 5.3 to 5.4, RFC 8621 section 4.8). Only these keep the accounts
+/// held while they run.
+pub(super) fn writes(method: &str) -> bool {
+	["/set", "/copy", "/import"]
+		.iter()
+		.any(|suffix| method.ends_with(suffix))
+}
+
 /// Hold the accounts still when `targets` names one by identifier, and check
 /// under the hold that the account of that name still holds the identifier,
 /// is not being removed, and is within reach of `principal`. The hold lasts
 /// until the call is answered, so the account cannot be replaced by another
 /// of the same name between this check and the operation. The error is the
 /// type of the method error to answer: a call by name takes no hold and
-/// keeps its behaviour.
+/// keeps its behaviour. Only a method that [`writes`] keeps the hold; the
+/// others use [`check`].
 pub(super) fn hold<'a>(
 	state: &'a ApiState,
 	principal: &Principal,
@@ -119,9 +129,26 @@ pub(super) fn hold<'a>(
 	Ok(Held(Some(held)))
 }
 
+/// The same check as [`hold`], for a method that only reads: the accounts are
+/// held for the check and released before the method runs, so a read does not
+/// serialise the requests behind it, nor delay `account add` or `remove`. A
+/// read that finds the account replaced a moment later has destroyed nothing.
+pub(super) fn check(
+	state: &ApiState,
+	principal: &Principal,
+	targets: &Targets,
+) -> Result<(), &'static str> {
+	drop(hold(state, principal, targets)?);
+	#[cfg(test)]
+	run_after_check_hook();
+	Ok(())
+}
+
 #[cfg(test)]
 thread_local! {
 	static BEFORE_HOLD: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+		const { std::cell::RefCell::new(None) };
+	static AFTER_CHECK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
 		const { std::cell::RefCell::new(None) };
 }
 
@@ -131,6 +158,20 @@ thread_local! {
 #[cfg(test)]
 pub(crate) fn before_hold_for_tests(hook: impl FnOnce() + 'static) {
 	BEFORE_HOLD.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+}
+
+/// Run `hook` once, on this thread, after [`check`] released the accounts and
+/// before the method runs: a test there sees whether the read still holds them.
+#[cfg(test)]
+pub(crate) fn after_check_for_tests(hook: impl FnOnce() + 'static) {
+	AFTER_CHECK.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+}
+
+#[cfg(test)]
+fn run_after_check_hook() {
+	if let Some(hook) = AFTER_CHECK.with(|slot| slot.borrow_mut().take()) {
+		hook();
+	}
 }
 
 #[cfg(test)]

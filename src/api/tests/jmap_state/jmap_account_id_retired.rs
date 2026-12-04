@@ -83,3 +83,41 @@ async fn jmap_vacation_by_uuid_does_not_wait_for_its_own_hold() {
 	assert_eq!(reply[0], "VacationResponse/get", "{reply}");
 	assert_eq!(reply[1]["accountId"], id.as_str());
 }
+
+#[tokio::test]
+async fn jmap_read_with_retired_uuid_answers_account_not_found() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let (app, retired, store) = app_with_store(dir.path());
+	let replaced = store.clone();
+	crate::api::jmap::before_hold_for_tests(move || {
+		replaced.remove("bob").expect("remove bob");
+		replaced.add(bob()).expect("make bob again");
+	});
+	let reply = call(&app, "Email/query", json!({"accountId": retired})).await;
+	assert_eq!(reply[0], "error", "{reply}");
+	assert_eq!(reply[1]["type"], "accountNotFound", "{reply}");
+}
+
+#[tokio::test]
+async fn jmap_read_does_not_keep_the_accounts_lock() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let (app, id, store) = app_with_store(dir.path());
+	let obtained = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+	let seen = obtained.clone();
+	// The read has been checked and has not run yet: another thread asks for
+	// the accounts and must get them while the method is still to answer.
+	crate::api::jmap::after_check_for_tests(move || {
+		let (sender, receiver) = std::sync::mpsc::channel();
+		std::thread::spawn(move || {
+			let _ = sender.send(store.hold_accounts().is_ok());
+		});
+		let reached = receiver.recv_timeout(std::time::Duration::from_secs(10));
+		seen.store(reached == Ok(true), std::sync::atomic::Ordering::SeqCst);
+	});
+	let reply = call(&app, "Email/query", json!({"accountId": id})).await;
+	assert_ne!(reply[1]["type"], "accountNotFound", "{reply}");
+	assert!(
+		obtained.load(std::sync::atomic::Ordering::SeqCst),
+		"the accounts stayed held while a read ran"
+	);
+}
