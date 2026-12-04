@@ -79,6 +79,9 @@ fn as_root(config_path: &Path, to: Option<&str>, yes: bool) -> Result<String, St
 	// that cannot read mail.toml would be put in place and not start.
 	let text = crate::cli::config_edit::ConfigDocument::open(config_path)?.render();
 	super::check::refuse_unreadable_config(&version, &text).map_err(Stop::Failed)?;
+	// The same, for the evidence: a release that cannot read the records on
+	// disk would put in place a chain it declares malformed.
+	refuse_incompatible_evidence(&version, &config.data_dir).map_err(Stop::Failed)?;
 	crate::cli::prompt::confirm_destructive(
 		&super::action(&version),
 		&super::question(current, &version),
@@ -186,6 +189,114 @@ fn prepare_suppression(data_dir: &Path) -> Result<(), String> {
 	crate::queue::SuppressionList::open(data_dir)
 		.and_then(|list| list.restore_name_layout())
 		.map_err(|error| format!("cannot prepare the suppression lists for rollback: {error}"))
+}
+
+/// The first release that writes the identifier of an account in a record
+/// of the evidence log. A release older than this one cannot read such a
+/// record: it drops the field, writes the record without it, and finds the
+/// line it wrote different from the line on disk, so it declares the
+/// record malformed and the chain broken at that record.
+const ACCOUNT_ID_SINCE: [u64; 3] = [0, 18, 0];
+
+/// Whether `version` is older than the release that writes the identifier
+/// of an account in a record of the evidence log. A version this cannot
+/// read is treated as older.
+fn predates_account_id(version: &str) -> bool {
+	super::numbers(version).is_none_or(|numbers| numbers.as_slice() < ACCOUNT_ID_SINCE.as_slice())
+}
+
+/// Refuse a rollback to a release that cannot read the evidence on disk.
+///
+/// The check reads the chain and writes nothing: the records are not
+/// rewritten and the chain keeps the hashes it has. The rollback stops
+/// before it stops a service, prepares a file or puts a binary in place.
+pub(super) fn refuse_incompatible_evidence(version: &str, data_dir: &Path) -> Result<(), String> {
+	if !predates_account_id(version) {
+		return Ok(());
+	}
+	let root = crate::evidence::service::root_of(data_dir);
+	let Some(day) = evidence_with_account_id(&root)? else {
+		return Ok(());
+	};
+	Err(format!(
+		"the evidence of {day} carries the identifier of an account, which {version} cannot read: \
+		 it would declare that chain malformed and block the transactional mail it covers. \
+		 Nothing was changed; keep this release, or go back to one that reads the record"
+	))
+}
+
+/// The day whose records carry the identifier of an account: the newest day
+/// that holds one.
+fn evidence_with_account_id(
+	evidence_root: &Path,
+) -> Result<Option<crate::evidence::day::Day>, String> {
+	let dir = evidence_root.join(crate::evidence::chain::CHAIN_DIR);
+	let entries = match std::fs::read_dir(&dir) {
+		Ok(entries) => entries,
+		Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+		Err(error) => return Err(format!("cannot read {}: {error}", dir.display())),
+	};
+	let mut days: Vec<crate::evidence::day::Day> = Vec::new();
+	for entry in entries {
+		let entry = entry.map_err(|error| format!("cannot read {}: {error}", dir.display()))?;
+		let name = entry.file_name();
+		let Some(name) = name.to_str() else {
+			continue;
+		};
+		let Some(day) = name
+			.strip_suffix(".jsonl")
+			.and_then(crate::evidence::day::Day::parse)
+		else {
+			continue;
+		};
+		days.push(day);
+	}
+	days.sort_unstable_by(|left, right| right.cmp(left));
+	for day in days {
+		if day_carries_account_id(&dir, day)? {
+			return Ok(Some(day));
+		}
+	}
+	Ok(None)
+}
+
+/// Whether the records of `day` carry the identifier of an account.
+fn day_carries_account_id(dir: &Path, day: crate::evidence::day::Day) -> Result<bool, String> {
+	let path = crate::evidence::chain::day_file(dir, day);
+	let file = match crate::evidence::chain::open_day(&path) {
+		Ok(file) => file,
+		Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+		Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
+	};
+	let mut lines = crate::evidence::lines::Lines::new(std::io::BufReader::new(file));
+	loop {
+		let read = lines
+			.next_line()
+			.map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+		let Some((_, line)) = read else {
+			return Ok(false);
+		};
+		let crate::evidence::lines::Line::Complete(bytes) = line else {
+			continue;
+		};
+		if is_acceptance_with_account_id(bytes) {
+			return Ok(true);
+		}
+	}
+}
+
+/// Whether the line is the record of an acceptance that carries the
+/// identifier of an account: the field a release before 0.18.0 drops when
+/// it reads the record, and then refuses the line as not canonical.
+fn is_acceptance_with_account_id(line: &[u8]) -> bool {
+	let Ok(value) = serde_json::from_slice::<serde_json::Value>(line) else {
+		return false;
+	};
+	let Some(record) = value.as_object() else {
+		return false;
+	};
+	record.get("kind").and_then(serde_json::Value::as_str) == Some("accepted")
+		&& record.contains_key("account_id")
 }
 
 pub(super) fn restore(config: &Config, compose: &Path, podup: &str) -> Result<String, String> {
