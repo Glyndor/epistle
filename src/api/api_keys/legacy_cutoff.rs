@@ -9,7 +9,7 @@
 /// The first release whose `stack update` refuses a stack with a key that
 /// opens both management and mail. Two minor releases after the one that
 /// introduced the four scopes; change it here to move the date.
-pub const LEGACY_SCOPES_REFUSED_FROM: &str = "0.18.0";
+pub const LEGACY_SCOPES_REFUSED_FROM: &str = "0.19.0";
 
 /// The warning for the key labelled `label`, which opens both management and
 /// mail: what it does, the command that splits it and when the old names stop.

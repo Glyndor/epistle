@@ -12,7 +12,7 @@ epistle (0.18.0) unstable; urgency=medium
   * JMAP returns `inReplyTo`, `references` and `messageId` as ids, counts only real attachments and decodes windows-1252 and iso-8859-15 encoded words.
   * DMARC aggregate reports follow the RFC 7489 schema, a Cloudflare MX record is created with content and priority, and a failed scheduled renewal records its reason.
   * Going back to 0.17.0 leaves the alias rules unread: clear them first with `epistle alias rules clear`.
-  * The `read` and `write` API key scopes end here: `stack update` refuses a stack that still has one.
+  * The end of the `read` and `write` API key scopes moves from 0.18.0 to 0.19.0: `stack update` refuses a stack that still has one from 0.19.0. Nothing is refused or revoked in 0.18.0.
 
  -- Glyndor <packages@glyndor.net>  Fri, 04 Dec 2026 01:55:00 +0000
 
