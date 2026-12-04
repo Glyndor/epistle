@@ -1561,6 +1561,14 @@ Apt shows these lines at the end of the upgrade:
 | `podup-epistle.service exists but is not enabled` | The upgrade did not update the stack, and the stack does not start at boot. | `sudo epistle stack start`, then `sudo epistle stack update` |
 | `could not look up the uid of glyndor-epistle` | The account is missing or the name service did not answer. | `getent passwd glyndor-epistle`, then `sudo dpkg-reconfigure epistle` |
 
+An upgrade to 0.18.0 signs every OAuth client of the server out: an access
+token issued before it carries no `aid` claim, and it stops authenticating as
+soon as the server has given the accounts an identifier, which happens at the
+first start of the server after the update. Each client authenticates again; a
+refresh begun before the update still works, because the family is bound to
+the account at its first refresh. The tokens of IMAP and SMTP (OAUTHBEARER and
+XOAUTH2) are the same.
+
 To diagnose an upgrade that printed one of these, read the lines above it in
 the apt output, then `systemctl status user@$(id -u glyndor-epistle).service`
 and `journalctl -u user@$(id -u glyndor-epistle).service -b` for the manager,
@@ -1577,7 +1585,12 @@ be root-owned and protected from group or other writers, and the store must
 have mode 0700. The version it selects is a directory in the store, and the
 binary and its SHA-256 manifest inside it must be regular root-owned files
 without group or other write permission. Links are rejected, and the digest
-must match before the command proceeds. It asks for confirmation,
+must match before the command proceeds. Before it asks anything, it reads the
+evidence chain: a release older than 0.18.0 cannot read an acceptance that
+carries the identifier of an account, because it drops the field and then
+finds the record different from the line on disk, so the rollback is refused
+while the chain holds one of them, and nothing is stopped, prepared or
+replaced. It asks for confirmation,
 stops `mail`, compares the migrations in the database with those in the newest
 `pre-<this version>-*.sql.gz` dump, and restores the dump only when the schema moved past it. It then copies the
 kept binary over `/usr/bin/epistle` with one rename and starts `mail` on it.

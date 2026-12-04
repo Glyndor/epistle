@@ -32,28 +32,17 @@ other users may read.
 
 ## Account identifier
 
-Every account made through the API or the CLI, and every account declared in
-`mail.toml`, holds an internal identifier: a UUID version 7 given once and never
-reused. It is opaque, it is not a secret or a credential, and nobody is asked
-for it. `epistle account show` prints it as `id`, and `GET /api/v1/accounts`
-lists it as the optional field `id`. Two things read it: the removal of an
-account (see below) and the OAuth tokens the built-in authorization server
-issues (see "OAuth tokens and the identifier"). The records below keep it next
-to the account name (see "Identifier in the records").
-
-lists it as the optional field `id`. Three stores record it beside the account name
-(see below); nothing is looked up by it yet.
-
 Every account made through the API or the CLI, every account declared in
 `mail.toml` and every account that the SQL or the LDAP directory lists holds an
 internal identifier: a UUID version 7 given once and never reused. It is
 opaque, it is not a secret or a credential, and nobody is asked for it.
 `epistle account show` prints it as `id`, and `GET /api/v1/accounts` lists it
-as the optional field `id`. The records below keep it next to the account name;
-nothing is looked up by it yet.
-
-lists it as the optional field `id`. The log pseudonym and the satellite
-folders described below are the only other places that use it.
+as the optional field `id`. Two things read it: the removal of an account
+(see below) and the OAuth tokens the built-in authorization server issues
+(see "OAuth tokens and the identifier"). The stores that name an account keep
+it beside the name (see "Identifier in the records" and "Records that name an
+account"), and the log pseudonym and the satellite folders described below are
+its other two uses.
 
 It is kept in three places for an account made through the API or the CLI:
 
@@ -455,6 +444,9 @@ held its identifier when it was issued, and no other with the same name:
   identifier, at `0600`. The file is a sibling and not a field of the records
   because the records of `oauth_refresh.json` refuse fields they do not know.
   A refresh with a family begun with another identifier ends the family.
+
+The effect is a new session for every OAuth client of the server at the first
+start of this version, and not only for the ones that change account.
 
 The two files are written one after the other under the lock of
 `oauth_refresh.json`, each atomically, in an order a failure cannot hurt: first

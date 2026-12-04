@@ -1611,6 +1611,13 @@ recheck on each frame, and event sources on each poll.
 Bodies are form-encoded or JSON; errors are `{"error": "<code>"}` as in
 RFC 6749 and 8628. Wrong credentials and a wrong code give the same answer.
 
+An access token issued before version 0.18.0 carries no `aid` claim, and it
+stops authenticating as soon as the server has given the accounts an
+identifier, which happens at the first start of the server after the update.
+The client authenticates again; a refresh begun before the update still
+works, because the family is bound to the account at its first refresh. The
+tokens of IMAP and SMTP (OAUTHBEARER and XOAUTH2) are the same.
+
 ## What can go wrong
 
 | Symptom | Likely cause |
