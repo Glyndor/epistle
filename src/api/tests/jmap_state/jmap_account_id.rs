@@ -16,6 +16,19 @@ use tower::ServiceExt;
 
 /// The app, and the identifier of `bob`.
 fn app_with_ids(dir: &std::path::Path) -> (Router, String) {
+	let (app, id, _) = app_with_store(dir);
+	(app, id)
+}
+
+/// [`app_with_ids`], and the store the app reads, for a test that changes the
+/// accounts while a request runs.
+pub(super) fn app_with_store(
+	dir: &std::path::Path,
+) -> (
+	Router,
+	String,
+	std::sync::Arc<crate::directory_store::AccountStore>,
+) {
 	let alice = crate::config::Account {
 		send: None,
 		receive: None,
@@ -58,7 +71,7 @@ fn app_with_ids(dir: &std::path::Path) -> (Router, String) {
 		crate::storage::FsSpool::open(dir).expect("open spool"),
 	)
 	.with_directory(store.handle());
-	(router(state), id)
+	(router(state), id, store)
 }
 
 /// The first method response of a call of `method` on `account`.

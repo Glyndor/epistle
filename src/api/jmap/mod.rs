@@ -77,6 +77,8 @@ pub use blobs::{account_usage_bytes, backfill_blob_ownership, reclaim_blobs};
 
 #[cfg(test)]
 pub(crate) use blobs::read_blob_owner;
+#[cfg(test)]
+pub(crate) use wire::before_hold_for_tests;
 
 /// JMAP core capability URN.
 const CORE_CAPABILITY: &str = "urn:ietf:params:jmap:core";
@@ -343,11 +345,24 @@ pub fn dispatch_request(
 		// A client names an account by its identifier or by its name: the
 		// handlers below see the name, and what they answer is shown with the
 		// identifier. Only the methods that act on an account are touched.
+		// A call that named an account by identifier holds the accounts
+		// until it is answered, so the identifier is still the one of the
+		// account the handler finds under that name.
 		let on_account = required_scope(&name).is_some();
-		if on_account && !wire::accept(state, &mut args) {
-			let response = json!(["error", { "type": "accountNotFound" }, call_id]);
-			method_responses.push(response);
-			continue;
+		let mut held = wire::Held::none();
+		if on_account {
+			let Some(targets) = wire::accept(state, &mut args) else {
+				let response = json!(["error", { "type": "accountNotFound" }, call_id]);
+				method_responses.push(response);
+				continue;
+			};
+			held = match wire::hold(state, principal, &targets) {
+				Ok(held) => held,
+				Err(kind) => {
+					method_responses.push(json!(["error", { "type": kind }, call_id]));
+					continue;
+				}
+			};
 		}
 		let mut response = match name.as_str() {
 			// Core/echo returns its arguments unchanged (RFC 8620 §4).
@@ -383,8 +398,12 @@ pub fn dispatch_request(
 			"Identity/get" => methods::identity_get(state, principal, &args, &call_id),
 			"Quota/get" => methods::quota_get(state, principal, &args, &call_id),
 			"PushSubscription/get" => push_subscription::get(state, principal, &args, &call_id),
-			"VacationResponse/get" => vacation_response::get(state, principal, &args, &call_id),
-			"VacationResponse/set" => vacation_response::set(state, principal, &args, &call_id),
+			"VacationResponse/get" => {
+				vacation_response::get(state, principal, &args, &call_id, &held)
+			}
+			"VacationResponse/set" => {
+				vacation_response::set(state, principal, &args, &call_id, &held)
+			}
 			"SieveScript/get" => sieve_script::get(state, principal, &args, &call_id),
 			"SieveScript/query" => sieve_script_query::query(state, principal, &args, &call_id),
 			"SieveScript/set" => sieve_script_set::set(state, principal, &args, &call_id, uploads),

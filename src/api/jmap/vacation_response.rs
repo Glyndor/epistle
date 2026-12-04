@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 
 use super::Principal;
 use super::send_gate::SendGate;
+use super::wire::Held;
 use crate::api::state::ApiState;
 use crate::directory_store::HeldAccounts;
 use crate::storage::vacation_store::{
@@ -41,7 +42,13 @@ const PROPERTIES: [&str; 7] = [
 /// the same pattern every other per-account JMAP method uses. `ids` (null
 /// for every object) and `properties` behave as for any `/get` (RFC 8620
 /// section 5.1); `id` is always returned.
-pub(crate) fn get(state: &ApiState, principal: &Principal, args: &Value, call_id: &str) -> Value {
+pub(crate) fn get(
+	state: &ApiState,
+	principal: &Principal,
+	args: &Value,
+	call_id: &str,
+	outer: &Held<'_>,
+) -> Value {
 	let account = match super::state::admitted_account(state, principal, args, call_id) {
 		Ok(account) => account,
 		Err(error) => return error,
@@ -49,7 +56,7 @@ pub(crate) fn get(state: &ApiState, principal: &Principal, args: &Value, call_id
 	let Some(properties) = requested_properties(args) else {
 		return method_error("invalidArguments", call_id);
 	};
-	let _held = match hold_account(state, &account, call_id) {
+	let _held = match hold_account(state, &account, call_id, outer) {
 		Ok(held) => held,
 		Err(error) => return error,
 	};
@@ -92,12 +99,18 @@ pub(crate) fn get(state: &ApiState, principal: &Principal, args: &Value, call_id
 /// reverse-path the server emits, and its `Auto-Submitted: auto-replied`
 /// marker, are server concerns, not user input. The `Write` scope is
 /// checked by the dispatcher before this runs.
-pub(crate) fn set(state: &ApiState, principal: &Principal, args: &Value, call_id: &str) -> Value {
+pub(crate) fn set(
+	state: &ApiState,
+	principal: &Principal,
+	args: &Value,
+	call_id: &str,
+	outer: &Held<'_>,
+) -> Value {
 	let account = match super::state::admitted_account(state, principal, args, call_id) {
 		Ok(account) => account,
 		Err(error) => return error,
 	};
-	let _held = match hold_account(state, &account, call_id) {
+	let _held = match hold_account(state, &account, call_id, outer) {
 		Ok(held) => held,
 		Err(error) => return error,
 	};
@@ -239,12 +252,19 @@ fn store_failure(error: &std::io::Error, account: &str, call_id: &str) -> Value 
 /// lives in is not deleted, and recreated for a new account of the same name,
 /// under the request. An account that is gone or being removed is
 /// `accountNotFound`. A static account cannot be removed and needs no hold.
-/// The lock of `accounts.toml` is taken before the vacation lock.
+/// A call that named the account by identifier holds the accounts already
+/// (`outer`): that hold is checked here and no second one is taken, which
+/// would wait for the first. The lock of `accounts.toml` is taken before the
+/// vacation lock.
 fn hold_account<'a>(
 	state: &'a ApiState,
 	account: &str,
 	call_id: &str,
+	outer: &Held<'_>,
 ) -> Result<Option<HeldAccounts<'a>>, Value> {
+	if let Some(held) = outer.accounts() {
+		return still_there(held, account, call_id).map(|()| None);
+	}
 	let dynamic = state
 		.accounts()
 		.into_iter()
@@ -257,10 +277,17 @@ fn hold_account<'a>(
 		crate::util::blocking::may_block(|| state.store().hold_accounts()).map_err(|error| {
 			store_failure(&std::io::Error::other(error.to_string()), account, call_id)
 		})?;
+	still_there(&held, account, call_id)?;
+	Ok(Some(held))
+}
+
+/// `accountNotFound` unless `account` is in the held accounts and no removal
+/// has reserved it.
+fn still_there(held: &HeldAccounts<'_>, account: &str, call_id: &str) -> Result<(), Value> {
 	if held.removal_pending(account) || held.addresses_of(account).is_none() {
 		return Err(method_error("accountNotFound", call_id));
 	}
-	Ok(Some(held))
+	Ok(())
 }
 
 fn method_error(kind: &str, call_id: &str) -> Value {
