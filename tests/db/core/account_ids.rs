@@ -137,3 +137,55 @@ async fn backfill_is_bounded_resumable_and_idempotent() {
 		.unwrap();
 	}
 }
+
+/// Ten accounts with one row each: a single batch fills the ten, instead of
+/// one query per account.
+#[tokio::test]
+async fn backfill_batches_multiple_accounts() {
+	let Some(url) = std::env::var("DATABASE_URL").ok().filter(|s| !s.is_empty()) else {
+		eprintln!("skipping: DATABASE_URL not set");
+		return;
+	};
+	let pool = epistle::db::connect(&url, epistle::config::DatabaseTls::Insecure, 2, None)
+		.await
+		.unwrap();
+	let dir = tempfile::tempdir().unwrap();
+	let suffix = uuid::Uuid::now_v7().simple().to_string();
+	let mut registry = String::new();
+	let mut accounts = Vec::new();
+	for index in 0..10 {
+		let name = format!("batch-{index}-{suffix}");
+		let id = uuid::Uuid::now_v7();
+		registry.push_str(&format!(
+			"[[account]]\nname = '{name}'\nid = '{id}'\nsource = 'dynamic'\ncreated_at = 'now'\n"
+		));
+		accounts.push((name, id));
+	}
+	std::fs::write(dir.path().join("account-ids.toml"), registry).unwrap();
+	for (name, _) in &accounts {
+		sqlx::query("INSERT INTO bayes_learning (scope) VALUES ($1)")
+			.bind(name)
+			.execute(&pool)
+			.await
+			.unwrap();
+	}
+	let ids = AccountIds::new(dir.path());
+	assert_eq!(backfill_batch(&pool, &ids).await.unwrap(), 10);
+	for (name, id) in &accounts {
+		let filled: Option<uuid::Uuid> =
+			sqlx::query_scalar("SELECT account_id FROM bayes_learning WHERE scope = $1")
+				.bind(name)
+				.fetch_one(&pool)
+				.await
+				.unwrap();
+		assert_eq!(filled, Some(*id), "{name}");
+	}
+	assert_eq!(backfill_batch(&pool, &ids).await.unwrap(), 0);
+	for (name, _) in &accounts {
+		sqlx::query("DELETE FROM bayes_learning WHERE scope = $1")
+			.bind(name)
+			.execute(&pool)
+			.await
+			.unwrap();
+	}
+}

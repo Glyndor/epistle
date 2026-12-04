@@ -88,47 +88,72 @@ const TABLES: &[(&str, &str, bool)] = &[
 	("auth_ban", "subject", true),
 ];
 
-/// Commit at most 1000 rows. NULL is the durable cursor, so cancellation between
-/// calls needs no journal. Existing ids and names are never overwritten.
+/// The keys one table is filled with, and the identifier of the account behind
+/// each key. A name that only one entry of the registry answers for keeps its
+/// identifier; a name that several answer for has none, and so has the shared
+/// scope.
+fn keys_of(entries: &[(String, Uuid)], column: &str, folded: bool) -> Vec<(String, Uuid)> {
+	let mut keys: Vec<(String, Uuid)> = Vec::new();
+	for (name, id) in entries {
+		let key = if folded {
+			if entries
+				.iter()
+				.filter(|(other, _)| other.eq_ignore_ascii_case(name))
+				.count()
+				!= 1
+			{
+				continue;
+			}
+			let lower = name.to_ascii_lowercase();
+			if column == "subject" {
+				format!("account:{lower}")
+			} else {
+				lower
+			}
+		} else {
+			name.clone()
+		};
+		if key.is_empty() {
+			continue;
+		}
+		// A name the registry lists twice keeps the identifier of its first
+		// entry, the one a lookup finds.
+		if keys.iter().any(|(other, _)| other == &key) {
+			continue;
+		}
+		keys.push((key, *id));
+	}
+	keys
+}
+
+/// Commit at most 1000 rows of one table, of as many accounts as the batch
+/// reaches. NULL is the durable cursor, so cancellation between calls needs no
+/// journal. Existing ids and names are never overwritten.
 pub async fn backfill_batch(pool: &PgPool, ids: &AccountIds) -> Result<u64, sqlx::Error> {
 	let entries = ids.entries().await?;
 	for &(table, column, folded) in TABLES {
-		for (name, id) in &entries {
-			let key = if folded {
-				let lower = name.to_ascii_lowercase();
-				if entries
-					.iter()
-					.filter(|(other, _)| other.eq_ignore_ascii_case(name))
-					.count()
-					!= 1
-				{
-					continue;
-				}
-				if column == "subject" {
-					format!("account:{lower}")
-				} else {
-					lower
-				}
-			} else {
-				name.clone()
-			};
-			if key.is_empty() {
-				continue;
-			}
-			// Identifiers come exclusively from TABLES, never from account input.
-			let sql = format!(
-				"UPDATE {table} SET account_id = $2 WHERE account_id IS NULL AND ctid IN \
-                (SELECT ctid FROM {table} WHERE account_id IS NULL AND {column} = $1 LIMIT 1000)"
-			);
-			let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
-				.bind(&key)
-				.bind(id)
-				.execute(pool)
-				.await?
-				.rows_affected();
-			if rows > 0 {
-				return Ok(rows);
-			}
+		let keys = keys_of(&entries, column, folded);
+		if keys.is_empty() {
+			continue;
+		}
+		let names: Vec<String> = keys.iter().map(|(name, _)| name.clone()).collect();
+		let identifiers: Vec<Uuid> = keys.iter().map(|(_, id)| *id).collect();
+		// Identifiers come exclusively from TABLES, never from account input.
+		let sql = format!(
+			"WITH mapping AS (SELECT * FROM UNNEST($1::text[], $2::uuid[]) AS m(name, id)), \
+			 batch AS (SELECT t.ctid, m.id FROM {table} t JOIN mapping m \
+			 ON t.{column} = m.name WHERE t.account_id IS NULL LIMIT 1000) \
+			 UPDATE {table} t SET account_id = batch.id FROM batch \
+			 WHERE t.ctid = batch.ctid AND t.account_id IS NULL"
+		);
+		let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+			.bind(&names)
+			.bind(&identifiers)
+			.execute(pool)
+			.await?
+			.rows_affected();
+		if rows > 0 {
+			return Ok(rows);
 		}
 	}
 	Ok(0)
