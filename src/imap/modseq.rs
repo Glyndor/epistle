@@ -51,10 +51,23 @@ pub(super) fn read_counter(root: &Path, account_dir: &Path) -> u64 {
 ///
 /// When the lock cannot be taken the call fails and the counter stays as it
 /// was: a value is never handed out without the lock.
+///
+/// A caller that must keep the lock beyond the increment (a STORE publishes
+/// the counter, the message stamp and the flags as one step) takes it with
+/// [`lock`] and calls [`next_counter_locked`] instead.
 pub(super) fn next_counter(root: &Path, account_dir: &Path) -> std::io::Result<u64> {
 	// The guard is held until the end of the function: the counter must not
 	// advance between the read and the write.
 	let _guard = lock(root, account_dir)?;
+	next_counter_locked(root, account_dir)
+}
+
+/// [`next_counter`] for a caller that already holds [`lock`] on this mailbox.
+///
+/// The lock is not re-taken (a second handle on the same file would wait for
+/// the first one forever), so calling this without the lock reopens the race
+/// [`next_counter`] closes.
+pub(super) fn next_counter_locked(root: &Path, account_dir: &Path) -> std::io::Result<u64> {
 	// An exhausted counter is an error: wrapping would hand out a value a
 	// client already holds, and zero is not a valid mod-sequence.
 	let next = read_counter(root, account_dir)
