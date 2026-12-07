@@ -41,6 +41,7 @@ impl SplitDelivery {
 			class,
 			presigned,
 			&mut None,
+			false,
 		)
 	}
 
@@ -58,6 +59,7 @@ impl SplitDelivery {
 		(class, evidence): (crate::evidence::MailClass, Option<u32>),
 		presigned: Option<Vec<u8>>,
 		done: &mut Option<LocalDone>,
+		transport_recipients: bool,
 	) -> Result<(), SinkError> {
 		let (account, submitter) = match account {
 			Some((name, submitter)) => (Some(name), submitter),
@@ -78,7 +80,15 @@ impl SplitDelivery {
 				srs_returns.push((original, hosted));
 				continue;
 			}
-			let address = Address::parse(recipient).map_err(|_| {
+			// A report the server wrote may be addressed to a sender that another
+			// server accepted with a long local part; a client's recipient keeps the
+			// strict 64-octet limit.
+			let parsed = if transport_recipients {
+				Address::parse_transport(recipient)
+			} else {
+				Address::parse(recipient)
+			};
+			let address = parsed.map_err(|_| {
 				SinkError::Unavailable(format!("unparseable recipient {recipient}"))
 			})?;
 			match self.directory.current().resolve(&address) {

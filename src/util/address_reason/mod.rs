@@ -1,8 +1,8 @@
 //! Why an address or a domain was refused, in a short message an operator
 //! can act on.
 //!
-//! [`crate::smtp::address::Address::parse`] decides what is accepted; this
-//! module never changes that. It runs only after a value was refused and
+//! [`crate::smtp::address::Address::parse`] and `Address::parse_transport`
+//! decide what is accepted; this module never changes that. It runs only after a value was refused and
 //! names the first rule the value breaks ("local part is 65 characters; the
 //! maximum is 64 (RFC 5321)") instead of repeating the whole value back.
 //! Any part of the input it quotes is cut to [`ECHO_LIMIT`] characters, so a
@@ -18,6 +18,13 @@ pub const ECHO_LIMIT: usize = 40;
 /// Parse an address, or say why it is not one.
 pub fn parse(raw: &str) -> Result<Address, String> {
 	Address::parse(raw).map_err(|_| reason(raw))
+}
+
+/// [`parse`] for an envelope address received from another server (see
+/// [`Address::parse_transport`]). A refusal names the broken rule, never the
+/// 64-octet local-part maximum, which does not apply to these addresses.
+pub(crate) fn parse_transport(raw: &str) -> Result<Address, String> {
+	Address::parse_transport(raw).map_err(|_| reason_with(raw, MAX_ADDRESS))
 }
 
 /// Cut `value` to [`ECHO_LIMIT`] characters, marking the cut with an ellipsis.
@@ -57,6 +64,11 @@ fn length(value: &str) -> (usize, &'static str) {
 
 /// The first rule `raw` breaks as an address, in the order the parser checks.
 pub fn reason(raw: &str) -> String {
+	reason_with(raw, MAX_LOCAL_PART)
+}
+
+/// [`reason`] with the local-part maximum as a parameter.
+fn reason_with(raw: &str, max_local_part: usize) -> String {
 	let (len, unit) = length(raw);
 	if len > MAX_ADDRESS {
 		return format!("the address is {len} {unit}; the maximum is {MAX_ADDRESS} (RFC 5321)");
@@ -73,21 +85,21 @@ pub fn reason(raw: &str) -> String {
 	if local.contains('@') {
 		return "only one @ is allowed".to_string();
 	}
-	if let Some(why) = local_part_reason(local) {
+	if let Some(why) = local_part_reason(local, max_local_part) {
 		return why;
 	}
 	domain_reason(domain)
 }
 
 /// The first rule `local` breaks as a local part, or `None` when it is valid.
-fn local_part_reason(local: &str) -> Option<String> {
+fn local_part_reason(local: &str, max: usize) -> Option<String> {
 	if local.is_empty() {
 		return Some("the local part before @ is empty".to_string());
 	}
 	let (len, unit) = length(local);
-	if len > MAX_LOCAL_PART {
+	if len > max {
 		return Some(format!(
-			"local part is {len} {unit}; the maximum is {MAX_LOCAL_PART} (RFC 5321)"
+			"local part is {len} {unit}; the maximum is {max} (RFC 5321)"
 		));
 	}
 	if local.starts_with('.') {

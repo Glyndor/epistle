@@ -1,5 +1,6 @@
 //! Command order and recipient acceptance rules.
 
+use super::auth::tests_auth::authenticated_session;
 use super::tests_basic::{greeted, reply_code};
 use super::*;
 
@@ -176,4 +177,41 @@ fn recipient_limit_is_enforced() {
 	}
 	let action = session.command_line("RCPT TO:<overflow@example.org>");
 	assert_eq!(reply_code(&action), 452);
+}
+
+/// A sender whose local part is 67 octets: over the strict 64, under the
+/// 254-octet whole-address cap.
+fn long_sender() -> String {
+	format!(
+		"user+caf_={}=dest.example.org@forwarder.example",
+		"a".repeat(40)
+	)
+}
+
+#[test]
+fn unauthenticated_receiver_accepts_a_long_reverse_path() {
+	let mut session = greeted();
+	let action = session.command_line(&format!("MAIL FROM:<{}>", long_sender()));
+	assert_eq!(reply_code(&action), 250);
+}
+
+#[test]
+fn authenticated_session_refuses_the_same_long_reverse_path() {
+	let mut session = authenticated_session();
+	let action = session.command_line(&format!("MAIL FROM:<{}>", long_sender()));
+	assert_eq!(reply_code(&action), 553);
+}
+
+#[test]
+fn a_long_local_part_stays_refused_as_a_recipient() {
+	let mut session = greeted();
+	session.command_line("MAIL FROM:<a@example.org>");
+	let action = session.command_line(&format!("RCPT TO:<{}@example.org>", "a".repeat(65)));
+	assert_eq!(reply_code(&action), 553);
+}
+
+#[test]
+fn null_reverse_path_is_still_accepted() {
+	let mut session = greeted();
+	assert_eq!(reply_code(&session.command_line("MAIL FROM:<>")), 250);
 }

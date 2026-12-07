@@ -187,7 +187,7 @@ impl Worker {
 		let mut index: HashMap<Destination, usize> = HashMap::new();
 		let mut unparseable = Vec::new();
 		for recipient in due {
-			if Address::parse(&recipient).is_err() {
+			if Address::parse_transport(&recipient).is_err() {
 				unparseable.push(recipient);
 				continue;
 			}

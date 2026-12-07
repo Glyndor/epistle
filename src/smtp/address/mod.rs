@@ -46,11 +46,28 @@ impl Address {
 	/// a Cyrillic look-alike of a Latin name is refused before it ever
 	/// becomes a string the rest of the server can compare.
 	pub fn parse(raw: &str) -> Result<Self, AddressError> {
+		Self::parse_with(raw, MAX_LOCAL_PART)
+	}
+
+	/// Parse an envelope address received from another server, which this
+	/// server writes back to the wire when the queue reuses it as sender or
+	/// recipient. RFC 5321 section 4.5.3.1 sets what a receiver must accept,
+	/// not a ceiling, so the local part may be longer than 64 octets; the
+	/// whole address is still bounded by [`MAX_ADDRESS`]. Never use it for
+	/// identities, submission or recipients typed by a client: those keep
+	/// [`Address::parse`].
+	pub(crate) fn parse_transport(raw: &str) -> Result<Self, AddressError> {
+		Self::parse_with(raw, MAX_ADDRESS)
+	}
+
+	/// The body of [`Address::parse`] with the local-part ceiling as a
+	/// parameter.
+	fn parse_with(raw: &str, max_local_part: usize) -> Result<Self, AddressError> {
 		if raw.len() > MAX_ADDRESS {
 			return Err(AddressError::TooLong);
 		}
 		let (local_part, domain) = raw.rsplit_once('@').ok_or(AddressError::MissingAtSign)?;
-		validate_local_part(local_part)?;
+		validate_local_part(local_part, max_local_part)?;
 		let domain = normalize(domain).map_err(|err| match err {
 			DomainError::Invalid => AddressError::InvalidDomain,
 			DomainError::Confusable => AddressError::ConfusableDomain,
@@ -81,8 +98,8 @@ impl std::fmt::Display for Address {
 /// Dot-string per RFC 5321: atoms separated by single dots. Each atom is
 /// `atext` ([`crate::util::validation::ATEXT`]) and, under SMTPUTF8
 /// (RFC 6531), any non-control non-ASCII character.
-fn validate_local_part(local_part: &str) -> Result<(), AddressError> {
-	if local_part.is_empty() || local_part.len() > MAX_LOCAL_PART {
+fn validate_local_part(local_part: &str, max: usize) -> Result<(), AddressError> {
+	if local_part.is_empty() || local_part.len() > max {
 		return Err(AddressError::InvalidLocalPart);
 	}
 	for atom in local_part.split('.') {
