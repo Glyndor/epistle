@@ -94,7 +94,15 @@ impl Session {
 						"5.7.4 REQUIRETLS requires the session to use TLS",
 					));
 				}
-				match (&self.authenticated, Address::parse(&reverse_path)) {
+				// Only an unauthenticated sender on the receiving listener may
+				// use the relaxed local-part bound: identities, submission and
+				// the submission listener keep the strict parser.
+				let parsed = if self.authenticated.is_none() && !self.submission_listener {
+					Address::parse_transport(&reverse_path)
+				} else {
+					Address::parse(&reverse_path)
+				};
+				match (&self.authenticated, parsed) {
 					// An account whose sending is switched off may sign in
 					// and read, but not submit.
 					(Some(account), _) if !self.directory.can_send(account) => {

@@ -142,3 +142,65 @@ fn rejects_a_domain_with_a_leading_space() {
 		Err(AddressError::InvalidDomain)
 	);
 }
+
+/// `local` octets of `a`, then `@forwarder.example` (18 octets).
+fn at_forwarder(local: usize) -> String {
+	format!("{}@forwarder.example", "a".repeat(local))
+}
+
+#[test]
+fn a_long_local_part_is_refused_by_parse_and_accepted_by_parse_transport() {
+	// 65 octets is just over the strict ceiling; 72 and 236 (whole address
+	// 90 and 254 octets) show the transport bound is the whole-address cap.
+	for local in [65, 72, 236] {
+		let raw = at_forwarder(local);
+		assert_eq!(
+			Address::parse(&raw),
+			Err(AddressError::InvalidLocalPart),
+			"{local}"
+		);
+		let accepted = Address::parse_transport(&raw).expect("transport accepts it");
+		assert_eq!(accepted.local_part().len(), local);
+		assert_eq!(accepted.domain(), "forwarder.example");
+	}
+}
+
+#[test]
+fn the_whole_address_cap_holds_for_both_parsers() {
+	// 237 + 18 = 255 octets.
+	let raw = at_forwarder(237);
+	assert_eq!(Address::parse(&raw), Err(AddressError::TooLong));
+	assert_eq!(Address::parse_transport(&raw), Err(AddressError::TooLong));
+}
+
+#[test]
+fn parse_transport_still_refuses_broken_addresses() {
+	let broken = [
+		"a..b@forwarder.example".to_string(),
+		"\"a b\"@forwarder.example".to_string(),
+		"a b@forwarder.example".to_string(),
+		"a\r@forwarder.example".to_string(),
+		"a\n@forwarder.example".to_string(),
+		"a\0@forwarder.example".to_string(),
+		"a\u{2028}@forwarder.example".to_string(),
+		"a@b@forwarder.example".to_string(),
+		"a@nodot".to_string(),
+		"a@-bad.forwarder.example".to_string(),
+		// A long local part does not excuse a broken one.
+		format!("{}..b@forwarder.example", "a".repeat(72)),
+	];
+	for raw in &broken {
+		assert!(Address::parse_transport(raw).is_err(), "{raw:?}");
+	}
+}
+
+#[test]
+fn a_reason_for_a_long_broken_local_part_names_the_broken_rule() {
+	// 35 + 2 + 35 = 72 octets: the reason is the dots, not the 64 maximum.
+	let raw = format!("{}..{}@forwarder.example", "a".repeat(35), "a".repeat(35));
+	let why = crate::util::address_reason::parse_transport(&raw).expect_err("refused");
+	assert!(why.contains("consecutive dots"), "{why}");
+	assert!(!why.contains("maximum is 64"), "{why}");
+	// The strict reason for the same value still says what the strict rule is.
+	assert!(crate::util::address_reason::reason(&raw).contains("maximum is 64"));
+}

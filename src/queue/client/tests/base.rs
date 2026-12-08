@@ -284,3 +284,125 @@ fn a_long_reply_is_kept_as_a_bounded_reason() {
 	};
 	assert_eq!(reason.chars().count(), 512);
 }
+
+/// Play a peer that accepts every command, and return the command lines the
+/// client sent (the message body is not kept).
+async fn accepting_peer(stream: tokio::io::DuplexStream) -> Vec<String> {
+	use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+	let (read, mut write) = tokio::io::split(stream);
+	let mut lines = BufReader::new(read).lines();
+	let mut seen = Vec::new();
+	let mut in_data = false;
+	write
+		.write_all(b"220 mx.example.org ready\r\n")
+		.await
+		.expect("greeting");
+	while let Ok(Some(line)) = lines.next_line().await {
+		if in_data {
+			if line == "." {
+				in_data = false;
+				write.write_all(b"250 queued\r\n").await.expect("accepted");
+			}
+			continue;
+		}
+		seen.push(line.clone());
+		let reply: &[u8] = if line.starts_with("EHLO") || line.starts_with("HELO") {
+			b"250 mx.example.org\r\n"
+		} else if line.starts_with("DATA") {
+			in_data = true;
+			b"354 end with a dot\r\n"
+		} else if line.starts_with("QUIT") {
+			write.write_all(b"221 bye\r\n").await.expect("bye");
+			break;
+		} else {
+			b"250 ok\r\n"
+		};
+		write.write_all(reply).await.expect("reply");
+	}
+	seen
+}
+
+#[tokio::test]
+async fn a_long_sender_goes_out_exactly_as_received() {
+	let sender = format!("{}@sender.example", "a".repeat(72));
+	let (client, server) = tokio::io::duplex(64 * 1024);
+	let peer = tokio::spawn(accepting_peer(server));
+	let result = deliver(
+		client,
+		"mx.example.org",
+		"mail.sender.example",
+		&sender,
+		&["bob@example.org".to_string()],
+		b"body\r\n",
+		false,
+		None,
+		&TlsaRrset::Absent,
+		OutboundTls::Strict,
+		&mut None,
+	)
+	.await;
+	let seen = peer.await.expect("peer");
+	assert!(result.is_ok(), "{result:?}");
+	assert!(seen.contains(&format!("MAIL FROM:<{sender}>")), "{seen:?}");
+}
+
+#[tokio::test]
+async fn a_null_sender_bounces_to_a_long_address_exactly_as_received() {
+	let recipient = format!("{}@forwarder.example", "a".repeat(72));
+	let (client, server) = tokio::io::duplex(64 * 1024);
+	let peer = tokio::spawn(accepting_peer(server));
+	let result = deliver(
+		client,
+		"mx.example.org",
+		"mail.sender.example",
+		"",
+		std::slice::from_ref(&recipient),
+		b"body\r\n",
+		false,
+		None,
+		&TlsaRrset::Absent,
+		OutboundTls::Strict,
+		&mut None,
+	)
+	.await;
+	let seen = peer.await.expect("peer");
+	assert!(result.is_ok(), "{result:?}");
+	assert!(seen.contains(&"MAIL FROM:<>".to_string()), "{seen:?}");
+	assert!(seen.contains(&format!("RCPT TO:<{recipient}>")), "{seen:?}");
+}
+
+#[tokio::test]
+async fn a_long_address_with_a_line_break_is_still_refused_for_good() {
+	// The peer greets and then sees nothing past EHLO: the check refuses the
+	// envelope before any MAIL FROM is written.
+	for sender in [
+		format!("{}\r\nRCPT@sender.example", "a".repeat(72)),
+		format!("{}\n@sender.example", "a".repeat(72)),
+	] {
+		let (client, server) = tokio::io::duplex(64 * 1024);
+		let peer = tokio::spawn(accepting_peer(server));
+		let result = deliver(
+			client,
+			"mx.example.org",
+			"mail.sender.example",
+			&sender,
+			&["bob@example.org".to_string()],
+			b"body\r\n",
+			false,
+			None,
+			&TlsaRrset::Absent,
+			OutboundTls::Strict,
+			&mut None,
+		)
+		.await;
+		let seen = peer.await.expect("peer");
+		assert!(
+			matches!(result, Err(DeliveryError::Permanent(_))),
+			"{sender:?}: {result:?}"
+		);
+		assert!(
+			!seen.iter().any(|line| line.starts_with("MAIL FROM")),
+			"{seen:?}"
+		);
+	}
+}

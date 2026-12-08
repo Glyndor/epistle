@@ -5,6 +5,7 @@
 //! at all.
 
 use crate::queue::bounce::{ReportRecipient, build_failed};
+use crate::smtp::address::Address;
 use crate::smtp::session::AcceptedMessage;
 use crate::smtp::sink::SinkError;
 
@@ -44,6 +45,19 @@ impl SplitDelivery {
 				sender_verified: false,
 				no_dsn: Vec::new(),
 			};
+			// An SRS sender the strict transport parser refuses could not be returned
+			// to, so the forward is reported back instead of queued. A sender that SRS
+			// left alone (or none) is forwarded as before.
+			if forwarded.reverse_path != message.reverse_path
+				&& Address::parse_transport(&forwarded.reverse_path).is_err()
+			{
+				self.refuse_unreturnable_forward(
+					message,
+					&redirect_from,
+					&forwarded.recipients[0],
+				)?;
+				continue;
+			}
 			self.store_outbound(
 				&forwarded,
 				crate::webhook::single_domain([redirect_from.as_str()]).as_deref(),
@@ -53,6 +67,46 @@ impl SplitDelivery {
 			}
 		}
 		Ok(())
+	}
+
+	/// Report to the sender of `message` that its forward to `recipient`, made by
+	/// the account behind `forwarder`, is not sent: its SRS sender would exceed the
+	/// address length limit.
+	fn refuse_unreturnable_forward(
+		&self,
+		message: &AcceptedMessage,
+		forwarder: &str,
+		recipient: &str,
+	) -> Result<(), SinkError> {
+		let directory = self.directory.current();
+		if message.no_dsn.iter().any(|original| {
+			original == forwarder
+				|| Address::parse(original)
+					.ok()
+					.and_then(|address| directory.final_recipients(&address))
+					.is_some_and(|finals| finals.iter().any(|(_, address)| address == forwarder))
+		}) {
+			return Ok(());
+		}
+		let refused = ReportRecipient::new(
+			recipient,
+			"550 5.6.0 the rewritten sender would exceed the address length limit",
+		);
+		match build_failed(
+			domain_of(forwarder),
+			&message.reverse_path,
+			&[refused],
+			&message.data,
+			std::time::SystemTime::now(),
+			self.identification.system_auto_submitted,
+			self.identification.system_auto_response_suppress,
+		) {
+			Some(report) => self.store_outbound(
+				&report,
+				crate::webhook::single_domain([forwarder]).as_deref(),
+			),
+			None => Ok(()),
+		}
 	}
 
 	/// Bounce `message` to its sender for every address in `looped` with

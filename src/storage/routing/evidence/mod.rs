@@ -122,6 +122,7 @@ impl SplitDelivery {
 				(class, Some(retention.days)),
 				Some(signed),
 				&mut local,
+				false,
 			);
 			// What was delivered on this server has its ending now, so the
 			// message can be shown whole; and an acceptance that was

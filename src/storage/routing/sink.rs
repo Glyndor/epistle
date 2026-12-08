@@ -30,6 +30,7 @@ impl MessageSink for SplitDelivery {
 			(crate::evidence::MailClass::Personal, None),
 			None,
 			&mut done,
+			true,
 		);
 		match (routed, done) {
 			(Err(error), Some(_)) => {

@@ -82,3 +82,24 @@ pub(in crate::smtp::session::tests::mods) fn the_receiving_listener_keeps_its_an
 		assert_eq!(reply_text(&action), "550 5.7.1 relaying denied\r\n");
 	}
 }
+
+#[test]
+pub(in crate::smtp::session::tests::mods) fn submission_listener_keeps_the_strict_sender_rule() {
+	// A 67-octet local part: over the strict 64, so only the relaxed bound
+	// would take it. Before sign-in the listener answers with its own 530;
+	// once signed in the sender is parsed strictly and refused.
+	let long = format!(
+		"user+caf_={}=dest.example.org@forwarder.example",
+		"a".repeat(40)
+	);
+	let mut session = submission(true, true);
+	let action = session.command_line(&format!("MAIL FROM:<{long}>"));
+	assert_eq!(reply_code(&action), 530);
+	session.command_line(&format!(
+		"AUTH PLAIN {}",
+		plain("alice", fixture_password())
+	));
+	assert_eq!(session.authenticated(), Some("alice"));
+	let action = session.command_line(&format!("MAIL FROM:<{long}>"));
+	assert_eq!(reply_code(&action), 553);
+}

@@ -281,3 +281,57 @@ fn a_delivery_under_way_does_not_lift_a_hold_still_in_force() {
 			.is_none()
 	);
 }
+
+/// Every line the delivery log holds, as one text.
+fn delivery_log_text(dir: &std::path::Path) -> String {
+	let mut text = String::new();
+	let Ok(entries) = std::fs::read_dir(dir.join("deliverylog")) else {
+		return text;
+	};
+	for entry in entries.flatten() {
+		if let Ok(part) = std::fs::read_to_string(entry.path()) {
+			text.push_str(&part);
+		}
+	}
+	text
+}
+
+#[test]
+fn a_long_recipient_is_queued_and_a_malformed_one_is_refused_as_unparseable() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let spool = FsSpool::open(dir.path()).expect("spool");
+	let long = format!("{}@forwarder.example", "a".repeat(72));
+	let message = AcceptedMessage {
+		reverse_path: "sender@sender.example".into(),
+		recipients: vec![long.clone(), "a..b@example.org".into()],
+		data: b"Subject: x\r\n\r\nbody\r\n".to_vec(),
+		require_tls: false,
+		mailbox: None,
+		tlsrpt_verified: false,
+		sender_verified: true,
+		no_dsn: Vec::new(),
+	};
+	let id = spool
+		.store(&message, None, &std::collections::BTreeMap::new())
+		.expect("store");
+	let worker =
+		worker(dir.path()).with_delivery_log(crate::storage::DeliveryLog::open(dir.path(), 30));
+	let envelope = worker.spool.load_envelope(id).expect("entry");
+	let mut schedule = Schedule::default();
+	let holds = worker.holds();
+	worker
+		.queue_entry(&mut schedule, &holds, id, &envelope, worker.now_epoch())
+		.expect("queued");
+
+	// The long recipient is waiting for delivery, not refused.
+	assert_eq!(schedule.waiting.len(), 1);
+	let log = delivery_log_text(dir.path());
+	assert!(
+		log.contains("unparseable recipient address"),
+		"the malformed one is recorded: {log}"
+	);
+	assert!(
+		!log.contains(&"a".repeat(72)),
+		"the long one is not recorded as unparseable: {log}"
+	);
+}
