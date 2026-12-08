@@ -1,3 +1,11 @@
+epistle (0.18.1) unstable; urgency=medium
+
+  * Mail from another server whose envelope sender has a local part over 64 octets, such as an automatically forwarded message, is accepted and no longer refused with `553 5.1.7`. Authenticated submission and recipients keep the 64-octet limit.
+  * The queue, delivery reports and bounces use such a sender with the same bound. A forward whose SRS sender would exceed 254 octets is reported back instead of being sent.
+  * serde_json 1.0.157, for RUSTSEC-2026-0649 and RUSTSEC-2026-0650.
+
+ -- Glyndor <packages@glyndor.net>  Mon, 07 Dec 2026 20:19:46 +0000
+
 epistle (0.18.0) unstable; urgency=medium
 
   * Breaking: JMAP and SCIM name an account by its identifier, a UUID, where 0.17.0 used the account name, and IMAP announces a UUID as the `MAILBOXID` of a mailbox where 0.17.0 sent `M` and the UIDVALIDITY. A client that stored the old values reads the new ones from the session and from the mailbox list; the account name is still accepted wherever an `accountId` is read.
