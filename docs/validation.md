@@ -52,6 +52,13 @@ red instead of going unnoticed.
 - An account name typed with capitals is converted to lowercase by the store and
   refused by the rule when read as typed (deliberate: the store normalises, the rule does not).
 - The directory component rule is wider than the account rule on purpose.
+- An envelope sender from an unauthenticated connection to the receiving listener may
+  have a local part up to the 254-octet whole-address limit, and the queue reuses that
+  address as sender or as bounce recipient with the same bound. Identities, authenticated
+  submission, the submission listener and recipients keep the 64-octet local-part limit.
+  A forward whose SRS sender would exceed 254 octets is not sent and is reported back
+  to the sender. A bounce sent to an SRS address with a local part over 64 octets is
+  refused at RCPT TO.
 
 ## What a refusal says
 

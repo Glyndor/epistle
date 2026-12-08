@@ -363,9 +363,11 @@ where
 /// Check the envelope addresses before the conversation starts. The reverse
 /// path and every recipient are written into a command line, so a value that
 /// is not an address would put a line break, a NUL or a stray bracket on the
-/// wire. The parser is the one the inbound path already applies, so an
-/// address that reached the spool is one this accepts. An empty reverse path
-/// is the null sender of a bounce and stays allowed.
+/// wire. The parser is the transport one (`Address::parse_transport`): an
+/// unauthenticated sender's reverse path is accepted with it, and a bounce
+/// sends to that address, so an address that reached the spool is one this
+/// accepts. An empty reverse path is the null sender of a bounce and stays
+/// allowed.
 fn check_envelope(reverse_path: &str, recipients: &[String]) -> Result<(), DeliveryError> {
 	if !reverse_path.is_empty() {
 		check_address(reverse_path, "reverse path")?;
@@ -379,7 +381,7 @@ fn check_envelope(reverse_path: &str, recipients: &[String]) -> Result<(), Deliv
 /// Refuse an address that is not one, naming the rule it breaks instead of
 /// repeating the value: it may hold the characters the refusal is about.
 fn check_address(raw: &str, role: &str) -> Result<(), DeliveryError> {
-	crate::util::address_reason::parse(raw)
+	crate::util::address_reason::parse_transport(raw)
 		.map(|_| ())
 		.map_err(|why| DeliveryError::Permanent(format!("invalid {role}: {why}")))
 }

@@ -191,3 +191,61 @@ fn a_reason_never_repeats_a_control_or_hidden_character_raw() {
 		}
 	}
 }
+
+#[test]
+fn parse_transport_accepts_a_local_part_over_64_octets() {
+	let local = "a".repeat(65);
+	assert!(parse_transport(&format!("{local}@forwarder.example")).is_ok());
+}
+
+#[test]
+fn parse_transport_names_the_whole_address_limit() {
+	let raw = format!("{}@forwarder.example", "a".repeat(237));
+	assert_eq!(
+		parse_transport(&raw).expect_err("refused"),
+		"the address is 255 characters; the maximum is 254 (RFC 5321)"
+	);
+}
+
+#[test]
+fn parse_transport_names_the_domain_not_the_local_part_limit() {
+	let raw = format!("{}@localhost", "a".repeat(72));
+	assert_eq!(
+		parse_transport(&raw).expect_err("refused"),
+		"the domain localhost needs at least one dot"
+	);
+}
+
+#[test]
+fn parse_transport_never_repeats_a_raw_c1_control() {
+	let why = parse_transport("a\u{9b}b@forwarder.example").expect_err("refused");
+	assert_eq!(
+		why,
+		r"the character '\u{9b}' is not allowed in the local part"
+	);
+	assert!(!why.contains('\u{9b}'), "{why:?}");
+}
+
+#[test]
+fn parse_transport_names_a_disallowed_character_in_a_long_local_part() {
+	let raw = format!("{}(@forwarder.example", "a".repeat(235));
+	assert_eq!(
+		parse_transport(&raw).expect_err("refused"),
+		"the character '(' is not allowed in the local part"
+	);
+}
+
+#[test]
+fn parse_transport_names_consecutive_dots() {
+	assert_eq!(
+		parse_transport("a..b@forwarder.example").expect_err("refused"),
+		"consecutive dots in the local part"
+	);
+}
+
+#[test]
+fn parse_transport_accepts_a_236_octet_local_part_at_the_254_octet_limit() {
+	let local = "a".repeat(236);
+	assert_eq!(local.len() + "@forwarder.example".len(), 254);
+	assert!(parse_transport(&format!("{local}@forwarder.example")).is_ok());
+}

@@ -3,6 +3,7 @@
 //! from a store that is down.
 
 use super::*;
+use crate::storage::FsSpool;
 use std::fs;
 
 fn directory() -> DirectoryHandle {
@@ -93,4 +94,55 @@ fn a_recipient_that_is_only_switched_off_is_unavailable_not_gone() {
 			"the recipient is unavailable"
 		);
 	}
+}
+
+/// The recipients of every entry the outbound spool holds.
+fn queued_recipients(dir: &std::path::Path) -> Vec<Vec<String>> {
+	let spool = FsSpool::open(dir).expect("spool");
+	spool
+		.list()
+		.expect("list")
+		.into_iter()
+		.map(|id| spool.load(id).expect("entry").envelope.recipients)
+		.collect()
+}
+
+#[test]
+fn a_report_to_a_long_transport_address_is_queued_to_that_sender() {
+	for sender in [
+		format!("{}@sender.example", "a".repeat(72)),
+		format!("{}@forwarder.example", "a".repeat(236)),
+	] {
+		let dir = tempfile::tempdir().expect("tempdir");
+		let sink = SplitDelivery::new(dir.path(), directory()).expect("sink");
+		sink.deliver_report(report_to(&sender))
+			.expect("a generated report reaches a long sender");
+		assert_eq!(
+			queued_recipients(dir.path()),
+			vec![vec![sender.clone()]],
+			"exactly one report, to the original sender"
+		);
+	}
+}
+
+#[test]
+fn submission_routing_still_refuses_the_long_recipient_and_a_malformed_report_is_refused() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let sink = SplitDelivery::new(dir.path(), directory()).expect("sink");
+	let long = format!("{}@sender.example", "a".repeat(72));
+	assert!(
+		matches!(
+			sink.deliver(report_to(&long)),
+			Err(SinkError::Unavailable(_))
+		),
+		"a client's recipient keeps the 64-octet limit"
+	);
+	assert!(
+		matches!(
+			sink.deliver_report(report_to("not-an-address")),
+			Err(SinkError::Unavailable(_))
+		),
+		"a malformed report recipient is still refused"
+	);
+	assert!(queued_recipients(dir.path()).is_empty());
 }

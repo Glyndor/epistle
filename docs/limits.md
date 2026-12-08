@@ -80,6 +80,16 @@ and not constants: `smtp-never-bounce-a-bounce` is fixed text, and
 `tls-minimum-version` is the oldest of the versions every listener is built
 with. `epistle limits set` has no path to change any of them.
 
+The 64-octet local-part limit (`smtp-local-part-length`) applies to identities,
+authenticated submission, the submission listener and recipients. An envelope sender
+that an unauthenticated connection to the receiving listener presents may have a
+local part up to the whole-address limit of 254 octets, and the queue reuses that
+address as sender or as bounce recipient with the same bound. RFC 5321 section
+4.5.3.1 sets what a receiver must accept, not a ceiling, so this is a choice the
+server makes. A forward whose SRS sender would exceed 254 octets is not sent and is
+reported back to the sender. A bounce sent to an SRS address with a local part over
+64 octets is refused at RCPT TO.
+
 The `class` column says how strongly a standard ties the limit:
 
 - `must`: the standard makes it mandatory; the server is broken below it.
