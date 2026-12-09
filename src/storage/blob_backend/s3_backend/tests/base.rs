@@ -25,13 +25,13 @@ use axum::routing::{get, put};
 
 /// What the mock keeps in memory for one object.
 #[derive(Clone)]
-struct StoredObject {
+pub(super) struct StoredObject {
 	bytes: Vec<u8>,
 }
 
 #[derive(Default)]
-struct MockState {
-	objects: HashMap<String, StoredObject>,
+pub(super) struct MockState {
+	pub(super) objects: HashMap<String, StoredObject>,
 	/// Captured headers from the most recent request: keys are lower-cased.
 	last_headers: HeaderMap,
 	/// Captured method from the most recent request, useful for tests that
@@ -44,10 +44,10 @@ struct MockState {
 	/// When `true`, `GET /<bucket>/<key>` returns 403 Forbidden rather than
 	/// the usual 404/200 path. Used to assert that an `Auth` error is
 	/// distinguished from "absent".
-	forbid_bucket: bool,
+	pub(super) forbid_bucket: bool,
 }
 
-type Shared = Arc<Mutex<MockState>>;
+pub(super) type Shared = Arc<Mutex<MockState>>;
 
 async fn put_object(
 	State(state): State<Shared>,
@@ -124,13 +124,13 @@ async fn list_objects(
 	)
 }
 
-async fn mock() -> (S3Backend, Shared) {
+pub(super) async fn mock() -> (S3Backend, Shared) {
 	mock_with(|_| {}).await
 }
 
 /// Build the mock and the backend; the closure may pre-populate the mock's
 /// object store so the suite can assert on a non-empty list.
-async fn mock_with(setup: impl FnOnce(&mut MockState)) -> (S3Backend, Shared) {
+pub(super) async fn mock_with(setup: impl FnOnce(&mut MockState)) -> (S3Backend, Shared) {
 	let state: Shared = Arc::new(Mutex::new(MockState::default()));
 	setup(&mut state.lock().unwrap());
 	let app = Router::new()
@@ -156,7 +156,7 @@ async fn mock_with(setup: impl FnOnce(&mut MockState)) -> (S3Backend, Shared) {
 	(backend, state)
 }
 
-fn id(tail: &str) -> Uuid {
+pub(super) fn id(tail: &str) -> Uuid {
 	// v7-shaped id: timestamp-led, random tail. The host only sees the
 	// `id` and `suffix` from the trait; this fixture pins a UUID that
 	// survives the literal-vs-parsed round-trip. `tail` lands in the last
@@ -520,4 +520,63 @@ async fn check_usable_asks_the_bucket_for_a_page_of_one_key() {
 	backend.check_usable().await.expect("usable");
 	let s = state.lock().unwrap();
 	assert_eq!(s.last_query, "list-type=2&max-keys=1");
+}
+
+/// The partition of an account records the identifier of the account it
+/// belongs to: the account that takes the name later does not read what that
+/// one wrote, and the removal of an account does not clear the partition of
+/// another one.
+#[tokio::test]
+async fn a_partition_of_another_account_is_neither_read_nor_cleared() {
+	let (backend, state) = mock().await;
+	let blob_id = id("0017abab");
+	let earlier = crate::directory_store::AccountId::new();
+	let later = crate::directory_store::AccountId::new();
+	let owner = crate::storage::BlobAccount::new_with_id("alice", Some(earlier)).expect("alice");
+	let other = crate::storage::BlobAccount::new_with_id("alice", Some(later)).expect("alice");
+
+	backend
+		.put(&owner, blob_id, "", b"mine")
+		.await
+		.expect("put");
+	// The partition records the identifier of the account that wrote it.
+	assert!(
+		state
+			.lock()
+			.unwrap()
+			.objects
+			.contains_key("accounts/alice/account.id"),
+		"the partition records the account it belongs to"
+	);
+
+	// The account that holds the partition reads its own blob.
+	let read = backend.get(&owner, blob_id, "").await.expect("get");
+	assert_eq!(read, Some(b"mine".to_vec()));
+
+	// Another account that took the name does not.
+	let read = backend.get(&other, blob_id, "").await.expect("get");
+	assert_eq!(read, None, "the partition of another account is not read");
+
+	// And its removal leaves the partition as it is.
+	let removed = backend.purge_account(&other).await.expect("purge");
+	assert_eq!(
+		removed, 0,
+		"the partition of another account is not cleared"
+	);
+	assert!(
+		state
+			.lock()
+			.unwrap()
+			.objects
+			.contains_key(&format!("accounts/alice/{blob_id}")),
+		"the blob stays"
+	);
+
+	// The account the partition belongs to clears it.
+	let removed = backend.purge_account(&owner).await.expect("purge");
+	assert_eq!(removed, 1);
+	assert!(
+		state.lock().unwrap().objects.is_empty(),
+		"the partition is gone"
+	);
 }

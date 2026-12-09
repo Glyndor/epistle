@@ -37,11 +37,43 @@ use std::path::{Path, PathBuf};
 
 use uuid::Uuid;
 
+use crate::directory_store::AccountId;
 use crate::storage::BlobAccount;
 use crate::util::path_containment::{contained, contained_subdir};
 
 /// The directory under the blob root that holds one partition per account.
 const PARTITIONS_DIR: &str = "accounts";
+
+/// The file inside a partition that records the identifier of the account it
+/// belongs to. It carries the same name as the marker of the account's
+/// mailbox (`accounts/<name>/account.id`) and holds the identifier and a
+/// newline.
+///
+/// A partition written before the identifier was recorded has no marker: it
+/// belongs to whoever holds the name, as it did before.
+pub(crate) const PARTITION_ID: &str = "account.id";
+
+/// Who the partition of an account belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Partition {
+	/// The partition records no identifier: it belongs to whoever holds the
+	/// name, as it did before the identifier was recorded.
+	Unclaimed,
+	/// The partition records the identifier of the account.
+	Claimed(AccountId),
+	/// The partition records the identifier of another account.
+	Foreign(AccountId),
+}
+
+impl Partition {
+	/// Whether the account may read the partition and write into it. A
+	/// partition that records another account's identifier holds blobs that
+	/// are not this account's: it is neither read nor written, and a removal
+	/// leaves it as it is.
+	pub(crate) fn is_ours(self) -> bool {
+		!matches!(self, Partition::Foreign(_))
+	}
+}
 
 /// The root of the blob store.
 pub(crate) fn blob_root(data_dir: &Path) -> PathBuf {
@@ -54,6 +86,69 @@ pub(crate) fn blob_root(data_dir: &Path) -> PathBuf {
 pub(crate) fn account_dir(data_dir: &Path, account: &BlobAccount) -> std::io::Result<PathBuf> {
 	let partitions = contained(data_dir, &blob_root(data_dir).join(PARTITIONS_DIR))?;
 	contained_subdir(&partitions, account.as_str())
+}
+
+/// The partition of `account` and who it belongs to: the account that holds
+/// the name now, the account the partition records, or another one.
+///
+/// A partition can only belong to another account when the account holds an
+/// identifier to tell it apart with: an account without one is told apart
+/// from its holder by the name alone, as before.
+pub(crate) fn partition_of(data_dir: &Path, account: &BlobAccount) -> Partition {
+	let Some(current) = account.id() else {
+		return Partition::Unclaimed;
+	};
+	let Some(recorded) = partition_id(data_dir, account) else {
+		return Partition::Unclaimed;
+	};
+	if recorded == current {
+		Partition::Claimed(recorded)
+	} else {
+		Partition::Foreign(recorded)
+	}
+}
+
+/// The identifier the partition of `account` records, when it records one.
+///
+/// A marker that is not a regular file, that is longer than a marker, that
+/// cannot be read or that does not hold an identifier records none: the
+/// partition then belongs to whoever holds the name, as it did before.
+pub(crate) fn partition_id(data_dir: &Path, account: &BlobAccount) -> Option<AccountId> {
+	let path = partition_marker(data_dir, account)?;
+	let meta = std::fs::symlink_metadata(&path).ok()?;
+	if !meta.is_file() || meta.len() > crate::storage::blob_backend::MAX_MARKER {
+		return None;
+	}
+	let text = std::fs::read_to_string(&path).ok()?;
+	text.trim().parse().ok()
+}
+
+/// `<data_dir>/blobs/accounts/<account>/account.id`: the marker of the
+/// partition, when the partition has a directory.
+fn partition_marker(data_dir: &Path, account: &BlobAccount) -> Option<PathBuf> {
+	let dir = account_dir(data_dir, account).ok()?;
+	Some(dir.join(PARTITION_ID))
+}
+
+/// Record the identifier of the account in its partition, when the partition
+/// records none yet.
+///
+/// The write is atomic and owner-only, so a reader sees the old marker or
+/// the new one and never half of one. An account without an identifier
+/// records none: the partition then belongs to whoever holds the name, as it
+/// did before.
+pub(crate) fn claim_partition(data_dir: &Path, account: &BlobAccount) -> std::io::Result<()> {
+	let Some(id) = account.id() else {
+		return Ok(());
+	};
+	let dir = account_dir(data_dir, account)?;
+	if partition_id(data_dir, account).is_some() {
+		return Ok(());
+	}
+	// The partition is made here: the marker and the blobs it holds live in
+	// the same directory.
+	std::fs::create_dir_all(&dir)?;
+	crate::storage::write_secret(&dir.join(PARTITION_ID), format!("{id}\n").as_bytes())
 }
 
 /// Where `account` keeps the file for `blob_id`: its partition, sharded the

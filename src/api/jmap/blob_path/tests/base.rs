@@ -243,3 +243,94 @@ fn a_blob_root_that_is_a_link_inside_the_data_dir_is_not_walked_either() {
 	std::os::unix::fs::symlink(&moved, blob_root(&data)).expect("symlink");
 	assert!(walk_shared(&data).is_empty(), "a link at blobs is not read");
 }
+
+/// The partition of `account` under `data_dir`, made when it is not there.
+fn partition_dir(data_dir: &std::path::Path, account: &BlobAccount) -> std::path::PathBuf {
+	let dir = account_dir(data_dir, account).expect("partition");
+	std::fs::create_dir_all(&dir).expect("partition");
+	dir
+}
+
+#[cfg(unix)]
+#[test]
+fn a_marker_that_is_a_link_records_no_identifier() {
+	// The link points at a regular file that holds an identifier, but the
+	// marker itself is not one: a partition that claims another account
+	// through a link is a partition that belongs to nobody.
+	let dir = tempfile::tempdir().expect("tempdir");
+	let earlier = AccountId::new();
+	let alice = BlobAccount::new_with_id("alice", Some(earlier)).expect("alice");
+	let partition = partition_dir(dir.path(), &alice);
+	let target = partition.join("elsewhere");
+	std::fs::write(&target, format!("{earlier}\n")).expect("target");
+	std::os::unix::fs::symlink(&target, partition.join(PARTITION_ID)).expect("link");
+	assert_eq!(
+		partition_id(dir.path(), &alice),
+		None,
+		"a link is not a marker"
+	);
+}
+
+#[test]
+fn a_marker_longer_than_a_marker_records_no_identifier() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let alice = BlobAccount::new_with_id("alice", Some(AccountId::new())).expect("alice");
+	let partition = partition_dir(dir.path(), &alice);
+	let recorded = AccountId::new();
+	std::fs::write(
+		partition.join(PARTITION_ID),
+		format!("{recorded}{}", " ".repeat(200)),
+	)
+	.expect("marker");
+	assert_eq!(
+		partition_id(dir.path(), &alice),
+		None,
+		"a marker longer than a marker records no identifier"
+	);
+}
+
+#[test]
+fn a_marker_that_holds_no_identifier_records_no_identifier() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let alice = BlobAccount::new_with_id("alice", Some(AccountId::new())).expect("alice");
+	let partition = partition_dir(dir.path(), &alice);
+	std::fs::write(partition.join(PARTITION_ID), b"not-an-identifier\n").expect("marker");
+	assert_eq!(
+		partition_id(dir.path(), &alice),
+		None,
+		"a marker that holds no identifier records none"
+	);
+}
+
+#[test]
+fn a_claim_leaves_the_partition_of_another_account_alone() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let earlier = AccountId::new();
+	let later = AccountId::new();
+	let owner = BlobAccount::new_with_id("alice", Some(earlier)).expect("alice");
+	let other = BlobAccount::new_with_id("alice", Some(later)).expect("alice");
+	claim_partition(dir.path(), &owner).expect("claim");
+	let marker = partition_dir(dir.path(), &owner).join(PARTITION_ID);
+	assert_eq!(
+		std::fs::read_to_string(&marker).expect("marker"),
+		format!("{earlier}\n")
+	);
+	// The account that took the name does not take the partition over.
+	claim_partition(dir.path(), &other).expect("claim");
+	assert_eq!(
+		std::fs::read_to_string(&marker).expect("marker"),
+		format!("{earlier}\n"),
+		"the marker of the partition is unchanged"
+	);
+}
+
+#[test]
+fn an_account_without_an_identifier_claims_no_partition() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let alice = BlobAccount::new("alice").expect("alice");
+	claim_partition(dir.path(), &alice).expect("claim");
+	assert!(
+		!dir.path().join("blobs/accounts/alice/account.id").exists(),
+		"no marker was written"
+	);
+}

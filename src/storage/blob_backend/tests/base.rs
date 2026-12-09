@@ -89,3 +89,150 @@ fn a_disk_backend_whose_folder_cannot_be_read_is_not_usable() {
 	let usable = rt.block_on(async move { backend.check_usable().await });
 	assert!(matches!(usable, Err(BlobError::Io(_))), "{usable:?}");
 }
+
+/// The partition of an account records the identifier of the account it
+/// belongs to: the account that takes the name later does not read what that
+/// one wrote, and nothing is written into the partition of another account.
+#[test]
+fn a_partition_of_another_account_is_neither_read_nor_written() {
+	let dir = tmp_data_dir();
+	let backend = FsBackend::new(dir.path().to_path_buf());
+	let rt = runtime();
+	let earlier = crate::directory_store::AccountId::new();
+	let later = crate::directory_store::AccountId::new();
+	let owner = BlobAccount::new_with_id("alice", Some(earlier)).expect("alice");
+	let other = BlobAccount::new_with_id("alice", Some(later)).expect("alice");
+	let blob_id = Uuid::now_v7();
+
+	let put = rt.block_on(async { backend.put(&owner, blob_id, "", b"mine").await });
+	assert!(put.is_ok(), "{put:?}");
+	// The partition records the identifier of the account that wrote it.
+	let marker = dir.path().join("blobs/accounts/alice/account.id");
+	assert_eq!(
+		std::fs::read_to_string(&marker).expect("marker"),
+		format!("{earlier}\n")
+	);
+
+	// The account that holds the partition reads its own blob.
+	let read = rt.block_on(async { backend.get(&owner, blob_id, "").await });
+	assert_eq!(read.expect("get"), Some(b"mine".to_vec()));
+
+	// Another account that took the name does not.
+	let read = rt.block_on(async { backend.get(&other, blob_id, "").await });
+	assert_eq!(
+		read.expect("get"),
+		None,
+		"the partition of another account is not read"
+	);
+
+	// And nothing is written into it.
+	let written = rt.block_on(async { backend.put(&other, Uuid::now_v7(), "", b"mine").await });
+	assert!(
+		written.is_err(),
+		"the partition of another account is not written"
+	);
+}
+
+/// Where the payload of `blob_id` lives in the partition of `account`.
+fn payload_path(
+	data_dir: &std::path::Path,
+	account: &BlobAccount,
+	blob_id: Uuid,
+) -> std::path::PathBuf {
+	crate::api::jmap::blob_path::account_path(data_dir, account, blob_id, "").expect("path")
+}
+
+/// Two accounts with the same name and different identifiers: the one that
+/// wrote the partition, and the one that took the name later.
+fn owner_and_other() -> (BlobAccount, BlobAccount) {
+	let earlier = crate::directory_store::AccountId::new();
+	let later = crate::directory_store::AccountId::new();
+	let owner = BlobAccount::new_with_id("alice", Some(earlier)).expect("alice");
+	let other = BlobAccount::new_with_id("alice", Some(later)).expect("alice");
+	(owner, other)
+}
+
+/// The removal of a blob is refused to the account that does not hold the
+/// partition: the blob of the account that wrote it stays.
+#[test]
+fn a_delete_by_another_account_leaves_the_blob_alone() {
+	let dir = tmp_data_dir();
+	let backend = FsBackend::new(dir.path().to_path_buf());
+	let rt = runtime();
+	let (owner, other) = owner_and_other();
+	let blob_id = Uuid::now_v7();
+
+	let put = rt.block_on(async { backend.put(&owner, blob_id, "", b"mine").await });
+	assert!(put.is_ok(), "{put:?}");
+
+	let deleted = rt.block_on(async { backend.delete(&other, blob_id, "").await });
+	assert!(deleted.is_ok(), "{deleted:?}");
+
+	let read = rt.block_on(async { backend.get(&owner, blob_id, "").await });
+	assert_eq!(
+		read.expect("get"),
+		Some(b"mine".to_vec()),
+		"the blob of the account that holds the partition stays"
+	);
+	assert!(
+		payload_path(dir.path(), &owner, blob_id).exists(),
+		"the file of the owner is still there"
+	);
+}
+
+/// The removal of an account is refused to the account that does not hold the
+/// partition: nothing of the partition is cleared.
+#[test]
+fn a_purge_by_another_account_leaves_the_partition_alone() {
+	let dir = tmp_data_dir();
+	let backend = FsBackend::new(dir.path().to_path_buf());
+	let rt = runtime();
+	let (owner, other) = owner_and_other();
+	let blob_id = Uuid::now_v7();
+
+	let put = rt.block_on(async { backend.put(&owner, blob_id, "", b"mine").await });
+	assert!(put.is_ok(), "{put:?}");
+
+	let removed = rt.block_on(async { backend.purge_account(&other).await });
+	assert_eq!(
+		removed.expect("purge"),
+		0,
+		"the partition of another account is not cleared"
+	);
+	assert!(
+		payload_path(dir.path(), &owner, blob_id).exists(),
+		"the file of the owner is still there"
+	);
+}
+
+/// A write is refused to the account that does not hold the partition: no
+/// file is written and the marker of the partition is left as it is.
+#[test]
+fn a_write_by_another_account_leaves_the_partition_alone() {
+	let dir = tmp_data_dir();
+	let backend = FsBackend::new(dir.path().to_path_buf());
+	let rt = runtime();
+	let (owner, other) = owner_and_other();
+	let blob_id = Uuid::now_v7();
+
+	let put = rt.block_on(async { backend.put(&owner, blob_id, "", b"mine").await });
+	assert!(put.is_ok(), "{put:?}");
+	let marker = dir.path().join("blobs/accounts/alice/account.id");
+	let before = std::fs::read(&marker).expect("marker");
+
+	let other_blob = Uuid::now_v7();
+	let written = rt.block_on(async { backend.put(&other, other_blob, "", b"theirs").await });
+	assert!(
+		written.is_err(),
+		"the partition of another account is not written"
+	);
+	assert!(
+		!payload_path(dir.path(), &other, other_blob).exists(),
+		"no file was written"
+	);
+	assert_eq!(
+		std::fs::read(&marker).expect("marker"),
+		before,
+		"the marker of the partition is unchanged"
+	);
+}
