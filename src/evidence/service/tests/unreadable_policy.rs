@@ -10,6 +10,7 @@ fn a_policy_that_reads_again_gives_its_rule_back() {
 		rules: vec![Rule {
 			scope: Scope::Account("notices".into()),
 			class: Some(MailClass::Transactional),
+			account_id: None,
 			mode: Mode::Full,
 			days: 2555,
 		}],
@@ -42,6 +43,7 @@ fn when_the_policy_cannot_be_read_the_rule_of_an_account_is_not_applied_to_whoev
 	policy.set(Rule {
 		scope: Scope::Tenant("sena".into()),
 		class: Some(MailClass::Personal),
+		account_id: None,
 		mode: Mode::Metadata,
 		days: 90,
 	});

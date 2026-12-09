@@ -89,6 +89,7 @@ async fn an_outcome_keeps_the_retention_of_its_acceptance_not_the_policy_of_the_
 	policy.set(Rule {
 		scope: Scope::Server,
 		class: Some(MailClass::Transactional),
+		account_id: None,
 		mode: Mode::Metadata,
 		days: 30,
 	});
