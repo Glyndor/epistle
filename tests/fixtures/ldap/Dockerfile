@@ -15,6 +15,6 @@
 # the parent script ends each boot by `rm -rf`ing `assets/config`,
 # which is why this Dockerfile exists and the workflow builds the
 # image rather than bind-mounting the LDIF.
-FROM docker.io/osixia/openldap@sha256:3f68751292b43564a2586fc29fb7337573e2dad692b92d4e78e49ad5c22e567b
+FROM docker.io/osixia/openldap@sha256:b804ae8b3f3e50be7315916e929ad7b21897a2f7eb3a482096967f509c61d264
 
 COPY seed.ldif /container/service/slapd/assets/config/bootstrap/ldif/seed.ldif
