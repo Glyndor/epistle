@@ -3,6 +3,10 @@
 //! names it. A listing that fails, or one past the limits of the backend, is
 //! an error and stops the deletion: a bucket that could not be walked is not
 //! an empty one.
+//!
+//! The two passes are separate on purpose: a partition that records another
+//! account's identifier is not this account's to clear, while the shared pool
+//! is keyed by the name of the account and is.
 
 use std::sync::Arc;
 
@@ -15,9 +19,12 @@ use super::{BlobAccount, BoxFuture, Inner, S3Backend};
 const SUFFIXES: [&str; 3] = [".type", "", ".owner"];
 
 impl S3Backend {
-	/// Delete the objects of the partition of `account` and the shared blobs
-	/// recorded as its, and say how many payloads went.
-	pub(super) fn purge(inner: Arc<Inner>, account: BlobAccount) -> BoxFuture<'static, u64> {
+	/// Delete the objects of the partition of `account`: its payloads, their
+	/// sidecars and the marker of the partition. Say how many payloads went.
+	pub(super) fn purge_partition(
+		inner: Arc<Inner>,
+		account: BlobAccount,
+	) -> BoxFuture<'static, u64> {
 		Box::pin(async move {
 			// Keys come back from the listing as the store holds them, decoded;
 			// a key sent in a request is the encoded form, as `key` builds it.
@@ -33,6 +40,16 @@ impl S3Backend {
 					removed += 1;
 				}
 			}
+			Ok(removed)
+		})
+	}
+
+	/// Delete the blobs of the shared pool older versions wrote whose
+	/// `.owner` sidecar names `account`, with their `.type` and `.owner`
+	/// sidecars. Say how many payloads went.
+	pub(super) fn purge_shared(inner: Arc<Inner>, account: BlobAccount) -> BoxFuture<'static, u64> {
+		Box::pin(async move {
+			let mut removed = 0u64;
 			// The shared pool: bare ids at the root. Each `.owner` is read, and
 			// the blob goes only when it names this account.
 			let owners = Self::list_keys(&inner, |key| shared_stem(key).is_some()).await?;
@@ -62,7 +79,11 @@ fn shared_stem(key: &str) -> Option<Uuid> {
 	Uuid::parse_str(key.strip_suffix(".owner")?).ok()
 }
 
-/// Whether the object `name` of a partition is a payload, not a sidecar.
+/// Whether the object `name` of a partition is a payload, not a sidecar and
+/// not the marker of the partition.
 fn is_payload(name: &str) -> bool {
-	!name.ends_with(".type") && !name.ends_with(".owner") && !name.contains('/')
+	!name.ends_with(".type")
+		&& !name.ends_with(".owner")
+		&& !name.contains('/')
+		&& name != crate::api::jmap::blob_path::PARTITION_ID
 }

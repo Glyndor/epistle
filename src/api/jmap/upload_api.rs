@@ -250,9 +250,13 @@ pub async fn upload(
 	};
 	// The blob goes into the account's partition. An account whose name is
 	// not one plain path component cannot have one, so the upload fails
-	// rather than landing anywhere shared.
+	// rather than landing anywhere shared. The partition carries the
+	// identifier the account holds, so that the account that takes the name
+	// later does not read what this one wrote.
 	let backend = state.blob_backend();
-	let Some(partition) = crate::storage::BlobAccount::new(&account) else {
+	let Some(partition) =
+		crate::storage::BlobAccount::new_with_id(&account, state.store().account_id(&account))
+	else {
 		return jmap_error(
 			StatusCode::INTERNAL_SERVER_ERROR,
 			"serverFail",

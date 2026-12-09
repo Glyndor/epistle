@@ -69,6 +69,11 @@ impl BlobBackend for FsBackend {
 		let suffix = suffix.to_string();
 		let inner = self.inner.clone();
 		Box::pin(async move {
+			// A partition that records another account's identifier holds
+			// blobs that are not this account's: they are not read.
+			if !blob_path::partition_of(&inner.data_dir, &account).is_ours() {
+				return Ok(None);
+			}
 			// The account's partition first, then the shared pool an older
 			// version wrote. Another account's partition is never looked at.
 			let partitioned = blob_path::account_path(&inner.data_dir, &account, id, &suffix)?;
@@ -98,6 +103,18 @@ impl BlobBackend for FsBackend {
 		let payload = bytes.to_vec();
 		let inner = self.inner.clone();
 		Box::pin(async move {
+			// A partition that records another account's identifier belongs
+			// to another account: nothing is written into it.
+			if !blob_path::partition_of(&inner.data_dir, &account).is_ours() {
+				return Err(BlobError::Io(std::io::Error::new(
+					std::io::ErrorKind::PermissionDenied,
+					"the blob partition belongs to another account",
+				)));
+			}
+			// The partition records the account it belongs to, so that the
+			// account that takes the name later does not read what this one
+			// wrote.
+			blob_path::claim_partition(&inner.data_dir, &account)?;
 			// Always into the account's partition: writing to the shared
 			// pool would put the blob back where every account's name can
 			// reach it, held back only by its sidecar.
@@ -115,6 +132,13 @@ impl BlobBackend for FsBackend {
 		let suffix = suffix.to_string();
 		let inner = self.inner.clone();
 		Box::pin(async move {
+			// A partition that records another account's identifier holds
+			// blobs that are not this account's: they are not removed. The
+			// answer is the one `get` gives for it — the blob is not there
+			// for this account — so nothing is deleted.
+			if !blob_path::partition_of(&inner.data_dir, &account).is_ours() {
+				return Ok(());
+			}
 			// Remove every copy this account could be served: its partition,
 			// and the sharded and flat locations of the shared pool, so a
 			// stale older copy cannot shadow the deletion.
@@ -157,6 +181,14 @@ impl BlobBackend for FsBackend {
 	fn purge_account(&self, account: &BlobAccount) -> BoxFuture<'static, u64> {
 		let account = account.clone();
 		let inner = self.inner.clone();
-		Box::pin(async move { purge::account(&inner.data_dir, &account).map_err(BlobError::Io) })
+		Box::pin(async move {
+			// The partition is cleared only when it belongs to the account: a
+			// partition that records another identifier holds another
+			// account's blobs, and a removal is not what gets rid of them.
+			if !blob_path::partition_of(&inner.data_dir, &account).is_ours() {
+				return Ok(0);
+			}
+			purge::account(&inner.data_dir, &account).map_err(BlobError::Io)
+		})
 	}
 }

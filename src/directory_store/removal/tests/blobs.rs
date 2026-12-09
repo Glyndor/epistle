@@ -52,10 +52,41 @@ fn partitioned(dir: &Path, account: &str) -> Uuid {
 	id
 }
 
+/// The same, in the partition of the account that holds `id`: the partition
+/// records the identifier of the account it belongs to.
+fn partitioned_with_id(dir: &Path, account: &str, id: crate::directory_store::AccountId) -> Uuid {
+	let blob = Uuid::now_v7();
+	let partition = BlobAccount::new_with_id(account, Some(id)).expect("account");
+	let payload = blob_path::account_path(dir, &partition, blob, "").expect("path");
+	std::fs::create_dir_all(payload.parent().expect("parent")).expect("mkdir");
+	std::fs::write(&payload, b"payload").expect("payload");
+	std::fs::write(sidecar(&payload, ".owner"), account).expect("owner");
+	let partition_dir = blob_path::account_dir(dir, &partition).expect("partition");
+	std::fs::write(partition_dir.join("account.id"), format!("{id}\n")).expect("marker");
+	blob
+}
+
 async fn readable(dir: &Path, account: &str, id: Uuid) -> bool {
 	let backend = FsBackend::new(dir.to_path_buf());
 	let account = BlobAccount::new(account).expect("account");
 	backend.get(&account, id, "").await.expect("get").is_some()
+}
+
+/// Whether the blob is readable by the account that holds `id` under the
+/// name `account`.
+async fn readable_with_id(
+	dir: &Path,
+	account: &str,
+	id: crate::directory_store::AccountId,
+	blob: Uuid,
+) -> bool {
+	let backend = FsBackend::new(dir.to_path_buf());
+	let account = BlobAccount::new_with_id(account, Some(id)).expect("account");
+	backend
+		.get(&account, blob, "")
+		.await
+		.expect("get")
+		.is_some()
 }
 
 #[tokio::test]
@@ -225,4 +256,54 @@ async fn a_blob_store_that_cannot_be_listed_stops_the_removal_before_anything_is
 	assert_eq!(app_passwords.list().len(), 1, "app password stays");
 	assert!(dir.path().join("accounts/dora/new/first.eml").exists());
 	assert_eq!(blobs.purges.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_blob_of_an_account_is_not_readable_by_the_account_that_takes_its_name() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let (store, spool) = store_and_spool(dir.path());
+	seed(dir.path(), &store, &spool, "dora");
+	let id = store.account_id("dora").expect("identifier");
+	let own = partitioned_with_id(dir.path(), "dora", id);
+
+	remove_account(&store, &spool, dir.path(), "dora", QueuePolicy::Drain, None)
+		.await
+		.expect("remove");
+
+	// The account that takes the name holds another identifier.
+	seed(dir.path(), &store, &spool, "dora");
+	let other = store.account_id("dora").expect("identifier");
+	assert_ne!(other, id, "the name was given to another account");
+	assert!(
+		!readable_with_id(dir.path(), "dora", other, own).await,
+		"the blob of the removed account is not read by the new one"
+	);
+}
+
+#[tokio::test]
+async fn a_partition_of_another_account_is_neither_read_nor_written() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let (store, spool) = store_and_spool(dir.path());
+	seed(dir.path(), &store, &spool, "dora");
+	let id = store.account_id("dora").expect("identifier");
+	let own = partitioned_with_id(dir.path(), "dora", id);
+	let other = crate::directory_store::AccountId::new();
+
+	// The account that holds another identifier does not read the partition.
+	assert!(
+		!readable_with_id(dir.path(), "dora", other, own).await,
+		"the partition of another account is not read"
+	);
+
+	// And nothing is written into it.
+	let backend = FsBackend::new(dir.path().to_path_buf());
+	let partition = BlobAccount::new_with_id("dora", Some(other)).expect("account");
+	let written = backend.put(&partition, Uuid::now_v7(), "", b"mine").await;
+	assert!(
+		written.is_err(),
+		"the partition of another account is not written"
+	);
+
+	// The account that holds the partition reads and writes it.
+	assert!(readable_with_id(dir.path(), "dora", id, own).await);
 }

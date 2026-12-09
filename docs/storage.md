@@ -207,6 +207,31 @@ A rule written by `epistle evidence policy set` has no identifier: the command
 works on the policy alone and does not read the directory of the accounts. The
 pass that fills the old records gives it one at the next start of the server.
 
+### Identifier in the blob partition
+
+Each account's uploaded blobs live in their own partition, and the partition
+records the identifier of the account it belongs to in a marker file inside it:
+`blobs/accounts/<name>/account.id`, holding the identifier and a newline. The
+directory is named after the account and stays it, so no blob moves and no file
+under the data directory changes shape. With `[storage.blobs]` set to S3 the
+marker is an object of the partition, `accounts/<name>/account.id`, beside the
+blobs.
+
+The partition belongs to the account that holds the name now:
+
+- a partition that records no identifier belongs to whoever holds the name, as
+  it did before: a partition written before the marker existed is not claimed
+  until an account that has an identifier writes into it;
+- a partition that records the identifier of the account is that account's: it
+  is read and written by it;
+- a partition that records another identifier holds the blobs of another
+  account: it is not read, nothing is written into it, and the removal of the
+  account that holds the name leaves it as it is.
+
+The name of the account is still what the partition is named after, and the
+`.owner` sidecar of each blob still names the account: the marker tells the two
+apart where the name alone cannot.
+
 ### Records that name an account
 
 Masked addresses (`masked.json`), app passwords (`app_passwords.toml`) and API
@@ -258,6 +283,9 @@ queue one envelope at a time.
   signed evidence records and the evidence class bindings are not filled: they
   hold no identifier to fill, or cannot take one without breaking an older
   release.
+- The blob partitions are not filled either: a partition that records no
+  identifier belongs to whoever holds the name, and the first write of an
+  account that has one claims it.
 
 ### Identifier in the satellite folders
 
@@ -411,7 +439,8 @@ none of it:
   objects of its partition and the shared keys it owns in the bucket. A store
   that cannot be listed, read or deleted from stops the removal; the walk of
   the bucket is bounded by the limits of the backend, so a bucket past them
-  stops it too;
+  stops it too. A partition that records another identifier holds the blobs of
+  another account and is left as it is;
 - its masked addresses, app passwords and the API keys bound to it;
 - its per-account suppression list and correspondent markers;
 - the mail it queued and the mail it holds back by undo send, as the queue

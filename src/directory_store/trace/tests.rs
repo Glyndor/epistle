@@ -373,3 +373,48 @@ fn a_new_account_with_a_purged_name_gets_no_mask_of_the_old_one() {
 	assert!(masked.list_for_account("bob").is_empty());
 	assert_eq!(masked.list_for_account("carol").len(), 1);
 }
+
+#[test]
+fn the_partition_of_another_account_names_the_identifier_it_records() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	make(dir.path(), "blobs/accounts/bobtrace");
+	let earlier = crate::directory_store::AccountId::new();
+	let later = crate::directory_store::AccountId::new();
+	// The partition records the identifier of the account that held the name.
+	std::fs::write(
+		dir.path().join("blobs/accounts/bobtrace/account.id"),
+		format!("{earlier}\n"),
+	)
+	.expect("marker");
+
+	// The account that holds the name now holds another identifier: the
+	// partition names the one it belongs to.
+	crate::log_id::set_for_tests("bobtrace", later);
+	assert_eq!(
+		found(dir.path(), "bobtrace").expect("found"),
+		[format!(
+			"blobs/accounts/bobtrace (of the account {earlier})"
+		)]
+	);
+
+	// The account the partition belongs to reads it as its own.
+	crate::log_id::set_for_tests("bobtrace", earlier);
+	assert_eq!(
+		found(dir.path(), "bobtrace").expect("found"),
+		["blobs/accounts/bobtrace"]
+	);
+}
+
+#[test]
+fn a_partition_without_a_marker_is_named_as_it_always_was() {
+	// A partition written before the identifier was recorded has no marker:
+	// it belongs to whoever holds the name, and the label says nothing more.
+	let dir = tempfile::tempdir().expect("tempdir");
+	make(dir.path(), "blobs/accounts/bobnomarker");
+	crate::log_id::set_for_tests("bobnomarker", crate::directory_store::AccountId::new());
+
+	assert_eq!(
+		found(dir.path(), "bobnomarker").expect("found"),
+		["blobs/accounts/bobnomarker"]
+	);
+}
