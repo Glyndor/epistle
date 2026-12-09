@@ -19,6 +19,7 @@ fn rule(tenant: &str, mode: Mode, days: u32) -> Rule {
 	Rule {
 		scope: Scope::Tenant(tenant.to_string()),
 		class: Some(MailClass::Transactional),
+		account_id: None,
 		mode,
 		days,
 	}

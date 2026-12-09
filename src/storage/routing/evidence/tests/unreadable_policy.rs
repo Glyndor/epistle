@@ -16,6 +16,7 @@ fn full_for_notices() -> Policy {
 		rules: vec![Rule {
 			scope: Scope::Account("notices".into()),
 			class: Some(MailClass::Transactional),
+			account_id: None,
 			mode: Mode::Full,
 			days: DAYS,
 		}],

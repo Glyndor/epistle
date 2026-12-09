@@ -28,6 +28,7 @@ fn submit(dir: &std::path::Path, recipients: &[&str]) -> uuid::Uuid {
 	policy.set(Rule {
 		scope: Scope::Server,
 		class: Some(MailClass::Transactional),
+		account_id: None,
 		mode: Mode::Full,
 		days: 30,
 	});

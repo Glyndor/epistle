@@ -461,9 +461,14 @@ pub async fn remove_account_on(
 	// refuses it once the name belongs to another account.
 	crate::api::oauth::forget_account(data_dir, name, reserved.id).map_err(StoreError::Io)?;
 
-	// The retention rules written for this account alone.
-	crate::evidence::policy::forget_account(&crate::evidence::service::root_of(data_dir), name)
-		.map_err(StoreError::Io)?;
+	// The retention rules written for this account alone. The rules of
+	// another account of the same name are not this account's rules and stay.
+	crate::evidence::policy::forget_account(
+		&crate::evidence::service::root_of(data_dir),
+		name,
+		reserved.id,
+	)
+	.map_err(StoreError::Io)?;
 
 	// The mailbox and the directory row go together, under the account's
 	// admission lock and with nothing awaited between them. A delivery

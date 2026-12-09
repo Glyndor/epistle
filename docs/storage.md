@@ -184,6 +184,29 @@ reply markers under `accounts/<name>/.vacation/`, the signed evidence records
 and `class-bindings.json` (which refuses unknown fields) are not covered by this
 field.
 
+### Identifier in the retention rules
+
+The rules of the evidence policy that name an account also keep its identifier,
+in an optional `account_id` field written beside the name. The name stays the
+key and every read still goes through it, so an installation with existing data
+keeps working and a release that predates the field reads the same file: it does
+not know the field and ignores it, and a rule of an account with no identifier
+is written exactly as before.
+
+Where a name read back could hand a rule to a later account of the same name,
+the identifiers are compared: a rule written for the account that held the name
+before does not apply to the account that holds it now, and the removal of an
+account drops the rules that apply to it and leaves the rules of another account
+of the same name, which are not its rules to drop. When either side has no
+identifier the name alone decides, as it did before. A rule of an account that
+has no identifier, or that was written before the field existed, keeps applying
+by name until the pass that fills the old records gives it the identifier the
+account holds now.
+
+A rule written by `epistle evidence policy set` has no identifier: the command
+works on the policy alone and does not read the directory of the accounts. The
+pass that fills the old records gives it one at the next start of the server.
+
 ### Records that name an account
 
 Masked addresses (`masked.json`), app passwords (`app_passwords.toml`) and API
@@ -209,12 +232,13 @@ account without an identifier is read by name, as before.
 When `serve` starts, after the SQL and LDAP directories are loaded, one pass
 gives the records that have no identifier the one their account holds at that
 moment. It covers the app passwords, the API keys bound to an account, the
-masked addresses, the envelopes of the queue, the vacation settings and the
-delivery log. The app passwords, the API keys and the masked addresses are
-filled before the server starts to read them; the queue, the vacation settings
-and the delivery log are filled in the background. Each store is filled apart
-from the others and in its own atomic write: the whole file is replaced under
-its lock, or for the queue one envelope at a time.
+masked addresses, the retention rules of the evidence policy, the envelopes of
+the queue, the vacation settings and the delivery log. The app passwords, the
+API keys, the masked addresses and the retention rules are filled before the
+server starts to read them; the queue, the vacation settings and the delivery
+log are filled in the background. Each store is filled apart from the others and
+in its own atomic write: the whole file is replaced under its lock, or for the
+queue one envelope at a time.
 
 - A record that already holds an identifier is never rewritten, and an account
   that has no identifier gives none. The pass issues no identifier of its own.
@@ -397,7 +421,7 @@ none of it:
 - the refresh tokens granted to it in `oauth_refresh.json`, found both by its
   name and by its identifier (see below), and the retention rules written for
   it alone in `evidence/policy.json` (the rules of its tenant and of the server
-  stay);
+  stay, and so do the rules of another account of the same name);
 - its JMAP push subscriptions, kept in memory under its name and identifier;
 - last, its row in `accounts.toml`, whose identifier is retired with a
   tombstone in the same write.
