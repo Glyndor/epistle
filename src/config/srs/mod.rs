@@ -55,6 +55,30 @@ impl super::Config {
 		self.srs_secret.is_some() || !self.srs_domain.is_empty()
 	}
 
+	/// Whether a message forwarded by an account of `domain` can have its
+	/// sender rewritten: the domain has a secret of its own, or the
+	/// server-wide one signs it. `SrsKeys::forward` falls back to the
+	/// server-wide secret when the domain has no entry of its own, so a
+	/// domain with neither keeps the original sender.
+	pub fn srs_usable_for(&self, domain: &str) -> bool {
+		self.srs_secret.is_some() || self.srs_domain(domain).is_some()
+	}
+
+	/// What an operator has to do for a message forwarded by an account of
+	/// `domain` to have its sender rewritten, or `None` when the domain
+	/// already has a secret to sign it with. The sentence names the
+	/// domain, so the operator knows which `[[srs_domain]]` entry to add.
+	pub fn srs_forward_refusal(&self, domain: &str) -> Option<String> {
+		if self.srs_usable_for(domain) {
+			return None;
+		}
+		Some(format!(
+			"the domain {domain} has no SRS secret: set `srs_secret` or add a `[[srs_domain]]` \
+			 entry with `name = \"{domain}\"` to the config first; without SRS a forwarded copy \
+			 keeps the original sender and fails SPF at the next hop"
+		))
+	}
+
 	/// The keys SRS signs and verifies with, built from the configuration.
 	pub fn srs_keys(&self) -> crate::queue::srs::SrsKeys {
 		use crate::queue::srs::{Srs, SrsKeys};
