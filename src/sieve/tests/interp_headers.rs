@@ -299,3 +299,67 @@ fn the_field_count_is_never_below_the_headers_the_interpreter_reads() {
 		);
 	}
 }
+
+/// A message whose only header is a `Subject` holding `value` as it arrived.
+fn subject(value: &str) -> Vec<u8> {
+	format!("Subject: {value}\r\n\r\nb\r\n").into_bytes()
+}
+
+#[test]
+fn an_encoded_subject_is_compared_as_the_text_it_carries() {
+	// The value is the base64 of "Factura" (RFC 2047) and the test looks
+	// for "factura": it is the decoded text that is compared, not the
+	// base64 the header carries.
+	let raw = subject("=?utf-8?B?RmFjdHVyYQ==?=");
+	let (outcome, _) = run(
+		"if header :contains \"subject\" \"factura\" { fileinto \"Junk\"; }",
+		&raw,
+	);
+	assert_eq!(outcome.fileinto, vec!["Junk".to_string()]);
+}
+
+#[test]
+fn an_encoded_subject_is_compared_exactly_too() {
+	// `:is` on the decoded text, which carries the accent.
+	let raw = subject("=?utf-8?Q?Pago_de_n=C3=B3mina?=");
+	assert!(discarded(
+		"if header :is \"subject\" \"pago de nómina\" { discard; }",
+		&raw
+	));
+}
+
+#[test]
+fn a_wildcard_matches_the_decoded_text() {
+	// `:matches` over a latin-1 subject.
+	let raw = subject("=?iso-8859-1?Q?caf=E9?=");
+	assert!(discarded(
+		"if header :matches \"subject\" \"caf*\" { discard; }",
+		&raw
+	));
+}
+
+#[test]
+fn a_malformed_encoded_word_is_compared_as_it_came() {
+	// The word cannot be decoded: it is compared as it arrived, and the
+	// run has nothing to say about it.
+	let raw = subject("=?utf-8?B?!!!?=");
+	let (outcome, _) = run(
+		"if header :contains \"subject\" \"=?utf-8?B?!!!?=\" { discard; }",
+		&raw,
+	);
+	assert!(outcome.discarded, "{outcome:?}");
+	assert!(!outcome.aborted, "{outcome:?}");
+	assert!(!discarded(
+		"if header :contains \"subject\" \"factura\" { discard; }",
+		&raw
+	));
+}
+
+#[test]
+fn a_plain_subject_is_compared_as_it_came() {
+	let raw = subject("Factura");
+	assert!(discarded(
+		"if header :contains \"subject\" \"factura\" { discard; }",
+		&raw
+	));
+}
