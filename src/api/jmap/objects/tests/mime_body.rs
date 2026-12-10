@@ -117,3 +117,12 @@ fn mime_body_named_attachment_still_counts_next_to_a_cid_image() {
 		"a real attachment must count even when another part is a cid image"
 	);
 }
+
+#[test]
+fn mime_body_preview_strips_invisible_filler() {
+	let raw = format!(
+		"Content-Type: text/plain; charset=utf-8\r\n\r\n{}Real text",
+		"\u{200c} ".repeat(40)
+	);
+	assert_eq!(email(raw.as_bytes())["preview"], json!("Real text"));
+}

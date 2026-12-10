@@ -304,17 +304,11 @@ fn data_item(
 /// Maximum characters in a PREVIEW snippet (RFC 8970 recommends ~200).
 const PREVIEW_LEN: usize = 200;
 
-/// Build a short PREVIEW snippet (RFC 8970) from a raw message: take the body
-/// after the header block, collapse whitespace, and truncate. Quotes and
-/// backslashes are escaped so the result is a valid IMAP quoted string.
+/// Build a short PREVIEW snippet (RFC 8970) from the decoded JMAP preview,
+/// collapse whitespace, and truncate. Quotes and backslashes are escaped so
+/// the result is a valid IMAP quoted string.
 fn preview_text(raw: &[u8]) -> String {
-	let text = String::from_utf8_lossy(raw);
-	// The body starts after the first blank line (CRLF or LF).
-	let body = text
-		.split_once("\r\n\r\n")
-		.or_else(|| text.split_once("\n\n"))
-		.map(|(_, body)| body)
-		.unwrap_or(&text);
+	let body = crate::api::jmap::objects::mime::preview_of(raw);
 
 	let mut preview = String::with_capacity(PREVIEW_LEN);
 	let mut last_was_space = false;

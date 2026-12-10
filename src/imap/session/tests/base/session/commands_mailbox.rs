@@ -230,3 +230,65 @@ fn fetch_preview_returns_collapsed_snippet() {
 		"{response}"
 	);
 }
+
+#[test]
+fn fetch_preview_decodes_multipart_quoted_printable() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	deliver(
+		dir.path(),
+		b"Content-Type: multipart/alternative; boundary=preview-boundary\r\n\r\n--preview-boundary\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\ncaf=C3=A9 con leche\r\n--preview-boundary\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>caf&eacute; con leche</p>\r\n--preview-boundary--\r\n",
+	);
+	let mut session = logged_in(dir.path());
+	session.command_line("a2 SELECT INBOX");
+	let output = session.command_line("a3 FETCH 1 (PREVIEW)");
+	let response = text(&output);
+	assert!(
+		response.contains("PREVIEW \"café con leche\""),
+		"{response}"
+	);
+	assert!(!response.contains("--preview-boundary"), "{response}");
+	assert!(!response.contains("Content-Type"), "{response}");
+}
+
+#[test]
+fn fetch_preview_decodes_base64() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	deliver(
+		dir.path(),
+		b"Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\naG9sYSBtdW5kbw==\r\n",
+	);
+	let mut session = logged_in(dir.path());
+	session.command_line("a2 SELECT INBOX");
+	let output = session.command_line("a3 FETCH 1 (PREVIEW)");
+	let response = text(&output);
+	assert!(response.contains("PREVIEW \"hola mundo\""), "{response}");
+}
+
+#[test]
+fn fetch_preview_renders_html_as_text() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	deliver(
+		dir.path(),
+		b"Content-Type: text/html; charset=utf-8\r\n\r\n<p>Hola <b>mundo</b></p>",
+	);
+	let mut session = logged_in(dir.path());
+	session.command_line("a2 SELECT INBOX");
+	let output = session.command_line("a3 FETCH 1 (PREVIEW)");
+	let response = text(&output);
+	assert!(response.contains("PREVIEW \"Hola mundo\""), "{response}");
+}
+
+#[test]
+fn fetch_preview_strips_invisible_filler() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let raw = format!(
+		"Content-Type: text/plain; charset=utf-8\r\n\r\n{}Real text",
+		"\u{200c} ".repeat(40)
+	);
+	deliver(dir.path(), raw.as_bytes());
+	let mut session = logged_in(dir.path());
+	session.command_line("a2 SELECT INBOX");
+	let output = session.command_line("a3 FETCH 1 (PREVIEW)");
+	let response = text(&output);
+	assert!(response.contains("PREVIEW \"Real text\""), "{response}");
+}

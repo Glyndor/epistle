@@ -124,6 +124,12 @@ pub(super) fn preview(message: &Message<'_>, text: &[&Value]) -> String {
 		.collect::<Vec<_>>()
 		.join(" ")
 		.chars()
+		.filter(|&ch| !crate::antispam::scoring_text::read::is_invisible(ch))
+		.collect::<String>()
+		.split_whitespace()
+		.collect::<Vec<_>>()
+		.join(" ")
+		.chars()
 		.take(256)
 		.collect()
 }
