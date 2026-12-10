@@ -34,7 +34,7 @@
 use super::attachments::walk::{self, Limits, MAX_HEADER_BYTES};
 use super::training_queue::MAX_TRAINING_BYTES;
 
-mod read;
+pub(crate) mod read;
 
 /// Most decoded bytes the walk produces for one message. Decoded text parts
 /// are held in memory while the message is read.

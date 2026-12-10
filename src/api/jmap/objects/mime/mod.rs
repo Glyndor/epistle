@@ -55,6 +55,17 @@ pub(super) fn email_body(id: &str, raw: &[u8], args: &Value) -> Value {
 	result
 }
 
+/// The preview of a raw message, as JMAP shows it: the first text parts
+/// decoded, HTML as text, whitespace collapsed, capped at 256 characters.
+pub(crate) fn preview_of(raw: &[u8]) -> String {
+	let Some(message) = parse(raw) else {
+		return String::new();
+	};
+	let tree = part_tree("", &message);
+	let (text, _, _) = body::lists(&tree);
+	body::preview(&message, &text)
+}
+
 fn project(mut value: Value, args: &Value) -> Value {
 	let properties = args.get("bodyProperties").and_then(Value::as_array);
 	let mut pending = vec![&mut value];
