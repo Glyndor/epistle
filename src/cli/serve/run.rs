@@ -30,22 +30,13 @@ pub fn run_from(config: Config, role: ServeRole, path: Option<std::path::PathBuf
 			return ExitCode::FAILURE;
 		}
 	};
-	// Initialise tracing inside the runtime so the OTLP batch exporter (if any)
-	// can spawn its background task. The provider is held for a clean shutdown.
-	let _guard = runtime.enter();
-	let otel_provider = crate::cli::trace::init_tracing(&config);
+	crate::cli::trace::init_tracing(&config);
 
 	let result = match role {
 		ServeRole::Certs => runtime.block_on(super::certs::serve(config)),
 		ServeRole::All | ServeRole::Mail => runtime.block_on(serve(config, role, path)),
 	};
 
-	// Flush any buffered spans to the collector before exiting.
-	if let Some(provider) = otel_provider
-		&& let Err(error) = provider.shutdown()
-	{
-		tracing::warn!(%error, "otel provider shutdown failed");
-	}
 	match result {
 		Ok(()) => ExitCode::SUCCESS,
 		Err(error) => {
