@@ -2060,12 +2060,9 @@ configured per-account limit, and the operator manages bucket lifecycle on
 the S3 side.
 
 ### `[otel]`
-OpenTelemetry trace export. Present enables exporting tracing spans over OTLP/HTTP to a collector.
+Ignored. epistle exported traces over OTLP/HTTP through this section up to 0.18.1, and no longer does. A configuration that still has the section loads, and `serve` warns that it does nothing; remove the section to silence the warning.
 
-| Key | Meaning |
-|---|---|
-| `endpoint` | OTLP/HTTP endpoint of the collector (e.g. `http://localhost:4318`). |
-| `service_name` | `service.name` resource attribute (default `epistle`). |
+The keys are still checked when the section is present: `endpoint` is required, `service_name` is optional, and any other key is refused.
 
 ### `[dns]`
 DNS provider for record automation (DKIM rotation, MTA-STS, TLS-RPT,

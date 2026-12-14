@@ -1,19 +1,21 @@
-//! OpenTelemetry trace export configuration.
+//! The `[otel]` section, kept so a configuration that has it still loads.
 
 use serde::Deserialize;
 
-/// OTLP trace export. Present enables exporting tracing spans to a collector.
+/// The former OTLP trace export. epistle no longer exports traces: the section
+/// is still read, so a configuration that has it keeps loading, and `serve`
+/// warns that it is ignored.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Otel {
-	/// OTLP/HTTP endpoint of the collector (e.g. `http://localhost:4318`).
+	/// Formerly the OTLP/HTTP endpoint of the collector. Still required when the section is present.
 	pub endpoint: String,
-	/// `service.name` resource attribute reported to the collector.
+	/// Formerly the `service.name` resource attribute.
 	#[serde(default = "default_service_name")]
 	pub service_name: String,
 }
 
-/// Default OpenTelemetry `service.name`.
+/// Default of `service_name`.
 fn default_service_name() -> String {
 	"epistle".to_string()
 }
