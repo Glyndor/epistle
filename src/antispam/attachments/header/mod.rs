@@ -51,6 +51,9 @@ pub struct PartHeader {
 	pub other_encodings: Vec<Encoding>,
 	/// The charsets every `Content-Type` declares, lower case, distinct.
 	pub charsets: Vec<String>,
+	/// Every parameter every `Content-Type` declares, the name lower case
+	/// and the value as it is declared, the first of each name only.
+	pub content_type_params: Vec<(String, String)>,
 	/// The multipart boundary, when the part is a usable multipart.
 	pub boundary: Option<Vec<u8>>,
 	/// Two readers could see this part differently.
@@ -195,6 +198,16 @@ pub fn parse(block: &[u8]) -> PartHeader {
 			charsets.push(name);
 		}
 	}
+	// Every parameter of every `Content-Type`, the first of each name: the
+	// readers follow the first declaration, as clients do.
+	let mut content_type_params: Vec<(String, String)> = Vec::new();
+	for (name, value) in types.iter().flat_map(|ct| ct.attributes()) {
+		let name = name.trim_end_matches('*').to_ascii_lowercase();
+		if !content_type_params.iter().any(|(seen, _)| *seen == name) {
+			content_type_params.push((name, value.to_string()));
+		}
+	}
+
 	let multipart = declared_type.starts_with("multipart/");
 	let boundary = types
 		.first()
@@ -235,6 +248,7 @@ pub fn parse(block: &[u8]) -> PartHeader {
 		encoding,
 		other_encodings,
 		charsets,
+		content_type_params,
 		boundary,
 		ambiguous,
 	}

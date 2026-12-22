@@ -79,32 +79,31 @@ fn collect_leaves<'a>(part: &'a Value, selected: &mut Vec<&'a Value>) {
 
 fn decoded_text(part: &MessagePart<'_>) -> (String, bool) {
 	let octets = super::decoded_octets(part);
-	let charset = part
-		.content_type()
-		.and_then(|ct| ct.attribute("charset"))
-		.unwrap_or("us-ascii");
-	let utf8 = matches!(
-		charset.to_ascii_lowercase().as_str(),
-		"utf-8"
-			| "utf8"
-			| "unicode11utf8"
-			| "unicode20utf8"
-			| "x-unicode20utf8"
-			| "unicode-1-1-utf-8"
-	);
-	let (content, charset_problem) = if utf8 {
+	let charset = part.content_type().and_then(|ct| ct.attribute("charset"));
+	let (content, charset_problem) = if let Some(charset) = charset {
+		let utf8 = matches!(
+			mail_parser::Charset::from_label(charset.as_bytes()),
+			Some(mail_parser::Charset::Utf8)
+		);
+		if utf8 {
+			(
+				String::from_utf8_lossy(&octets).into_owned(),
+				std::str::from_utf8(&octets).is_err(),
+			)
+		} else if let Some(decoder) =
+			mail_parser::decoders::charsets::charset_decoder(charset.as_bytes())
+		{
+			let content = decoder(&octets);
+			let problem = content.contains('\u{fffd}');
+			(content, problem)
+		} else {
+			(String::from_utf8_lossy(&octets).into_owned(), true)
+		}
+	} else {
 		(
 			String::from_utf8_lossy(&octets).into_owned(),
 			std::str::from_utf8(&octets).is_err(),
 		)
-	} else if let Some(decoder) =
-		mail_parser::decoders::charsets::charset_decoder(charset.as_bytes())
-	{
-		let content = decoder(&octets);
-		let problem = content.contains('\u{fffd}');
-		(content, problem)
-	} else {
-		(String::from_utf8_lossy(&octets).into_owned(), true)
 	};
 	let unknown_transfer = part.content_transfer_encoding().is_some_and(|encoding| {
 		!matches!(

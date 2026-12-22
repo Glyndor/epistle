@@ -4,6 +4,8 @@
 //! the original octets when decoding fails. Encoding::decode in 1.0 is
 //! deliberately best-effort and cannot implement either contract.
 
+use std::borrow::Cow;
+
 /// A value made only of decode replacements is not a charset declaration.
 /// 1.0 emits it for an extended parameter's incomplete UTF-16 payload; the
 /// declaration itself is recovered separately from the original bytes.
@@ -126,6 +128,150 @@ fn hex(byte: u8) -> Option<u8> {
 	}
 }
 
+/// A line of a flowed text, as the rules of RFC 3676 read it.
+struct Line<'a> {
+	/// The quote marks of the line and the space that follows them, as they
+	/// are shown.
+	prefix: &'a [u8],
+	/// The line without the prefix and without the space that was stuffed.
+	content: &'a [u8],
+	/// How many quote marks the line has.
+	depth: usize,
+	/// The line ends in a space and is not the separator of a signature.
+	flowed: bool,
+	/// The line is the `-- ` that separates a signature.
+	separator: bool,
+}
+
+/// Unfold RFC 3676 `format=flowed` text.
+///
+/// `text` is the body of a part as it comes out of the transfer decoding,
+/// and `params` the parameters of the part's `Content-Type`. A part that
+/// does not declare `format=flowed` is returned as it is.
+///
+/// The soft line breaks of a flowed part are joined, so a word the sender
+/// split across two lines is one word again. The space that marks the break
+/// is deleted when the part declares `delsp=yes` and kept otherwise, the
+/// space a sender stuffed at the start of a line is removed, and the `-- `
+/// that separates a signature is kept, with the signature that follows it.
+pub fn unfold_flowed<'a, 'p, I>(text: &'a [u8], params: I) -> Cow<'a, [u8]>
+where
+	I: IntoIterator<Item = (&'p str, &'p str)>,
+{
+	let mut format = None;
+	let mut delsp = None;
+	for (name, value) in params {
+		if name.eq_ignore_ascii_case("format") {
+			if format.is_none() {
+				format = Some(value);
+			}
+		} else if name.eq_ignore_ascii_case("delsp") && delsp.is_none() {
+			delsp = Some(value);
+		}
+	}
+	if !format.is_some_and(|value| parameter(value).eq_ignore_ascii_case("flowed")) {
+		return Cow::Borrowed(text);
+	}
+	// A text whose bytes are not lines (UTF-16, UTF-32) is not read as
+	// lines: it is left as it is.
+	if text.contains(&0) {
+		return Cow::Borrowed(text);
+	}
+	let delsp = delsp.is_some_and(|value| parameter(value).eq_ignore_ascii_case("yes"));
+	Cow::Owned(unflow(text, delsp))
+}
+
+/// The value of a parameter, without the quotes and the spaces around it.
+fn parameter(value: &str) -> &str {
+	value.trim_matches(|c: char| c == '"' || c == ' ' || c == '\t')
+}
+
+/// Join the soft line breaks of a flowed text.
+fn unflow(text: &[u8], delsp: bool) -> Vec<u8> {
+	let mut out = Vec::with_capacity(text.len());
+	let mut lines = text.split_inclusive(|&byte| byte == b'\n').peekable();
+	// Whether the line that comes continues the line before it.
+	let mut joined = false;
+	while let Some(line) = lines.next() {
+		let (body, ending) = split_ending(line);
+		let read = read_line(body);
+		if read.separator {
+			// The separator is a hard break and is never joined. The lines
+			// after it are still read, or a sender could switch unfolding off
+			// for a whole message with one line.
+			out.extend_from_slice(line);
+			joined = false;
+			continue;
+		}
+		// The space that marks the break is deleted when the part says so;
+		// the other spaces are part of the text.
+		let content = if read.flowed && delsp {
+			&read.content[..read.content.len() - 1]
+		} else {
+			read.content
+		};
+		// The line that comes continues this one when this one is flowed and
+		// the next one is quoted the same way.
+		let soft = read.flowed
+			&& lines.peek().is_some_and(|next| {
+				let next = read_line(split_ending(next).0);
+				!next.separator && next.depth == read.depth
+			});
+		if !joined {
+			// The line continues the one before: it has no quote marks of its
+			// own.
+			out.extend_from_slice(read.prefix);
+		}
+		out.extend_from_slice(content);
+		if !soft {
+			// The line break of a soft break is not part of the text.
+			out.extend_from_slice(ending);
+		}
+		joined = soft;
+	}
+	out
+}
+
+/// The line without its line break, and the line break itself.
+fn split_ending(line: &[u8]) -> (&[u8], &[u8]) {
+	match line.strip_suffix(b"\n") {
+		Some(head) => match head.strip_suffix(b"\r") {
+			Some(body) => (body, &line[body.len()..]),
+			None => (head, &line[head.len()..]),
+		},
+		None => (line, &line[line.len()..]),
+	}
+}
+
+/// What a line says, once its quote marks and its stuffing are read.
+fn read_line(body: &[u8]) -> Line<'_> {
+	let depth = body.iter().take_while(|&&byte| byte == b'>').count();
+	let rest = &body[depth..];
+	let (prefix, content) = if depth > 0 {
+		// The space that follows the quote marks is the one the sender wrote
+		// between the quote and the text: it is shown as it is.
+		match rest.strip_prefix(b" ") {
+			Some(tail) => (&body[..depth + 1], tail),
+			None => (&body[..depth], rest),
+		}
+	} else {
+		// A line that starts with a space was stuffed by the sender: the
+		// space is an artifact of the wire, not part of the text.
+		match rest.strip_prefix(b" ") {
+			Some(tail) => (&body[..0], tail),
+			None => (&body[..0], rest),
+		}
+	};
+	let separator = content == b"-- ";
+	Line {
+		prefix,
+		content,
+		depth,
+		flowed: !separator && content.last() == Some(&b' '),
+		separator,
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -189,5 +335,138 @@ mod tests {
 		}
 		assert_eq!(quoted_printable_decode(b"a==b"), None);
 		assert_eq!(quoted_printable_decode(b"a=XY"), None);
+	}
+
+	/// The text a flowed part shows, and the parameters it declares.
+	fn unfold(text: &[u8], params: &[(&str, &str)]) -> String {
+		String::from_utf8(unfold_flowed(text, params.iter().copied()).into_owned())
+			.expect("the text is utf-8")
+	}
+
+	#[test]
+	fn a_part_that_is_not_flowed_is_left_as_it_is() {
+		let text = b"the word is bro\r\nken now\r\n";
+		for params in [
+			&[][..],
+			&[("format", "fixed")][..],
+			&[("format", "Flowedx")][..],
+			&[("charset", "utf-8")][..],
+		] {
+			assert_eq!(unfold(text, params), "the word is bro\r\nken now\r\n");
+		}
+		// The name and the value of the parameter do not care about case.
+		assert_eq!(unfold(b"a \r\nb\r\n", &[("FORMAT", "FLOWED")]), "a b\r\n");
+	}
+
+	#[test]
+	fn a_flowed_part_joins_its_soft_breaks() {
+		assert_eq!(
+			unfold(
+				b"the quick brown \r\nfox jumps\r\n",
+				&[("format", "flowed")]
+			),
+			"the quick brown fox jumps\r\n"
+		);
+		// A line that does not end in a space is a hard break.
+		assert_eq!(
+			unfold(b"the quick brown\r\nfox jumps\r\n", &[("format", "flowed")]),
+			"the quick brown\r\nfox jumps\r\n"
+		);
+		// The end of the body ends the paragraph too.
+		assert_eq!(
+			unfold(b"the quick brown ", &[("format", "flowed")]),
+			"the quick brown "
+		);
+	}
+
+	#[test]
+	fn delsp_deletes_the_space_of_the_break() {
+		// The sender split the word: the space that marks the break is not
+		// part of the text.
+		assert_eq!(
+			unfold(
+				b"the word is bro \r\nken now\r\n",
+				&[("format", "flowed"), ("delsp", "yes")]
+			),
+			"the word is broken now\r\n"
+		);
+		// Without it, the space is kept and the words stay apart.
+		for delsp in ["no", "", "maybe"] {
+			assert_eq!(
+				unfold(
+					b"the word is bro \r\nken now\r\n",
+					&[("format", "flowed"), ("delsp", delsp)]
+				),
+				"the word is bro ken now\r\n",
+				"{delsp}"
+			);
+		}
+	}
+
+	#[test]
+	fn the_space_a_sender_stuffed_is_removed() {
+		assert_eq!(
+			unfold(b" a stuffed line\r\n", &[("format", "flowed")]),
+			"a stuffed line\r\n"
+		);
+		// The space of a quoted line is the one the sender wrote between the
+		// quote and the text: it is shown as it is.
+		assert_eq!(
+			unfold(b"> a quoted line\r\n", &[("format", "flowed")]),
+			"> a quoted line\r\n"
+		);
+	}
+
+	#[test]
+	fn a_change_of_quote_depth_ends_the_paragraph() {
+		// Two lines quoted the same way are one line.
+		assert_eq!(
+			unfold(b"> quoted \r\n> more\r\n", &[("format", "flowed")]),
+			"> quoted more\r\n"
+		);
+		// A line quoted another way is not joined with the one before it.
+		assert_eq!(
+			unfold(b"> quoted \r\nplain\r\n", &[("format", "flowed")]),
+			"> quoted \r\nplain\r\n"
+		);
+		assert_eq!(
+			unfold(b"> quoted \r\n>> deeper\r\n", &[("format", "flowed")]),
+			"> quoted \r\n>> deeper\r\n"
+		);
+	}
+
+	#[test]
+	fn a_separator_does_not_switch_unfolding_off() {
+		assert_eq!(
+			&*unfold_flowed(
+				b"-- \r\nbro \r\nken\r\n",
+				[("format", "flowed"), ("delsp", "yes")],
+			),
+			b"-- \r\nbroken\r\n"
+		);
+	}
+
+	#[test]
+	fn the_separator_of_a_signature_is_kept() {
+		assert_eq!(
+			unfold(
+				b"the text\r\n-- \r\nthe signature\r\n",
+				&[("format", "flowed")]
+			),
+			"the text\r\n-- \r\nthe signature\r\n"
+		);
+		// The lines of the signature are unfolded like any other.
+		assert_eq!(
+			unfold(
+				b"the text\r\n-- \r\nsig \r\nnature\r\n",
+				&[("format", "flowed"), ("delsp", "yes")]
+			),
+			"the text\r\n-- \r\nsignature\r\n"
+		);
+		// A quoted separator is one too.
+		assert_eq!(
+			unfold(b"> -- \r\n> sig\r\n", &[("format", "flowed")]),
+			"> -- \r\n> sig\r\n"
+		);
 	}
 }

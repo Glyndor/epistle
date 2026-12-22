@@ -85,6 +85,9 @@ pub struct Leaf {
 	pub content: Vec<u8>,
 	/// The charsets the part declares, lower case.
 	pub charsets: Vec<String>,
+	/// Every parameter every `Content-Type` of the part declares, the name
+	/// lower case and the value as it is declared.
+	pub content_type_params: Vec<(String, String)>,
 	/// The content decoded under each other transfer encoding the part's
 	/// headers declare, which a client may have used instead.
 	pub alternates: Vec<Vec<u8>>,
@@ -397,6 +400,7 @@ impl<'a> Walker<'a> {
 					content: embedded.content,
 					alternates: Vec::new(),
 					charsets: Vec::new(),
+					content_type_params: Vec::new(),
 					truncated,
 					ambiguous: false,
 				});
@@ -411,6 +415,7 @@ impl<'a> Walker<'a> {
 			content,
 			alternates,
 			charsets: header.charsets,
+			content_type_params: header.content_type_params,
 			truncated,
 			ambiguous: header.ambiguous || garbled,
 		});
