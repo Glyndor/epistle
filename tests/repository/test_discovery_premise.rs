@@ -63,6 +63,11 @@ const WORKFLOW_INVOKED_DIRS: &[(&str, &str, &str)] = &[
 		"tests/packaging/rpm/admission.sh",
 	),
 	(
+		"tests/packaging/pacman",
+		".github/workflows/ci.yml",
+		"tests/packaging/pacman/admission.sh",
+	),
+	(
 		"tests/packaging/payload",
 		".github/scripts/distro_packages/pack-rpm.sh",
 		"bash \"$repo/tests/packaging/payload/verify-matches-deb.sh\"",
