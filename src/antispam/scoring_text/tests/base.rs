@@ -34,6 +34,94 @@ fn with_attachment(body: &str, blob: usize) -> Vec<u8> {
 	.into_bytes()
 }
 
+/// A text part declared as RFC 3676 flowed text, with the body given and the
+/// parameters of the `Content-Type` after `format=flowed`.
+fn flowed(body: &str, params: &str) -> Vec<u8> {
+	format!("Subject: x\r\nContent-Type: text/plain; format=flowed{params}\r\n\r\n{body}")
+		.into_bytes()
+}
+
+/// A word the sender split across two lines is one word, as a person reads
+/// it.
+#[test]
+fn a_flowed_word_split_across_lines_is_one_word() {
+	let raw = flowed("the word is bro \r\nken now\r\n", "; delsp=yes");
+	let tokens = tokens_of(&scoring_text(&raw).text);
+	assert!(tokens.iter().any(|t| t == "broken"), "{tokens:?}");
+	// The reading as sent stays, for a client that ignores the format.
+	assert!(tokens.iter().any(|t| t == "bro"), "{tokens:?}");
+}
+
+/// Without `delsp` the space that marks the break is kept, so the words stay
+/// apart.
+#[test]
+fn the_space_of_the_break_is_kept_without_delsp() {
+	for params in ["", "; delsp=no"] {
+		let raw = flowed("the word is bro \r\nken now\r\n", params);
+		let tokens = tokens_of(&scoring_text(&raw).text);
+		assert!(tokens.iter().any(|t| t == "bro"), "{params}: {tokens:?}");
+		assert!(tokens.iter().any(|t| t == "ken"), "{params}: {tokens:?}");
+		assert!(
+			!tokens.iter().any(|t| t == "broken"),
+			"{params}: {tokens:?}"
+		);
+	}
+}
+
+/// Two lines quoted the same way are joined; a line quoted another way ends
+/// the paragraph.
+#[test]
+fn a_change_of_quote_depth_ends_the_paragraph() {
+	let same = flowed("> the word is bro \r\n> ken now\r\n", "; delsp=yes");
+	let tokens = tokens_of(&scoring_text(&same).text);
+	assert!(tokens.iter().any(|t| t == "broken"), "{tokens:?}");
+
+	let other = flowed("> the word is bro \r\nken now\r\n", "; delsp=yes");
+	let tokens = tokens_of(&scoring_text(&other).text);
+	assert!(tokens.iter().any(|t| t == "bro"), "{tokens:?}");
+	assert!(tokens.iter().any(|t| t == "ken"), "{tokens:?}");
+	assert!(!tokens.iter().any(|t| t == "broken"), "{tokens:?}");
+}
+
+/// The space a sender stuffed at the start of a line is an artifact of the
+/// wire: the words are the words of the line.
+#[test]
+fn a_stuffed_line_reads_as_the_line_it_is() {
+	let stuffed = tokens_of(&scoring_text(&flowed(" the word is here\r\n", "")).text);
+	let plain = tokens_of(&scoring_text(&flowed("the word is here\r\n", "")).text);
+	assert_eq!(stuffed, plain);
+	assert!(stuffed.iter().any(|t| t == "word"), "{stuffed:?}");
+}
+
+/// The `-- ` that separates a signature ends the text: the signature is not
+/// joined with it.
+#[test]
+fn the_signature_separator_ends_the_text() {
+	let raw = flowed("the text\r\n-- \r\nsig \r\nnature\r\n", "; delsp=yes");
+	let tokens = tokens_of(&scoring_text(&raw).text);
+	assert!(tokens.iter().any(|t| t == "sig"), "{tokens:?}");
+	assert!(tokens.iter().any(|t| t == "nature"), "{tokens:?}");
+	assert!(!tokens.iter().any(|t| t == "signature"), "{tokens:?}");
+}
+
+/// A part that does not declare `format=flowed` is read as it is.
+#[test]
+fn a_part_that_is_not_flowed_is_read_as_it_is() {
+	for header in [
+		"Content-Type: text/plain\r\n",
+		"Content-Type: text/plain; format=fixed\r\n",
+	] {
+		let raw = format!("Subject: x\r\n{header}\r\nthe word is bro\r\nken now\r\n");
+		let tokens = tokens_of(&scoring_text(raw.as_bytes()).text);
+		assert!(tokens.iter().any(|t| t == "bro"), "{header}: {tokens:?}");
+		assert!(tokens.iter().any(|t| t == "ken"), "{header}: {tokens:?}");
+		assert!(
+			!tokens.iter().any(|t| t == "broken"),
+			"{header}: {tokens:?}"
+		);
+	}
+}
+
 #[test]
 fn a_plain_message_keeps_exactly_the_tokens_it_always_had() {
 	let raw =

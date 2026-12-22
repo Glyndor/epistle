@@ -287,17 +287,21 @@ fn a_long_reply_is_kept_as_a_bounded_reason() {
 
 /// Play a peer that accepts every command, and return the command lines the
 /// client sent (the message body is not kept).
-async fn accepting_peer(stream: tokio::io::DuplexStream) -> Vec<String> {
+async fn accepting_peer(stream: tokio::io::DuplexStream, offers_8bitmime: bool) -> Vec<String> {
 	use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 	let (read, mut write) = tokio::io::split(stream);
-	let mut lines = BufReader::new(read).lines();
+	let mut read = BufReader::new(read);
+	let mut raw = Vec::new();
 	let mut seen = Vec::new();
 	let mut in_data = false;
 	write
 		.write_all(b"220 mx.example.org ready\r\n")
 		.await
 		.expect("greeting");
-	while let Ok(Some(line)) = lines.next_line().await {
+	// Read bytes: the message body carries octets that are not UTF-8.
+	while read.read_until(b'\n', &mut raw).await.expect("read") > 0 {
+		let line = String::from_utf8_lossy(&raw).trim_end().to_string();
+		raw.clear();
 		if in_data {
 			if line == "." {
 				in_data = false;
@@ -307,7 +311,11 @@ async fn accepting_peer(stream: tokio::io::DuplexStream) -> Vec<String> {
 		}
 		seen.push(line.clone());
 		let reply: &[u8] = if line.starts_with("EHLO") || line.starts_with("HELO") {
-			b"250 mx.example.org\r\n"
+			if offers_8bitmime {
+				b"250-mx.example.org\r\n250-8bitmime\r\n250 ok\r\n"
+			} else {
+				b"250 mx.example.org\r\n"
+			}
 		} else if line.starts_with("DATA") {
 			in_data = true;
 			b"354 end with a dot\r\n"
@@ -323,10 +331,126 @@ async fn accepting_peer(stream: tokio::io::DuplexStream) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn delivers_7_bit_message_without_8bitmime_declaration() {
+	let (client, server) = tokio::io::duplex(64 * 1024);
+	let peer = tokio::spawn(accepting_peer(server, true));
+	let result = deliver(
+		client,
+		"mx.example.org",
+		"mail.sender.example",
+		"alice@sender.example",
+		&["bob@example.org".to_string()],
+		b"body\r\n",
+		false,
+		None,
+		&TlsaRrset::Absent,
+		OutboundTls::Strict,
+		&mut None,
+	)
+	.await;
+	let seen = peer.await.expect("peer");
+	assert!(result.is_ok(), "{result:?}");
+	assert!(
+		seen.iter()
+			.any(|line| line == "MAIL FROM:<alice@sender.example>"),
+		"{seen:?}"
+	);
+	assert!(
+		!seen
+			.iter()
+			.any(|line| line.starts_with("MAIL FROM") && line.contains("BODY=")),
+		"{seen:?}"
+	);
+}
+
+#[tokio::test]
+async fn delivers_8_bit_message_with_8bitmime_declaration() {
+	let (client, server) = tokio::io::duplex(64 * 1024);
+	let peer = tokio::spawn(accepting_peer(server, true));
+	let result = deliver(
+		client,
+		"mx.example.org",
+		"mail.sender.example",
+		"alice@sender.example",
+		&["bob@example.org".to_string()],
+		b"Subject: hi\r\n\r\nbody \x80\r\n",
+		false,
+		None,
+		&TlsaRrset::Absent,
+		OutboundTls::Strict,
+		&mut None,
+	)
+	.await;
+	let seen = peer.await.expect("peer");
+	assert!(result.is_ok(), "{result:?}");
+	assert!(
+		seen.iter()
+			.any(|line| line == "MAIL FROM:<alice@sender.example> BODY=8BITMIME"),
+		"{seen:?}"
+	);
+}
+
+#[tokio::test]
+async fn refuses_8_bit_message_without_8bitmime() {
+	let (client, server) = tokio::io::duplex(64 * 1024);
+	let peer = tokio::spawn(accepting_peer(server, false));
+	let result = deliver(
+		client,
+		"mx.example.org",
+		"mail.sender.example",
+		"alice@sender.example",
+		&["bob@example.org".to_string()],
+		b"body \x80\r\n",
+		false,
+		None,
+		&TlsaRrset::Absent,
+		OutboundTls::Strict,
+		&mut None,
+	)
+	.await;
+	let seen = peer.await.expect("peer");
+	assert!(
+		matches!(result, Err(DeliveryError::Permanent(_))),
+		"{result:?}"
+	);
+	assert!(
+		!seen.iter().any(|line| line.starts_with("MAIL FROM")),
+		"{seen:?}"
+	);
+}
+
+#[tokio::test]
+async fn delivers_7_bit_message_without_body_parameter() {
+	let (client, server) = tokio::io::duplex(64 * 1024);
+	let peer = tokio::spawn(accepting_peer(server, false));
+	let result = deliver(
+		client,
+		"mx.example.org",
+		"mail.sender.example",
+		"alice@sender.example",
+		&["bob@example.org".to_string()],
+		b"body\r\n",
+		false,
+		None,
+		&TlsaRrset::Absent,
+		OutboundTls::Strict,
+		&mut None,
+	)
+	.await;
+	let seen = peer.await.expect("peer");
+	assert!(result.is_ok(), "{result:?}");
+	assert!(
+		seen.iter()
+			.any(|line| line == "MAIL FROM:<alice@sender.example>"),
+		"{seen:?}"
+	);
+}
+
+#[tokio::test]
 async fn a_long_sender_goes_out_exactly_as_received() {
 	let sender = format!("{}@sender.example", "a".repeat(72));
 	let (client, server) = tokio::io::duplex(64 * 1024);
-	let peer = tokio::spawn(accepting_peer(server));
+	let peer = tokio::spawn(accepting_peer(server, false));
 	let result = deliver(
 		client,
 		"mx.example.org",
@@ -350,7 +474,7 @@ async fn a_long_sender_goes_out_exactly_as_received() {
 async fn a_null_sender_bounces_to_a_long_address_exactly_as_received() {
 	let recipient = format!("{}@forwarder.example", "a".repeat(72));
 	let (client, server) = tokio::io::duplex(64 * 1024);
-	let peer = tokio::spawn(accepting_peer(server));
+	let peer = tokio::spawn(accepting_peer(server, false));
 	let result = deliver(
 		client,
 		"mx.example.org",
@@ -380,7 +504,7 @@ async fn a_long_address_with_a_line_break_is_still_refused_for_good() {
 		format!("{}\n@sender.example", "a".repeat(72)),
 	] {
 		let (client, server) = tokio::io::duplex(64 * 1024);
-		let peer = tokio::spawn(accepting_peer(server));
+		let peer = tokio::spawn(accepting_peer(server, false));
 		let result = deliver(
 			client,
 			"mx.example.org",
