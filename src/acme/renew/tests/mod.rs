@@ -18,7 +18,7 @@ pub(super) fn test_issuer() -> rcgen::Issuer<'static, rcgen::KeyPair> {
 		rcgen::DnType::CommonName,
 		rcgen::DnValue::Utf8String("Epistle Test CA".to_string()),
 	);
-	let key = rcgen::KeyPair::generate().expect("issuer key");
+	let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("issuer key");
 	rcgen::Issuer::new(params, key)
 }
 
@@ -36,7 +36,7 @@ pub(super) fn issued_certificate(
 		rcgen::DnValue::Utf8String("mail.example.org".to_string()),
 	);
 	params.not_after = rcgen::date_time_ymd(year, month, day);
-	let key = rcgen::KeyPair::generate().expect("key");
+	let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("key");
 	(
 		params.signed_by(&key, &test_issuer()).expect("certificate"),
 		key,

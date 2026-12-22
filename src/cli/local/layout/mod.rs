@@ -348,7 +348,7 @@ pub(super) fn generate_certificate(
 		rcgen::DnType::CommonName,
 		rcgen::DnValue::Utf8String(super::HOSTNAME.to_string()),
 	);
-	let key_pair = rcgen::KeyPair::generate()
+	let key_pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
 		.map_err(|error| super::LocalError::Certificate(error.to_string()))?;
 	let cert = params
 		.self_signed(&key_pair)

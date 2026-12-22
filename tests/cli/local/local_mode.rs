@@ -485,7 +485,7 @@ fn tls_probe_returns_timeout_error_against_hung_peer() {
 		rcgen::DnType::CommonName,
 		rcgen::DnValue::Utf8String(TLS_SERVER_NAME.to_string()),
 	);
-	let key_pair = rcgen::KeyPair::generate().expect("key pair");
+	let key_pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("key pair");
 	let cert = params.self_signed(&key_pair).expect("self sign");
 	let cert_pem = cert.pem().to_string();
 	let cert_dir = tempfile::tempdir().expect("tempdir");

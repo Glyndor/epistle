@@ -71,7 +71,7 @@ libc = "0.2.186"
 # a stable accessor pair on `SourceNtsData`.
 ntp-proto = { version = "=1.9.0", default-features = false, features = ["rustcrypto", "__internal-api", "__internal-test"] }
 psl = "2.1.212"
-rcgen = "0.14.8"
+rcgen = "0.14.12"
 reqwest = { version = "0.13.4", default-features = false, features = ["rustls"] }
 ring = "0.17.14"
 socket2 = "0.6.5"

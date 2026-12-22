@@ -18,7 +18,7 @@ fn self_issued_certificate() -> (rcgen::Certificate, rcgen::KeyPair) {
 		rcgen::DnType::CommonName,
 		rcgen::DnValue::Utf8String("mail.example.org".to_string()),
 	);
-	let key = rcgen::KeyPair::generate().expect("key");
+	let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("key");
 	(params.self_signed(&key).expect("certificate"), key)
 }
 

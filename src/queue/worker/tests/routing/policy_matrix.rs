@@ -85,13 +85,14 @@ struct Certs {
 fn certs() -> &'static Certs {
 	static CERTS: OnceLock<Certs> = OnceLock::new();
 	CERTS.get_or_init(|| {
-		let ca_key = rcgen::KeyPair::generate().expect("ca key");
+		let ca_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("ca key");
 		let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("ca");
 		ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
 		let ca = ca_params.self_signed(&ca_key).expect("ca cert");
 		let issuer = rcgen::Issuer::new(ca_params, ca_key);
 		let leaf = |signed: bool| {
-			let key = rcgen::KeyPair::generate().expect("leaf key");
+			let key =
+				rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("leaf key");
 			let params = rcgen::CertificateParams::new(vec![MX.to_string()]).expect("leaf");
 			let cert = if signed {
 				params.signed_by(&key, &issuer).expect("signed leaf")

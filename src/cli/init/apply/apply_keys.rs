@@ -83,7 +83,7 @@ fn ensure_self_signed_cert(
 		// hosts; a CSPRNG failure surfaces here as
 		// `ApplyError::Rng` so the run exits 1 instead of panicking.
 		// The disk write still routes through `write_secret_with_report`.
-		let key_pair = rcgen::KeyPair::generate()
+		let key_pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
 			.map_err(|error| ApplyError::Rng(format!("certificate key pair: {error}")))?;
 		write_secret_with_report(&key_path, key_pair.serialize_pem().as_bytes(), report)?;
 		key_pair

@@ -34,7 +34,8 @@ pub fn generate(domains: &[String]) -> Result<Csr, CsrError> {
 	if domains.is_empty() {
 		return Err(CsrError::Generate("no domains".into()));
 	}
-	let key = rcgen::KeyPair::generate().map_err(|e| CsrError::Generate(e.to_string()))?;
+	let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+		.map_err(|e| CsrError::Generate(e.to_string()))?;
 	let mut params = rcgen::CertificateParams::new(domains.to_vec())
 		.map_err(|e| CsrError::Generate(e.to_string()))?;
 	params.distinguished_name = rcgen::DistinguishedName::new();
