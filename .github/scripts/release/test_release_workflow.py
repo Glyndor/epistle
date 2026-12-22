@@ -27,6 +27,15 @@ def jobs():
 
 
 class Authority(unittest.TestCase):
+    def test_every_inline_python_runs_isolated(self):
+        isolated = False
+        for name, job in jobs().items():
+            for step in job.get("steps", []):
+                for line in step.get("run", "").splitlines():
+                    self.assertNotIn("python3 -c", line, name)
+                    isolated = isolated or "python3 -I -c" in line
+        self.assertTrue(isolated, "no isolated inline Python command found")
+
     def test_each_job_holds_exactly_these_permissions(self):
         self.assertEqual({name: job.get("permissions") for name, job in jobs().items()}, {
             "verify": {"contents": "read"},
