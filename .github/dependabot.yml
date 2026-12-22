@@ -52,6 +52,7 @@ updates:
       - "/deploy/images"
       - "/tests/fixtures/ldap"
       - "/.github/ci-images"
+      - "/.github/scripts/distro_packages/rpm"
     schedule:
       interval: "weekly"
       day: "monday"
