@@ -4,17 +4,10 @@
 # available on Docker Hub at the time of writing) and seeds the
 # directory with the contents of `seed.ldif` from this directory.
 #
-# The seed path (`bootstrap/ldif/seed.ldif`, a direct child of
-# `bootstrap/ldif/`) is what the parent image's startup script loops
-# over with `find ... -mindepth 1 -maxdepth 1` to seed slapd the
-# first time it boots with an empty database. Putting the LDIF in
-# `bootstrap/ldif/initial/` (the path documented in older osixia
-# examples) is silently ignored, because the script does not recurse.
-#
-# A bind mount of the seed file fails with "Device or resource busy":
-# the parent script ends each boot by `rm -rf`ing `assets/config`,
-# which is why this Dockerfile exists and the workflow builds the
-# image rather than bind-mounting the LDIF.
+# The parent image adds every `*.ldif` of `ldif/data/custom/` to the
+# database the first time it boots with an empty one, in the order of the
+# number each name starts with; 95 puts the user after the organization
+# (00) it hangs from.
 FROM docker.io/osixia/openldap@sha256:b804ae8b3f3e50be7315916e929ad7b21897a2f7eb3a482096967f509c61d264
 
-COPY seed.ldif /container/service/slapd/assets/config/bootstrap/ldif/seed.ldif
+COPY seed.ldif /container/services/openldap-bootstrap/assets/ldif/data/custom/95-seed.ldif
