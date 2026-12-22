@@ -93,15 +93,13 @@ fn a_stuffed_line_reads_as_the_line_it_is() {
 	assert!(stuffed.iter().any(|t| t == "word"), "{stuffed:?}");
 }
 
-/// The `-- ` that separates a signature ends the text: the signature is not
-/// joined with it.
+/// The `-- ` that separates a signature is a line of its own, and the lines
+/// after it are still unfolded.
 #[test]
-fn the_signature_separator_ends_the_text() {
+fn the_signature_separator_does_not_stop_unfolding() {
 	let raw = flowed("the text\r\n-- \r\nsig \r\nnature\r\n", "; delsp=yes");
 	let tokens = tokens_of(&scoring_text(&raw).text);
-	assert!(tokens.iter().any(|t| t == "sig"), "{tokens:?}");
-	assert!(tokens.iter().any(|t| t == "nature"), "{tokens:?}");
-	assert!(!tokens.iter().any(|t| t == "signature"), "{tokens:?}");
+	assert!(tokens.iter().any(|t| t == "signature"), "{tokens:?}");
 }
 
 /// A part that does not declare `format=flowed` is read as it is.

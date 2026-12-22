@@ -196,13 +196,12 @@ fn unflow(text: &[u8], delsp: bool) -> Vec<u8> {
 		let (body, ending) = split_ending(line);
 		let read = read_line(body);
 		if read.separator {
-			// The separator ends the paragraph, and the signature that
-			// follows it is kept as it is.
+			// The separator is a hard break and is never joined. The lines
+			// after it are still read, or a sender could switch unfolding off
+			// for a whole message with one line.
 			out.extend_from_slice(line);
-			for rest in lines {
-				out.extend_from_slice(rest);
-			}
-			return out;
+			joined = false;
+			continue;
 		}
 		// The space that marks the break is deleted when the part says so;
 		// the other spaces are part of the text.
@@ -437,6 +436,17 @@ mod tests {
 	}
 
 	#[test]
+	fn a_separator_does_not_switch_unfolding_off() {
+		assert_eq!(
+			&*unfold_flowed(
+				b"-- \r\nbro \r\nken\r\n",
+				[("format", "flowed"), ("delsp", "yes")],
+			),
+			b"-- \r\nbroken\r\n"
+		);
+	}
+
+	#[test]
 	fn the_separator_of_a_signature_is_kept() {
 		assert_eq!(
 			unfold(
@@ -445,13 +455,13 @@ mod tests {
 			),
 			"the text\r\n-- \r\nthe signature\r\n"
 		);
-		// The signature is not flowed either.
+		// The lines of the signature are unfolded like any other.
 		assert_eq!(
 			unfold(
 				b"the text\r\n-- \r\nsig \r\nnature\r\n",
 				&[("format", "flowed"), ("delsp", "yes")]
 			),
-			"the text\r\n-- \r\nsig \r\nnature\r\n"
+			"the text\r\n-- \r\nsignature\r\n"
 		);
 		// A quoted separator is one too.
 		assert_eq!(
