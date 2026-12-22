@@ -3,6 +3,7 @@
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 
+use crate::config::{non_global_ipv4_reason, non_global_ipv6_reason};
 use crate::mtasts::Policy;
 
 use super::client::DeliveryError;
@@ -353,11 +354,7 @@ impl Connector for MxConnector {
 					if on_hold {
 						return Ok(None);
 					}
-					let addresses: Vec<std::net::SocketAddr> =
-						tokio::net::lookup_host((host.as_str(), 25))
-							.await?
-							.collect();
-					connect_any(&addresses, TcpStream::connect).await.map(Some)
+					open_exchanger(&host).await.map(Some)
 				}
 			})
 			.await?;
@@ -407,6 +404,39 @@ pub(crate) fn candidates(
 		)));
 	}
 	Ok(rest)
+}
+
+/// Open a connection to port 25 of the exchanger `host` at one of its
+/// global addresses.
+///
+/// The name comes from the recipient domain's DNS, so whoever publishes it
+/// chooses the addresses: one that is not global would turn delivery into a
+/// request against this host or its network. Those are never connected to.
+/// A destination on a private network is named by a `relay` transport,
+/// which does not come through here.
+pub(crate) async fn open_exchanger(host: &str) -> std::io::Result<TcpStream> {
+	let addresses = global_addresses(tokio::net::lookup_host((host, 25)).await?.collect())?;
+	connect_any(&addresses, TcpStream::connect).await
+}
+
+/// The global ones of an exchanger's `addresses`, in the order the lookup
+/// gave them. A lookup that answered only with others is refused; one that
+/// answered with nothing is left empty, for the connect to report.
+pub(crate) fn global_addresses(
+	mut addresses: Vec<std::net::SocketAddr>,
+) -> std::io::Result<Vec<std::net::SocketAddr>> {
+	let published = addresses.len();
+	addresses.retain(|address| match address.ip() {
+		std::net::IpAddr::V4(ip) => non_global_ipv4_reason(ip).is_none(),
+		std::net::IpAddr::V6(ip) => non_global_ipv6_reason(ip).is_none(),
+	});
+	if addresses.is_empty() && published > 0 {
+		return Err(std::io::Error::new(
+			std::io::ErrorKind::PermissionDenied,
+			"refused: no address of the exchanger is global",
+		));
+	}
+	Ok(addresses)
 }
 
 /// Open a connection to the first of `addresses` (one exchanger's) that
