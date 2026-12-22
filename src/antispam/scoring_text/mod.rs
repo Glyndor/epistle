@@ -10,6 +10,7 @@
 //!   put the filler there. Parts that are not `text/*` are skipped, and cost
 //!   nothing of the window nor of the decoding budget, so a large file
 //!   cannot use up what the text after it needs.
+//! - Markup is not text: HTML tags, attributes and style rules are not read.
 //! - Whitespace, punctuation and one-letter words are not tokens, so filler
 //!   made of them costs nothing of the window either; a message of 25 MiB
 //!   with a spam paragraph in the middle of spaces is read in full.
@@ -35,6 +36,7 @@ use super::attachments::walk::{self, Limits, MAX_HEADER_BYTES};
 use super::training_queue::MAX_TRAINING_BYTES;
 use crate::util::mail_parser::unfold_flowed;
 
+mod html;
 pub(crate) mod read;
 
 /// Most decoded bytes the walk produces for one message. Decoded text parts
@@ -129,6 +131,8 @@ struct TextPart {
 	charsets: Vec<String>,
 	/// The parameters of the `Content-Type` the part declares.
 	params: Vec<(String, String)>,
+	/// Every declared media type is HTML.
+	html: bool,
 }
 
 /// Feed the header block and the text parts of `raw` to `window`. `None`
@@ -158,10 +162,17 @@ fn extract(raw: &[u8], window: &mut Window) -> Option<()> {
 			complete &= !leaf.truncated;
 			let charsets = leaf.charsets.clone();
 			let params = leaf.content_type_params.clone();
+			let html = leaf.declared_type == "text/html"
+				&& !leaf.declared_types.is_empty()
+				&& leaf
+					.declared_types
+					.iter()
+					.all(|declared| declared == "text/html");
 			parts.push(TextPart {
 				bytes: leaf.content,
 				charsets: charsets.clone(),
 				params: params.clone(),
+				html,
 			});
 			// A client may have taken another of the encodings it declares.
 			for content in leaf.alternates {
@@ -169,6 +180,7 @@ fn extract(raw: &[u8], window: &mut Window) -> Option<()> {
 					bytes: content,
 					charsets: charsets.clone(),
 					params: params.clone(),
+					html,
 				});
 			}
 		} else if leaf.truncated
@@ -186,6 +198,13 @@ fn extract(raw: &[u8], window: &mut Window) -> Option<()> {
 		return None;
 	}
 	for part in &parts {
+		if part.html && html::readable(&part.bytes, &part.charsets) {
+			read::push_part(window, &html::visible(&part.bytes), &part.charsets);
+			for host in crate::antispam::urls::extract_hosts(&part.bytes, 50) {
+				window.push_str(&host);
+			}
+			continue;
+		}
 		// A part that declares `format=flowed` is read twice: as sent and
 		// unfolded. A client that honours the format sees a split word as one,
 		// one that ignores it sees two, and the sender chooses which to show.
