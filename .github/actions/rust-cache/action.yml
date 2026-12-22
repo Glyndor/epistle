@@ -38,6 +38,15 @@ outputs:
 runs:
   using: composite
   steps:
+    # The compiler is part of the key: after a toolchain bump with the same lockfiles, an exact hit
+    # would restore artifacts nothing can reuse and skip the save that replaces them.
+    - id: toolchain
+      shell: bash
+      run: |
+        set -euo pipefail
+        version="$(rustc -vV)"
+        printf 'id=%s\n' "$(sha256sum <<<"$version" | cut -c1-12)" >>"$GITHUB_OUTPUT"
+
     - id: restore
       if: ${{ inputs.mode == 'restore' }}
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -48,8 +57,8 @@ runs:
           ~/.cargo/git/db
           ${{ inputs.working-directory }}/target
           ${{ inputs.extra-path }}
-        key: ${{ inputs.prefix }}-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'fuzz/Cargo.lock') }}
-        restore-keys: ${{ inputs.prefix }}-${{ runner.os }}-
+        key: ${{ inputs.prefix }}-${{ runner.os }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('Cargo.lock', 'fuzz/Cargo.lock') }}
+        restore-keys: ${{ inputs.prefix }}-${{ runner.os }}-${{ steps.toolchain.outputs.id }}-
         lookup-only: ${{ inputs.lookup-only }}
 
     - if: >-
@@ -65,4 +74,4 @@ runs:
           ~/.cargo/git/db
           ${{ inputs.working-directory }}/target
           ${{ inputs.extra-path }}
-        key: ${{ inputs.prefix }}-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'fuzz/Cargo.lock') }}
+        key: ${{ inputs.prefix }}-${{ runner.os }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('Cargo.lock', 'fuzz/Cargo.lock') }}

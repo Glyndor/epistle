@@ -41,21 +41,26 @@
  "runs": {
   "steps": [
    {
+    "id": "toolchain",
+    "run": "set -euo pipefail\nversion=\"$(rustc -vV)\"\nprintf 'id=%s\\n' \"$(sha256sum <<<\"$version\" | cut -c1-12)\" >>\"$GITHUB_OUTPUT\"\n",
+    "shell": "bash"
+   },
+   {
     "id": "restore",
     "if": "${{ inputs.mode == 'restore' }}",
     "uses": "actions/cache/restore@PIN",
     "with": {
-     "key": "${{ inputs.prefix }}-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'fuzz/Cargo.lock') }}",
+     "key": "${{ inputs.prefix }}-${{ runner.os }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('Cargo.lock', 'fuzz/Cargo.lock') }}",
      "lookup-only": "${{ inputs.lookup-only }}",
      "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n${{ inputs.working-directory }}/target\n${{ inputs.extra-path }}\n",
-     "restore-keys": "${{ inputs.prefix }}-${{ runner.os }}-"
+     "restore-keys": "${{ inputs.prefix }}-${{ runner.os }}-${{ steps.toolchain.outputs.id }}-"
     }
    },
    {
     "if": "${{ inputs.mode == 'save' && inputs.cache-hit != 'true' && (github.event_name == 'push' || github.event_name == 'schedule') && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') }}",
     "uses": "actions/cache/save@PIN",
     "with": {
-     "key": "${{ inputs.prefix }}-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'fuzz/Cargo.lock') }}",
+     "key": "${{ inputs.prefix }}-${{ runner.os }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('Cargo.lock', 'fuzz/Cargo.lock') }}",
      "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n${{ inputs.working-directory }}/target\n${{ inputs.extra-path }}\n"
     }
    }
