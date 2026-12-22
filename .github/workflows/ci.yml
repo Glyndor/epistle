@@ -484,10 +484,14 @@ jobs:
           if plan.get("result") != "success":
               problems.append(f"the plan job did not succeed (result: {plan.get('result')})")
           outputs = plan.get("outputs") or {}
+          PLAN_OUTPUTS = ("freshness", "lines", "folder")
           for dims in SUITES.values():
               for dim in dims:
                   if outputs.get(dim) not in ("true", "false"):
                       problems.append(f"plan output {dim!r} is neither true nor false: {outputs.get(dim)!r}")
+          for dim in PLAN_OUTPUTS:
+              if outputs.get(dim) not in ("true", "false"):
+                  problems.append(f"plan output {dim!r} is neither true nor false: {outputs.get(dim)!r}")
 
           for name in needs:
               if name != "plan" and name not in SUITES:
