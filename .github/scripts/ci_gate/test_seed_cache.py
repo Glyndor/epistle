@@ -1,7 +1,8 @@
 """The seed workflow saves the Rust caches that the Rust CI restores, and nothing else.
 
 Each seeding job must restore the same cache key as the job it seeds, run the same toolchain and the same
-commands for the cache to be useful, and skip everything once the exact key exists. The expected values are
+commands for the cache to be useful, and skip everything once the exact key exists. The compiler is part of
+the key, so the toolchain is installed before the lookup and never skipped. The expected values are
 read from the workflows that run the jobs, so a change there is checked here without a second edit.
 """
 
@@ -105,7 +106,10 @@ class SeedJobs(unittest.TestCase):
             with self.subTest(job=seed_name):
                 steps = self.seed[seed_name]["steps"]
                 lookup = cache_steps(self.seed[seed_name])[0]
-                self.assertEqual(steps.index(lookup), 1, "the lookup is not the step after the checkout")
+                toolchain = step_named(self.seed[seed_name], "Install toolchain")
+                self.assertIsNone(toolchain.get("if"), "the toolchain is installed before the lookup, so it cannot skip")
+                self.assertLess(steps.index(toolchain), steps.index(lookup), "the toolchain is installed after the lookup")
+                self.assertEqual(steps.index(lookup), steps.index(toolchain) + 1, "the lookup is not the step after the toolchain")
                 expected = f"steps.{lookup['id']}.outputs.cache-hit != 'true'"
                 after = steps[steps.index(lookup) + 1 :]
                 self.assertTrue(after)
@@ -179,6 +183,49 @@ class SeedJobs(unittest.TestCase):
         self.assertIsInstance(on, dict)
         self.assertEqual(set(on), {"push"})
         self.assertEqual(on["push"], {"branches": ["develop"]})
+
+
+class ToolchainInTheKey(unittest.TestCase):
+    """The compiler is part of the cache key, so a job installs it before it looks the key up."""
+
+    def action_steps(self):
+        return ci_yaml.load(ACTION)["runs"]["steps"]
+
+    def action_step(self, prefix):
+        for step in self.action_steps():
+            if str(step.get("uses", "")).startswith(prefix):
+                return step
+        raise AssertionError(f"the action has no step using {prefix}")
+
+    def test_the_toolchain_is_part_of_every_key(self):
+        marker = "steps.toolchain.outputs.id"
+        restore = self.action_step("actions/cache/restore")
+        save = self.action_step("actions/cache/save")
+        self.assertIn(marker, restore["with"]["key"])
+        self.assertIn(marker, save["with"]["key"])
+        self.assertIn(marker, restore["with"]["restore-keys"])
+        self.assertEqual(restore["with"]["key"], save["with"]["key"])
+
+    def test_the_first_step_of_the_action_reads_the_compiler(self):
+        first = self.action_steps()[0]
+        self.assertEqual(first.get("id"), "toolchain")
+        self.assertIn("rustc -vV", first.get("run", ""))
+
+    def test_every_job_installs_the_toolchain_before_it_uses_the_cache(self):
+        for path in ci_yaml.workflow_files(ROOT):
+            for name, job in ci_yaml.load(path).get("jobs", {}).items():
+                steps = job.get("steps", [])
+                cached = [i for i, step in enumerate(steps) if step.get("uses") == CACHE_ACTION]
+                if not cached:
+                    continue
+                installed = [
+                    i
+                    for i, step in enumerate(steps)
+                    if "rustup default" in str(step.get("run", "")) or "rustup toolchain install" in str(step.get("run", ""))
+                ]
+                with self.subTest(workflow=path.name, job=name):
+                    self.assertTrue(installed, f"{path.name}: {name} caches without installing a toolchain")
+                    self.assertLess(min(installed), cached[0], f"{path.name}: {name} caches before it installs the toolchain")
 
 
 if __name__ == "__main__":
