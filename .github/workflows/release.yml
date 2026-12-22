@@ -138,7 +138,7 @@ jobs:
         run: |
           set -euo pipefail
           version="$(cargo metadata --no-deps --format-version 1 \
-            | python3 -c 'import sys,json; print(json.load(sys.stdin)["packages"][0]["version"])')"
+            | python3 -I -c 'import sys,json; print(json.load(sys.stdin)["packages"][0]["version"])')"
           if [ "$TAG" != "v$version" ]; then
             echo "::error::tag $TAG does not match crate version v$version"
             exit 1
@@ -156,7 +156,7 @@ jobs:
           # dpkg-parsechangelog, which lives in dpkg-dev and this job does not
           # install.
           crate="$(cargo metadata --no-deps --format-version 1 \
-            | python3 -c 'import sys,json; print(json.load(sys.stdin)["packages"][0]["version"])')"
+            | python3 -I -c 'import sys,json; print(json.load(sys.stdin)["packages"][0]["version"])')"
           deb="$(sed -n '1s/^[^(]*(\([^)]*\)).*/\1/p' debian/changelog)"
           if [ "$deb" != "$crate" ]; then
             echo "::error::debian/changelog is at ${deb} but Cargo.toml is at ${crate}; add a changelog entry so the .deb carries the released version."
