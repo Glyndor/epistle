@@ -10,7 +10,7 @@ fn certificate_view() -> TlsView {
 	params.not_after = x509_parser::time::ASN1Time::from_timestamp(EXPIRY)
 		.expect("expiry")
 		.to_datetime();
-	let key = rcgen::KeyPair::generate().expect("key");
+	let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("key");
 	let cert_path = dir.path().join("cert.pem");
 	std::fs::write(&cert_path, params.self_signed(&key).expect("cert").pem()).expect("write cert");
 	let config: Config = toml::from_str(&format!(

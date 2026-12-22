@@ -26,7 +26,7 @@ fn stale_dns() -> FakeDns {
 }
 
 fn tls_ctx(dir: &Path, dns_publish: &str) -> crate::cli::status::Ctx {
-	let key = rcgen::KeyPair::generate().expect("key");
+	let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("key");
 	let params =
 		rcgen::CertificateParams::new(vec!["mail.example.org".to_string()]).expect("params");
 	let cert = params.self_signed(&key).expect("certificate");

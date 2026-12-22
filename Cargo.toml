@@ -44,8 +44,8 @@ clap = { version = "4.6.1", features = ["derive"] }
 clap_complete = "4.6.11"
 clap_mangen = "0.3.3"
 hickory-resolver = { version = "0.26.1", features = ["dnssec-ring"] }
-hyper = { version = "=1.13.0", features = ["server", "http1"] }
-hyper-util = { version = "=0.1.21", features = ["tokio", "service"] }
+hyper = { version = "=1.13.1", features = ["server", "http1"] }
+hyper-util = { version = "=0.1.22", features = ["tokio", "service"] }
 idna = "1.1"
 ldap3 = { version = "0.12.1", default-features = false, features = ["tls-rustls-ring"] }
 libc = "0.2.186"
@@ -71,7 +71,7 @@ libc = "0.2.186"
 # a stable accessor pair on `SourceNtsData`.
 ntp-proto = { version = "=1.9.0", default-features = false, features = ["rustcrypto", "__internal-api", "__internal-test"] }
 psl = "2.1.212"
-rcgen = "0.14.8"
+rcgen = "0.14.12"
 reqwest = { version = "0.13.4", default-features = false, features = ["rustls"] }
 ring = "0.17.14"
 socket2 = "0.6.5"

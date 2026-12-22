@@ -30,7 +30,7 @@ fn identity_from_cert_reads_email_san() {
 	params.subject_alt_names.push(rcgen::SanType::Rfc822Name(
 		"alice@example.org".try_into().expect("ia5"),
 	));
-	let key = rcgen::KeyPair::generate().expect("key");
+	let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("key");
 	let cert = params.self_signed(&key).expect("self-signed");
 	assert_eq!(
 		identity_from_cert(cert.der().as_ref()),

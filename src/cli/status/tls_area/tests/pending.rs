@@ -11,7 +11,7 @@ use crate::cli::status::test_support::ctx;
 const NOW: u64 = 1_791_504_000;
 
 fn tls_ctx(dir: &Path) -> crate::cli::status::Ctx {
-	let key = rcgen::KeyPair::generate().expect("key");
+	let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("key");
 	let params =
 		rcgen::CertificateParams::new(vec!["mail.example.org".to_string()]).expect("params");
 	let cert = params.self_signed(&key).expect("certificate");

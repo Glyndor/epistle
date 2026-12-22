@@ -22,7 +22,7 @@ fn write_cert(dir: &Path, name: &str, names: &[&str], days: i64) -> (String, Str
 	let (year, month, day) = crate::webdav::rrule::civil_from_secs(secs);
 	params.not_before = rcgen::date_time_ymd(2020, 1, 1);
 	params.not_after = rcgen::date_time_ymd(year as i32, month as u8, day as u8);
-	let key = rcgen::KeyPair::generate().expect("key");
+	let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("key");
 	let cert = params.self_signed(&key).expect("certificate");
 	let cert_path = dir.join(format!("{name}.pem"));
 	let key_path = dir.join(format!("{name}.key"));
