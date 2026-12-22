@@ -83,6 +83,67 @@ fn mime_body_preview_decodes_charset_and_limits_characters() {
 	);
 }
 
+#[test]
+fn mime_body_preview_unfolds_flowed_text_with_delsp() {
+	let raw =
+		b"Content-Type: text/plain; charset=utf-8; format=flowed; delsp=yes\r\n\r\nVi \r\nagra now";
+	assert_eq!(email(raw)["preview"], json!("Viagra now"));
+}
+
+#[test]
+fn mime_body_preview_keeps_non_flowed_line_breaks_as_spaces() {
+	let raw = b"Content-Type: text/plain; charset=utf-8\r\n\r\nVi \r\nagra now";
+	assert_eq!(email(raw)["preview"], json!("Vi agra now"));
+}
+
+#[test]
+fn mime_body_preview_flowed_edge_cases_table() {
+	let cases: Vec<(&str, Vec<u8>, &str)> = vec![
+		(
+			"format=flowed; delsp=yes joins the split word",
+			b"Content-Type: text/plain; charset=utf-8; format=flowed; delsp=yes\r\n\r\nbro \r\nwn\r\n".to_vec(),
+			"brown",
+		),
+		(
+			"delsp=yes without format=flowed keeps the break as a space",
+			b"Content-Type: text/plain; charset=utf-8; delsp=yes\r\n\r\nbro \r\nwn\r\n".to_vec(),
+			"bro wn",
+		),
+		(
+			"format=flowed; delsp=no keeps the space of the soft break",
+			b"Content-Type: text/plain; charset=utf-8; format=flowed; delsp=no\r\n\r\nVi \r\nagra now".to_vec(),
+			"Vi agra now",
+		),
+		(
+			"mixed-case quoted parameters are honoured",
+			b"Content-Type: text/plain; charset=utf-8; Format=\"Flowed\"; DelSp=\"Yes\"\r\n\r\nbro \r\nwn\r\n".to_vec(),
+			"brown",
+		),
+		(
+			"flowed parameters do not unfold an HTML part",
+			b"Content-Type: text/html; charset=utf-8; format=flowed; delsp=yes\r\n\r\n<p>bro \r\nwn</p>".to_vec(),
+			"bro wn",
+		),
+		(
+			"iso-8859-1 flowed text is decoded before unfolding",
+			b"Content-Type: text/plain; charset=iso-8859-1; format=flowed; delsp=yes\r\n\r\ncaf\xe9 \r\nlatte".to_vec(),
+			"caf\u{e9}latte",
+		),
+	];
+	for (name, raw, expected) in cases {
+		assert_eq!(email(&raw)["preview"], json!(expected), "case: {name}");
+	}
+}
+
+#[test]
+fn mime_body_preview_flowed_keeps_signature_separator() {
+	let raw =
+		b"Content-Type: text/plain; charset=utf-8; format=flowed\r\n\r\nline \r\n-- \r\nsignature";
+	let preview = email(raw)["preview"].as_str().expect("preview").to_owned();
+	assert!(preview.contains("-- signature"), "preview was {preview:?}");
+	assert!(!preview.contains("line--"), "preview was {preview:?}");
+}
+
 fn related_image(html: &str, image_headers: &str) -> Value {
 	let raw = format!(
 		"Content-Type: multipart/related; boundary=r\r\n\r\n--r\r\nContent-Type: text/html\r\n\r\n{html}\r\n--r\r\nContent-Type: image/png\r\n{image_headers}\r\npng\r\n--r--\r\n"
