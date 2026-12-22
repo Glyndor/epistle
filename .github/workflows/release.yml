@@ -354,7 +354,7 @@ jobs:
     env:
       TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
     strategy:
-      fail-fast: false
+      fail-fast: true
       matrix:
         include:
           - deb_arch: amd64
