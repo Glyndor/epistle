@@ -122,10 +122,8 @@ jobs:
 
       - name: Build the test OpenLDAP image
         # osixia/openldap is the only OpenLDAP image on Docker Hub
-        # with a published manifest digest; bind-mounting the seed
-        # LDIF does not work because the image's startup script
-        # `rm -rf`s its config dir after each boot. The LDIF lives
-        # at tests/fixtures/ldap/seed.ldif and is COPYed in by the
+        # with a published manifest digest. The LDIF lives at
+        # tests/fixtures/ldap/seed.ldif and is COPYed in by the
         # Dockerfile alongside this workflow.
         run: |
           docker build \
@@ -135,19 +133,20 @@ jobs:
 
       - name: Start OpenLDAP
         run: |
+          # The variable takes a hash or, as here, the password itself: a throwaway
+          # directory with one test user.
           docker run --rm -d --name epistle-ldap \
-            -e LDAP_ORGANISATION=Epistle \
-            -e LDAP_DOMAIN=epistle.interop.test \
-            -e LDAP_ADMIN_PASSWORD=admin \
-            -e LDAP_BASE_DN=dc=epistle,dc=interop,dc=test \
-            -p 3890:389 \
+            -e OPENLDAP_BOOTSTRAP_ORGANIZATION=Epistle \
+            -e OPENLDAP_BOOTSTRAP_SUFFIX=dc=epistle,dc=interop,dc=test \
+            -e OPENLDAP_BOOTSTRAP_DATA_ROOT_PASSWORD_HASHED=admin \
+            -p 3890:3890 \
             epistle-test-openldap:local
           # The image boots in two phases (seed then start slapd);
           # the bind-search probes the running server, not the
           # build step.
           for _ in $(seq 1 60); do
             if docker exec epistle-ldap \
-              ldapsearch -x -H ldap://localhost \
+              ldapsearch -x -H ldap://localhost:3890 \
                 -b dc=epistle,dc=interop,dc=test \
                 -D cn=admin,dc=epistle,dc=interop,dc=test \
                 -w admin "(uid=alice)" dn >/dev/null 2>&1; then
@@ -157,7 +156,7 @@ jobs:
             sleep 1
           done
           if ! docker exec epistle-ldap \
-            ldapsearch -x -H ldap://localhost \
+            ldapsearch -x -H ldap://localhost:3890 \
               -b dc=epistle,dc=interop,dc=test \
               -D cn=admin,dc=epistle,dc=interop,dc=test \
               -w admin "(uid=alice)" dn >/dev/null 2>&1; then
