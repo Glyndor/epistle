@@ -61,6 +61,20 @@ async fn direct_relay_connect_refused_is_transient() {
 	assert!(matches!(result, Err(DeliveryError::Transient(_))));
 }
 
+#[tokio::test]
+async fn a_configured_smarthost_on_a_private_address_is_reached() {
+	// The operator names this destination, so the filter on MX answers does
+	// not apply to it.
+	let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+		.await
+		.expect("bind");
+	let port = listener.local_addr().expect("addr").port();
+	let (connected, accepted) =
+		tokio::join!(relay_connect("127.0.0.1", port, None), listener.accept());
+	assert!(connected.is_ok());
+	assert!(accepted.is_ok());
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_proxy_that_never_answers_gives_up_after_the_connect_wait() {
 	// The proxy end of the pipe is kept open and never written to.

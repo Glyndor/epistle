@@ -321,3 +321,71 @@ async fn the_second_address_answers_when_the_first_hangs() {
 	assert_eq!(reached.expect("second address"), addresses[1]);
 	assert_eq!(started.elapsed(), timeouts::CONNECT / 2);
 }
+
+#[tokio::test]
+async fn an_exchanger_on_a_non_global_address_is_never_connected_to() {
+	// Address literals stand in for the answers of a lookup, so the test
+	// needs no DNS; `localhost` covers a name that resolves to loopback.
+	for host in [
+		"127.0.0.1",
+		"0.0.0.0",
+		"10.0.0.5",
+		"100.64.0.1",
+		"169.254.169.254",
+		"192.168.1.1",
+		"::",
+		"::1",
+		"::127.0.0.1",
+		"::ffff:127.0.0.1",
+		"::ffff:10.0.0.5",
+		"64:ff9b::7f00:1",
+		"2002:7f00:1::",
+		"fd00::1",
+		"fe80::1",
+		"ff02::1",
+		"localhost",
+	] {
+		let error = open_exchanger(host).await.expect_err(host);
+		assert_eq!(
+			error.kind(),
+			std::io::ErrorKind::PermissionDenied,
+			"{host}: {error}"
+		);
+	}
+}
+
+fn socket_addresses(list: &[&str]) -> Vec<std::net::SocketAddr> {
+	list.iter()
+		.map(|address| address.parse().expect("socket address"))
+		.collect()
+}
+
+#[test]
+fn a_mixed_answer_keeps_only_the_global_addresses_in_order() {
+	let answer = socket_addresses(&[
+		"127.0.0.1:25",
+		"1.1.1.1:25",
+		"[::1]:25",
+		"[2606:4700:4700::1111]:25",
+		"10.0.0.5:25",
+		"[::ffff:1.1.1.1]:25",
+		"[64:ff9b::101:101]:25",
+	]);
+	assert_eq!(
+		global_addresses(answer).expect("some are global"),
+		socket_addresses(&[
+			"1.1.1.1:25",
+			"[2606:4700:4700::1111]:25",
+			"[::ffff:1.1.1.1]:25",
+			"[64:ff9b::101:101]:25",
+		])
+	);
+}
+
+#[test]
+fn an_answer_with_no_address_is_not_a_refusal() {
+	assert_eq!(
+		global_addresses(Vec::new()).expect("nothing to refuse"),
+		Vec::new()
+	);
+}
