@@ -1,6 +1,8 @@
 //! Sieve test evaluation: `eval_test` and the per-test predicates (header,
 //! address, envelope, body, size, date), the comparator, and glob matching.
 
+use std::borrow::Cow;
+
 use super::ast::{Argument, Test};
 use super::compare::{self, MatchSpec};
 use super::env::Env;
@@ -156,11 +158,27 @@ fn header_test(test: &Test, message: &Message, vars: &mut Env) -> bool {
 		if !vars.charge(value.len() as u64) {
 			return false;
 		}
-		if keys.any(&spec, value, vars) {
+		// RFC 5228 section 2.7.2: the value is compared as the header
+		// carries it, an RFC 2047 encoded-word decoded. A subject with an
+		// accent is the text it holds, not the base64 of it.
+		let decoded = decode_value(value);
+		if keys.any(&spec, &decoded, vars) {
 			return true;
 		}
 	}
 	false
+}
+
+/// The value of a header as it is compared: its RFC 2047 encoded-words
+/// decoded, and the text as it came when it holds none. A word that cannot
+/// be decoded is left as it arrived, so the value is compared as it is and
+/// nothing here fails.
+fn decode_value(value: &str) -> Cow<'_, str> {
+	if value.contains("=?") {
+		Cow::Owned(crate::util::encoded_word::decode(value))
+	} else {
+		Cow::Borrowed(value)
+	}
 }
 
 /// `address [match-type] [comparator] [part] <header-names> <key-list>`.
