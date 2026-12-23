@@ -3,7 +3,7 @@
 
 use super::*;
 
-fn record() -> DeliveryRecord {
+pub(super) fn record() -> DeliveryRecord {
 	DeliveryRecord {
 		timestamp: 1_700_000_000,
 		source_ip: "192.0.2.1".to_string(),
@@ -21,7 +21,7 @@ fn record() -> DeliveryRecord {
 	}
 }
 
-fn xml(records: &[DeliveryRecord]) -> String {
+pub(super) fn xml(records: &[DeliveryRecord]) -> String {
 	generate_xml("Org", "e@o.example", "r", 0, 86400, "example.org", records)
 }
 
