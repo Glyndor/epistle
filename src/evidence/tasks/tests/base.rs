@@ -195,9 +195,11 @@ async fn a_check_that_runs_too_long_holds_mail_and_is_not_started_twice() {
 	)
 	.expect("settings");
 	let service = service(dir.path());
+	let (release, hold) = std::sync::mpsc::channel::<()>();
 	let tasks = Tasks::new(Arc::clone(&service))
 		.expect("tasks")
-		.with_audit_timeout(Duration::from_millis(20), Duration::from_millis(400));
+		.with_audit_timeout(Duration::from_millis(20), Duration::ZERO)
+		.with_audit_hold(hold);
 	service.set_gate(None);
 	let status = tasks.tick_following(at(DAY, 1)).await;
 	let held = status.held.expect("held");
@@ -212,6 +214,7 @@ async fn a_check_that_runs_too_long_holds_mail_and_is_not_started_twice() {
 		again.held.as_deref(),
 		Some("the previous evidence check is still running")
 	);
+	drop(release);
 }
 
 #[tokio::test]
