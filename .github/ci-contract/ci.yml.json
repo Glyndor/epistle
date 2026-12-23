@@ -315,6 +315,9 @@
    "timeout-minutes": 10
   },
   "wiring": {
+   "env": {
+    "RUST_MIN_STACK": "8388608"
+   },
    "if": "${{ !cancelled() && needs.plan.outputs.wiring != 'false' }}",
    "name": "wiring tests",
    "needs": "plan",

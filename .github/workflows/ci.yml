@@ -347,6 +347,10 @@ jobs:
     # A cache miss compiles the test targets and the library's test build from scratch; the
     # limit is set for that case. Nothing here has measured a warm cache yet.
     timeout-minutes: 30
+    # Library tests overflow the default 2 MiB thread stack; reusable-rust-ci.yml
+    # explains the measured stack requirement.
+    env:
+      RUST_MIN_STACK: "8388608"
     permissions:
       contents: read
     steps:
