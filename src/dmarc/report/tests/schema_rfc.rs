@@ -43,7 +43,6 @@ const fn f(name: &'static str, min: usize, max: usize, kind: Kind) -> Field {
 		kind,
 	}
 }
-const ONE: usize = 1;
 const MANY: usize = usize::MAX;
 
 fn integer(s: &str) -> bool {
@@ -238,7 +237,6 @@ fn parse(xml: &str) -> Result<Node, String> {
 			Ok(Event::Eof) => break,
 			Ok(Event::Decl(_) | Event::Comment(_) | Event::DocType(_) | Event::PI(_)) => {}
 			Err(e) => return Err(e.to_string()),
-			_ => {}
 		}
 	}
 	if !stack.is_empty() {
