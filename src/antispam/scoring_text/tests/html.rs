@@ -4,11 +4,11 @@ use super::*;
 use crate::antispam::bayes::tokenize;
 
 /// Lowercased tokens of `text`, as the classifier takes them.
-fn tokens_of(text: &str) -> Vec<String> {
+pub(super) fn tokens_of(text: &str) -> Vec<String> {
 	tokenize(text)
 }
 
-fn html(body: &[u8], extra_headers: &str) -> Vec<u8> {
+pub(super) fn html(body: &[u8], extra_headers: &str) -> Vec<u8> {
 	let mut raw = b"Subject: x\r\nContent-Type: text/html; charset=utf-8\r\n".to_vec();
 	raw.extend_from_slice(extra_headers.as_bytes());
 	raw.extend_from_slice(b"\r\n");
@@ -388,4 +388,47 @@ fn a_plain_text_part_of_an_alternative_is_not_read_as_markup() {
 	// The tokenizer drops one-letter words, so the word is a long one.
 	assert!(tokens.iter().any(|t| t == "needle"), "{tokens:?}");
 	assert!(!tokens.iter().any(|t| t == "td"), "{tokens:?}");
+}
+
+#[test]
+fn an_inner_tag_with_a_shorter_name_does_not_move_the_end_of_the_stored_element() {
+	let body = b"<template><b title=\">\">needle</b></template><td>friend</td>";
+	let tokens = tokens_of(&scoring_text(&html(body, "")).text);
+	assert!(tokens.iter().any(|t| t == "needle"), "{tokens:?}");
+	assert!(tokens.iter().any(|t| t == "friend"), "{tokens:?}");
+	assert!(!tokens.iter().any(|t| t == "td"), "{tokens:?}");
+}
+
+#[test]
+fn an_inner_tag_with_a_longer_name_does_not_move_the_end_of_the_stored_element() {
+	let body = b"<svg><foreignObject title=\">\">needle</foreignObject></svg><td>friend</td>";
+	let tokens = tokens_of(&scoring_text(&html(body, "")).text);
+	assert!(tokens.iter().any(|t| t == "needle"), "{tokens:?}");
+	assert!(tokens.iter().any(|t| t == "friend"), "{tokens:?}");
+	assert!(!tokens.iter().any(|t| t == "td"), "{tokens:?}");
+}
+
+#[test]
+fn a_tag_cut_inside_a_stored_element_does_not_panic() {
+	let tokens = tokens_of(&scoring_text(&html(b"<template>needle<b", "")).text);
+	assert!(tokens.iter().any(|t| t == "needle"), "{tokens:?}");
+	let _ = scoring_text(&html(b"<template><b", ""));
+}
+
+#[test]
+fn a_stored_element_ends_a_word_as_an_element_end_does() {
+	let tokens =
+		tokens_of(&scoring_text(&html(b"<template>alphaword</template>betaword", "")).text);
+	assert!(tokens.iter().any(|t| t == "alphaword"), "{tokens:?}");
+	assert!(tokens.iter().any(|t| t == "betaword"), "{tokens:?}");
+}
+
+#[test]
+fn an_unquoted_value_ending_in_a_slash_does_not_close_the_tag() {
+	// `<svg href=x/>` is not self-closing: the outer svg is still open, so
+	// the markup after its end tag is read as markup.
+	let body = b"<svg><svg href=x/></svg><td>friend</td>";
+	let tokens = tokens_of(&scoring_text(&html(body, "")).text);
+	assert!(tokens.iter().any(|t| t == "friend"), "{tokens:?}");
+	assert!(tokens.iter().any(|t| t == "td"), "{tokens:?}");
 }
