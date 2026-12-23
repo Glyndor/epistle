@@ -32,6 +32,8 @@ SUITES = {
     # The tests of the credential scan run on every pull request: executing files of the change
     # is kept out of the job that judges, so they are a suite of their own.
     "secret-scan-tests": (),
+    # The Rust tests that read the workflows and the docs: a skip needs the plan's `wiring=false`.
+    "wiring": ("wiring",),
 }
 # The jobs of ci.yml, exactly. A job added to the workflow turns the test below
 # red until the author decides here, on purpose, whether the gate waits for it.
