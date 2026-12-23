@@ -200,6 +200,11 @@ fn pathological_input_costs_about_its_size() {
 		("invalid utf-8", b"\xe6\x97".repeat(SIZE / 2)),
 		("encoded words", b"=?utf-8?B?5pel?= ".repeat(SIZE / 17)),
 		("equals signs", b"=".repeat(SIZE)),
+		("template units", b"<template>x".repeat(SIZE / 11)),
+		(
+			"template script units",
+			b"<template><script>x".repeat(SIZE / 19),
+		),
 	];
 	for (name, body) in cases {
 		for shape in ["bare", "headers", "multipart"] {

@@ -6,8 +6,10 @@
 //! input: a search for an end tag moves past what it read, and a search that
 //! finds none is not repeated.
 
-/// Elements whose opening tag leaves the rest of the part to be read as it is
-/// stored: inside them a browser reads quotes and tags by other rules.
+/// Elements whose content is read as it is stored, up to their own end tag
+/// (see `element_end`): inside them a browser reads quotes and tags by other
+/// rules. `plaintext` is not here: it has no end tag, so the rest of the part
+/// is text (see `element`).
 const OTHER_RULES: &[&[u8]] = &[
 	b"svg",
 	b"math",
@@ -16,7 +18,6 @@ const OTHER_RULES: &[&[u8]] = &[
 	b"noembed",
 	b"noframes",
 	b"noscript",
-	b"plaintext",
 	b"select",
 	b"template",
 ];
@@ -129,11 +130,9 @@ impl Reader<'_> {
 		let bytes = self.bytes;
 		let closing = bytes.get(i + 1) == Some(&b'/');
 		let name_start = if closing { i + 2 } else { i + 1 };
-		let name_end = (name_start..bytes.len())
-			.find(|&at| bytes[at].is_ascii_whitespace() || matches!(bytes[at], b'/' | b'>'))
-			.unwrap_or(bytes.len());
+		let name_end = tag_name_end(bytes, name_start);
 		let name = &bytes[name_start..name_end];
-		let Some(end) = tag_end(bytes, name_end) else {
+		let Some((end, _)) = tag_end(bytes, name_end) else {
 			copy_text(&mut self.out, &bytes[i..]);
 			return None;
 		};
@@ -143,11 +142,36 @@ impl Reader<'_> {
 		if closing {
 			return Some(end);
 		}
-		if is_one_of(name, OTHER_RULES) {
+		if name.eq_ignore_ascii_case(b"plaintext") {
+			// No end tag: the rest of the part is text.
 			copy_text(&mut self.out, &bytes[end..]);
 			return None;
 		}
+		if is_one_of(name, OTHER_RULES) {
+			return self.stored_content(name, end);
+		}
 		self.raw_content(name, end)
+	}
+
+	/// The content of an element read as stored, from its tag at `end` up to
+	/// its end tag. The content is kept as text, as a doubt is, and markup
+	/// after the end tag is read as markup again. Without an end tag the rest
+	/// is copied and read no further.
+	fn stored_content(&mut self, name: &[u8], end: usize) -> Option<usize> {
+		let bytes = self.bytes;
+		match element_end(bytes, end, name) {
+			Some((content_end, after)) => {
+				copy_text(&mut self.out, &bytes[end..content_end]);
+				if !is_one_of(name, INLINE) {
+					self.out.push(b' ');
+				}
+				Some(after)
+			}
+			None => {
+				copy_text(&mut self.out, &bytes[end..]);
+				None
+			}
+		}
 	}
 
 	/// The content of a raw text element that starts after its tag at `end`:
@@ -205,10 +229,11 @@ fn copy_text(out: &mut Vec<u8>, text: &[u8]) {
 	out.extend(text.iter().map(|&b| if b == b'<' { b' ' } else { b }));
 }
 
-/// The index after the `>` that ends the tag whose attributes start at `i`.
-/// Quotes count only inside a value; `=` starts an attribute name when no
-/// name precedes it, as the HTML standard says.
-fn tag_end(bytes: &[u8], mut i: usize) -> Option<usize> {
+/// The index after the `>` that ends the tag whose attributes start at `i`,
+/// and whether the `/` just before that `>` closes the tag (it is not part of
+/// an unquoted attribute value). Quotes count only inside a value; `=` starts
+/// an attribute name when no name precedes it, as the HTML standard says.
+fn tag_end(bytes: &[u8], mut i: usize) -> Option<(usize, bool)> {
 	#[derive(Clone, Copy)]
 	enum State {
 		BeforeName,
@@ -219,10 +244,11 @@ fn tag_end(bytes: &[u8], mut i: usize) -> Option<usize> {
 		Unquoted,
 	}
 	let mut state = State::BeforeName;
+	let mut closes_itself = false;
 	while i < bytes.len() {
 		let b = bytes[i];
 		if b == b'>' && !matches!(state, State::Quoted(_)) {
-			return Some(i + 1);
+			return Some((i + 1, closes_itself));
 		}
 		state = match state {
 			State::BeforeName => {
@@ -278,6 +304,7 @@ fn tag_end(bytes: &[u8], mut i: usize) -> Option<usize> {
 				}
 			}
 		};
+		closes_itself = b == b'/' && !matches!(state, State::Unquoted | State::Quoted(_));
 		i += 1;
 	}
 	None
@@ -320,6 +347,78 @@ fn raw_text_end(bytes: &[u8], from: usize, close: &[u8]) -> Option<usize> {
 		i += 1;
 	}
 	None
+}
+
+/// The end tag of the element `name` whose content starts at `from`: the index
+/// where that tag starts and the index after it. Nested elements of the same
+/// name are counted. Inside `svg` or `math` a same-name tag ending in `/>`
+/// opens nothing; anywhere else its `/>` is ignored and it counts as opening.
+/// A `script`, `style`, `title` or `textarea` opened inside is skipped to its
+/// own end tag, as raw text, unless it is a self-closing tag inside `svg` or
+/// `math`. A `<` inside an attribute value or a comment is not read as markup.
+/// `None` when no end tag closes the element, or a raw text element inside it
+/// has no end tag.
+fn element_end(bytes: &[u8], from: usize, name: &[u8]) -> Option<(usize, usize)> {
+	let foreign = is_one_of(name, &[b"svg", b"math"]);
+	let mut depth = 0usize;
+	let mut i = from;
+	loop {
+		let at = i + bytes[i..].iter().position(|&b| b == b'<')?;
+		if bytes.get(at..at + 4) == Some(b"<!--") {
+			i = comment_end(bytes, at)?;
+			continue;
+		}
+		let closing = bytes.get(at + 1) == Some(&b'/');
+		let name_at = if closing { at + 2 } else { at + 1 };
+		if !bytes.get(name_at).is_some_and(u8::is_ascii_alphabetic) {
+			i = at + 1;
+			continue;
+		}
+		let name_end = tag_name_end(bytes, name_at);
+		let inner = &bytes[name_at..name_end];
+		let same = inner.eq_ignore_ascii_case(name);
+		let (tag, self_closing) = tag_end(bytes, name_end)?;
+		let opens_nothing = foreign && self_closing;
+		if same && closing {
+			if depth == 0 {
+				return Some((at, tag));
+			}
+			depth -= 1;
+		} else if same {
+			if !opens_nothing {
+				depth += 1;
+			}
+		} else if !closing
+			&& !opens_nothing
+			&& let Some(close) = raw_close_after(inner, name)
+		{
+			i = raw_text_end(bytes, tag, close)?;
+			continue;
+		}
+		i = tag;
+	}
+}
+
+/// The index where the tag name that starts at `name_at` ends: the first
+/// whitespace, `/` or `>`, or the end of the bytes.
+fn tag_name_end(bytes: &[u8], name_at: usize) -> usize {
+	(name_at..bytes.len())
+		.find(|&at| bytes[at].is_ascii_whitespace() || matches!(bytes[at], b'/' | b'>'))
+		.unwrap_or(bytes.len())
+}
+
+/// The end tag that closes a raw text element whose tag name is `inner`, when
+/// that name is `script`, `style`, `title` or `textarea` and is not `name`.
+fn raw_close_after(inner: &[u8], name: &[u8]) -> Option<&'static [u8]> {
+	const RAW: [(&[u8], &[u8]); 4] = [
+		(b"script", b"</script"),
+		(b"style", b"</style"),
+		(b"title", b"</title"),
+		(b"textarea", b"</textarea"),
+	];
+	RAW.iter().find_map(|&(tag, close)| {
+		(inner.eq_ignore_ascii_case(tag) && !name.eq_ignore_ascii_case(tag)).then_some(close)
+	})
 }
 
 fn is_one_of(name: &[u8], names: &[&[u8]]) -> bool {
