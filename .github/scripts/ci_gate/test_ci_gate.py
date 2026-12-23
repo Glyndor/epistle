@@ -32,6 +32,8 @@ SUITES = {
     # The tests of the credential scan run on every pull request: executing files of the change
     # is kept out of the job that judges, so they are a suite of their own.
     "secret-scan-tests": (),
+    # The Rust tests that read the workflows and the docs: a skip needs the plan's `wiring=false`.
+    "wiring": ("wiring",),
 }
 # The jobs of ci.yml, exactly. A job added to the workflow turns the test below
 # red until the author decides here, on purpose, whether the gate waits for it.
@@ -58,7 +60,7 @@ def gate_step():
 def plan(**overrides):
     """A successful plan that selects every job, with some outputs changed."""
     outputs = {dim: "true" for dims in SUITES.values() for dim in dims}
-    outputs.update(freshness="true", folder="true")
+    outputs.update(freshness="true", folder="true", lines="true")
     outputs.update(overrides)
     return {"result": "success", "outputs": outputs}
 
@@ -165,6 +167,17 @@ class GateDecisions(unittest.TestCase):
                 else:
                     broken["outputs"]["tests"] = value
                 self.fails(needs(plan_=broken), "plan output 'tests' is neither true nor false")
+
+    def test_a_plan_output_no_suite_reads_is_certified_too(self):
+        for dim in ("freshness", "lines", "folder"):
+            for value in ("maybe", None):
+                with self.subTest(dim=dim, value=value):
+                    broken = plan()
+                    if value is None:
+                        del broken["outputs"][dim]
+                    else:
+                        broken["outputs"][dim] = value
+                    self.fails(needs(plan_=broken), f"plan output '{dim}' is neither true nor false")
 
     def test_an_output_that_is_not_a_boolean_never_licenses_a_skip(self):
         self.fails(needs(plan_=plan(debian=""), debian="skipped"), "debian was skipped and the plan did not say it could be")

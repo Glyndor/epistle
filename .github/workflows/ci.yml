@@ -333,6 +333,79 @@ jobs:
       - name: The pin watcher passes its own tests
         run: bash .github/scripts/checks/pin-watch-tools.test.sh
 
+  # The Rust tests that read the workflows, the README, the contributing guide or the
+  # docs, integration targets and library modules alike. `discover.py` names them from
+  # Cargo.toml, the tree and the `mod` declarations, and it fails on an empty list, so
+  # the job cannot pass by running nothing. A change to those files selects only this
+  # job: whenever the plan turns `tests` on, the full suite runs these tests too, and
+  # the plan turns `wiring` off.
+  wiring:
+    name: wiring tests
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.wiring != 'false' }}
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
+    # A cache miss compiles the test targets and the library's test build from scratch; the
+    # limit is set for that case. Nothing here has measured a warm cache yet.
+    timeout-minutes: 30
+    # Library tests overflow the default 2 MiB thread stack; reusable-rust-ci.yml
+    # explains the measured stack requirement.
+    env:
+      RUST_MIN_STACK: "8388608"
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The toolchain and the cache of the workspace test job of reusable-rust-ci.yml, with
+      # the cache only restored: a pull request never writes the cache the default branches seed.
+      - name: Install toolchain
+        env:
+          TOOLCHAIN: "1.100.0"
+        run: |
+          rustup toolchain install "$TOOLCHAIN" --profile minimal
+          rustup default "$TOOLCHAIN"
+
+      - id: cargo-cache
+        uses: ./.github/actions/rust-cache
+        with:
+          prefix: rust-wiring
+
+      - name: Run the tests that read the workflows and the docs
+        run: |
+          set -euo pipefail
+          # Captured first: a failing discover.py fails this step, which a `< <(...)` would hide.
+          names_out="$(python3 -I .github/scripts/ci_wiring/discover.py)"
+          mapfile -t names <<< "$names_out"
+          if [ "${#names[@]}" -eq 0 ]; then
+            echo "::error::discover.py named no integration test that reads the workflows or the docs"
+            exit 1
+          fi
+          tests=()
+          for name in "${names[@]}"; do
+            tests+=(--test "$name")
+          done
+          cargo test --locked "${tests[@]}"
+
+          modules_out="$(python3 -I .github/scripts/ci_wiring/discover.py --lib)"
+          mapfile -t modules <<< "$modules_out"
+          if [ "${#modules[@]}" -eq 0 ]; then
+            echo "::error::discover.py named no library module that reads the workflows or the docs"
+            exit 1
+          fi
+          filters=()
+          for module in "${modules[@]}"; do
+            # A module path that names nothing would pass by running nothing: list first and refuse it.
+            listed="$(cargo test --locked --lib -- "$module::" --list | grep -c ': test$' || true)"
+            if [ "$listed" -eq 0 ]; then
+              echo "::error::library module $module lists no test"
+              exit 1
+            fi
+            filters+=("$module::")
+          done
+          cargo test --locked --lib -- "${filters[@]}"
+
   # The tests of the credential scan, on a runner of their own: they execute files
   # of the change, which the job `no credential-shaped line is added` (dco.yml) never
   # does. They run on every pull request and queue entry (the run is seconds) and
@@ -374,7 +447,7 @@ jobs:
   # every event, and is a need of `CI gate`. Its check is named `deprecations / no
   # deprecation notices`; it is not in the ruleset, which only `CI gate` is.
   deprecations:
-    needs: [rust, debian, packages, line-limit, sbom-and-licenses, audit, folder-limit, python-tests, secret-scan-tests]
+    needs: [rust, debian, packages, line-limit, sbom-and-licenses, audit, folder-limit, python-tests, secret-scan-tests, wiring]
     if: always()
     permissions:
       contents: read
@@ -443,7 +516,7 @@ jobs:
     # too, and a skipped job counts as passed, so nothing else may carry the name a
     # ruleset requires.
     name: ${{ github.event_name == 'merge_group' && 'CI gate' || github.event_name == 'pull_request' && (github.event.pull_request.base.ref == 'main' && 'CI gate (main)' || 'CI gate') || format('CI gate ({0})', github.event_name) }}
-    needs: [plan, rust, debian, packages, line-limit, sbom-and-licenses, audit, folder-limit, python-tests, deprecations, secret-scan-tests]
+    needs: [plan, rust, debian, packages, line-limit, sbom-and-licenses, audit, folder-limit, python-tests, deprecations, secret-scan-tests, wiring]
     if: always()
     runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 5
@@ -471,6 +544,7 @@ jobs:
               "deprecations": (),
               "secret-scan-tests": (),
               "sbom-and-licenses": ("supply",),
+              "wiring": ("wiring",),
           }
           needs = json.loads(os.environ["NEEDS"])
           problems = []
@@ -484,10 +558,14 @@ jobs:
           if plan.get("result") != "success":
               problems.append(f"the plan job did not succeed (result: {plan.get('result')})")
           outputs = plan.get("outputs") or {}
+          PLAN_OUTPUTS = ("freshness", "lines", "folder")
           for dims in SUITES.values():
               for dim in dims:
                   if outputs.get(dim) not in ("true", "false"):
                       problems.append(f"plan output {dim!r} is neither true nor false: {outputs.get(dim)!r}")
+          for dim in PLAN_OUTPUTS:
+              if outputs.get(dim) not in ("true", "false"):
+                  problems.append(f"plan output {dim!r} is neither true nor false: {outputs.get(dim)!r}")
 
           for name in needs:
               if name != "plan" and name not in SUITES:
