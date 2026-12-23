@@ -82,6 +82,9 @@ pub struct Tasks {
 	/// Added to every verification, for tests of the timeout.
 	#[cfg(test)]
 	audit_delay: Duration,
+	/// A test can keep a verification running until its sender is dropped.
+	#[cfg(test)]
+	audit_hold: Option<Arc<Mutex<std::sync::mpsc::Receiver<()>>>>,
 	/// The first wall time a test ticked at and the monotonic clock then, so
 	/// that time passes by the same amount on both clocks.
 	#[cfg(test)]
@@ -114,6 +117,8 @@ impl Tasks {
 			#[cfg(test)]
 			audit_delay: Duration::ZERO,
 			#[cfg(test)]
+			audit_hold: None,
+			#[cfg(test)]
 			following: Mutex::new(None),
 			sound: AtomicBool::new(false),
 			// The first tick asks.
@@ -126,6 +131,13 @@ impl Tasks {
 	pub(crate) fn with_audit_timeout(mut self, timeout: Duration, delay: Duration) -> Self {
 		self.audit_timeout = timeout;
 		self.audit_delay = delay;
+		self
+	}
+
+	/// Keep a verification running until `hold` is disconnected, for tests.
+	#[cfg(test)]
+	pub(crate) fn with_audit_hold(mut self, hold: std::sync::mpsc::Receiver<()>) -> Self {
+		self.audit_hold = Some(Arc::new(Mutex::new(hold)));
 		self
 	}
 
@@ -222,11 +234,17 @@ impl Tasks {
 		let running = Running(Arc::clone(&self.auditing));
 		#[cfg(test)]
 		let delay = self.audit_delay;
+		#[cfg(test)]
+		let audit_hold = self.audit_hold.clone();
 		let audit = tokio::task::spawn_blocking(move || {
 			let _running = running;
 			let started = std::time::Instant::now();
 			#[cfg(test)]
 			std::thread::sleep(delay);
+			#[cfg(test)]
+			if let Some(hold) = audit_hold {
+				let _ = hold.lock().expect("audit hold lock").recv();
+			}
 			verify(
 				&root,
 				&Options {
