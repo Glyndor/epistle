@@ -239,7 +239,7 @@ jobs:
     # trixie ships 1.85 and the dependency floor is 1.94 (set by sqlx 0.9's
     # `rust-version`), which edition 2024 alone does not tell you. Digest-pinned
     # so a retag cannot change the build environment.
-    container: docker.io/library/rust@sha256:3b199fd6db7d709274df56565b8f4003f9e30d7bfcff9d53148c86053b7855e2 # 1.100-slim-trixie
+    container: docker.io/library/rust@sha256:ad7ede69a91f2774ba938f9beeb7971568f056854f269b7be7b27cfb4d72062e # 1.100-slim-trixie
     # This job runs the code of the dependencies (build scripts, debian/rules),
     # so it holds nothing but a read of the repository: no OIDC token, no
     # attestation, no secret. The attestation is made by `attest`, which only
