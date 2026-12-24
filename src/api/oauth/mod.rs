@@ -45,6 +45,25 @@ pub(crate) use refresh::{check as check_stores, forget_account};
 pub use device::{device_approve, device_authorization};
 pub use pkce::{authorize, token};
 
+/// Whether an access token of this server, already verified, opens a mail
+/// session at `now`: it holds every scope of `needed` and has not been
+/// revoked in `dir`. A token that misses either claim opens nothing.
+pub(crate) fn opens_session(
+	claims: &crate::jwt::Claims,
+	dir: &std::path::Path,
+	now: u64,
+	needed: &[crate::api::api_keys::Scope],
+) -> bool {
+	let Some(scopes) = claims.string("scope").and_then(scopes::Scopes::parse) else {
+		return false;
+	};
+	let granted = scopes.into_vec();
+	needed.iter().all(|scope| granted.contains(scope))
+		&& claims
+			.string("jti")
+			.is_some_and(|id| revocation::is_live(dir, id, now))
+}
+
 /// How long a pending device authorization or authorization code stays valid.
 const CODE_TTL_SECS: u64 = 600;
 /// Minimum seconds a device-flow client must wait between token polls.

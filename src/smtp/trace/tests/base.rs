@@ -26,15 +26,93 @@ fn counts_zero_when_no_received_headers() {
 }
 
 #[test]
+fn a_line_of_non_ascii_letters_between_two_received_headers_is_not_counted() {
+	let data =
+		b"Received: from a\r\n\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\r\nReceived: from b\r\n\r\n";
+	assert_eq!(received_hop_count(data), 2);
+}
+
+#[test]
+fn a_non_ascii_letter_right_after_eight_ascii_letters_is_not_received() {
+	assert_eq!(received_hop_count(b"Received\xc3\xa9: from a\r\n\r\n"), 0);
+}
+
+#[test]
+fn bytes_that_are_not_utf8_count_no_received_header() {
+	let data = b"\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\r\n\r\n";
+	assert_eq!(received_hop_count(data), 0);
+}
+
+#[test]
+fn the_name_counts_whatever_the_case_and_the_spaces_before_the_colon() {
+	let data = b"Received : from a\r\nReceived\t: from b\r\nRECEIVED: from c\r\n\r\n";
+	assert_eq!(received_hop_count(data), 3);
+}
+
+#[test]
+fn received_spf_is_another_field() {
+	assert_eq!(received_hop_count(b"Received-SPF: pass\r\n\r\n"), 0);
+}
+
+#[test]
+fn a_block_without_a_final_newline_counts_its_last_header() {
+	assert_eq!(
+		received_hop_count(b"Received: from a\r\nReceived: from b"),
+		2
+	);
+}
+
+#[test]
 fn received_protocol_follows_rfc3848() {
+	for (tls, auth, smtputf8, expected) in [
+		(false, false, false, "ESMTP"),
+		(true, false, false, "ESMTPS"),
+		(false, true, false, "ESMTPA"),
+		(true, true, false, "ESMTPSA"),
+		(false, false, true, "UTF8SMTP"),
+		(true, false, true, "UTF8SMTPS"),
+		(false, true, true, "UTF8SMTPA"),
+		(true, true, true, "UTF8SMTPSA"),
+	] {
+		assert_eq!(
+			received_protocol(&Transport {
+				esmtp: true,
+				tls,
+				auth,
+				smtputf8
+			}),
+			expected,
+			"tls={tls}, auth={auth}, smtputf8={smtputf8}"
+		);
+	}
 	// HELO is plain SMTP regardless of TLS or auth.
-	assert_eq!(received_protocol(false, false, false), "SMTP");
-	assert_eq!(received_protocol(false, true, true), "SMTP");
-	// EHLO gains S over TLS and A once authenticated.
-	assert_eq!(received_protocol(true, false, false), "ESMTP");
-	assert_eq!(received_protocol(true, true, false), "ESMTPS");
-	assert_eq!(received_protocol(true, false, true), "ESMTPA");
-	assert_eq!(received_protocol(true, true, true), "ESMTPSA");
+	assert_eq!(
+		received_protocol(&Transport {
+			esmtp: false,
+			tls: false,
+			auth: false,
+			smtputf8: false
+		}),
+		"SMTP"
+	);
+	assert_eq!(
+		received_protocol(&Transport {
+			esmtp: false,
+			tls: true,
+			auth: true,
+			smtputf8: false
+		}),
+		"SMTP"
+	);
+	assert_eq!(
+		received_protocol(&Transport {
+			esmtp: false,
+			tls: true,
+			auth: true,
+			smtputf8: true
+		}),
+		"SMTP"
+	);
 }
 
 #[test]
@@ -48,6 +126,50 @@ fn spf_domain_prefers_mail_from_then_helo() {
 		Some("helo.example".to_string())
 	);
 	assert_eq!(spf_domain("", None), None);
+}
+
+#[test]
+fn received_header_names_the_client_peer_and_utf8_protocol() {
+	let now = at(1_780_662_896);
+	let header = received_header(
+		Some("client.example.org"),
+		Some(std::net::IpAddr::from([203, 0, 113, 7])),
+		"mx.example.org",
+		&Transport {
+			esmtp: true,
+			tls: false,
+			auth: false,
+			smtputf8: true,
+		},
+		now,
+	);
+	assert_eq!(
+		header,
+		format!(
+			"Received: from client.example.org ([203.0.113.7])\r\n\tby mx.example.org with UTF8SMTP;\r\n\t{}\r\n",
+			crate::clock::rfc5322(now)
+		)
+	);
+}
+
+#[test]
+fn received_header_falls_back_to_unknown_without_helo_or_peer() {
+	let header = received_header(
+		None,
+		None,
+		"mx.example.org",
+		&Transport {
+			esmtp: false,
+			tls: false,
+			auth: false,
+			smtputf8: false,
+		},
+		at(1_780_662_896),
+	);
+	assert!(
+		header.starts_with("Received: from unknown ([unknown])\r\n\tby mx.example.org with SMTP;"),
+		"{header}"
+	);
 }
 
 /// Both `Message-ID` and `Date` are absent from a minimal submission: the

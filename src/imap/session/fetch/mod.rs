@@ -39,11 +39,10 @@ impl Session {
 				if uid {
 					saved.uids.clone()
 				} else {
-					saved
-						.uids
-						.iter()
-						.filter_map(|u| snapshot.sequence_of_uid(*u))
-						.collect()
+					SequenceSet::saved_sequence_numbers(
+						&saved.uids,
+						snapshot.messages().map(|message| message.uid),
+					)
 				}
 			}
 			_ => Vec::new(),
@@ -80,17 +79,11 @@ impl Session {
 			// ask for the rest in another command. The first message is always
 			// sent, whatever its size.
 			if answered > 0 && bytes.len() >= response_limit {
-				return Output {
-					bytes: [
-						bytes,
-						format!(
-							"{tag} NO [LIMIT] FETCH answer too large, fetch the remaining messages in another command\r\n"
-						)
-						.into_bytes(),
-					]
-					.concat(),
-					..Output::text(String::new())
-				};
+				return refused(
+					bytes,
+					tag,
+					"FETCH answer too large, fetch the remaining messages in another command",
+				);
 			}
 			answered += 1;
 
@@ -135,8 +128,15 @@ impl Session {
 			};
 			let parsed = needs_data.then(|| crate::imap::fetch::parse(&data));
 
+			// The items of one message are held together, and a command may
+			// name an item any number of times: they have a cap of their own,
+			// with room for the whole of one large message.
+			let item_budget = response_limit.max(data.len().saturating_add(ITEM_ALLOWANCE));
+			let mut held = 0usize;
+			let mut over_budget = false;
 			let mut parts: Vec<Vec<u8>> = Vec::new();
 			for item in items {
+				let before = parts.len();
 				match item {
 					// UIDONLY: the UID leads the UIDFETCH response, so the
 					// redundant UID data item is omitted (RFC 9586).
@@ -189,6 +189,30 @@ impl Session {
 						}
 					}
 				}
+				held = parts[before..]
+					.iter()
+					.fold(held, |total, part| total.saturating_add(part.len()));
+				if held > item_budget {
+					over_budget = true;
+					break;
+				}
+			}
+			if over_budget {
+				// Nothing of this message is sent, so it stays unread.
+				if seen_changed {
+					let mut flags = message.flags.clone();
+					flags.retain(|flag| *flag != Flag::Seen);
+					if snapshot.store_flags(sequence_number, flags).is_err() {
+						return Output::text(format!(
+							"{tag} NO [SERVERBUG] cannot store flags\r\n"
+						));
+					}
+				}
+				return refused(
+					bytes,
+					tag,
+					"FETCH asks for too much of one message, ask for fewer items",
+				);
 			}
 
 			if seen_changed && !items.contains(&FetchItem::Flags) {
@@ -221,6 +245,18 @@ impl Session {
 			compress: false,
 			collect_auth: false,
 		}
+	}
+}
+
+/// Octets the items of one message may take beyond the message itself.
+const ITEM_ALLOWANCE: usize = 64 * 1024;
+
+/// The complete responses built so far, followed by `NO [LIMIT]`.
+fn refused(mut bytes: Vec<u8>, tag: &str, why: &str) -> Output {
+	bytes.extend_from_slice(format!("{tag} NO [LIMIT] {why}\r\n").as_bytes());
+	Output {
+		bytes,
+		..Output::text(String::new())
 	}
 }
 

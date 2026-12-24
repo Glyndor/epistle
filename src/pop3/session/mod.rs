@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use super::bounds::{MAX_MESSAGE_OCTETS, MAX_SESSION_MESSAGES};
 use super::command::Command;
+use crate::directory_store::AccountId;
 use crate::smtp::directory::hash_gate::Verdict;
 
 /// What a refused login answers (RFC 3206 `[AUTH]`): the same text whichever
@@ -36,6 +37,17 @@ pub trait Backend {
 			None => Verdict::Refused,
 		}
 	}
+	/// Like [`Backend::verify_checked`], also returning the identifier the
+	/// admitted account holds, read from the same directory that checked the
+	/// credential. A backend with no directory keeps the default.
+	fn verify_identity(
+		&self,
+		user: &str,
+		pass: &str,
+		peer_ip: Option<std::net::IpAddr>,
+	) -> (Verdict, Option<AccountId>) {
+		(self.verify_checked(user, pass, peer_ip), None)
+	}
 	/// The index of the account's inbox at login: `(unique-id, octets)` in
 	/// arrival order, at most [`MAX_SESSION_MESSAGES`] entries (the newest
 	/// when there are more). No message
@@ -47,11 +59,11 @@ pub trait Backend {
 	fn fetch(&self, account: &str, uid: &str) -> Option<Vec<u8>>;
 	/// Permanently remove the given unique-ids (committed at QUIT).
 	fn remove(&self, account: &str, uids: &[String]);
-	/// Whether the signed-in `account` may still act: not disabled and not
-	/// waiting for a credential reset since it signed in. Asked before every
-	/// command of the TRANSACTION state. A backend with no directory to ask
-	/// keeps the default.
-	fn account_is_live(&self, _account: &str) -> bool {
+	/// Whether the signed-in `account` may still act: it is live and still
+	/// holds the identifier it signed in with. Asked before every command of
+	/// the TRANSACTION state. A backend with no directory to ask keeps the
+	/// default.
+	fn session_is_current(&self, _account: &str, _signed_in_as: Option<AccountId>) -> bool {
 		true
 	}
 }
@@ -131,6 +143,8 @@ pub struct Session<B: Backend> {
 	state: State,
 	user: Option<String>,
 	account: Option<String>,
+	/// The identifier the account held when it signed in.
+	account_id: Option<AccountId>,
 	messages: Vec<Message>,
 	/// The client peer IP, set by the network layer before the command
 	/// loop starts. Drives the per-IP ban store check on every
@@ -168,6 +182,7 @@ impl<B: Backend> Session<B> {
 			state: State::Authorization,
 			user: None,
 			account: None,
+			account_id: None,
 			messages: Vec::new(),
 			peer_ip: None,
 			per_account_counter: None,
@@ -213,10 +228,10 @@ impl<B: Backend> Session<B> {
 	pub fn handle(&mut self, command: Command) -> Response {
 		match self.state {
 			State::Authorization => self.authorization(command),
-			// An account disabled or reset since sign-in ends the session
-			// here, QUIT included: the deletions it marked are not committed.
+			// An account disabled, reset, removed or replaced since sign-in
+			// ends the session here, QUIT included: the deletions it marked are not committed.
 			State::Transaction => match &self.account {
-				Some(account) if !self.backend.account_is_live(account) => {
+				Some(account) if !self.backend.session_is_current(account, self.account_id) => {
 					Response::Closing("account no longer available".to_string())
 				}
 				_ => self.transaction(command),
@@ -324,26 +339,30 @@ impl<B: Backend> Session<B> {
 			return Response::Continuation;
 		};
 		self.pending_plain = false;
-		let verdict = match crate::smtp::auth::parse_plain(&initial) {
-			Ok(creds) => self
-				.backend
-				.verify_checked(&creds.authcid, &creds.password, self.peer_ip),
-			Err(_) => Verdict::Refused,
+		let (verdict, id) = match crate::smtp::auth::parse_plain(&initial) {
+			Ok(creds) => {
+				self.backend
+					.verify_identity(&creds.authcid, &creds.password, self.peer_ip)
+			}
+			Err(_) => (Verdict::Refused, None),
 		};
-		self.finish_login(verdict)
+		self.finish_login(verdict, id)
 	}
 
 	/// Verify a USER/PASS login and, on success, open the mailbox.
 	fn login(&mut self, user: &str, pass: &str) -> Response {
-		let verdict = self.backend.verify_checked(user, pass, self.peer_ip);
-		self.finish_login(verdict)
+		let (verdict, id) = self.backend.verify_identity(user, pass, self.peer_ip);
+		self.finish_login(verdict, id)
 	}
 
 	/// End a login: open the mailbox, refuse with one message whatever was
 	/// wrong, or ask to try again when the server had no room to check.
-	fn finish_login(&mut self, verdict: Verdict) -> Response {
+	fn finish_login(&mut self, verdict: Verdict, id: Option<AccountId>) -> Response {
 		match verdict {
-			Verdict::Admitted { account, .. } => self.complete_login(account),
+			Verdict::Admitted { account, .. } => {
+				self.account_id = id;
+				self.complete_login(account)
+			}
 			Verdict::Refused => {
 				// No oracle: same message whether user or pass was wrong.
 				self.user = None;
@@ -373,7 +392,13 @@ impl<B: Backend> Session<B> {
 				}
 			}
 		}
+		if let Some(closing) = self.withdrawn_account(&account) {
+			return closing;
+		}
 		let mut index = self.backend.list(&account);
+		if let Some(closing) = self.withdrawn_account(&account) {
+			return closing;
+		}
 		if index.len() > MAX_SESSION_MESSAGES {
 			// The newest stay reachable; the oldest are not listed.
 			index.drain(..index.len() - MAX_SESSION_MESSAGES);
@@ -390,6 +415,22 @@ impl<B: Backend> Session<B> {
 		self.account = Some(account);
 		self.state = State::Transaction;
 		Response::Ok(format!("mailbox ready, {count} messages"))
+	}
+
+	/// The answer when the account no longer holds the identifier it signed
+	/// in with: the per-account slot goes back, so the account that took the
+	/// name can connect, and the session ends without naming the mailbox.
+	///
+	/// It is asked twice around the mailbox listing, because the account can
+	/// be replaced while the listing runs: a check only before the listing
+	/// would open the mailbox of an account that is already gone, and a
+	/// check only after it would hand out the listing of a replaced account.
+	fn withdrawn_account(&mut self, account: &str) -> Option<Response> {
+		if self.backend.session_is_current(account, self.account_id) {
+			return None;
+		}
+		self.per_account_slot = None;
+		Some(Response::Closing("account no longer available".to_string()))
 	}
 
 	fn totals(&self) -> (usize, usize) {

@@ -60,6 +60,8 @@ pub fn scram_directory() -> Arc<Directory> {
 
 mod acl;
 mod flags_update;
+#[cfg(test)]
+mod uid_expunge;
 
 #[cfg(test)]
 mod append;

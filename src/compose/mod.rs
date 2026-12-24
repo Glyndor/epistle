@@ -160,6 +160,16 @@ pub enum ComposeError {
 /// Deepest multipart nesting the builder writes.
 const MAX_DEPTH: usize = 16;
 
+/// The last component of a file name, so that a receiving client that saves the attachment under it stays inside its own directory.
+fn plain_file_name(name: &str) -> &str {
+	let component = name.rsplit(['/', '\\']).next().unwrap_or(name);
+	if matches!(component, "" | "." | "..") {
+		"attachment"
+	} else {
+		component
+	}
+}
+
 /// The message: `headers` (whole lines from [`unstructured`],
 /// [`structured`] and [`address_list`]), `MIME-Version`, then `root`.
 pub fn write(headers: &[String], root: &Part) -> Result<Vec<u8>, ComposeError> {
@@ -189,13 +199,18 @@ fn write_part(out: &mut Vec<u8>, part: &Part, depth: usize) -> Result<(), Compos
 			}
 			// `=_` cannot occur in base64 or quoted-printable output.
 			let boundary = format!("=_{}", uuid::Uuid::new_v4().simple());
-			out.extend_from_slice(
+			let content_type = if subtype.eq_ignore_ascii_case("related") && !parts.is_empty() {
+				format!(
+					"Content-Type: multipart/related;\r\n type=\"{}\";\r\n boundary=\"{boundary}\"\r\n\r\n",
+					media_type(&parts[0])?
+				)
+			} else {
 				format!(
 					"Content-Type: multipart/{};\r\n boundary=\"{boundary}\"\r\n\r\n",
 					subtype.to_ascii_lowercase()
 				)
-				.as_bytes(),
-			);
+			};
+			out.extend_from_slice(content_type.as_bytes());
 			for (index, part) in parts.iter().enumerate() {
 				let delimiter = if index == 0 { "" } else { "\r\n" };
 				out.extend_from_slice(format!("{delimiter}--{boundary}\r\n").as_bytes());
@@ -203,6 +218,18 @@ fn write_part(out: &mut Vec<u8>, part: &Part, depth: usize) -> Result<(), Compos
 			}
 			out.extend_from_slice(format!("\r\n--{boundary}--").as_bytes());
 			Ok(())
+		}
+	}
+}
+
+fn media_type(part: &Part) -> Result<String, ComposeError> {
+	match part {
+		Part::Leaf(leaf) => header::leaf_content_type(&leaf.content_type),
+		Part::Multipart { subtype, .. } => {
+			if !header::is_token(subtype) {
+				return Err(ComposeError::ContentType(format!("multipart/{subtype}")));
+			}
+			Ok(format!("multipart/{}", subtype.to_ascii_lowercase()))
 		}
 	}
 }
@@ -219,6 +246,8 @@ fn write_leaf(out: &mut Vec<u8>, leaf: &Leaf) -> Result<(), ComposeError> {
 		head.push_str("; charset=utf-8");
 	}
 	if let Some(name) = &leaf.name {
+		header::param("name", name)?;
+		let name = plain_file_name(name);
 		head.push_str(&header::param("name", name)?);
 	}
 	head.push_str(&format!("\r\nContent-Transfer-Encoding: {encoding}\r\n"));
@@ -228,7 +257,7 @@ fn write_leaf(out: &mut Vec<u8>, leaf: &Leaf) -> Result<(), ComposeError> {
 			Disposition::Inline => "Content-Disposition: inline",
 		});
 		if let Some(name) = &leaf.name {
-			head.push_str(&header::param("filename", name)?);
+			head.push_str(&header::param("filename", plain_file_name(name))?);
 		}
 		head.push_str("\r\n");
 	}

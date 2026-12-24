@@ -419,11 +419,14 @@ impl ApiKeyStore {
 					// lock: the account the new key is bound to and the
 					// domains it is confined to may have moved since the
 					// request was checked, and a key that now reaches further
-					// than the one that asks is not written.
+					// than the one that asks is not written. The reach checked
+					// is also the one the normalized key stores, which can
+					// differ from the request's.
 					let fresh = ask.wanted.refreshed(&key, ask.world).map_err(|reason| {
 						std::io::Error::new(std::io::ErrorKind::InvalidInput, reason)
 					})?;
-					if own.covers(&fresh).is_err() {
+					let stored = issue::Reach::of_key(&key, fresh.account_addresses.clone());
+					if own.covers(&fresh).is_err() || own.covers(&stored).is_err() {
 						return Err(removal::no_longer_valid());
 					}
 					let max_keys = ask.max_keys;

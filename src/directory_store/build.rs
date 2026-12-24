@@ -124,6 +124,18 @@ pub(super) fn password_hashes<'a>(
 		.collect()
 }
 
+/// The name of every account held outside LDAP, with or without a password.
+pub(super) fn local_names<'a>(
+	sql: &'a [SqlAccount],
+	static_accounts: &'a [Account],
+	dynamic: &'a [DynamicAccount],
+) -> impl Iterator<Item = String> + 'a {
+	sql.iter()
+		.map(|account| account.name.clone())
+		.chain(static_accounts.iter().map(|account| account.name.clone()))
+		.chain(dynamic.iter().map(|account| account.name.clone()))
+}
+
 /// Per-account protocol allowlist. Absent entries are "every protocol
 /// authenticates" — the default for accounts that never opted into
 /// the restriction.

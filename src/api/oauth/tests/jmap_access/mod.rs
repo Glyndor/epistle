@@ -15,6 +15,14 @@ mod revocation;
 mod scopes;
 
 fn world(dir: &std::path::Path) -> ApiState {
+	world_with(dir, None)
+}
+
+/// The world with `bob` holding the protocol allowlist `bob_protocols`.
+fn world_with(
+	dir: &std::path::Path,
+	bob_protocols: Option<Vec<crate::config::Protocol>>,
+) -> ApiState {
 	let state = state_with_authz(dir, &keys());
 	state
 		.store()
@@ -25,6 +33,7 @@ fn world(dir: &std::path::Path) -> ApiState {
 				crate::test_support::fixtures::password(),
 			)
 			.unwrap(),
+			allowed_protocols: bob_protocols,
 			..Default::default()
 		})
 		.unwrap();

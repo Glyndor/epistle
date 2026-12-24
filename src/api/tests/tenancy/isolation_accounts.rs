@@ -232,7 +232,7 @@ fn create_body(name: &str, address: &str) -> Option<serde_json::Value> {
 
 /// What a key confined to `a.test` is answered when it creates `name`, next to
 /// the answer for a name that is not allowed at all.
-async fn unusable_and_answer(
+pub(super) async fn unusable_and_answer(
 	app: &axum::Router,
 	name: &str,
 ) -> (
@@ -343,4 +343,169 @@ async fn an_account_name_shaped_like_a_uuid_is_refused() {
 	)
 	.await;
 	assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+/// The two-tenant world with `alice` as an administrator (and `root`, not yet
+/// made), and a `scim` key confined to her domain.
+pub(super) fn admin_world() -> (super::fixtures::World, axum::Router) {
+	admin_world_with(vec!["alice".to_string(), "root".to_string()])
+}
+
+/// [`admin_world`] with the `[api] admins` list given.
+pub(super) fn admin_world_with(admins: Vec<String>) -> (super::fixtures::World, axum::Router) {
+	let world = world();
+	let dir = world.state.data_dir().to_path_buf();
+	let mut keys = crate::api::ApiKeyStore::open(&dir).expect("key store");
+	keys.add(crate::api::api_keys::ApiKey {
+		grants: Vec::new(),
+		label: "tenant-a-scim".to_string(),
+		hash: crate::api::api_keys::sha256_hash(scim_key()),
+		expires_at: None,
+		ip_cidr: None,
+		scopes: vec!["scim".to_string()],
+		domains: vec!["a.test".to_string()],
+		account: None,
+		auto_submitted: false,
+		account_id: None,
+	})
+	.expect("add key");
+	drop(keys);
+	world
+		.store
+		.add(super::fixtures::account("bob", "bob@a.test"))
+		.expect("bob");
+	let state = ApiState::new(
+		&crate::smtp::auth::tests::base::hash(TOKEN.as_str()),
+		dir.clone(),
+		vec!["a.test".to_string(), "b.test".to_string()],
+		world.store.clone(),
+		crate::storage::FsSpool::open(&dir).expect("spool"),
+	)
+	.with_directory(world.store.handle())
+	.with_admins(admins);
+	(world, router(state))
+}
+
+pub(super) fn scim_key() -> &'static str {
+	"confined-scim-key-of-tenant-a"
+}
+
+/// Every REST write that would take over or remove the account `name`.
+pub(super) fn admin_writes(name: &str) -> Vec<(&'static str, String, Option<serde_json::Value>)> {
+	let base = format!("/api/v1/accounts/{name}");
+	vec![
+		(
+			"PUT",
+			format!("{base}/password"),
+			Some(json!({"password": fixtures::password()})),
+		),
+		("POST", format!("{base}/totp"), None),
+		("DELETE", format!("{base}/totp"), None),
+		(
+			"POST",
+			format!("{base}/addresses"),
+			Some(json!({"address": format!("{name}.extra@a.test")})),
+		),
+		(
+			"DELETE",
+			format!("{base}/addresses/{name}.extra@a.test"),
+			None,
+		),
+		("DELETE", format!("{base}?queue=discard"), None),
+	]
+}
+
+#[tokio::test]
+async fn a_confined_key_does_not_write_an_administrator_account() {
+	let (world, app) = admin_world();
+	let before = world.store.dynamic("alice").expect("alice");
+	for (method, path, body) in admin_writes("alice") {
+		let (status, answer) =
+			request_with_body(&app, method, &path, Some(tenant_key()), body).await;
+		assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}: {answer}");
+	}
+	let after = world.store.dynamic("alice").expect("alice stays");
+	assert_eq!(after.password_hash, before.password_hash);
+	assert_eq!(after.addresses, before.addresses);
+	assert_eq!(after.totp_secret, before.totp_secret);
+	let new =
+		json!({"name": "root", "addresses": ["root@a.test"], "password": fixtures::password()});
+	let (status, answer) = request_with_body(
+		&app,
+		"POST",
+		"/api/v1/accounts",
+		Some(tenant_key()),
+		Some(new),
+	)
+	.await;
+	assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+	assert!(world.store.dynamic("root").is_none());
+}
+
+#[tokio::test]
+async fn an_unrestricted_key_writes_an_administrator_and_a_confined_one_the_others() {
+	for (name, key) in [("alice", TOKEN.as_str()), ("bob", tenant_key())] {
+		let (world, app) = admin_world();
+		for (method, path, body) in admin_writes(name) {
+			let (status, answer) = request_with_body(&app, method, &path, Some(key), body).await;
+			assert!(status.is_success(), "{method} {path}: {status} {answer}");
+		}
+		assert!(world.store.dynamic(name).is_none(), "{name} was removed");
+	}
+	let (_world, app) = admin_world();
+	let new =
+		json!({"name": "root", "addresses": ["root@a.test"], "password": fixtures::password()});
+	let (status, answer) = request_with_body(
+		&app,
+		"POST",
+		"/api/v1/accounts",
+		Some(TOKEN.as_str()),
+		Some(new),
+	)
+	.await;
+	assert!(status.is_success(), "{status} {answer}");
+}
+
+#[tokio::test]
+async fn a_confined_scim_key_does_not_write_an_administrator_account() {
+	let (world, app) = admin_world();
+	let before = world.store.dynamic("alice").expect("alice");
+	let replace = json!({
+		"userName": "alice",
+		"active": true,
+		"emails": [{"value": "alice.other@a.test"}],
+		"password": fixtures::password(),
+	});
+	let patch = json!({
+		"schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+		"Operations": [{"op": "replace", "path": "password", "value": fixtures::password()}],
+	});
+	for (method, body) in [
+		("PUT", Some(replace)),
+		("PATCH", Some(patch.clone())),
+		("DELETE", None),
+	] {
+		let path = "/scim/v2/Users/alice";
+		let (status, answer) = request_with_body(&app, method, path, Some(scim_key()), body).await;
+		assert_eq!(status, StatusCode::FORBIDDEN, "{method}: {answer}");
+	}
+	let after = world.store.dynamic("alice").expect("alice stays");
+	assert_eq!(after.password_hash, before.password_hash);
+	assert_eq!(after.addresses, before.addresses);
+	let (status, _) = request(&app, "GET", "/scim/v2/Users/alice", Some(scim_key())).await;
+	assert_eq!(status, StatusCode::OK, "reading is unchanged");
+	let new = json!({"userName": "root", "active": true, "emails": [{"value": "root@a.test"}]});
+	let (status, answer) =
+		request_with_body(&app, "POST", "/scim/v2/Users", Some(scim_key()), Some(new)).await;
+	assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+	assert!(world.store.dynamic("root").is_none());
+
+	let bob = "/scim/v2/Users/bob";
+	let (status, answer) =
+		request_with_body(&app, "PATCH", bob, Some(scim_key()), Some(patch.clone())).await;
+	assert_eq!(status, StatusCode::OK, "{answer}");
+	let admin = "/scim/v2/Users/alice";
+	let (status, answer) =
+		request_with_body(&app, "PATCH", admin, Some(TOKEN.as_str()), Some(patch)).await;
+	assert_eq!(status, StatusCode::OK, "{answer}");
 }

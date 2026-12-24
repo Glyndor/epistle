@@ -63,3 +63,18 @@ fn a_scope_that_only_sets_forwarding_is_not_inert() {
 	assert!(scopes("").is_inert());
 	assert!(!scopes("[[antispam_scope]]\naccount = \"bob\"\nforward_per_min = 1").is_inert());
 }
+
+#[test]
+fn an_account_scope_applies_whatever_the_case_of_the_name() {
+	let any = ForwardPolicy::Any;
+	let mixed = scopes("[[antispam_scope]]\naccount = \"J_Smith\"\nforward_policy = \"none\"");
+	let lower = mixed.forward_settings(&target("example.org", "j_smith"), any);
+	assert_eq!(lower.policy, ForwardPolicy::None, "the mixed-case scope");
+	let lowered = scopes("[[antispam_scope]]\naccount = \"j_smith\"\nforward_policy = \"none\"");
+	let mixed_target = lowered.forward_settings(&target("example.org", "J_Smith"), any);
+	assert_eq!(
+		mixed_target.policy,
+		ForwardPolicy::None,
+		"the lower-case scope"
+	);
+}

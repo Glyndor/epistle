@@ -99,3 +99,18 @@ fn matches_captures_into_vars() {
 	assert_eq!(env.get("1"), Some("bob"));
 	assert_eq!(env.get("2"), Some("example.net"));
 }
+
+#[test]
+fn ascii_case_is_ignored_and_a_key_longer_than_the_value_is_not_found() {
+	assert!(contains_ignoring_case("AB", "ab"));
+	assert!(!contains_ignoring_case("abc", "abcd"));
+}
+
+#[test]
+fn a_contains_key_longer_than_the_value_costs_a_unit_not_its_length() {
+	let contains = match_spec(&[tag("contains")]);
+	// Such a key is answered without a pass, so it is not charged five times its length.
+	assert_eq!(contains.read_cost("ab", &"x".repeat(1000)), (0, 1));
+	// A key that fits pays the pass over the value and five times its length.
+	assert_eq!(contains.read_cost("abcdef", "cd"), (1, 10));
+}

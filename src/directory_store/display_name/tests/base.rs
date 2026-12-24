@@ -101,6 +101,78 @@ fn set_display_name_sets_and_clears() {
 }
 
 #[test]
+fn conditional_write_refusal_preserves_every_copy_of_the_name() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let store = store(dir.path());
+	store.add(bob(Some("Bob"))).expect("add");
+	let path = dir.path().join("accounts.toml");
+	let before = std::fs::read(&path).expect("read accounts.toml");
+	let directory = store.handle().current();
+
+	for raw in ["Robert", ""] {
+		assert!(matches!(
+			store.set_display_name_if("bob", raw, |_| false),
+			Err(StoreError::NotFound(name)) if name == "bob"
+		));
+		assert_eq!(store.display_name("bob").as_deref(), Some("Bob"));
+		assert_eq!(directory.display_name("bob"), Some("Bob"));
+		assert_eq!(std::fs::read(&path).expect("read accounts.toml"), before);
+	}
+}
+
+#[test]
+fn conditional_write_checks_the_account_refreshed_from_disk() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let other = store(dir.path());
+	let store = store(dir.path());
+	store.add(bob(Some("Bob"))).expect("add");
+	other.set_disabled("bob", true).expect("suspend");
+
+	let mut calls = 0;
+	let result = store.set_display_name_if("bob", "Robert", |account| {
+		calls += 1;
+		assert!(account.disabled);
+		false
+	});
+	assert!(matches!(result, Err(StoreError::NotFound(name)) if name == "bob"));
+	assert_eq!(calls, 1);
+	assert!(other.is_disabled("bob"));
+	assert_eq!(store.display_name("bob").as_deref(), Some("Bob"));
+}
+
+#[test]
+fn conditional_write_calls_authorization_once_only_for_valid_dynamic_accounts() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let store = store(dir.path());
+	store.add(bob(Some("Bob"))).expect("add");
+
+	let mut calls = 0;
+	store
+		.set_display_name_if("bob", "Robert", |_| {
+			calls += 1;
+			true
+		})
+		.expect("set");
+	assert_eq!(calls, 1);
+
+	for (name, raw, expected) in [
+		("bob", "a\tb", "invalid"),
+		("carol", "Carol", "not found"),
+		("missing", "Missing", "not found"),
+	] {
+		let result = store.set_display_name_if(name, raw, |_| {
+			calls += 1;
+			true
+		});
+		match expected {
+			"invalid" => assert!(matches!(result, Err(StoreError::Invalid(_)))),
+			_ => assert!(matches!(result, Err(StoreError::NotFound(_)))),
+		}
+		assert_eq!(calls, 1, "authorization ran for {name}");
+	}
+}
+
+#[test]
 fn the_directory_follows_the_display_names() {
 	let dir = tempfile::tempdir().expect("tempdir");
 	let store = store(dir.path());

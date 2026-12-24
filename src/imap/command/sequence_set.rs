@@ -25,11 +25,11 @@ impl SequenceSet {
 
 	/// Whether `value` (a sequence number or UID) is included, given the
 	/// maximum existing value for `*` and the SEARCHRES `$` set when
-	/// `self.saved == true`. When `saved` is empty and `self.saved == true`
-	/// (no recent SAVE), nothing matches.
+	/// `self.saved == true`. `saved` must be in ascending order. When it is
+	/// empty and `self.saved == true` (no recent SAVE), nothing matches.
 	pub fn contains(&self, value: u32, max: u32, saved: &[u32]) -> bool {
 		if self.saved {
-			return saved.contains(&value);
+			return saved.binary_search(&value).is_ok();
 		}
 		self.ranges.iter().any(|(start, end)| {
 			let start = *start;
@@ -47,6 +47,20 @@ impl SequenceSet {
 			};
 			value >= low && value <= high
 		})
+	}
+
+	/// The sequence numbers of the saved UIDs still in the mailbox, in
+	/// ascending order. `saved_uids` must be ascending; `mailbox_uids` are
+	/// the mailbox's UIDs in sequence order.
+	pub fn saved_sequence_numbers(
+		saved_uids: &[u32],
+		mailbox_uids: impl Iterator<Item = u32>,
+	) -> Vec<u32> {
+		(1..)
+			.zip(mailbox_uids)
+			.filter(|(_, uid)| saved_uids.binary_search(uid).is_ok())
+			.map(|(sequence_number, _)| sequence_number)
+			.collect()
 	}
 }
 

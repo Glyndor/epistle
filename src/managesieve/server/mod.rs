@@ -6,6 +6,7 @@
 //! carried in non-synchronizing literals (`{n+}`), which is what real clients
 //! (Thunderbird, Roundcube) send.
 
+use crate::directory_store::AccountId;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -68,11 +69,31 @@ impl Backend for DirectoryBackend {
 			crate::config::Protocol::ManageSieve,
 		)
 	}
+	fn verify_identity(
+		&self,
+		authcid: &str,
+		password: &str,
+		peer_ip: Option<std::net::IpAddr>,
+	) -> Option<(String, Option<AccountId>)> {
+		let directory = self.directory.current();
+		let account = directory.authenticate_with_ip(
+			authcid,
+			password,
+			peer_ip,
+			crate::config::Protocol::ManageSieve,
+		)?;
+		let id = directory.account_id(&account);
+		Some((account, id))
+	}
+	#[cfg(test)]
+	fn held_id(&self, account: &str) -> Option<AccountId> {
+		self.directory.current().account_id(account)
+	}
 	fn store(&self, account: &str) -> ScriptStore {
 		ScriptStore::in_data_dir(&self.data_dir, account)
 	}
-	fn account_is_live(&self, account: &str) -> bool {
-		self.directory.account_is_live(account)
+	fn session_is_current(&self, account: &str, signed_in_as: Option<AccountId>) -> bool {
+		self.directory.session_is_current(account, signed_in_as)
 	}
 }
 

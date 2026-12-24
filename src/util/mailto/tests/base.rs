@@ -39,3 +39,44 @@ fn an_ordinary_address_is_written_as_it_is() {
 		"<mailto:team@example.org?subject=unsubscribe>"
 	);
 }
+
+#[test]
+fn line_breaks_in_an_address_are_encoded_in_both_spellings() {
+	let address = "a\r\nBcc:x@example.org";
+	let uri = uri(address);
+	let unsubscribe = unsubscribe(address);
+
+	assert_eq!(uri, "<mailto:a%0D%0ABcc:x@example.org>");
+	assert_eq!(
+		unsubscribe,
+		"<mailto:a%0D%0ABcc:x@example.org?subject=unsubscribe>"
+	);
+	assert!(!uri.contains(['\r', '\n']));
+	assert!(!unsubscribe.contains(['\r', '\n']));
+}
+
+#[test]
+fn angle_brackets_and_spaces_are_encoded() {
+	assert_eq!(uri("a>b c@example.org"), "<mailto:a%3Eb%20c@example.org>");
+}
+
+#[test]
+fn allowed_address_delimiters_are_kept() {
+	assert_eq!(
+		uri("a~b!c$d'e(f)g*h+i,j;k:l-m_n.o@example.org"),
+		"<mailto:a~b!c$d'e(f)g*h+i,j;k:l-m_n.o@example.org>"
+	);
+}
+
+#[test]
+fn other_uri_delimiters_and_backslash_are_encoded() {
+	assert_eq!(
+		uri("a#b=c|d[e]f\\g{h}i^j`k\"l@example.org"),
+		"<mailto:a%23b%3Dc%7Cd%5Be%5Df%5Cg%7Bh%7Di%5Ej%60k%22l@example.org>"
+	);
+}
+
+#[test]
+fn non_ascii_address_bytes_are_percent_encoded() {
+	assert_eq!(uri("josé@example.org"), "<mailto:jos%C3%A9@example.org>");
+}

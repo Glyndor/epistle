@@ -16,7 +16,7 @@ use axum::extract::{Path, State};
 use axum::{Extension, Json};
 use serde_json::{Value, json};
 
-use super::super::accounts::store_error;
+use super::super::accounts::{admits_admin_write, require_admin_write, store_error};
 use super::super::scope::account_in_scope;
 use crate::api::Principal;
 use crate::api::api_keys::Scope;
@@ -34,6 +34,7 @@ pub async fn disable(
 ) -> Result<Json<Value>, ApiError> {
 	let principal = Principal::for_token(&state, &auth);
 	account_in_scope(&state, &principal, &name)?;
+	require_admin_write(&state, &principal, &name)?;
 	change(state, auth, &principal, ip, name, true).await
 }
 
@@ -77,6 +78,10 @@ async fn change(
 						Scope::ManageWrite,
 						&stored.name,
 						&stored.addresses,
+					) && admits_admin_write(
+						&state,
+						&Principal::for_token(&state, &auth),
+						&stored.name,
 					)
 				} else {
 					Principal::still_unrestricted(&state, &auth, Scope::ManageWrite)

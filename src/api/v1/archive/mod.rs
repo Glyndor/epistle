@@ -16,6 +16,7 @@ use crate::api::state::{ApiState, MatchedAuth};
 use crate::imap::archive;
 use crate::util::path_component::AccountName;
 
+use super::accounts::require_admin_write;
 use super::scope::account_in_scope;
 
 /// One entry in the archive listing. `mailbox` is the mailbox the message
@@ -73,7 +74,8 @@ pub struct Restored {
 
 /// `POST /api/v1/accounts/{name}/archive/{id}/restore`: re-append the
 /// archived message to its original mailbox, or to `INBOX` when that
-/// mailbox no longer exists, then remove it from the archive.
+/// mailbox no longer exists, then remove it from the archive. On an
+/// administrator account only an unrestricted key restores (`403` otherwise).
 pub async fn restore(
 	State(state): State<ApiState>,
 	Extension(auth): Extension<MatchedAuth>,
@@ -81,6 +83,7 @@ pub async fn restore(
 ) -> Result<Json<Restored>, ApiError> {
 	let principal = Principal::for_token(&state, &auth);
 	account_in_scope(&state, &principal, &name)?;
+	require_admin_write(&state, &principal, &name)?;
 	if !account_known(&state, &name) {
 		return Err(ApiError::not_found("no such account"));
 	}

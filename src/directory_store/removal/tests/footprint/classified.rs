@@ -289,8 +289,8 @@ pub(super) const KEPT: &[Kept] = &[
 	},
 	Kept {
 		file: "oauth_revocations.json",
-		modules: &["api/oauth"],
-		why: "hashes of revoked token ids with their expiry; a revocation only denies",
+		modules: &["api/oauth", "smtp/directory"],
+		why: "hashes of revoked token ids with their expiry; a revocation only denies, and it must outlive the account it was issued for, so a token issued before the removal is never accepted for an account created later under the same name; entries leave by their own expiry, when the next revocation is written",
 	},
 	Kept {
 		file: "own-ip-blocklist.json",

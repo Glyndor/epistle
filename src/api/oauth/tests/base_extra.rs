@@ -209,3 +209,49 @@ fn random_user_code_rejection_sampling_is_uniform() {
 	assert_eq!(max, min, "non-uniform distribution: {counts:?}");
 	assert_eq!(counts.iter().sum::<usize>(), samples);
 }
+
+#[tokio::test]
+async fn device_approval_refuses_an_app_password_and_issues_no_token() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let keys = keys();
+	let state = state_with_authz(dir.path(), &keys);
+	// A working app password of alice: no expiry and no network limit, so only
+	// the kind of credential can be the reason for the refusal.
+	let app_password = fixtures::second_password();
+	let hash = crate::smtp::auth::hash_password(app_password).expect("hash");
+	state
+		.store()
+		.add_app_password(
+			"alice",
+			crate::directory_store::AppPassword {
+				label: "cli".to_string(),
+				hash,
+				expires_at: None,
+				ip_cidr: None,
+				save_sent: None,
+				account_id: None,
+			},
+		)
+		.expect("app password added");
+	let app = router(state);
+	let (_, body) = post_form(&app, "/oauth/device_authorization", "client_id=cli").await;
+	let device_code = body["device_code"]
+		.as_str()
+		.expect("device_code")
+		.to_string();
+	let user_code = body["user_code"].as_str().expect("user_code").to_string();
+	let approve = format!(
+		"user_code={user_code}&login={LOGIN}&password={}",
+		urlenc(app_password)
+	);
+	let (status, body) = post_form(&app, "/oauth/device/approve", &approve).await;
+	assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+	assert_eq!(body["error"], "invalid_grant");
+	let form = format!(
+		"grant_type=urn:ietf:params:oauth:grant-type:device_code&device_code={device_code}"
+	);
+	let (status, body) = post_form(&app, "/oauth/token", &form).await;
+	assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+	assert_eq!(body["error"], "authorization_pending");
+	assert!(body.get("access_token").is_none(), "{body}");
+}

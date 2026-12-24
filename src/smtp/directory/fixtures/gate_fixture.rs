@@ -190,6 +190,12 @@ pub(crate) fn bearer_response_verified(
 	B64.encode(format!("n,a={email},\x01auth=Bearer {token}\x01\x01"))
 }
 
+/// The data directory the verifier of the built-in server asks for its
+/// revocation list. It exists for the whole test run and holds no
+/// revocation, so every token of that server is live.
+static OWN_REVOCATIONS: std::sync::LazyLock<tempfile::TempDir> =
+	std::sync::LazyLock::new(|| tempfile::tempdir().expect("tempdir"));
+
 /// [`verifier_and_key`] for tokens of the built-in authorization server.
 pub(crate) fn own_verifier_and_key()
 -> (Arc<crate::oauth::OauthVerifier>, EcdsaKeyPair, SystemRandom) {
@@ -202,13 +208,16 @@ pub(crate) fn own_verifier_and_key()
 	let verifier = Arc::new(
 		crate::oauth::OauthVerifier::new("https://idp.example", "mail", "ES256", &public_b64)
 			.expect("verifier")
-			.with_own_tokens(),
+			.with_own_tokens()
+			.with_revocations(OWN_REVOCATIONS.path()),
 	);
 	(verifier, pair, rng)
 }
 
 /// The SASL initial response carrying a token of the built-in server for
-/// `account`: a `sub` and no `email`.
+/// `account`: a `sub` and no `email`. The token holds every scope of a mail
+/// protocol and names itself, so a session is refused only by the account
+/// rules and not by the token.
 pub(crate) fn own_bearer_response(
 	pair: &EcdsaKeyPair,
 	rng: &SystemRandom,
@@ -225,12 +234,34 @@ pub(crate) fn own_bearer_response_for(
 	account: &str,
 	id: Option<crate::directory_store::AccountId>,
 ) -> String {
+	own_bearer_response_with_claims(pair, rng, account, id, "read write send")
+}
+
+/// [`own_bearer_response`] with the given protocol scope.
+pub(crate) fn own_bearer_response_scoped(
+	pair: &EcdsaKeyPair,
+	rng: &SystemRandom,
+	account: &str,
+	scope: &str,
+) -> String {
+	own_bearer_response_with_claims(pair, rng, account, None, scope)
+}
+
+fn own_bearer_response_with_claims(
+	pair: &EcdsaKeyPair,
+	rng: &SystemRandom,
+	account: &str,
+	id: Option<crate::directory_store::AccountId>,
+	scope: &str,
+) -> String {
 	let header = B64URL.encode(br#"{"alg":"ES256","typ":"JWT"}"#);
 	let mut claims = serde_json::json!({
 		"iss": "https://idp.example",
 		"aud": "mail",
 		"sub": account,
 		"exp": 99_999_999_999u64,
+		"scope": scope,
+		"jti": fixtures::fresh_secret(),
 	});
 	if let Some(id) = id {
 		claims["aid"] = id.to_string().into();
@@ -328,4 +359,25 @@ pub(crate) fn salt_and_iterations(server_first: &str) -> (Vec<u8>, u32) {
 		B64.decode(field("s=")).expect("base64 salt"),
 		field("i=").parse().expect("iteration count"),
 	)
+}
+
+/// Revoke the token that [`own_bearer_response`] made, in the store that the
+/// verifier of [`own_verifier_and_key`] reads. The token is named by its `jti`
+/// claim, and the store keeps only the hash of it, as the server does.
+pub(crate) fn revoke_own_bearer_response(response: &str) {
+	let sasl =
+		String::from_utf8(B64.decode(response).expect("base64 response")).expect("utf-8 response");
+	let token = sasl
+		.split("auth=Bearer ")
+		.nth(1)
+		.and_then(|rest| rest.split('\x01').next())
+		.expect("bearer token");
+	let payload = token.split('.').nth(1).expect("token payload");
+	let claims: serde_json::Value =
+		serde_json::from_slice(&B64URL.decode(payload).expect("payload base64")).expect("claims");
+	let id = claims["jti"].as_str().expect("jti claim");
+	let hash = crate::api::api_keys::sha256_hash(id);
+	let store = format!("{{\"revoked\":{{\"{hash}\":99999999999}}}}");
+	std::fs::write(OWN_REVOCATIONS.path().join("oauth_revocations.json"), store)
+		.expect("revocation store written");
 }

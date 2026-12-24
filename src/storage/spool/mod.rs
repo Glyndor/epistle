@@ -16,6 +16,7 @@ use super::crypto::MessageCrypto;
 mod budget;
 pub use budget::{Budget, MOST_BYTES as MOST_QUEUE_BYTES};
 mod durability;
+pub(super) use durability::sync_dir;
 use durability::sync_dir_of;
 mod permissions;
 pub(super) use permissions::write_sync;

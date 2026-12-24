@@ -114,6 +114,27 @@ fn said(events: &[crate::cli::trace::capture::CapturedEvent], text: &str) -> usi
 		.count()
 }
 
+/// The warning that says `text` carries the pseudonym of `alice` as its
+/// `account` field, and the raw name appears in no field.
+fn assert_account_is_pseudonym(events: &[crate::cli::trace::capture::CapturedEvent], text: &str) {
+	let warning = events
+		.iter()
+		.find(|e| e.fields.get("message").is_some_and(|m| m.contains(text)))
+		.expect("the warning");
+	assert_eq!(
+		warning.fields.get("account"),
+		Some(&crate::log_id::account("alice"))
+	);
+	assert!(
+		warning
+			.fields
+			.values()
+			.all(|value| !value.contains("alice")),
+		"{:?}",
+		warning.fields
+	);
+}
+
 #[test]
 fn the_folder_lock_is_private() {
 	use std::os::unix::fs::PermissionsExt;
@@ -145,6 +166,7 @@ fn a_filter_that_does_not_parse_is_said_once_an_hour_and_the_mail_is_kept() {
 	});
 	assert_eq!(inbox(dir.path()), 3);
 	assert_eq!(said(&events, "could not be read as a Sieve script"), 1);
+	assert_account_is_pseudonym(&events, "could not be read as a Sieve script");
 }
 
 #[test]
@@ -188,4 +210,22 @@ fn the_other_delivery_warnings_are_said_once_an_hour_too() {
 		}
 	});
 	assert_eq!(said(&events, "not an address"), 1, "{events:?}");
+	assert_account_is_pseudonym(&events, "not an address");
+}
+
+#[test]
+fn the_pattern_limit_warning_names_the_account_by_pseudonym() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let long = "a".repeat(300);
+	let script = format!(
+		"require \"fileinto\";\nif header :matches \"subject\" \"{long}\" {{ discard; }}\n"
+	);
+	let delivery = setup(dir.path(), &script);
+	let events = run_with_capture(|| {
+		delivery
+			.deliver_routed(&message("hi"), None)
+			.expect("deliver");
+	});
+	assert_eq!(said(&events, "over the length or wildcard limit"), 1);
+	assert_account_is_pseudonym(&events, "over the length or wildcard limit");
 }

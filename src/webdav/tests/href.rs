@@ -50,9 +50,7 @@ fn check_href(bytes: &[u8], href: &str, stored: &str) {
 		xml.contains(&format!("<D:href>{href}</D:href>")),
 		"DAV wire href must percent-encode the stored path segments"
 	);
-	let decoded = percent_encoding::percent_decode_str(href)
-		.decode_utf8()
-		.expect("utf8");
+	let decoded = String::from_utf8(crate::util::percent::decode(href)).expect("utf8");
 	assert!(
 		decoded == stored,
 		"DAV href must decode to the exact stored name"

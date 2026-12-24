@@ -12,7 +12,10 @@ pub fn webdav_filter_rrule(input: &str) {
 		let _ = std::hint::black_box(crate::webdav::caldav_filter::matches(&filter, input));
 	}
 	if let Ok(filter) = crate::webdav::carddav_filter::parse(input) {
-		std::hint::black_box(crate::webdav::carddav_filter::matches(&filter, input));
+		let mut left = crate::webdav::caldav_filter::MAX_QUERY_WORK;
+		let _ = std::hint::black_box(crate::webdav::carddav_filter::matches(
+			&filter, input, &mut left,
+		));
 	}
 	std::hint::black_box(crate::webdav::rrule::parse_datetime(input));
 	if let Some(rule) = crate::webdav::rrule::parse_rule(input) {

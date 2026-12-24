@@ -152,4 +152,9 @@ fn the_refusal_names_the_account_by_its_pseudonym() {
 		"the name is not in {:?}",
 		refusal.fields
 	);
+	assert!(
+		refusal.fields.values().all(|value| !value.contains("bob")),
+		"the recipient's local part is not in {:?}",
+		refusal.fields
+	);
 }

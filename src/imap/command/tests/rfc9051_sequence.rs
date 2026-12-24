@@ -43,3 +43,48 @@ fn star_colon_star_is_full_mailbox() {
 	assert!(set.contains(10, 10, &[]));
 	assert!(!set.contains(9, 10, &[]));
 }
+
+#[test]
+fn saved_uids_map_to_their_sequence_numbers() {
+	// Sequence numbers count from 1 in mailbox order, so a saved UID's
+	// number is its position among the mailbox's UIDs, not the UID itself.
+	let mailbox = [10, 20, 30, 40, 50];
+	assert_eq!(
+		SequenceSet::saved_sequence_numbers(&[20, 40], mailbox.into_iter()),
+		vec![2, 4]
+	);
+	assert_eq!(
+		SequenceSet::saved_sequence_numbers(&[10, 30, 50], [10, 20, 40, 50].into_iter()),
+		vec![1, 4]
+	);
+}
+
+#[test]
+fn an_empty_saved_set_maps_to_nothing() {
+	assert_eq!(
+		SequenceSet::saved_sequence_numbers(&[], [10, 20, 30].into_iter()),
+		Vec::<u32>::new()
+	);
+}
+
+#[test]
+fn an_empty_mailbox_maps_to_nothing() {
+	assert_eq!(
+		SequenceSet::saved_sequence_numbers(&[10, 20], std::iter::empty()),
+		Vec::<u32>::new()
+	);
+}
+
+#[test]
+fn saved_set_contains_exactly_the_saved_sequence_numbers() {
+	let saved = SequenceSet::SAVED;
+	assert!(saved.contains(1, 5, &[1, 3, 5]));
+	assert!(saved.contains(3, 5, &[1, 3, 5]));
+	assert!(saved.contains(5, 5, &[1, 3, 5]));
+	assert!(!saved.contains(4, 5, &[1, 3, 5]));
+}
+
+#[test]
+fn saved_set_with_nothing_saved_contains_nothing() {
+	assert!(!SequenceSet::SAVED.contains(1, 5, &[]));
+}

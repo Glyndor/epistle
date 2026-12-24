@@ -17,6 +17,7 @@ impl Session {
 	/// the SASL flow. Test-only: production code sets the field through the
 	/// AUTH command machinery.
 	pub fn mark_authenticated_for_test(&mut self, account: &str) {
+		self.auth_account_id = self.directory.account_id(account);
 		self.authenticated = Some(account.to_string());
 		self.auth_app_password_label = None;
 	}
@@ -24,6 +25,7 @@ impl Session {
 	/// Mark this session as authenticated as `account` via the app
 	/// password labelled `label`. Test-only.
 	pub fn mark_authenticated_with_app_password_for_test(&mut self, account: &str, label: &str) {
+		self.auth_account_id = self.directory.account_id(account);
 		self.authenticated = Some(account.to_string());
 		self.auth_app_password_label = Some(label.to_string());
 	}

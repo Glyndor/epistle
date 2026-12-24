@@ -398,6 +398,11 @@ pub(super) fn account_unchanged(state: &ApiState, account: &str, credential: &st
 	if state.store().is_locked(account) || !state.accounts().iter().any(|a| a.name == account) {
 		return false;
 	}
+	// The same rule as for an access token: an account closed to the `api`
+	// protocol may not keep a refresh family that mints one.
+	if !super::access::api_protocol_allowed(state, account) {
+		return false;
+	}
 	matches_marker(state.store().credential_fingerprint(account), credential)
 }
 

@@ -5,7 +5,12 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64URL;
 use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
 
-fn signed_token(pair: &EcdsaKeyPair, rng: &SystemRandom, claims: &serde_json::Value) -> String {
+/// Sign `claims` into an ES256 token the verifier of these tests trusts.
+pub(super) fn signed_token(
+	pair: &EcdsaKeyPair,
+	rng: &SystemRandom,
+	claims: &serde_json::Value,
+) -> String {
 	let header = B64URL.encode(br#"{"alg":"ES256","typ":"JWT"}"#);
 	let payload = B64URL.encode(serde_json::to_vec(claims).unwrap());
 	let input = format!("{header}.{payload}");
@@ -97,7 +102,8 @@ fn signed_token_kid(
 	format!("{input}.{}", B64URL.encode(sig.as_ref()))
 }
 
-fn ec_keypair() -> (EcdsaKeyPair, SystemRandom, Vec<u8>) {
+/// A throwaway ES256 key pair, its randomness, and the public point.
+pub(super) fn ec_keypair() -> (EcdsaKeyPair, SystemRandom, Vec<u8>) {
 	let rng = SystemRandom::new();
 	let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
 	let pair =

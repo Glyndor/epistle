@@ -9,10 +9,20 @@ use std::path::{Path, PathBuf};
 use super::BlobAccount;
 use crate::api::jmap::blob_path;
 
-/// Delete the partition of `account` and its blobs in the shared pool, and say
-/// how many payloads went.
+/// Delete the blobs of `account` from the shared pool, and its partition when
+/// the partition is its own, and say how many payloads went.
+///
+/// The two are decided apart. A partition that records another account's
+/// identifier holds that account's blobs, so it is left alone; the shared pool
+/// is not part of that partition, and the blobs there whose `.owner` names this
+/// account are removed whatever the partition records.
 pub(super) fn account(data_dir: &Path, account: &BlobAccount) -> std::io::Result<u64> {
-	Ok(partition(data_dir, account)? + shared(data_dir, account)?)
+	let partitioned = if blob_path::partition_of(data_dir, account).is_ours() {
+		partition(data_dir, account)?
+	} else {
+		0
+	};
+	Ok(partitioned + shared(data_dir, account)?)
 }
 
 /// The account's own partition. A link at its name, or a file where the

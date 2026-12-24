@@ -12,7 +12,7 @@ use std::path::Path;
 use std::str::FromStr;
 
 use sqlx::PgPool;
-use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 
 use crate::config::DatabaseTls;
 
@@ -110,8 +110,9 @@ fn major_meets_floor(server_version_num: i64, floor: u32) -> Result<u32, DbError
 ///
 /// `tls` mirrors the operator-declared TLS preference from the `[database]`
 /// config: with [`DatabaseTls::Require`] (the default), every TCP URL is
-/// forced to `sslmode=require` at pool-build time, so a future code path that
-/// bypasses validation still cannot silently downgrade to plaintext. A
+/// raised to at least `sslmode=require` at pool-build time, so a future code
+/// path that bypasses validation still cannot silently downgrade to plaintext.
+/// A URL asking for `verify-ca` or `verify-full` keeps that mode. A
 /// Unix-domain socket URL or [`DatabaseTls::Insecure`] leaves the URL's
 /// `sslmode` alone; the operator took responsibility for the first, the
 /// operator opted into the second.
@@ -170,14 +171,7 @@ pub async fn open(
 	if let Some(path) = password_file {
 		opts = opts.password(&read_password_file(path)?);
 	}
-	if tls == DatabaseTls::Require && opts.get_socket().is_none() {
-		// Belt-and-suspenders: validation already required a stricter
-		// `sslmode` for this URL. Forcing it again here means a config that
-		// reached this code path without going through validation (or with a
-		// future, looser validation) still cannot silently fall back to
-		// plaintext.
-		opts = opts.ssl_mode(sqlx::postgres::PgSslMode::Require);
-	}
+	opts = apply_tls_floor(opts, tls);
 	let pool = PgPoolOptions::new()
 		.max_connections(max_connections)
 		.connect_with(opts)
@@ -198,6 +192,20 @@ pub async fn open(
 		"connected to PostgreSQL; major version is at or above the floor"
 	);
 	Ok(pool)
+}
+
+/// Raise a TCP connection to at least `sslmode=require` when `tls` asks for it,
+/// never lowering a mode that verifies the server certificate.
+fn apply_tls_floor(opts: PgConnectOptions, tls: DatabaseTls) -> PgConnectOptions {
+	if tls != DatabaseTls::Require || opts.get_socket().is_some() {
+		return opts;
+	}
+	match opts.get_ssl_mode() {
+		PgSslMode::VerifyCa | PgSslMode::VerifyFull => opts,
+		// Validation already rejects weaker modes; forcing `require` here covers
+		// a code path that reaches the pool without going through it.
+		_ => opts.ssl_mode(PgSslMode::Require),
+	}
 }
 
 /// Read the password file at `path` through the same open + `fstat` +

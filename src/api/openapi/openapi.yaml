@@ -2138,7 +2138,8 @@ paths:
         Re-appends it to the mailbox it was expunged from, or to `INBOX`
         when that mailbox no longer exists, and removes it from the archive.
         Any failure, an unknown id included, answers `404 not_found` with
-        `cannot restore: ...`.
+        `cannot restore: ...`. On an administrator account only a key that
+        is not confined to domains restores; any other key is `403`.
       x-epistle-scope: [manage:write]
       parameters:
         - $ref: "#/components/parameters/AccountName"

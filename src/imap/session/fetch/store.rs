@@ -1,6 +1,8 @@
 //! IMAP FETCH and STORE handlers, including CONDSTORE conditional
 //! operations (RFC 7162).
 
+use std::collections::HashSet;
+
 use super::super::super::command::SequenceSet;
 use super::super::mailbox::{Flag, Snapshot, render_flags};
 use super::super::mailboxes::select::flags_line_for;
@@ -30,20 +32,46 @@ fn next_flags(mode: StoreMode, current: &[Flag], flags: &[Flag]) -> Vec<Flag> {
 /// an updated FLAGS line (RFC 9051 7.3.5) before the FETCH that
 /// mentions the keyword.
 pub(in crate::imap::session) fn collect_mailbox_keywords(snapshot: &Snapshot) -> Vec<String> {
-	let mut out: Vec<String> = Vec::new();
-	for message in snapshot.messages() {
-		for keyword in super::super::mailbox::keywords_in(&message.flags) {
-			let name = keyword.as_str().to_string();
-			if !out
-				.iter()
-				.any(|existing| existing.eq_ignore_ascii_case(&name))
-			{
-				out.push(name);
-			}
-		}
-	}
-	out
+	unique_keywords(
+		snapshot
+			.messages()
+			.flat_map(|message| message.flags.iter())
+			.filter_map(|flag| match flag {
+				Flag::Keyword(keyword) => Some(keyword.as_str()),
+				_ => None,
+			}),
+	)
 }
+
+/// `names` without repeats, ignoring case, in the order and spelling each
+/// was first seen. A mailbox can hold as many distinct keywords as its
+/// messages carry between them, so membership is looked up in a set.
+pub(in crate::imap::session) fn unique_keywords<'a>(
+	names: impl IntoIterator<Item = &'a str>,
+) -> Vec<String> {
+	let mut seen = HashSet::new();
+	names
+		.into_iter()
+		.filter(|name| seen.insert(name.to_ascii_lowercase()))
+		.map(str::to_string)
+		.collect()
+}
+
+/// The keywords of `after` that `before` lacks, ignoring case.
+pub(in crate::imap::session) fn added_keywords(before: &[String], after: &[String]) -> Vec<String> {
+	let known: HashSet<String> = before
+		.iter()
+		.map(|name| name.to_ascii_lowercase())
+		.collect();
+	after
+		.iter()
+		.filter(|name| !known.contains(&name.to_ascii_lowercase()))
+		.cloned()
+		.collect()
+}
+
+#[cfg(test)]
+mod tests;
 
 impl Session {
 	// CONDSTORE adds the seventh data argument; a params struct would not read
@@ -92,11 +120,10 @@ impl Session {
 				if uid {
 					saved.uids.clone()
 				} else {
-					saved
-						.uids
-						.iter()
-						.filter_map(|u| snapshot.sequence_of_uid(*u))
-						.collect()
+					SequenceSet::saved_sequence_numbers(
+						&saved.uids,
+						snapshot.messages().map(|message| message.uid),
+					)
 				}
 			}
 			_ => Vec::new(),
@@ -259,14 +286,7 @@ impl Session {
 		// emitting a redundant FLAGS line in that case would just be
 		// more bytes on the wire.
 		let post_keywords = collect_mailbox_keywords(snapshot);
-		let newly_added: Vec<String> = post_keywords
-			.into_iter()
-			.filter(|name| {
-				!pre_keywords
-					.iter()
-					.any(|existing| existing.eq_ignore_ascii_case(name))
-			})
-			.collect();
+		let newly_added = added_keywords(&pre_keywords, &post_keywords);
 		let prelude = if newly_added.is_empty() {
 			String::new()
 		} else {

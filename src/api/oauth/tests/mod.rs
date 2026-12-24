@@ -8,6 +8,7 @@ mod external;
 pub(super) mod proxy;
 mod recreated;
 mod refresh;
+mod refresh_protocols;
 mod revocation_file;
 mod scope_names;
 mod surface;

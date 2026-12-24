@@ -169,6 +169,28 @@ async fn call(app: &Router, request: Request<Body>) -> (StatusCode, serde_json::
 	(status, json)
 }
 
+/// Send the request and read the answer as text, without parsing it. For a
+/// refusal the JSON extractor makes itself (a 422 whose body is plain text),
+/// which `send` cannot read.
+pub(in super::super) async fn send_raw(
+	app: &Router,
+	method: &str,
+	path: &str,
+	token: Option<&str>,
+	body: Option<&serde_json::Value>,
+) -> (StatusCode, String) {
+	let response = app
+		.clone()
+		.oneshot(build(method, path, token, body, None))
+		.await
+		.expect("response");
+	let status = response.status();
+	let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+		.await
+		.expect("body");
+	(status, String::from_utf8_lossy(&bytes).into_owned())
+}
+
 /// Same as `send` but also returns the response headers — the few tests
 /// that pin a header (e.g. `Content-Type: application/scim+json`) reach
 /// for this.

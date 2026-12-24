@@ -7,7 +7,7 @@ use axum::{Extension, Json};
 
 use crate::api::Principal;
 use crate::api::api_keys::Scope;
-use crate::api::authorization::suspension::undone_by_replacement;
+use crate::api::authorization::suspension::{CREDENTIALS_OR_NAME, undone_by_replacement};
 use crate::api::scim::error::ScimError;
 use crate::api::scim::types::User;
 use crate::api::state::{ApiState, ClientIp, MatchedAuth};
@@ -15,9 +15,9 @@ use crate::directory_store::{DynamicAccount, NewPassword};
 
 use super::audit::Changes;
 use super::{
-	check_password, derive_scram, hash_password, is_the_same_account, lookup, lookup_in_scope,
-	path_target, render_user, require_addresses_in_scope, resolve_addresses, scim_resource,
-	store_to_scim,
+	answer_in_scope, check_password, derive_scram, hash_password, is_the_same_account,
+	lookup_in_scope, path_target, render_user, require_addresses_in_scope, resolve_addresses,
+	scim_resource, store_to_scim,
 };
 
 /// `PUT /Users/{id}` — replace the account. We refuse to change `userName`
@@ -42,6 +42,15 @@ pub async fn put_user(
 		));
 	}
 
+	// The name the account would hold, in the canonical form the store keeps:
+	// every comparison below is made on it, so a request that repeats the
+	// stored name with a space around it is not a rename.
+	let display_name = match body.display_name.as_deref() {
+		Some(raw) => {
+			crate::directory_store::display_name::validate_new(raw).map_err(ScimError::invalid)?
+		}
+		None => None,
+	};
 	// The new addresses are checked before anything is written, so a refused
 	// replace leaves the password as it was.
 	let addresses = resolve_addresses(&body.emails, &existing.addresses)?;
@@ -51,6 +60,12 @@ pub async fn put_user(
 		&& !principal.admits_suspended(existing.disabled)
 	{
 		return Err(ScimError::forbidden(refusal));
+	}
+	// A password or a display name that would change is refused for a
+	// suspended account by a key that is confined.
+	let renames = display_name != existing.display_name;
+	if (body.password.is_some() || renames) && !principal.admits_suspended(existing.disabled) {
+		return Err(ScimError::forbidden(CREDENTIALS_OR_NAME));
 	}
 	state
 		.tenant_limits()
@@ -71,9 +86,10 @@ pub async fn put_user(
 	// `Sent` copy, the send and receive switches, the allowed protocols) stays
 	// as it is, and so do the addresses when the request names none. The key
 	// is read again there too, and asked about the account as it is and as it
-	// would become, and about the suspension it would undo. It is asked, first,
-	// whether that account is the one this request read: a name that went to
-	// another account while the password was hashed is not replaced.
+	// would become, and about the suspension it would undo. An administrator's
+	// account is changed only by a key that is still unrestricted. It is asked,
+	// first, whether that account is the one this request read: a name that
+	// went to another account while the password was hashed is not replaced.
 	let password_sent = new_password.is_some();
 	let previous = state
 		.store()
@@ -91,16 +107,21 @@ pub async fn put_user(
 			let may_leave_it_so = undone_by_replacement(disabled, &current.addresses, &addresses)
 				.is_none()
 				|| now.admits_suspended(current.disabled);
+			let may_keep_credentials = (body.password.is_none()
+				&& display_name == current.display_name)
+				|| now.admits_suspended(current.disabled);
 			(now.admits_scope(Scope::Scim)
 				&& reaches(&current.addresses)
 				&& reaches(&addresses)
-				&& may_leave_it_so)
-				.then(|| DynamicAccount {
-					addresses,
-					disabled,
-					display_name: body.display_name.clone(),
-					..current.clone()
-				})
+				&& may_leave_it_so
+				&& may_keep_credentials
+				&& (now.is_unrestricted() || !state.is_protected_admin(&current.name)))
+			.then(|| DynamicAccount {
+				addresses,
+				disabled,
+				display_name: display_name.clone(),
+				..current.clone()
+			})
 		})
 		.map_err(store_to_scim)?;
 	// The account is written: the line of every change it made follows, on
@@ -114,6 +135,6 @@ pub async fn put_user(
 	}
 	changes.state(previous.disabled, disabled);
 	changes.write();
-	let stored = lookup(&state, &id)?;
+	let stored = answer_in_scope(&state, &auth, &target)?;
 	Ok(scim_resource(StatusCode::OK, render_user(&stored)))
 }

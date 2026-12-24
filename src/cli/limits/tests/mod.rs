@@ -11,6 +11,7 @@ mod protocol;
 mod queue;
 mod recipients;
 mod scan;
+mod scan_excused;
 mod schedule;
 mod session_limits;
 mod should_warn;

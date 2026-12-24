@@ -210,6 +210,18 @@ fn a_token_of_the_built_in_server_opens_a_second_factor_account() {
 }
 
 #[test]
+fn a_token_of_the_built_in_server_requires_both_imap_scopes() {
+	for (scope, opens) in [("send", false), ("read", false), ("read write", true)] {
+		let (verifier, pair, rng) = own_verifier_and_key();
+		let response = own_bearer_response_scoped(&pair, &rng, OPEN, scope);
+		let dir = tempfile::tempdir().expect("tempdir");
+		let mut session = session(dir.path(), gate_directory_arc()).with_oauth(Some(verifier));
+		let output = session.command_line(&format!("a AUTHENTICATE OAUTHBEARER {response}"));
+		assert_eq!(is_ok(&output), opens, "{scope}");
+	}
+}
+
+#[test]
 fn a_token_of_the_built_in_server_opens_the_account_generation_it_names_and_no_other() {
 	use crate::directory_store::AccountId;
 	let id = AccountId::new();

@@ -77,6 +77,9 @@ pub struct Directory {
 	/// argon2id PHC hash per account name. Accounts without one cannot
 	/// authenticate (receive-only).
 	password_hashes: HashMap<String, String>,
+	/// Names of the static, dynamic and SQL accounts (lowercased), with or
+	/// without a password. The LDAP directory never signs in as one of them.
+	local_accounts: HashSet<String>,
 	/// Sub-address separators (RFC 5233 detail): `user+tag@domain` is
 	/// delivered to `user@domain`. Empty disables sub-addressing.
 	subaddress_separators: Vec<char>,
@@ -236,6 +239,7 @@ impl Directory {
 				.map(|(address, account)| (normalize(&address), account))
 				.collect(),
 			password_hashes: HashMap::new(),
+			local_accounts: HashSet::new(),
 			display_names: HashMap::new(),
 			account_ids: HashMap::new(),
 			// The `+` separator is the de-facto standard, enabled by default.

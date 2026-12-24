@@ -47,7 +47,17 @@ pub(in super::super) fn keys() -> Keys {
 /// authorization server wired to `keys`.
 pub(in super::super) fn state_with_authz(dir: &std::path::Path, keys: &Keys) -> ApiState {
 	let authz = super::AuthzServer::new(&keys.private_b64, ISSUER, AUDIENCE).expect("authz");
-	state_with_server(dir, authz)
+	state_with_server(dir, authz, None)
+}
+
+/// [`state_with_authz`] with a shared ban store consulted on password checks.
+pub(super) fn state_with_bans(
+	dir: &std::path::Path,
+	keys: &Keys,
+	bans: std::sync::Arc<dyn crate::antispam::bans::BanStore>,
+) -> ApiState {
+	let authz = super::AuthzServer::new(&keys.private_b64, ISSUER, AUDIENCE).expect("authz");
+	state_with_server(dir, authz, Some(bans))
 }
 
 /// [`state_with_authz`] with token lifetimes, and a second account `bob`
@@ -62,7 +72,7 @@ pub(in super::super) fn state_with_lifetimes(
 	let authz = super::AuthzServer::new(&keys.private_b64, ISSUER, AUDIENCE)
 		.expect("authz")
 		.with_lifetimes(access_ttl, refresh_ttl);
-	let state = state_with_server(dir, authz);
+	let state = state_with_server(dir, authz, None);
 	state
 		.store()
 		.add(crate::directory_store::DynamicAccount {
@@ -75,7 +85,11 @@ pub(in super::super) fn state_with_lifetimes(
 	state
 }
 
-fn state_with_server(dir: &std::path::Path, authz: super::AuthzServer) -> ApiState {
+fn state_with_server(
+	dir: &std::path::Path,
+	authz: super::AuthzServer,
+	bans: Option<std::sync::Arc<dyn crate::antispam::bans::BanStore>>,
+) -> ApiState {
 	let spool = crate::storage::FsSpool::open(dir).expect("spool");
 	let accounts = vec![crate::config::Account {
 		send: None,
@@ -90,15 +104,17 @@ fn state_with_server(dir: &std::path::Path, authz: super::AuthzServer) -> ApiSta
 		forward_keep_local: true,
 		allowed_protocols: None,
 	}];
-	let store = std::sync::Arc::new(
-		crate::directory_store::AccountStore::open(
-			dir,
-			vec!["example.org".to_string()],
-			std::collections::HashMap::new(),
-			accounts,
-		)
-		.expect("store"),
-	);
+	let mut store = crate::directory_store::AccountStore::open(
+		dir,
+		vec!["example.org".to_string()],
+		std::collections::HashMap::new(),
+		accounts,
+	)
+	.expect("store");
+	if let Some(bans) = bans {
+		store = store.with_ban_store(bans);
+	}
+	let store = std::sync::Arc::new(store);
 	ApiState::new_with_optional_token(
 		None,
 		dir.to_path_buf(),

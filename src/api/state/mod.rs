@@ -39,6 +39,10 @@ pub struct MatchedAuth {
 #[derive(Clone)]
 pub struct ApiState {
 	inner: Arc<Inner>,
+	/// The `[api] admins` entries, as written and folded (see `with_admins`).
+	/// Kept beside `inner`, not inside it: a setter applies to this clone even
+	/// when other clones share `inner`.
+	admins: Arc<Vec<String>>,
 }
 
 struct Inner {
@@ -84,8 +88,6 @@ struct Inner {
 	/// truth, and tests can rebuild `ApiState` with a tighter limit
 	/// without touching the file.
 	new_recipients_per_day: Option<u32>,
-	/// Account names allowed to authenticate to the admin panel.
-	admins: Vec<String>,
 	/// Per-account storage quota in bytes; 0 means unlimited.
 	quota_limit: std::sync::atomic::AtomicU64,
 	/// Labeled bearer API keys, loaded from `api_keys.toml`; any non-expired,

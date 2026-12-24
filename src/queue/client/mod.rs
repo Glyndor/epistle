@@ -225,7 +225,7 @@ where
 
 	conn.command(&format!("EHLO {ehlo_hostname}"), 250, Phase::Command)
 		.await?;
-	let offers_starttls = conn.last_reply_contains("STARTTLS");
+	let offers_starttls = conn.offers_keyword("STARTTLS");
 	let mut offers_8bitmime = conn.last_reply().to_ascii_uppercase().contains("8BITMIME");
 	if !offers_starttls {
 		trace.tls = Some(TlsOutcome::Failure(STARTTLS_NOT_SUPPORTED));

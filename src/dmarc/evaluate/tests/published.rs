@@ -85,6 +85,40 @@ async fn a_passing_message_still_reports_the_published_policy() {
 }
 
 #[tokio::test]
+async fn a_message_outside_the_sample_still_quotes_the_reject_policy() {
+	let dns = dns(&[("_dmarc.example.org", "v=DMARC1; p=reject; pct=50")]);
+	// The roll falls outside the sample: the policy steps down to
+	// quarantine, but the report still quotes what the record published.
+	let (outcome, policy) =
+		evaluate_detailed(&dns, "example.org", (SpfOutcome::Fail, None), &[], 51).await;
+	assert_eq!(outcome, DmarcOutcome::Quarantine);
+	assert_eq!(
+		policy,
+		Some(PublishedPolicy {
+			policy: "reject",
+			subdomain_policy: "reject",
+			pct: 50,
+		})
+	);
+}
+
+#[tokio::test]
+async fn a_fully_sampled_message_quotes_the_quarantine_policy() {
+	let dns = dns(&[("_dmarc.example.org", "v=DMARC1; p=quarantine; pct=100")]);
+	let (outcome, policy) =
+		evaluate_detailed(&dns, "example.org", (SpfOutcome::Fail, None), &[], 100).await;
+	assert_eq!(outcome, DmarcOutcome::Quarantine);
+	assert_eq!(
+		policy,
+		Some(PublishedPolicy {
+			policy: "quarantine",
+			subdomain_policy: "quarantine",
+			pct: 100,
+		})
+	);
+}
+
+#[tokio::test]
 async fn nothing_is_published_without_a_usable_record() {
 	assert_eq!(published(&[], "example.org").await, None);
 	assert_eq!(

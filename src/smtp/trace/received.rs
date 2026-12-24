@@ -20,11 +20,12 @@ pub(crate) fn received_hop_count(data: &[u8]) -> usize {
 	block
 		.split_inclusive('\n')
 		.filter(|line| {
-			let first = line.as_bytes().first();
-			// A new header starts at the line start (no leading WSP).
-			!matches!(first, Some(b' ' | b'\t'))
-				&& line.len() >= 9
-				&& line[..9].eq_ignore_ascii_case("received:")
+			// A line that starts with whitespace continues the field before it.
+			if matches!(line.as_bytes().first(), Some(b' ' | b'\t')) {
+				return false;
+			}
+			super::field::split_field(line.as_bytes())
+				.is_some_and(|(name, _)| super::field::same_name(name, b"received"))
 		})
 		.count()
 }
@@ -34,9 +35,7 @@ pub(crate) fn received_header(
 	helo: Option<&str>,
 	peer: Option<IpAddr>,
 	hostname: &str,
-	esmtp: bool,
-	tls: bool,
-	auth: bool,
+	transport: &Transport,
 	now: std::time::SystemTime,
 ) -> String {
 	let client = helo.unwrap_or("unknown");
@@ -44,24 +43,38 @@ pub(crate) fn received_header(
 		Some(ip) => format!("[{ip}]"),
 		None => "[unknown]".to_string(),
 	};
-	let protocol = received_protocol(esmtp, tls, auth);
+	let protocol = received_protocol(transport);
 	format!(
 		"Received: from {client} ({peer})\r\n\tby {hostname} with {protocol};\r\n\t{}\r\n",
 		crate::clock::rfc5322(now)
 	)
 }
 
-/// The `with` protocol keyword for the trace header, per RFC 3848.
+/// Transport details used to choose the `Received:` protocol keyword.
+pub(crate) struct Transport {
+	pub esmtp: bool,
+	pub tls: bool,
+	pub auth: bool,
+	pub smtputf8: bool,
+}
+
+/// The `with` protocol keyword for the trace header, per RFC 3848 and
+/// RFC 6531 section 4.3.
 /// Plain HELO is `SMTP`; EHLO is `ESMTP`, gaining an `S` over TLS and an
-/// `A` once authenticated (`ESMTPS`, `ESMTPA`, `ESMTPSA`).
-pub(crate) fn received_protocol(esmtp: bool, tls: bool, auth: bool) -> &'static str {
-	if !esmtp {
+/// `A` once authenticated (`ESMTPS`, `ESMTPA`, `ESMTPSA`). SMTPUTF8 EHLO
+/// uses the corresponding `UTF8SMTP` protocol names.
+pub(crate) fn received_protocol(transport: &Transport) -> &'static str {
+	if !transport.esmtp {
 		return "SMTP";
 	}
-	match (tls, auth) {
-		(true, true) => "ESMTPSA",
-		(true, false) => "ESMTPS",
-		(false, true) => "ESMTPA",
-		(false, false) => "ESMTP",
+	match (transport.smtputf8, transport.tls, transport.auth) {
+		(true, true, true) => "UTF8SMTPSA",
+		(true, true, false) => "UTF8SMTPS",
+		(true, false, true) => "UTF8SMTPA",
+		(true, false, false) => "UTF8SMTP",
+		(false, true, true) => "ESMTPSA",
+		(false, true, false) => "ESMTPS",
+		(false, false, true) => "ESMTPA",
+		(false, false, false) => "ESMTP",
 	}
 }

@@ -19,8 +19,13 @@ use std::path::{Path, PathBuf};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 
-use super::mailbox::mailbox_dir;
+use super::mailbox::{self, mailbox_dir};
 use crate::util::path_component::{AccountName, AccountRoot};
+
+mod limits;
+pub use limits::{
+	MAX_ACCOUNT_OCTETS, MAX_ENTRIES_PER_STORE, MAX_STORE_OCTETS, MAX_VALUE_OCTETS, SetError,
+};
 
 /// The sidecar of one mailbox, beside the directory holding its messages.
 const MAILBOX_FILE: &str = ".metadata";
@@ -114,21 +119,62 @@ pub fn get(data_dir: &Path, account: &str, mailbox: &str, entry: &str) -> Option
 		.map(|(_, value)| value)
 }
 
-/// Set (`Some`) or delete (`None`) an entry's value, persisting the store.
+/// Set (`Some`) or delete (`None`) one entry's value: [`set_all`] with one
+/// item.
 pub fn set(
 	data_dir: &Path,
 	account: &str,
 	mailbox: &str,
 	entry: &str,
 	value: Option<&str>,
-) -> std::io::Result<()> {
+) -> Result<(), SetError> {
+	let item = (entry.to_string(), value.map(str::to_string));
+	set_all(data_dir, account, mailbox, &[item])
+}
+
+/// Apply every `(entry, value)` to the store of `mailbox`, all or none: a
+/// value, a store or an account over its bound leaves what is stored as it
+/// was. A store already over a bound can still be read and reduced.
+pub fn set_all(
+	data_dir: &Path,
+	account: &str,
+	mailbox: &str,
+	items: &[(String, Option<String>)],
+) -> Result<(), SetError> {
+	if items
+		.iter()
+		.any(|(_, value)| value.as_ref().is_some_and(|v| v.len() > MAX_VALUE_OCTETS))
+	{
+		return Err(SetError::ValueTooLarge);
+	}
 	let _lock = lock(data_dir, account)?;
 	let mut entries = get_all(data_dir, account, mailbox);
-	entries.retain(|(stored, _)| stored != entry);
-	if let Some(value) = value {
-		entries.push((entry.to_string(), value.to_string()));
+	let before = limits::Size::of(&entries);
+	for (entry, value) in items {
+		entries.retain(|(stored, _)| stored != entry);
+		if let Some(value) = value {
+			entries.push((entry.clone(), value.clone()));
+		}
 	}
-	write(data_dir, account, mailbox, &entries)
+	limits::admit(before, limits::Size::of(&entries), || {
+		other_stores(data_dir, account, mailbox)
+	})?;
+	Ok(write(data_dir, account, mailbox, &entries)?)
+}
+
+/// Octets the annotation stores of `account` other than that of `mailbox`
+/// take on disk. The files are measured, not read.
+fn other_stores(data_dir: &Path, account: &str, mailbox: &str) -> u64 {
+	let written = store_path(data_dir, account, mailbox);
+	mailbox::list(data_dir, account)
+		.iter()
+		.map(String::as_str)
+		.chain([""])
+		.filter_map(|name| store_path(data_dir, account, name))
+		.filter(|path| Some(path) != written.as_ref())
+		.filter_map(|path| fs::metadata(path).ok())
+		.map(|file| file.len())
+		.sum()
 }
 
 /// Persist the annotation set, removing the file when empty.

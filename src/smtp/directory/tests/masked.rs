@@ -221,3 +221,127 @@ fn a_rejected_mask_does_not_reach_the_catch_all() {
 		Resolution::Account("bob".to_string())
 	);
 }
+
+/// A mask switched off goes nowhere, on a domain with a catch-all and through
+/// a domain alias, while an address that never existed still reaches the
+/// catch-all.
+#[test]
+fn a_paused_mask_does_not_reach_the_catch_all() {
+	let directory = directory()
+		.with_catch_all([("example.org".to_string(), "bob".to_string())])
+		.with_domain_aliases([("example.net".to_string(), "example.org".to_string())])
+		.with_masked_paused(["shopping.rassfbuu@example.org".to_string()]);
+	for paused in [
+		"shopping.rassfbuu@example.org",
+		"SHOPPING.RASSFBUU@EXAMPLE.ORG",
+		"shopping.rassfbuu@example.net",
+	] {
+		assert_eq!(
+			directory.resolve(&parse(paused)),
+			Resolution::UnknownUser,
+			"{paused}"
+		);
+	}
+	assert_eq!(
+		directory.resolve(&parse("nobody@example.org")),
+		Resolution::Account("bob".to_string())
+	);
+}
+
+#[test]
+fn a_paused_mask_with_a_tag_does_not_reach_the_base_account() {
+	let address = "alice+shop@example.org";
+	let paused = directory()
+		.with_subaddress_separators(['+'])
+		.with_masked_paused([address.to_string()]);
+	assert_eq!(paused.resolve(&parse(address)), Resolution::UnknownUser);
+
+	let enabled = directory().with_subaddress_separators(['+']);
+	assert_eq!(
+		enabled.resolve(&parse(address)),
+		Resolution::Account("alice".to_string())
+	);
+}
+
+/// A mask that is both enabled and paused answers as unknown: the pause is
+/// checked first, so the enabled entry does not deliver it.
+#[test]
+fn a_mask_both_enabled_and_paused_is_unknown_user() {
+	let directory = with_masks(directory(), &[("shop@example.org", "bob")])
+		.with_masked_paused(["shop@example.org".to_string()]);
+	assert_eq!(
+		directory.resolve(&parse("shop@example.org")),
+		Resolution::UnknownUser
+	);
+}
+
+/// A paused `postmaster` mask on a hosted domain does not take the catch-all:
+/// the RFC 5321 postmaster rule routes the mail to the first hosted domain
+/// whose `postmaster` works, here the account on `b.example`.
+#[test]
+fn a_paused_postmaster_mask_follows_the_rfc_5321_postmaster_rule() {
+	let directory = Directory::new(
+		["a.example".to_string(), "b.example".to_string()],
+		[("postmaster@b.example".to_string(), "alice".to_string())],
+	)
+	.with_catch_all([("a.example".to_string(), "carol".to_string())])
+	.with_masked_paused(["postmaster@a.example".to_string()]);
+	assert_eq!(
+		directory.resolve(&parse("postmaster@a.example")),
+		Resolution::Account("alice".to_string())
+	);
+}
+
+/// On a switched-off domain, `resolve_owner` still sees a paused mask and
+/// answers as unknown, never as the mask's owner.
+#[test]
+fn a_paused_mask_of_a_switched_off_domain_is_unknown_to_resolve_owner() {
+	let directory = Directory::new(["off.example".to_string()], Vec::<(String, String)>::new())
+		.with_disabled_domains(["off.example".to_string()])
+		.with_masked_paused(["shop@off.example".to_string()]);
+	assert_eq!(
+		directory.resolve_owner(&parse("shop@off.example")),
+		Resolution::UnknownUser
+	);
+}
+
+/// The same holds for a refused mask of a switched-off domain.
+#[test]
+fn a_refused_mask_of_a_switched_off_domain_is_unknown_to_resolve_owner() {
+	let directory = Directory::new(["off.example".to_string()], Vec::<(String, String)>::new())
+		.with_disabled_domains(["off.example".to_string()])
+		.with_masked_rejected(["shop@off.example".to_string()]);
+	assert_eq!(
+		directory.resolve_owner(&parse("shop@off.example")),
+		Resolution::UnknownUser
+	);
+}
+
+/// The store records a mask under the canonical domain, never a domain alias,
+/// so a paused or refused mask is still recognized when it is asked by the
+/// alias and by the canonical name, and does not reach the catch-all.
+#[test]
+fn a_paused_or_refused_mask_is_unknown_when_asked_by_a_domain_alias() {
+	let paused = directory()
+		.with_catch_all([("example.org".to_string(), "bob".to_string())])
+		.with_domain_aliases([("alias.example".to_string(), "example.org".to_string())])
+		.with_masked_paused(["shop@example.org".to_string()]);
+	let refused = directory()
+		.with_catch_all([("example.org".to_string(), "bob".to_string())])
+		.with_domain_aliases([("alias.example".to_string(), "example.org".to_string())])
+		.with_masked_rejected(["shop@example.org".to_string()]);
+	for address in ["shop@alias.example", "shop@example.org"] {
+		assert_eq!(
+			paused.resolve(&parse(address)),
+			Resolution::UnknownUser,
+			"{address}"
+		);
+		assert_eq!(
+			refused.resolve(&parse(address)),
+			Resolution::UnknownUser,
+			"{address}"
+		);
+	}
+	assert!(paused.is_paused_mask(&parse("shop@alias.example")));
+	assert!(refused.is_refused_mask(&parse("shop@alias.example")));
+}

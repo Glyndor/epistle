@@ -95,27 +95,32 @@ impl Collation {
 
 /// Whether `value` holds `key`, ignoring ASCII case, in time linear in the two
 /// and without copying `value` (it can be a whole message body). Knuth,
-/// Morris and Pratt: the table is as long as the key, which the script wrote.
+/// Morris and Pratt. A key longer than `value` cannot be held, so it is
+/// answered before anything is allocated; otherwise the table is as long as
+/// the key, which is no longer than `value`.
 fn contains_ignoring_case(value: &str, key: &str) -> bool {
-	let key: Vec<u8> = key.bytes().map(|c| c.to_ascii_lowercase()).collect();
 	if key.is_empty() {
 		return true;
 	}
-	let mut fail = vec![0usize; key.len()];
-	let mut k = 0;
+	if key.len() > value.len() {
+		return false;
+	}
+	let key: Vec<u8> = key.bytes().map(|c| c.to_ascii_lowercase()).collect();
+	let mut fail = vec![0u32; key.len()];
+	let mut k = 0usize;
 	for i in 1..key.len() {
 		while k > 0 && key[i] != key[k] {
-			k = fail[k - 1];
+			k = fail[k - 1] as usize;
 		}
 		if key[i] == key[k] {
 			k += 1;
 		}
-		fail[i] = k;
+		fail[i] = k as u32;
 	}
-	let mut matched = 0;
+	let mut matched = 0usize;
 	for byte in value.bytes().map(|c| c.to_ascii_lowercase()) {
 		while matched > 0 && byte != key[matched] {
-			matched = fail[matched - 1];
+			matched = fail[matched - 1] as usize;
 		}
 		if byte == key[matched] {
 			matched += 1;
@@ -225,14 +230,24 @@ impl MatchSpec {
 	/// `:matches`), a quarter of the value again: that is what the pass costs
 	/// over text already read.
 	pub(super) fn test_read(&self, value: &str, key: &str, env: &mut Env) -> bool {
-		let pass = match self.match_type {
-			MatchType::Contains | MatchType::Matches => value.len() as u64 / 4,
-			_ => 0,
-		};
-		if !env.charge(pass + key.len() as u64 + COMPARISON_COST) {
+		let (pass, key_cost) = self.read_cost(value, key);
+		if !env.charge(pass + key_cost + COMPARISON_COST) {
 			return false;
 		}
 		self.compare(value, key, env)
+	}
+
+	/// What a key costs against an already paid `value`: the pass over the
+	/// value, and the key's own share. `:contains` answers a key longer than
+	/// the value without a pass, so it costs little; otherwise the key costs
+	/// five times its length, for the search over the value.
+	fn read_cost(&self, value: &str, key: &str) -> (u64, u64) {
+		match self.match_type {
+			MatchType::Contains if key.len() > value.len() => (0, 1),
+			MatchType::Contains => (value.len() as u64 / 4, 5 * key.len() as u64),
+			MatchType::Matches => (value.len() as u64 / 4, key.len() as u64),
+			_ => (0, key.len() as u64),
+		}
 	}
 
 	fn compare(&self, value: &str, key: &str, env: &mut Env) -> bool {

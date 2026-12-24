@@ -145,9 +145,10 @@ impl SendRequest {
 	/// once. Only addresses reach the envelope, whatever name they came with.
 	pub(super) fn recipients(&self) -> Vec<String> {
 		let mut out: Vec<String> = Vec::new();
+		let mut seen = std::collections::HashSet::new();
 		for recipient in self.to.iter().chain(&self.cc).chain(&self.bcc) {
 			let address = crate::util::address::normalize(recipient.address());
-			if !out.contains(&address) {
+			if seen.insert(address.clone()) {
 				out.push(address);
 			}
 		}
@@ -464,8 +465,8 @@ fn message_ids(field: &'static str, value: &str, max: usize) -> Result<String, A
 fn custom_name(name: &str) -> bool {
 	name.len() > 2
 		&& name.len() <= 76
-		&& name[..2].eq_ignore_ascii_case("x-")
 		&& name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+		&& name[..2].eq_ignore_ascii_case("x-")
 		&& !RESERVED_CUSTOM.contains(&name.to_ascii_lowercase().as_str())
 }
 

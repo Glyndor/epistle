@@ -2,11 +2,9 @@ use crate::cli::container::db::tests::*;
 use clap::Parser;
 
 fn config_in(dir: &Path, socket: &Path) -> Config {
-	let encoded = percent_encoding::utf8_percent_encode(
-		&socket.to_string_lossy(),
-		percent_encoding::NON_ALPHANUMERIC,
-	)
-	.to_string();
+	let text = socket.to_string_lossy();
+	let encoded =
+		crate::util::percent::encode(text.as_bytes(), |byte| byte.is_ascii_alphanumeric());
 	toml::from_str(&format!(
 		"hostname = 'mail.example.org'\ndata_dir = {dir:?}\n[database]\nurl = 'postgres://epistle@{encoded}/epistle'\n"
 	)).expect("config")

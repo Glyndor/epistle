@@ -84,8 +84,9 @@ pub struct Validation<'a> {
 	pub audience: Option<&'a str>,
 }
 
-/// Validate `token` with `algorithm` against `public_key` (DER SPKI for RSA, the
-/// raw uncompressed point for EC), enforcing the registered claims.
+/// Validate `token` with `algorithm` against `public_key` (PKCS#1 `RSAPublicKey`
+/// DER for RSA, the raw uncompressed point for EC), enforcing the registered
+/// claims.
 pub fn validate(
 	token: &str,
 	algorithm: Algorithm,

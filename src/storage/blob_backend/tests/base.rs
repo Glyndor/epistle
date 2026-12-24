@@ -236,3 +236,120 @@ fn a_write_by_another_account_leaves_the_partition_alone() {
 		"the marker of the partition is unchanged"
 	);
 }
+
+/// The permission bits of `path`, without the file type.
+#[cfg(unix)]
+fn mode_of(path: &std::path::Path) -> u32 {
+	use std::os::unix::fs::PermissionsExt;
+	std::fs::metadata(path)
+		.expect("metadata")
+		.permissions()
+		.mode()
+		& 0o7777
+}
+
+/// A payload and its sidecars are written owner-only, and the three directories
+/// above them are `0700`. The helpers set the modes themselves, so the umask of
+/// the process cannot widen them, and nothing here changes the umask.
+#[cfg(unix)]
+#[test]
+fn stored_blobs_and_their_directories_are_owner_only() {
+	let dir = tmp_data_dir();
+	let backend = FsBackend::new(dir.path().to_path_buf());
+	let rt = runtime();
+	let account = BlobAccount::new("alice").expect("alice");
+	let blob_id = Uuid::now_v7();
+
+	for suffix in ["", ".type", ".owner"] {
+		let put = rt.block_on(async { backend.put(&account, blob_id, suffix, b"x").await });
+		assert!(put.is_ok(), "{put:?}");
+	}
+
+	let payload = payload_path(dir.path(), &account, blob_id);
+	for path in [
+		payload.clone(),
+		std::path::PathBuf::from(format!("{}.type", payload.display())),
+		std::path::PathBuf::from(format!("{}.owner", payload.display())),
+	] {
+		assert_eq!(
+			mode_of(&path) & 0o077,
+			0,
+			"{} has no group or world bits",
+			path.display()
+		);
+	}
+
+	let blob_root = dir.path().join("blobs");
+	let partition = blob_root.join("accounts/alice");
+	let shard = payload.parent().expect("shard").to_path_buf();
+	for path in [blob_root, partition, shard] {
+		assert_eq!(mode_of(&path), 0o700, "{} is 0700", path.display());
+	}
+}
+
+/// Writes one blob of the shared pool, the layout older versions used, with its
+/// `.type` and `.owner` sidecars. Returns the payload path.
+fn write_shared(data_dir: &std::path::Path, blob_id: Uuid, owner: &str) -> std::path::PathBuf {
+	let payload = crate::api::jmap::blob_path::write_path(data_dir, blob_id, "");
+	std::fs::create_dir_all(payload.parent().expect("shard")).expect("shard");
+	std::fs::write(&payload, b"shared").expect("payload");
+	std::fs::write(
+		std::path::PathBuf::from(format!("{}.type", payload.display())),
+		b"application/octet-stream",
+	)
+	.expect("type");
+	std::fs::write(
+		std::path::PathBuf::from(format!("{}.owner", payload.display())),
+		owner.as_bytes(),
+	)
+	.expect("owner");
+	payload
+}
+
+/// The removal of an account clears the blobs of the shared pool that name it,
+/// even when its partition belongs to another identifier. It deletes only those
+/// blobs with their sidecars, and leaves the foreign partition and the blobs of
+/// other accounts as they are.
+#[test]
+fn a_removal_clears_its_shared_blobs_and_leaves_a_foreign_partition() {
+	let dir = tmp_data_dir();
+	let backend = FsBackend::new(dir.path().to_path_buf());
+	let rt = runtime();
+	let (owner, other) = owner_and_other();
+	let in_partition = Uuid::now_v7();
+
+	let put = rt.block_on(async { backend.put(&owner, in_partition, "", b"mine").await });
+	assert!(put.is_ok(), "{put:?}");
+	let alice_shared = write_shared(dir.path(), Uuid::now_v7(), "alice");
+	let bob_shared = write_shared(dir.path(), Uuid::now_v7(), "bob");
+
+	let removed = rt.block_on(async { backend.purge_account(&other).await });
+	assert_eq!(
+		removed.expect("purge"),
+		1,
+		"only the shared blob of alice is removed"
+	);
+
+	for path in [
+		alice_shared.clone(),
+		std::path::PathBuf::from(format!("{}.type", alice_shared.display())),
+		std::path::PathBuf::from(format!("{}.owner", alice_shared.display())),
+	] {
+		assert!(!path.exists(), "{} is removed", path.display());
+	}
+	for path in [
+		bob_shared.clone(),
+		std::path::PathBuf::from(format!("{}.type", bob_shared.display())),
+		std::path::PathBuf::from(format!("{}.owner", bob_shared.display())),
+	] {
+		assert!(path.exists(), "{} stays", path.display());
+	}
+	assert!(
+		payload_path(dir.path(), &owner, in_partition).exists(),
+		"the foreign partition is not cleared"
+	);
+	assert!(
+		dir.path().join("blobs/accounts/alice/account.id").exists(),
+		"the marker of the foreign partition stays"
+	);
+}

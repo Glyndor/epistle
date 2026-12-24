@@ -248,8 +248,11 @@ impl Session {
 			crate::smtp::session_log::SUCCEEDED,
 			self.auth_failures,
 		);
-		self.authenticated = Some(account);
-		Action::Continue(Reply::single(235, "2.7.0 authentication successful"))
+		// The identifier comes from the directory the exchange started on.
+		let signed_in_as = directory.account_id(&account);
+		let action = self.auth_success(account, None);
+		self.auth_account_id = signed_in_as;
+		action
 	}
 
 	/// A failed SCRAM step: clear state, count the failure, and reply 535

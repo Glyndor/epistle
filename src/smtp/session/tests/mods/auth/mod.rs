@@ -25,6 +25,8 @@ pub(super) mod tests_gate_busy;
 pub(super) mod tests_login_gate;
 
 #[cfg(test)]
+pub(super) mod tests_identity;
+#[cfg(test)]
 pub(super) mod tests_oauth;
 
 #[cfg(test)]

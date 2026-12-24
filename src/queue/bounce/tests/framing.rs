@@ -112,3 +112,44 @@ fn a_sender_that_would_open_a_header_gets_no_report() {
 		assert!(report.is_none(), "{sender:?}");
 	}
 }
+
+#[test]
+fn final_recipient_writes_each_non_ascii_character_as_one_code_point() {
+	assert_eq!(
+		final_recipient("a\u{20AC}b@example.org"),
+		"utf-8; a\\x{20AC}b@example.org"
+	);
+	assert_eq!(
+		final_recipient("a\u{1F600}b@example.org"),
+		"utf-8; a\\x{1F600}b@example.org"
+	);
+}
+
+#[test]
+fn the_report_message_id_is_a_digest_that_shows_none_of_the_input() {
+	let recipients = [ReportRecipient::new(
+		"bob@elsewhere.example",
+		"550 5.1.1 no such user",
+	)];
+	let id = report_message_id(
+		Kind::Failed,
+		"mail.example.org",
+		"alice@example.org",
+		&recipients,
+		"Subject: hi\r\n",
+	);
+	let local = id
+		.strip_prefix('<')
+		.and_then(|rest| rest.strip_suffix("@mail.example.org>"))
+		.expect("the id is <digest@hostname>");
+	assert_eq!(local.len(), 32, "{id}");
+	assert!(
+		local
+			.bytes()
+			.all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+		"not lowercase hex: {id}"
+	);
+	for word in ["alice", "bob", "elsewhere", "Subject"] {
+		assert!(!id.contains(word), "{word} is in {id}");
+	}
+}

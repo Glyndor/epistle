@@ -277,3 +277,204 @@ fn bounce_keeps_its_own_auto_submitted_value() {
 		vec!["Auto-Submitted: auto-generated".to_string()]
 	);
 }
+
+/// The report text of a failure of `recipient` with `reason`, built at the
+/// fixed time the other tests use.
+fn report_text(recipient: &str, reason: &str) -> String {
+	let bounce = build(
+		"mail.example.org",
+		"alice@example.org",
+		&[recipient.to_string()],
+		reason,
+		original(),
+		UNIX_EPOCH + Duration::from_secs(1_780_662_896),
+		true,
+		true,
+	)
+	.expect("bounce built");
+	String::from_utf8(bounce.data).expect("ascii")
+}
+
+/// The delivery-status part of a report, up to the part after it.
+fn delivery_status_part(body: &str) -> &str {
+	let part = body
+		.split("Content-Type: message/delivery-status\r\n\r\n")
+		.nth(1)
+		.expect("the delivery-status part");
+	part.split("\r\n--").next().unwrap_or(part)
+}
+
+#[test]
+fn the_delivery_status_part_is_seven_bit_for_a_non_ascii_recipient() {
+	let body = report_text("josé@example.org", "550 5.1.1 no such user");
+	let part = delivery_status_part(&body);
+	assert!(part.is_ascii(), "not 7-bit clean: {part}");
+	assert!(
+		part.contains("Final-Recipient: utf-8; jos\\x{E9}@example.org\r\n"),
+		"{part}"
+	);
+}
+
+#[test]
+fn an_ascii_recipient_keeps_its_final_recipient_line() {
+	let body = report_text("bob@elsewhere.example", "550 5.1.1 no such user");
+	let part = delivery_status_part(&body);
+	assert!(
+		part.contains("Final-Recipient: rfc822; bob@elsewhere.example\r\n"),
+		"{part}"
+	);
+}
+
+#[test]
+fn a_non_ascii_local_diagnostic_is_seven_bit() {
+	let body = report_text(
+		"bob@elsewhere.example",
+		"4.4.1 the mail server josé.example could not be reached",
+	);
+	let part = delivery_status_part(&body);
+	assert!(part.is_ascii(), "not 7-bit clean: {part}");
+	assert!(
+		part.contains(
+			"Diagnostic-Code: X-epistle; the mail server jos?.example could not be reached\r\n"
+		),
+		"{part}"
+	);
+}
+
+#[test]
+fn a_recipient_above_the_bmp_is_written_as_its_code_point() {
+	let body = report_text("\u{1F600}@example.org", "550 5.1.1 no such user");
+	let part = delivery_status_part(&body);
+	assert!(part.is_ascii(), "not 7-bit clean: {part}");
+	assert!(
+		part.contains("Final-Recipient: utf-8; \\x{1F600}@example.org\r\n"),
+		"{part}"
+	);
+}
+
+#[test]
+fn two_builds_of_the_same_failure_share_a_message_id() {
+	let first = report_text("bob@elsewhere.example", "550 5.1.1 no such user");
+	let second = report_text("bob@elsewhere.example", "550 5.1.1 no such user");
+	let id = |body: &str| -> String {
+		body.lines()
+			.find_map(|line| line.strip_prefix("Message-ID: "))
+			.expect("a Message-ID")
+			.to_string()
+	};
+	assert!(id(&first).starts_with('<'), "{}", id(&first));
+	assert!(id(&first).ends_with("@mail.example.org>"), "{}", id(&first));
+	assert_eq!(id(&first), id(&second));
+	assert_eq!(
+		first
+			.lines()
+			.filter(|l| l.starts_with("Message-ID:"))
+			.count(),
+		1
+	);
+}
+
+#[test]
+fn another_recipient_or_a_delay_report_has_another_message_id() {
+	let failed = report_text("bob@elsewhere.example", "550 5.1.1 no such user");
+	let other = report_text("carol@elsewhere.example", "550 5.1.1 no such user");
+	let id = |body: &str| -> String {
+		body.lines()
+			.find_map(|line| line.strip_prefix("Message-ID: "))
+			.expect("a Message-ID")
+			.to_string()
+	};
+	assert_ne!(id(&failed), id(&other));
+
+	let delayed = build_delay_warning(
+		"mail.example.org",
+		"alice@example.org",
+		&[ReportRecipient::new(
+			"bob@elsewhere.example",
+			"451 4.3.0 try later",
+		)],
+		None,
+		original(),
+		UNIX_EPOCH + Duration::from_secs(1_780_662_896),
+		true,
+		true,
+	)
+	.expect("delay warning built");
+	let delayed = String::from_utf8(delayed.data).expect("ascii");
+	assert_ne!(id(&failed), id(&delayed));
+}
+
+#[test]
+fn final_recipient_escapes_plus_and_equals_in_the_utf8_form() {
+	assert_eq!(
+		final_recipient("josé+x=@example.org"),
+		"utf-8; jos\\x{E9}\\x{2B}x\\x{3D}@example.org"
+	);
+	assert_eq!(
+		final_recipient("ál+ice@example.org"),
+		"utf-8; \\x{E1}l\\x{2B}ice@example.org"
+	);
+	// An ASCII address is written as it is, `+` and `=` included.
+	assert_eq!(
+		final_recipient("a+b=@example.org"),
+		"rfc822; a+b=@example.org"
+	);
+}
+
+#[test]
+fn report_id_ignores_recipient_order_and_duplicates_and_follows_the_report() {
+	let id = |kind: Kind, path: &str, recipients: &[&str], headers: &str| {
+		let list: Vec<ReportRecipient> = recipients
+			.iter()
+			.map(|recipient| ReportRecipient::new(recipient, "550 5.1.1 no such user"))
+			.collect();
+		report_message_id(kind, "mail.example.org", path, &list, headers)
+	};
+	let base = ["bob@elsewhere.example", "carol@elsewhere.example"];
+	let first = id(Kind::Failed, "alice@example.org", &base, "Subject: hi\r\n");
+	assert_eq!(
+		first,
+		id(
+			Kind::Failed,
+			"alice@example.org",
+			&["carol@elsewhere.example", "bob@elsewhere.example"],
+			"Subject: hi\r\n"
+		),
+		"the same recipients in another order"
+	);
+	assert_eq!(
+		first,
+		id(
+			Kind::Failed,
+			"alice@example.org",
+			&[base[0], base[1], base[0]],
+			"Subject: hi\r\n"
+		),
+		"a duplicate recipient"
+	);
+	assert_ne!(
+		first,
+		id(Kind::Delayed, "alice@example.org", &base, "Subject: hi\r\n"),
+		"another kind"
+	);
+	assert_ne!(
+		first,
+		id(
+			Kind::Failed,
+			"alice@example.org",
+			&base[..1],
+			"Subject: hi\r\n"
+		),
+		"another recipient set"
+	);
+	assert_ne!(
+		first,
+		id(
+			Kind::Failed,
+			"alice@example.org",
+			&base,
+			"Subject: other\r\n"
+		),
+		"other original headers"
+	);
+}

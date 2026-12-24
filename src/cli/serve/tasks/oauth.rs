@@ -50,7 +50,11 @@ pub(in crate::cli) async fn build_oauth_verifier(
 		}
 		(None, None) => unreachable!("validate() rejects the no-source case"),
 	};
-	Ok(Some(Arc::new(verifier.declared_by(oauth))))
+	Ok(Some(Arc::new(
+		verifier
+			.declared_by(oauth)
+			.with_revocations(&config.data_dir),
+	)))
 }
 
 /// Build the built-in OAuth authorization server from `[oauth] signing_key` or

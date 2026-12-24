@@ -242,6 +242,34 @@ pub(super) const CORE: &[FixedEntry] = &[
 		"no standard mandate (the expunge log of one mailbox, which answers VANISHED (EARLIER); past it the oldest entries are dropped, so a client whose last known mod-sequence is older than the oldest entry kept is told the expunges from that entry on)"
 	),
 	number!(
+		"imap-metadata-value-octets",
+		crate::imap::metadata::MAX_VALUE_OCTETS,
+		"octets",
+		Own,
+		"no standard mandate"
+	),
+	number!(
+		"imap-metadata-entries-per-store",
+		crate::imap::metadata::MAX_ENTRIES_PER_STORE,
+		"count",
+		Own,
+		"no standard mandate"
+	),
+	number!(
+		"imap-metadata-store-octets",
+		crate::imap::metadata::MAX_STORE_OCTETS,
+		"octets",
+		Own,
+		"no standard mandate"
+	),
+	number!(
+		"imap-metadata-account-octets",
+		crate::imap::metadata::MAX_ACCOUNT_OCTETS,
+		"octets",
+		Own,
+		"no standard mandate"
+	),
+	number!(
 		"managesieve-script-size",
 		crate::managesieve::store::MAX_SCRIPT_BYTES,
 		"octets",

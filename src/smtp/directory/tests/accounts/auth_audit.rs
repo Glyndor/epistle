@@ -27,10 +27,10 @@ use crate::antispam::bans::{BanInfo, BanPolicy};
 use crate::smtp::auth::tests::base::{fixture_password, wrong_password};
 
 #[derive(Clone, Debug)]
-struct CapturedEvent {
-	target: String,
-	fields: HashMap<String, String>,
-	message: String,
+pub(super) struct CapturedEvent {
+	pub(super) target: String,
+	pub(super) fields: HashMap<String, String>,
+	pub(super) message: String,
 }
 
 #[derive(Default)]
@@ -80,7 +80,7 @@ impl Visit for FieldVisitor<'_> {
 
 /// Drive `f` with a thread-local subscriber that captures every emitted
 /// tracing event, then return the captured set.
-fn run_with_capture<F: FnOnce()>(f: F) -> Vec<CapturedEvent> {
+pub(super) fn run_with_capture<F: FnOnce()>(f: F) -> Vec<CapturedEvent> {
 	crate::cli::trace::capture::keep_callsites_live();
 	let cap = Capture::default();
 	let events = cap.events.clone();
@@ -89,14 +89,14 @@ fn run_with_capture<F: FnOnce()>(f: F) -> Vec<CapturedEvent> {
 	std::mem::take(&mut *events.lock().unwrap())
 }
 
-fn auth_events(events: &[CapturedEvent]) -> Vec<&CapturedEvent> {
+pub(super) fn auth_events(events: &[CapturedEvent]) -> Vec<&CapturedEvent> {
 	events
 		.iter()
 		.filter(|event| event.target == "epistle::auth")
 		.collect()
 }
 
-fn auth_blob(events: &[CapturedEvent]) -> String {
+pub(super) fn auth_blob(events: &[CapturedEvent]) -> String {
 	let mut blob = String::new();
 	for event in events {
 		for value in event.fields.values() {
@@ -109,7 +109,7 @@ fn auth_blob(events: &[CapturedEvent]) -> String {
 	blob
 }
 
-fn directory_with_alice(secret: &str) -> Directory {
+pub(super) fn directory_with_alice(secret: &str) -> Directory {
 	Directory::new(
 		["example.org".to_string()],
 		[("alice@example.org".to_string(), "alice".to_string())],

@@ -12,7 +12,7 @@ use axum::{Extension, Json};
 
 use crate::api::Principal;
 use crate::api::api_keys::Scope;
-use crate::api::authorization::suspension::RESUMING;
+use crate::api::authorization::suspension::{CREDENTIALS_OR_NAME, RESUMING};
 use crate::api::scim::error::ScimError;
 use crate::api::scim::types::{PatchOperation, PatchRequest};
 use crate::api::state::{ApiState, ClientIp, MatchedAuth};
@@ -20,8 +20,8 @@ use crate::directory_store::{AccountChanges, NewPassword};
 
 use super::audit::Changes;
 use super::{
-	check_password, derive_scram, hash_password, is_the_same_account, lookup_in_scope, path_target,
-	render_user, scim_resource, store_to_scim,
+	answer_in_scope, check_password, derive_scram, hash_password, is_the_same_account,
+	lookup_in_scope, path_target, render_user, scim_resource, store_to_scim,
 };
 
 /// One checked operation, ready to be written.
@@ -56,9 +56,14 @@ fn plan_operation(state: &ApiState, op: &PatchOperation) -> Result<Step, ScimErr
 		// Checked here, operation by operation: a later one on the same field
 		// replaces its value, which must not spare it the check.
 		("replace", Some("displayName")) | ("add", Some("displayName")) => {
-			let raw = op.value.as_str().unwrap_or_default();
-			crate::directory_store::display_name::validate_new(raw).map_err(ScimError::invalid)?;
-			Ok(Step::DisplayName(raw.to_string()))
+			// The canonical form the store keeps: every comparison of this
+			// request with the account is made on it, not on the raw text.
+			let Some(raw) = op.value.as_str() else {
+				return Err(ScimError::invalid("displayName must be a string"));
+			};
+			let shown = crate::directory_store::display_name::validate_new(raw)
+				.map_err(ScimError::invalid)?;
+			Ok(Step::DisplayName(shown.unwrap_or_default()))
 		}
 		("replace", Some(path)) | ("add", Some(path)) => Err(ScimError::invalid(format!(
 			"`{path}` cannot be modified via PATCH; only `active`, `password` and \
@@ -146,25 +151,43 @@ pub async fn patch_user(
 	}
 	// The plan is written in one go. The key is read again and asked about the
 	// account as it is under the store's lock: both were last checked before
-	// the passwords were hashed. So is the identity of the account: a name
-	// that went to another account while the passwords were hashed is not
+	// the passwords were hashed. An administrator's account is changed only by
+	// a key that is still unrestricted. So is the identity of the account: a
+	// name that went to another account while the passwords were hashed is not
 	// written.
 	if !plan.is_empty() {
 		let wanted = gather(plan);
+		let requested_name = wanted.display_name.clone();
 		let disabled = wanted.disabled;
 		let resumes = disabled == Some(false);
 		if resumes && !principal.admits_suspended(existing.disabled) {
 			return Err(ScimError::forbidden(RESUMING));
 		}
 		let password_sent = wanted.password.is_some();
+		let renames = wanted
+			.display_name
+			.as_ref()
+			.is_some_and(|name| existing.display_name.as_deref() != Some(name.as_str()));
+		let changes_credentials = password_sent || renames;
+		if changes_credentials && !principal.admits_suspended(existing.disabled) {
+			return Err(ScimError::forbidden(CREDENTIALS_OR_NAME));
+		}
 		let previous = state
 			.store()
 			.change_account_if(&id, wanted, |account| {
 				let now = Principal::for_token(&state, &auth);
+				// Compared with the name the account has under the lock, not the
+				// snapshot: a display name another handle set meanwhile counts.
+				let changes_credentials = password_sent
+					|| requested_name
+						.as_ref()
+						.is_some_and(|name| account.display_name.as_deref() != Some(name.as_str()));
 				is_the_same_account(&target, &existing, account)
 					&& now.admits_scope(Scope::Scim)
 					&& now.admits_account(&account.name, &account.addresses)
 					&& (!resumes || now.admits_suspended(account.disabled))
+					&& (!changes_credentials || now.admits_suspended(account.disabled))
+					&& (now.is_unrestricted() || !state.is_protected_admin(&account.name))
 			})
 			.map_err(store_to_scim)?;
 		// The account is written: the line of every change it made follows,
@@ -183,6 +206,6 @@ pub async fn patch_user(
 		}
 		changes.write();
 	}
-	let stored = lookup_in_scope(&state, &principal, &target)?;
+	let stored = answer_in_scope(&state, &auth, &target)?;
 	Ok(scim_resource(StatusCode::OK, render_user(&stored)))
 }

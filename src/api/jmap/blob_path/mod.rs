@@ -80,6 +80,14 @@ pub(crate) fn blob_root(data_dir: &Path) -> PathBuf {
 	data_dir.join("blobs")
 }
 
+/// The root the private directories of the store are created under: the data
+/// dir with its links resolved. [`account_dir`] and [`account_path`] hand back
+/// paths already resolved, so a data dir reached through a link still has every
+/// path below it under this root.
+pub(crate) fn private_root(data_dir: &Path) -> std::io::Result<PathBuf> {
+	contained(data_dir, data_dir)
+}
+
 /// `<data_dir>/blobs/accounts/<account>`: the account's partition. Fails
 /// when the path would leave the blob root, including through a link at
 /// the account's name.
@@ -147,7 +155,7 @@ pub(crate) fn claim_partition(data_dir: &Path, account: &BlobAccount) -> std::io
 	}
 	// The partition is made here: the marker and the blobs it holds live in
 	// the same directory.
-	std::fs::create_dir_all(&dir)?;
+	crate::storage::create_private_dir(&private_root(data_dir)?, &dir)?;
 	crate::storage::write_secret(&dir.join(PARTITION_ID), format!("{id}\n").as_bytes())
 }
 

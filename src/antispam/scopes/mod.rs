@@ -156,7 +156,7 @@ impl Scopes {
 			} else if let Some(domain) = &scope.domain {
 				scopes.domains.insert(key(domain), layer);
 			} else if let Some(account) = &scope.account {
-				scopes.accounts.insert(account.clone(), layer);
+				scopes.accounts.insert(account.to_ascii_lowercase(), layer);
 			}
 		}
 		scopes
@@ -180,7 +180,8 @@ impl Scopes {
 		let account = target
 			.account
 			.as_deref()
-			.and_then(|name| self.accounts.get(name));
+			.map(str::to_ascii_lowercase)
+			.and_then(|name| self.accounts.get(&name));
 		[
 			Some(&self.server),
 			tenant,

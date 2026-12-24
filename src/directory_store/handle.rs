@@ -29,14 +29,18 @@ impl DirectoryHandle {
 		Arc::clone(&self.inner.read().expect("directory lock"))
 	}
 
-	/// [`Directory::account_is_live`] on the current directory, without
+	/// [`Directory::session_is_current`] on the current directory, without
 	/// taking a snapshot: the check a signed-in session runs before each
 	/// command.
-	pub fn account_is_live(&self, account: &str) -> bool {
+	pub fn session_is_current(
+		&self,
+		account: &str,
+		signed_in_as: Option<super::AccountId>,
+	) -> bool {
 		self.inner
 			.read()
 			.expect("directory lock")
-			.account_is_live(account)
+			.session_is_current(account, signed_in_as)
 	}
 
 	/// Replace the directory.

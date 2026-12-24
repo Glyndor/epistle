@@ -4,9 +4,34 @@
 
 use std::borrow::Cow;
 
-use super::Directory;
+use super::{Directory, Resolution};
+use crate::smtp::address::Address;
 
 impl Directory {
+	/// Whether a local account claims `login`, an account name or one of its
+	/// addresses. A masked address its owner paused, or one of an earlier
+	/// holder, still counts. Such a login is never signed in by the LDAP directory.
+	pub(super) fn claimed_locally(&self, login: &str) -> bool {
+		let local = |name: &str| {
+			let name = name.to_ascii_lowercase();
+			self.local_accounts.contains(&name) || self.password_hashes.contains_key(&name)
+		};
+		if local(login) {
+			return true;
+		}
+		let Ok(address) = Address::parse(login) else {
+			return false;
+		};
+		if self.is_paused_mask(&address) || self.is_refused_mask(&address) {
+			return true;
+		}
+		// Owner lookup: a switched-off domain still names its accounts.
+		matches!(
+			self.resolve_owner(&address),
+			Resolution::Account(account) if local(&account)
+		)
+	}
+
 	/// The local credential path: primary password (with TOTP when set), then the
 	/// account's app passwords. `None` when the login is unknown locally or no
 	/// local secret matches. Split out so [`Directory::authenticate_with_ip`] can
@@ -68,16 +93,21 @@ impl Directory {
 			}
 		}
 		// Primary failed (or its TOTP did): try the account's app passwords. App
-		// passwords are not subject to TOTP: they are independent secrets.
+		// passwords are not subject to TOTP: they are independent secrets, issued
+		// for mail clients. That is why the API refuses them: a session, a token
+		// or a device approval obtained there would skip the second factor.
 		let now = std::time::SystemTime::now()
 			.duration_since(std::time::UNIX_EPOCH)
 			.map(|d| d.as_secs())
 			.unwrap_or(0);
-		let apps = self
-			.app_passwords
-			.get(&account)
-			.map(Vec::as_slice)
-			.unwrap_or(&[]);
+		let apps = match protocol {
+			crate::config::Protocol::Api => &[][..],
+			_ => self
+				.app_passwords
+				.get(&account)
+				.map(Vec::as_slice)
+				.unwrap_or(&[]),
+		};
 		for (index, app) in apps.iter().enumerate() {
 			#[cfg(test)]
 			self.count_password_hash();

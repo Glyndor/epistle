@@ -77,6 +77,26 @@ QUIT\r\n";
 }
 
 #[tokio::test]
+async fn an_smtputf8_delivery_is_recorded_as_utf8smtp() {
+	let script = b"EHLO client.example.org\r\n\
+MAIL FROM:<alice@example.org> SMTPUTF8\r\n\
+RCPT TO:<bob@example.org>\r\n\
+DATA\r\n\
+Subject: hi\r\n\
+\r\n\
+hello\r\n\
+.\r\n\
+QUIT\r\n";
+	let (output, sink) = converse(script).await;
+	assert!(output.contains("354 "), "DATA go-ahead: {output}");
+
+	let messages = sink.messages();
+	assert_eq!(messages.len(), 1);
+	let data = String::from_utf8(messages[0].data.clone()).expect("ascii message");
+	assert!(data.contains("with UTF8SMTP;"), "{data}");
+}
+
+#[tokio::test]
 async fn bare_lf_closes_connection() {
 	let (output, sink) = converse(b"EHLO x.example\nMAIL FROM:<a@b.example>\r\n").await;
 	assert!(output.contains("554 5.5.2 bare CR or LF"), "{output}");

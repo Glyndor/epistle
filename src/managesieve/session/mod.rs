@@ -7,6 +7,7 @@
 
 use super::command::Command;
 use super::store::{ScriptStore, StoreError};
+use crate::directory_store::AccountId;
 
 /// The Sieve extensions advertised in the `SIEVE` capability: only those the
 /// interpreter actually honors at delivery time. A client checks this list
@@ -24,13 +25,30 @@ pub trait Backend {
 		password: &str,
 		peer_ip: Option<std::net::IpAddr>,
 	) -> Option<String>;
+	/// Like [`Backend::verify`], also returning the identifier the account
+	/// holds, read from the same directory that checked the credential. A
+	/// backend with no directory keeps the default.
+	fn verify_identity(
+		&self,
+		authcid: &str,
+		password: &str,
+		peer_ip: Option<std::net::IpAddr>,
+	) -> Option<(String, Option<AccountId>)> {
+		self.verify(authcid, password, peer_ip)
+			.map(|account| (account, None))
+	}
+	/// The identifier `account` holds, for the test-only sign-in that skips
+	/// `AUTHENTICATE`.
+	#[cfg(test)]
+	fn held_id(&self, _account: &str) -> Option<AccountId> {
+		None
+	}
 	/// The script store for an authenticated account.
 	fn store(&self, account: &str) -> ScriptStore;
-	/// Whether the signed-in `account` may still act: not disabled and not
-	/// waiting for a credential reset since it signed in. Asked before every
-	/// command once signed in. A backend with no directory to ask keeps the
-	/// default.
-	fn account_is_live(&self, _account: &str) -> bool {
+	/// Whether the signed-in `account` may still act: it is live and still
+	/// holds the identifier it signed in with. Asked before every command
+	/// once signed in. A backend with no directory to ask keeps the default.
+	fn session_is_current(&self, _account: &str, _signed_in_as: Option<AccountId>) -> bool {
 		true
 	}
 }
@@ -111,6 +129,8 @@ pub struct Session<B: Backend> {
 	pending_plain: bool,
 	tls: bool,
 	account: Option<String>,
+	/// The identifier the account held when it signed in.
+	account_id: Option<AccountId>,
 	/// Failed `AUTHENTICATE` attempts on this connection.
 	auth_failures: u8,
 	/// The client peer IP, set by the network layer before the command
@@ -128,6 +148,7 @@ impl<B: Backend> Session<B> {
 			pending_plain: false,
 			tls,
 			account: None,
+			account_id: None,
 			auth_failures: 0,
 			peer_ip: None,
 		}
@@ -145,6 +166,7 @@ impl<B: Backend> Session<B> {
 	#[cfg(test)]
 	pub fn adopt_account_for_test(&mut self, account: &str) {
 		self.account = Some(account.to_string());
+		self.account_id = self.backend.held_id(account);
 	}
 
 	/// Set the client peer IP for ban-store enforcement. Called by the
@@ -172,11 +194,12 @@ impl<B: Backend> Session<B> {
 	}
 
 	/// Consume a client line and its optional literal.
-	/// A signed-in account that was disabled or reset since it signed in gets
+	/// A signed-in account that was disabled, reset, removed or replaced since
+	/// it signed in gets
 	/// `BYE` instead, and the connection ends.
 	pub fn handle_line(&mut self, line: &str, literal: Option<Vec<u8>>) -> Response {
 		if let Some(account) = &self.account
-			&& !self.backend.account_is_live(account)
+			&& !self.backend.session_is_current(account, self.account_id)
 		{
 			return Response::Bye("account no longer available".to_string());
 		}
@@ -280,11 +303,12 @@ impl<B: Backend> Session<B> {
 			.ok()
 			.and_then(|creds| {
 				self.backend
-					.verify(&creds.authcid, &creds.password, self.peer_ip)
+					.verify_identity(&creds.authcid, &creds.password, self.peer_ip)
 			});
 		match account {
-			Some(account) => {
+			Some((account, id)) => {
 				self.account = Some(account);
+				self.account_id = id;
 				self.auth_failures = 0;
 				Response::Ok(Some("Authenticated.".to_string()))
 			}

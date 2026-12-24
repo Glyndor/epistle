@@ -1,8 +1,11 @@
 //! The sender lists at `RCPT TO` for a session that has authenticated: the
 //! recipients an account may not write to.
 
+use tracing_subscriber::layer::SubscriberExt;
+
 use super::tests_basic::reply_code;
 use super::*;
+use crate::cli::trace::capture::{Capture, CapturedEvent, keep_callsites_live};
 
 pub(super) fn lists(extra: &str) -> Arc<crate::antispam::scopes::Scopes> {
 	use std::io::Write;
@@ -159,4 +162,105 @@ fn a_recipient_deny_matches_every_spelling_of_the_address() {
 			"{recipient}"
 		);
 	}
+}
+
+/// The events one closure wrote.
+fn capture(f: impl FnOnce()) -> Vec<CapturedEvent> {
+	keep_callsites_live();
+	let capture = Capture::default();
+	let events = capture.events.clone();
+	let _guard =
+		tracing::subscriber::set_default(tracing_subscriber::registry().with(capture.clone()));
+	f();
+	std::mem::take(&mut *events.lock().expect("capture"))
+}
+
+/// A session of `alice` on a server whose only local domain is `alice.test`,
+/// so a recipient at `example.org` is not local and has no account.
+fn remote_domain_session(scopes: Arc<crate::antispam::scopes::Scopes>) -> Session {
+	let directory = Arc::new(Directory::new(
+		["alice.test".to_string()],
+		[("alice@alice.test".to_string(), "alice".to_string())],
+	));
+	let mut session = Session::new("mail.example.org")
+		.with_directory(directory)
+		.with_scopes(scopes);
+	session.mark_authenticated_for_test("alice");
+	session.command_line("EHLO client.example.org");
+	assert_eq!(
+		reply_code(&session.command_line("MAIL FROM:<alice@alice.test>")),
+		250
+	);
+	session
+}
+
+#[test]
+fn a_recipient_with_no_account_is_logged_by_pseudonym_only() {
+	let events = capture(|| {
+		let scopes = lists("[antispam.senders]\ndeny_recipients = [\"example.org\"]\n");
+		let mut session = remote_domain_session(scopes);
+		assert_eq!(
+			rcpt(&mut session, "carol@example.org"),
+			"550 5.7.1 sending to this recipient is not allowed\r\n"
+		);
+	});
+	let refusal = events
+		.iter()
+		.find(|event| {
+			event
+				.fields
+				.get("message")
+				.is_some_and(|text| text.starts_with("refused at RCPT"))
+		})
+		.expect("the refusal is logged");
+	assert_eq!(
+		refusal.fields.get("recipient"),
+		Some(&crate::log_id::account("carol@example.org")),
+		"{:?}",
+		refusal.fields
+	);
+	assert!(
+		refusal
+			.fields
+			.values()
+			.all(|value| !value.contains("carol")),
+		"the local part is not in {:?}",
+		refusal.fields
+	);
+}
+
+#[test]
+fn an_account_refused_for_a_local_recipient_logs_the_recipient_by_pseudonym() {
+	let events = capture(|| {
+		let mut session = alice(lists(
+			"[antispam.senders]\ndeny_recipients = [\"bob@example.org\"]\n",
+		));
+		assert_eq!(
+			rcpt(&mut session, "bob@example.org"),
+			"550 5.7.1 sending to this recipient is not allowed\r\n"
+		);
+	});
+	let refusal = events
+		.iter()
+		.find(|event| {
+			event
+				.fields
+				.get("message")
+				.is_some_and(|text| text.starts_with("refused at RCPT"))
+		})
+		.expect("the refusal is logged");
+	assert_eq!(
+		refusal.fields.get("recipient"),
+		Some(&crate::log_id::account("bob")),
+		"{:?}",
+		refusal.fields
+	);
+	assert!(
+		refusal
+			.fields
+			.values()
+			.all(|value| !value.contains("bob") && !value.contains("example.org")),
+		"neither the local part nor the domain is in {:?}",
+		refusal.fields
+	);
 }

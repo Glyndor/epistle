@@ -77,7 +77,6 @@ impl ApiState {
 				class_bindings: None,
 				identification: crate::smtp::identification::Policy::default(),
 				new_recipients_per_day: None,
-				admins: Vec::new(),
 				quota_limit: std::sync::atomic::AtomicU64::new(
 					crate::imap::session::DEFAULT_QUOTA_BYTES,
 				),
@@ -104,6 +103,7 @@ impl ApiState {
 				ban_admin: None,
 				health: Default::default(),
 			}),
+			admins: Arc::default(),
 		}
 	}
 }

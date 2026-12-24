@@ -4,6 +4,7 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 
+use crate::api::api_keys::Scope;
 use crate::smtp::directory::bearer_proof;
 
 use super::super::state::State;
@@ -51,7 +52,7 @@ impl Session {
 			.and_then(|(verifier, enc)| {
 				let token = parse_bearer(&enc)?;
 				verifier
-					.verify_identity(&token, unix_now())?
+					.verify_login(&token, unix_now(), &[Scope::MailRead, Scope::MailWrite])?
 					.account(&self.directory)
 			})
 			.and_then(|account| {

@@ -167,6 +167,29 @@ fn quarantine_hint_overrides_sieve() {
 }
 
 #[test]
+fn a_message_preset_to_junk_is_not_moved_redirected_or_answered_by_sieve() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let delivery = LocalDelivery::new(dir.path(), directory()).expect("delivery");
+	write_filter(
+		dir.path(),
+		"alice",
+		"require \"vacation\";\nfileinto \"INBOX\";\nredirect \"eve@elsewhere.example\";\nvacation :days 1 \"away\";",
+	);
+	let out = delivery
+		.deliver_routed(&message(&["alice@example.org"]), Some("Junk"))
+		.expect("deliver");
+	// The preset folder wins over the filter's fileinto "INBOX".
+	assert_eq!(folder_count(dir.path(), "alice", "Junk"), 1);
+	assert!(list_inbox(dir.path(), "alice").is_empty());
+	// Nothing is redirected, no autoreply is queued, and no reject or loop
+	// outcome is reported: the preset copy is the whole of the delivery.
+	assert!(out.redirects.is_empty(), "redirects: {:?}", out.redirects);
+	assert!(out.replies.is_empty(), "replies were queued");
+	assert!(out.reject.is_none(), "reject: {:?}", out.reject);
+	assert!(out.looped.is_empty(), "looped: {:?}", out.looped);
+}
+
+#[test]
 fn unresolvable_recipient_fails_delivery() {
 	let dir = tempfile::tempdir().expect("tempdir");
 	let delivery = LocalDelivery::new(dir.path(), directory()).expect("create delivery");

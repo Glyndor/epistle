@@ -156,6 +156,12 @@ pub fn apply(
 	let client = std::mem::take(&mut message.data);
 	message.data = crate::smtp::trace::strip_headers_with_namespace(&client, "X-Epistle");
 	strip_headers(&mut message.data, &["authentication-results"]);
+	// The receiving server writes these itself; a submission carries none of them.
+	strip_headers(
+		&mut message.data,
+		&["received-spf", "delivered-to", "return-path"],
+	);
+	message.data = crate::smtp::trace::strip_headers_with_namespace(&message.data, "X-Spam");
 	// Two of one field are two claims about the same thing and no reason to
 	// read both, so what the client wrote twice is reduced to what it wrote
 	// first, whichever way it spelled the name.

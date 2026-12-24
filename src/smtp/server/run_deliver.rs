@@ -128,7 +128,7 @@ impl Server {
 		// SPF and DKIM apply to unauthenticated mail from a
 		// known peer.
 		let (auth_headers, sender_passed) =
-			match self.authenticate_inbound(&message, session, peer).await {
+			match self.authenticate_inbound(&mut message, session, peer).await {
 				Ok(outcome) => outcome,
 				Err(reply) => {
 					self.refuse(peer, stream, &reply).await?;
@@ -189,9 +189,12 @@ impl Server {
 			session.helo_domain(),
 			peer,
 			&self.hostname,
-			session.esmtp(),
-			session.tls_active(),
-			session.authenticated().is_some(),
+			&crate::smtp::trace::Transport {
+				esmtp: session.esmtp(),
+				tls: session.tls_active(),
+				auth: session.authenticated().is_some(),
+				smtputf8: session.smtputf8(),
+			},
 			std::time::SystemTime::now(),
 		);
 		// Authenticated submission: stamp Message-ID and Date
@@ -361,6 +364,11 @@ impl Server {
 		// submission path may have changed it before that.
 		let (handed, accepted) = match session.authenticated() {
 			Some(account) => {
+				// The checks above take time: ask again right before the
+				// message is accepted. The caller ends the session.
+				if self.account_withdrawn(session) {
+					return Ok(());
+				}
 				// The class: from the credential and the
 				// account, never from the message, and with
 				// the marketing rules applied.
