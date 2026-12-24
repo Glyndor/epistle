@@ -45,10 +45,10 @@ pub enum OidcError {
 	/// A discovery or JWKS URL was not `https://`.
 	InsecureUrl,
 	/// The `jwks_uri` named by the discovery document resolves to a private,
-	/// loopback, link-local or unspecified address that does not coincide with
-	/// any address the discovery URL itself resolves to. The string is the
-	/// resolved internal address (or addresses) that triggered the rejection,
-	/// so an operator can see exactly what the IdP tried to pivot to.
+	/// loopback, link-local or unspecified address, which is not a global
+	/// address. The string is the resolved internal address (or addresses)
+	/// that triggered the rejection, so an operator can see exactly what the
+	/// IdP tried to pivot to.
 	JwksUriOffScope(String),
 	/// A network request failed.
 	Network(String),
@@ -66,7 +66,7 @@ impl std::fmt::Display for OidcError {
 			OidcError::InsecureUrl => f.write_str("OIDC endpoint must be https://"),
 			OidcError::JwksUriOffScope(address) => write!(
 				f,
-				"OIDC jwks_uri resolves to {address}, which is not the discovery host"
+				"OIDC jwks_uri resolves to {address}, which is not a global address; set [oauth] allow_private_jwks = true if the identity provider is on a private network"
 			),
 			OidcError::Network(e) => write!(f, "OIDC network error: {e}"),
 			OidcError::BadJson(e) => write!(f, "OIDC malformed JSON: {e}"),

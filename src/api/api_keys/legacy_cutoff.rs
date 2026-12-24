@@ -6,10 +6,11 @@
 //! refusal itself is one call of [`refused_at`] from that release's update.
 //! Until then nothing is refused or revoked.
 
-/// The first release whose `stack update` refuses a stack with a key that
-/// opens both management and mail. Two minor releases after the one that
-/// introduced the four scopes; change it here to move the date.
-pub const LEGACY_SCOPES_REFUSED_FROM: &str = "0.19.0";
+/// The release from which `stack update` refuses a stack with a key that
+/// opens both management and mail; until then the server only warns. Change
+/// it here to move the date. The refusal is not implemented yet: no code
+/// outside the tests calls [`refused_at`], so no release refuses anything today.
+pub const LEGACY_SCOPES_REFUSED_FROM: &str = "0.20.0";
 
 /// The warning for the key labelled `label`, which opens both management and
 /// mail: what it does, the command that splits it and when the old names stop.

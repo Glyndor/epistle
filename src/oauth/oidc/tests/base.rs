@@ -276,7 +276,7 @@ fn jwks_uri_off_scope_error_mentions_the_resolved_address() {
 		"error must name the offending address, got: {rendered}"
 	);
 	assert!(
-		rendered.contains("discovery host"),
+		rendered.contains("not a global address"),
 		"error must explain the rule it tripped, got: {rendered}"
 	);
 }
@@ -374,6 +374,35 @@ mod screen_with_resolver_stub {
 			}
 			other => panic!("expected JwksUriOffScope, got {other:?}"),
 		}
+	}
+
+	#[tokio::test]
+	async fn refusal_names_the_address_and_the_option_that_allows_it() {
+		let resolver = stub(&[("keys.idp.example", "10.0.0.5")]);
+		let err = super::super::super::ensure_jwks_uri_in_scope_for_test(
+			&jwks_url("keys.idp.example"),
+			false,
+			&*resolver as &dyn NameResolver,
+		)
+		.await
+		.expect_err("default policy must refuse a private jwks_uri");
+		let rendered = format!("{err}");
+		assert!(
+			rendered.contains("10.0.0.5"),
+			"error must name the offending address, got: {rendered}"
+		);
+		assert!(
+			rendered.contains("not a global address"),
+			"error must say what is wrong, got: {rendered}"
+		);
+		assert!(
+			rendered.contains("allow_private_jwks = true"),
+			"error must name the option that allows it, got: {rendered}"
+		);
+		assert!(
+			!rendered.contains("discovery host"),
+			"error must not describe the removed exception, got: {rendered}"
+		);
 	}
 
 	#[tokio::test]
