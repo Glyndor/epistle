@@ -95,6 +95,7 @@ async fn a_patched_display_name_that_is_not_a_string_is_refused_and_kept() {
 		serde_json::json!(["x"]),
 		serde_json::json!({"a": 1}),
 		serde_json::json!(true),
+		serde_json::json!(false),
 	] {
 		let patch = serde_json::json!({
 			"Operations": [{"op": "replace", "path": "displayName", "value": value}]
@@ -121,6 +122,7 @@ async fn a_put_display_name_of_the_wrong_json_type_is_refused_with_422_and_kept(
 		serde_json::json!(["x"]),
 		serde_json::json!({"a": 1}),
 		serde_json::json!(true),
+		serde_json::json!(false),
 	] {
 		let put = serde_json::json!({
 			"userName": "alice",

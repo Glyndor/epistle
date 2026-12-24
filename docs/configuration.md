@@ -921,8 +921,9 @@ The Bayesian corpus is keyed by scope. Two scopes are in play:
 - The **shared** scope (`""`) is the server's own accept/reject learning.
   SMTP accept/reject decisions feed it: mail the server rejects or
   quarantines is learned as spam, mail it accepts as ham from a sender it
-  verified. That mail comes from anyone, so the learning is bounded (see
-  below).
+  verified. Mail filed in Junk only because it failed DMARC under
+  `p=quarantine` is the exception: it is learned as neither. That mail
+  comes from anyone, so the learning is bounded (see below).
 - The **account** scope (the local account name) is the per-user learning.
   IMAP STORE and JMAP `Email/set` train it on a `$Junk` / `$NotJunk`
   transition. Adding `$Junk` trains spam; adding `$NotJunk` or removing
@@ -1092,10 +1093,10 @@ neither teaches nothing. Spam is learned from what the server rejects or
 quarantines, and a sender that fails the checks can make that happen on
 purpose, so within its budget it can have text of its choosing learned as
 spam: about 30 copies of a message are enough to make that message score as
-spam. The limits are what one anonymous sender can do per hour, not a
-guarantee that it can do nothing. A great many distinct networks can still
-move the corpus, which is why a corpus below `MIN_TRUSTED_MESSAGES` is only a
-fallback.
+spam. A message quarantined for DMARC alone is not learned. The limits are
+what one anonymous sender can do per hour, not a guarantee that it can do
+nothing. A great many distinct networks can still move the corpus, which is
+why a corpus below `MIN_TRUSTED_MESSAGES` is only a fallback.
 
 Who scores. An account's scope scores a message only when that account is the
 single local recipient, was addressed as itself and has enough of its own
@@ -1643,11 +1644,14 @@ A message that fails DMARC is refused when the domain publishes `p=reject`,
 and accepted and filed in the Junk folder when it publishes `p=quarantine`.
 Outside the published `pct` sample, the next lower policy applies: reject
 becomes quarantine, and quarantine becomes none (RFC 7489 section 6.6.4).
-Quarantined mail is filed exactly like mail the spam filter sends to Junk: in
-`Junk`, in the spam folder the account chose, or in the single spam folder when
-`single_spam_folder` is on. The account's Sieve script, forwards and vacation
-reply do not run on it, so a rule cannot move it back to the inbox and nothing
-is sent on its behalf. The account's allow and deny lists still apply.
+Quarantined mail is filed where the spam filter files its own: in `Junk`, in
+the spam folder the account chose, or in the single spam folder when
+`single_spam_folder` is on. It carries no `X-Spam-*` headers, because the spam
+filter did not judge it, and it is not learned as spam. The server's rules and
+the account's Sieve script, forwards and vacation reply do not run on it, so a
+rule cannot move it back to the inbox and nothing is sent on its behalf; a
+`message_received` webhook event still fires. The account's allow and deny
+lists still apply.
 
 What does not change, whatever the network: nothing the relay says is
 believed (its `Authentication-Results` and other trust fields are stripped as

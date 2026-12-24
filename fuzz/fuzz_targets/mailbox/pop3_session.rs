@@ -257,7 +257,24 @@ fn check_framing(response: &Response) {
 }
 
 fn expect_err(response: &Response, what: &str) {
-	assert!(matches!(response, Response::Err(_)), "{what}: {response:?}");
+	assert!(
+		matches!(response, Response::Err(_)),
+		"{what}: {}",
+		kind(response)
+	);
+}
+
+/// The kind of a response, for the message of a failed check: the whole response is not
+/// printed, so the message carries nothing a session answered with.
+fn kind(response: &Response) -> &'static str {
+	match response {
+		Response::Continuation => "a continuation",
+		Response::Ok(_) => "+OK",
+		Response::Err(_) => "-ERR",
+		Response::Multiline { .. } => "a multiline answer",
+		Response::Bye(_) => "a closing +OK",
+		Response::Closing(_) => "a closing answer",
+	}
 }
 
 fn line_for(index: usize, size: usize) -> String {
@@ -302,7 +319,7 @@ fn check_transaction(
 				}
 			}
 			let Response::Multiline { body, .. } = response else {
-				panic!("a listing did not answer with a body: {response:?}");
+				panic!("a listing did not answer with a body: {}", kind(response));
 			};
 			assert_eq!(
 				body, &want,
@@ -324,7 +341,7 @@ fn check_transaction(
 		Command::Retr(n) => match live(*n) {
 			Some(i) => {
 				let Response::Multiline { body, .. } = response else {
-					panic!("RETR of a live message failed: {response:?}");
+					panic!("RETR of a live message failed: {}", kind(response));
 				};
 				assert_eq!(body, &account.inbox[i].1, "RETR returned foreign bytes");
 			}
@@ -333,7 +350,7 @@ fn check_transaction(
 		Command::Top(n, _) => match live(*n) {
 			Some(i) => {
 				let Response::Multiline { body, .. } = response else {
-					panic!("TOP of a live message failed: {response:?}");
+					panic!("TOP of a live message failed: {}", kind(response));
 				};
 				assert!(account.inbox[i].1.starts_with(body), "TOP is not a prefix");
 			}
@@ -343,7 +360,8 @@ fn check_transaction(
 			Some(i) => {
 				assert!(
 					matches!(response, Response::Ok(_)),
-					"DELE refused: {response:?}"
+					"DELE refused: {}",
+					kind(response)
 				);
 				deleted[i] = true;
 			}

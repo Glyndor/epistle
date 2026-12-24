@@ -16,8 +16,10 @@ type DnsFuture<'a, T> =
 /// `p=quarantine; pct=30`; bank.example publishes `p=reject; sp=none;
 /// pct=20`; quarantine.example, strict.example and monitor.example publish
 /// `p=quarantine`, `p=reject` and `p=none` with no `pct`, so a failing
-/// message from them is always subject to its policy; every other name is
-/// empty.
+/// message from them is always subject to its policy; reject-outside.example,
+/// quarantine-outside.example and quarantine-whole.example publish a `pct` of
+/// 0, 0 and 100, so the sample decides which policy applies; every other name
+/// is empty.
 struct PolicyDns;
 
 impl crate::spf::DnsLookup for PolicyDns {
@@ -29,6 +31,13 @@ impl crate::spf::DnsLookup for PolicyDns {
 			"_dmarc.quarantine.example" => vec!["v=DMARC1; p=quarantine".to_string()],
 			"_dmarc.strict.example" => vec!["v=DMARC1; p=reject".to_string()],
 			"_dmarc.monitor.example" => vec!["v=DMARC1; p=none".to_string()],
+			"_dmarc.reject-outside.example" => vec!["v=DMARC1; p=reject; pct=0".to_string()],
+			"_dmarc.quarantine-outside.example" => {
+				vec!["v=DMARC1; p=quarantine; pct=0".to_string()]
+			}
+			"_dmarc.quarantine-whole.example" => {
+				vec!["v=DMARC1; p=quarantine; pct=100".to_string()]
+			}
 			_ => Vec::new(),
 		};
 		Box::pin(async move { Ok(records) })
@@ -170,4 +179,59 @@ async fn a_failing_none_policy_accepts_the_message_without_a_mailbox() {
 	assert_eq!(delivery.record.dmarc, "fail");
 	assert_eq!(delivery.record.disposition, "none");
 	assert_eq!(delivery.record.published_policy, "none");
+}
+
+#[tokio::test]
+async fn a_reject_policy_outside_its_sample_is_quarantined() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let delivery = deliver(
+		dir.path(),
+		"eve@reject-outside.example",
+		"reject-outside.example",
+	)
+	.await;
+	// pct=0 leaves the message out of the sample, so the reject is not
+	// applied and the next lower policy, quarantine, files it in Junk.
+	assert!(delivery.output.contains("250 2.0.0"), "{}", delivery.output);
+	assert_eq!(delivery.messages.len(), 1, "{}", delivery.output);
+	assert_eq!(delivery.messages[0].mailbox.as_deref(), Some("Junk"));
+	assert_eq!(delivery.record.dmarc, "fail");
+	assert_eq!(delivery.record.published_policy, "reject");
+	assert_eq!(delivery.record.pct, 0);
+}
+
+#[tokio::test]
+async fn a_quarantine_policy_outside_its_sample_is_delivered_normally() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let delivery = deliver(
+		dir.path(),
+		"eve@quarantine-outside.example",
+		"quarantine-outside.example",
+	)
+	.await;
+	// pct=0 leaves the message out of the sample, so quarantine does not
+	// apply and the message is accepted into the ordinary mailbox.
+	assert!(delivery.output.contains("250 2.0.0"), "{}", delivery.output);
+	assert_eq!(delivery.messages.len(), 1, "{}", delivery.output);
+	assert_eq!(delivery.messages[0].mailbox, None);
+	assert_eq!(delivery.record.dmarc, "fail");
+	assert_eq!(delivery.record.published_policy, "quarantine");
+	assert_eq!(delivery.record.pct, 0);
+}
+
+#[tokio::test]
+async fn a_policy_with_the_whole_sample_is_applied() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let delivery = deliver(
+		dir.path(),
+		"eve@quarantine-whole.example",
+		"quarantine-whole.example",
+	)
+	.await;
+	// pct=100 puts every message in the sample, so quarantine files it in Junk.
+	assert!(delivery.output.contains("250 2.0.0"), "{}", delivery.output);
+	assert_eq!(delivery.messages.len(), 1, "{}", delivery.output);
+	assert_eq!(delivery.messages[0].mailbox.as_deref(), Some("Junk"));
+	assert_eq!(delivery.record.disposition, "quarantine");
+	assert_eq!(delivery.record.pct, 100);
 }

@@ -261,3 +261,37 @@ fn without_a_forward_an_earlier_delivered_to_is_no_loop() {
 	assert!(out.looped.is_empty());
 	assert_eq!(inbox_count(dir.path(), "alice"), 1);
 }
+
+fn junk_count(root: &std::path::Path, account: &str) -> usize {
+	fs::read_dir(
+		root.join("accounts")
+			.join(account)
+			.join("folders")
+			.join("Junk")
+			.join("new"),
+	)
+	.map(|entries| {
+		entries
+			.flatten()
+			.filter(|entry| entry.file_name().to_string_lossy().ends_with(".eml"))
+			.count()
+	})
+	.unwrap_or(0)
+}
+
+#[test]
+fn a_message_preset_to_junk_is_not_forwarded_by_the_account() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let delivery = LocalDelivery::new(
+		dir.path(),
+		directory_with_forward(vec!["ext@other.example".to_string()], false),
+	)
+	.expect("delivery");
+	let out = delivery
+		.deliver_routed(&message_from("s@x.example", BODY), Some("Junk"))
+		.expect("deliver");
+	// The preset copy is stored in Junk and nothing is returned to forward,
+	// even though this account forwards with no local copy kept.
+	assert_eq!(junk_count(dir.path(), "alice"), 1);
+	assert!(out.redirects.is_empty(), "redirects: {:?}", out.redirects);
+}
