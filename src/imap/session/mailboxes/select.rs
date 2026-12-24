@@ -1,6 +1,7 @@
 //! IMAP SELECT/EXAMINE/CLOSE/UNSELECT (RFC 9051 §6.3, RFC 3691).
 
 use super::super::commands::codes;
+use super::super::fetch::store::collect_mailbox_keywords;
 use super::super::state::State;
 use super::super::{Output, Session, mailbox};
 
@@ -120,23 +121,7 @@ impl Session {
 		// flags the client can set on a message). PERMANENTFLAGS carries the
 		// five system flags and the `\*` marker so the client may introduce
 		// new keywords via STORE.
-		let keyword_tokens: Vec<String> = {
-			let mut all = Vec::new();
-			for message in snapshot.messages() {
-				for keyword in mailbox::keywords_in(&message.flags) {
-					all.push(keyword.as_str().to_string());
-				}
-			}
-			let mut seen: Vec<String> = Vec::new();
-			all.retain(|name| {
-				let fresh = !seen.iter().any(|s| s.eq_ignore_ascii_case(name));
-				if fresh {
-					seen.push(name.clone());
-				}
-				fresh
-			});
-			all
-		};
+		let keyword_tokens = collect_mailbox_keywords(&snapshot);
 		let flags_line = format!("* {}", flags_line_for(&keyword_tokens));
 		// The store does not assign recent-message ownership to sessions.
 		// RFC 3501 permits reporting no recent messages to any client.

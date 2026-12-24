@@ -1,20 +1,17 @@
-use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use std::path::Path;
 
-const SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
-	.remove(b'-')
-	.remove(b'.')
-	.remove(b'_')
-	.remove(b'~');
+/// The characters a path segment leaves alone: the unreserved set of RFC 3986.
+/// Everything else, `%` and `/` included, is percent-encoded.
+fn kept(byte: u8) -> bool {
+	byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'.' || byte == b'_' || byte == b'~'
+}
 
 pub(super) fn segment(name: &str) -> String {
-	utf8_percent_encode(name, SEGMENT).to_string()
+	crate::util::percent::encode(name.as_bytes(), kept)
 }
 
 pub(super) fn canonical(uri_path: &str) -> Option<String> {
-	let decoded = percent_encoding::percent_decode_str(uri_path)
-		.decode_utf8()
-		.ok()?;
+	let decoded = String::from_utf8(crate::util::percent::decode(uri_path)).ok()?;
 	Some(
 		decoded
 			.split('/')

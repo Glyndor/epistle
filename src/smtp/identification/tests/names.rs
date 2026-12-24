@@ -321,3 +321,23 @@ async fn an_ordinary_unsubscribe_pair_is_signed_and_a_changed_url_is_refused() {
 		"a changed URL passed the signature: {results:?}"
 	);
 }
+
+#[test]
+fn a_submission_leaves_without_the_headers_the_receiving_server_writes() {
+	let raw = b"From: Sender <alice@example.org>\r\nReceived-SPF: pass\r\nDelivered-To: bob@example.org\r\nReturn-Path: <alice@example.org>\r\nX-Spam-Status: No\r\nX-Spam-Flag: NO\r\nX-Sparkle: yes\r\nSubject: hello\r\n\r\nbody\r\n";
+	let mut message = submitted(raw.to_vec());
+	apply(&mut message, MailClass::Personal, &Policy::default(), None).expect("accepted");
+	for name in [
+		"Received-SPF",
+		"Delivered-To",
+		"Return-Path",
+		"X-Spam-Status",
+		"X-Spam-Flag",
+	] {
+		assert_eq!(reader_sees(&message.data, name), 0, "{name} survived");
+	}
+	let text = String::from_utf8_lossy(&message.data);
+	assert!(text.contains("X-Sparkle: yes\r\n"), "{text}");
+	assert!(text.contains("Subject: hello\r\n"), "{text}");
+	assert!(message.data.ends_with(b"\r\n\r\nbody\r\n"), "{text}");
+}

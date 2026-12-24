@@ -184,6 +184,20 @@ fn a_token_of_the_built_in_server_opens_a_second_factor_account() {
 }
 
 #[test]
+fn a_token_of_the_built_in_server_requires_the_send_scope_for_smtp() {
+	for scope in ["read write", "send"] {
+		let (verifier, pair, rng) = own_verifier_and_key();
+		let response = own_bearer_response_scoped(&pair, &rng, OPEN, scope);
+		let mut session = session(gate_directory_arc()).with_oauth(verifier);
+		let code = reply_code(&session.command_line(&format!("AUTH OAUTHBEARER {response}")));
+		assert_eq!(code, if scope == "send" { 235 } else { 535 }, "{scope}");
+		if scope != "send" {
+			assert_eq!(session.authenticated(), None);
+		}
+	}
+}
+
+#[test]
 fn a_token_of_the_built_in_server_opens_the_account_generation_it_names_and_no_other() {
 	use crate::directory_store::AccountId;
 	let id = AccountId::new();
@@ -246,4 +260,21 @@ fn a_client_certificate_admits_an_open_account() {
 	let mut session = session(gate_directory_arc());
 	session.set_client_identity(Some("alice@example.org".to_string()));
 	assert_eq!(reply_code(&session.command_line("AUTH EXTERNAL =")), 235);
+}
+
+#[test]
+fn a_revoked_token_of_the_built_in_server_opens_nothing() {
+	let (verifier, pair, rng) = own_verifier_and_key();
+	let response = own_bearer_response(&pair, &rng, OPEN);
+	let mut before = session(gate_directory_arc()).with_oauth(verifier.clone());
+	assert_eq!(
+		reply_code(&before.command_line(&format!("AUTH OAUTHBEARER {response}"))),
+		235,
+		"the token opens the account before it is revoked"
+	);
+	revoke_own_bearer_response(&response);
+	let mut session = session(gate_directory_arc()).with_oauth(verifier);
+	let code = reply_code(&session.command_line(&format!("AUTH OAUTHBEARER {response}")));
+	assert_eq!(code, 535);
+	assert_eq!(session.authenticated(), None);
 }

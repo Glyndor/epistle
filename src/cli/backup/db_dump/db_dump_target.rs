@@ -27,11 +27,9 @@ fn is_stack_url(url: &str) -> bool {
 	let Ok(parsed) = url::Url::parse(url) else {
 		return false;
 	};
-	let host = parsed.host_str().map(|host| {
-		percent_encoding::percent_decode_str(host)
-			.decode_utf8_lossy()
-			.into_owned()
-	});
+	let host = parsed
+		.host_str()
+		.map(|host| String::from_utf8_lossy(&crate::util::percent::decode(host)).into_owned());
 	matches!(parsed.scheme(), "postgres" | "postgresql")
 		&& host.as_deref() == Some("/run/postgresql")
 		&& parsed.username() == DATABASE_USER

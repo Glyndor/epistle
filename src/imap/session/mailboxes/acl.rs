@@ -3,6 +3,7 @@
 //! an operator pre-grant rights to other identifiers for future sharing.
 
 use crate::imap::acl;
+use crate::imap::session::commands::utf8::astring;
 
 use super::super::mailbox;
 use super::super::{Output, ResponseCode, Session, tagged_no};
@@ -23,7 +24,8 @@ impl Session {
 		let wire = self.mailbox_astring(mailbox);
 		let mut line = format!("* ACL {wire} \"{account}\" {}", acl::ALL_RIGHTS);
 		for (id, rights) in acl::get(&self.data_dir, &account, mailbox) {
-			line.push_str(&format!(" \"{id}\" {rights}"));
+			let id = astring(&id, self.utf8_names());
+			line.push_str(&format!(" {id} {rights}"));
 		}
 		Output::text(format!("{line}\r\n{tag} OK GETACL completed\r\n"))
 	}
@@ -60,8 +62,9 @@ impl Session {
 			format!("\"\" {}", optional.join(" "))
 		};
 		Output::text(format!(
-			"* LISTRIGHTS {} \"{identifier}\" {body}\r\n{tag} OK LISTRIGHTS completed\r\n",
-			self.mailbox_astring(mailbox)
+			"* LISTRIGHTS {} {} {body}\r\n{tag} OK LISTRIGHTS completed\r\n",
+			self.mailbox_astring(mailbox),
+			astring(identifier, self.utf8_names())
 		))
 	}
 

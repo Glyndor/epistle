@@ -82,6 +82,21 @@ pub(super) fn open(crypto: &MessageCrypto, stored: &str) -> String {
 impl super::AccountStore {
 	/// Set or clear a dynamic account's base32 TOTP secret (RFC 6238).
 	pub fn set_totp(&self, name: &str, secret: Option<String>) -> Result<(), super::StoreError> {
+		self.set_totp_if(name, secret, |_| true)
+	}
+
+	/// [`set_totp`](Self::set_totp) for a caller whose reach over the account
+	/// was decided before the secret was made: `authorize` is asked about the
+	/// account as it is under the store's lock, just before it is changed, and
+	/// a refusal answers like an account that does not exist, with the secret
+	/// left as it was. The account may have moved out of the caller's reach in
+	/// between.
+	pub fn set_totp_if(
+		&self,
+		name: &str,
+		secret: Option<String>,
+		authorize: impl FnOnce(&super::DynamicAccount) -> bool,
+	) -> Result<(), super::StoreError> {
 		let stored = secret
 			.map(|secret| seal(&self.crypto, &secret))
 			.transpose()?;
@@ -91,6 +106,9 @@ impl super::AccountStore {
 				.iter_mut()
 				.find(|account| account.name == name)
 				.ok_or_else(|| super::StoreError::NotFound(name.to_string()))?;
+			if !authorize(target) {
+				return Err(super::StoreError::NotFound(name.to_string()));
+			}
 			target.totp_secret = stored;
 			super::credential_reset::second_factor_replaced(target);
 			Ok(())

@@ -75,6 +75,30 @@ fn junk_rule_files_into_the_junk_mailbox() {
 }
 
 #[test]
+fn mailbox_rule_files_only_a_verified_sender() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let rule = crate::rules::Rule {
+		sender_domain: Some("example.org".to_string()),
+		header: None,
+		header_contains: None,
+		junk: false,
+		mailbox: Some("Lists".to_string()),
+	};
+	let sink = SplitDelivery::new(dir.path(), directory())
+		.expect("sink")
+		.with_rules(vec![rule]);
+	sink.deliver(message(&["alice@example.org"]))
+		.expect("deliver");
+	assert_eq!(folder_count(dir.path(), "alice", "Lists"), 0);
+	assert_eq!(inbox_count(dir.path(), "alice"), 1);
+
+	let mut verified = message(&["alice@example.org"]);
+	verified.sender_verified = true;
+	sink.deliver(verified).expect("deliver");
+	assert_eq!(folder_count(dir.path(), "alice", "Lists"), 1);
+}
+
+#[test]
 fn explicit_mailbox_hint_quarantines_to_that_folder() {
 	let dir = tempfile::tempdir().expect("tempdir");
 	let sink = SplitDelivery::new(dir.path(), directory()).expect("sink");

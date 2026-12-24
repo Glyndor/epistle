@@ -75,6 +75,22 @@ fn errors_are_listed_up_to_the_bound_and_the_rest_counted() {
 		})
 		.count();
 	assert_eq!(lines, LISTED_FAILURES, "one warn line per listed error");
+	for event in events.iter().filter(|event| {
+		event.fields.get("message").map(String::as_str)
+			== Some("jmap blob-ownership backfill error")
+	}) {
+		assert_eq!(
+			event.fields.get("account"),
+			Some(&crate::log_id::account("alice")),
+			"{:?}",
+			event.fields
+		);
+		assert!(
+			event.fields.values().all(|value| !value.contains("alice")),
+			"the name is not in {:?}",
+			event.fields
+		);
+	}
 	let unlisted = warned
 		.iter()
 		.find(|event| event.fields.contains_key("unlisted"))

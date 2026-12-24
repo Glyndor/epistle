@@ -2,7 +2,8 @@
 //! email addresses for one account. Read scope for the listing, write scope
 //! for create/update/delete (the middleware already enforces the path-based
 //! scope; a per-handler scope check would only matter for an ambiguous POST,
-//! which this route is not).
+//! which this route is not). A key confined to domains does not write the
+//! addresses of an administrator account.
 
 use axum::Extension;
 use axum::Json;
@@ -14,6 +15,7 @@ use crate::api::audit::{self, AuditEvent};
 use crate::api::error::ApiError;
 use crate::api::state::{ApiState, ClientIp, MatchedAuth};
 
+use super::accounts::require_admin_write;
 use super::scope::account_in_scope;
 use crate::directory_store::{MaskedAddressView, StoreError};
 
@@ -63,6 +65,7 @@ pub async fn create(
 ) -> Result<(axum::http::StatusCode, Json<CreatedResponse>), ApiError> {
 	let principal = Principal::for_token(&state, &auth);
 	account_in_scope(&state, &principal, &name)?;
+	require_admin_write(&state, &principal, &name)?;
 	let domain = pick_domain(&state, &name)?;
 	let now = unix_now();
 	let entry = state
@@ -101,6 +104,7 @@ pub async fn update(
 ) -> Result<Json<UpdatedResponse>, ApiError> {
 	let principal = Principal::for_token(&state, &auth);
 	account_in_scope(&state, &principal, &name)?;
+	require_admin_write(&state, &principal, &name)?;
 	state
 		.store()
 		.set_masked_enabled(&name, &address, request.enabled)
@@ -128,6 +132,7 @@ pub async fn remove(
 ) -> Result<Json<RemovedResponse>, ApiError> {
 	let principal = Principal::for_token(&state, &auth);
 	account_in_scope(&state, &principal, &name)?;
+	require_admin_write(&state, &principal, &name)?;
 	state
 		.store()
 		.remove_masked(&name, &address)

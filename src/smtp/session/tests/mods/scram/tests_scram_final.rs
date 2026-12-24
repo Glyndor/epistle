@@ -18,7 +18,7 @@ use crate::test_support::fixtures;
 /// What the client sends in the last round, and what it expects back.
 pub(in crate::smtp::session::tests::mods) struct Client {
 	/// The client-final, proof included.
-	final_message: String,
+	pub(in crate::smtp::session::tests::mods) final_message: String,
 	/// The server-final the client expects (`v=<base64>`).
 	server_final: String,
 }
@@ -26,7 +26,10 @@ pub(in crate::smtp::session::tests::mods) struct Client {
 /// The client side of a SCRAM-SHA-256 exchange against the server-first
 /// the server answered: the client-final with its proof, and the
 /// server-final the client will verify the challenge against.
-fn client_exchange(server_first: &str, password: &str) -> Client {
+pub(in crate::smtp::session::tests::mods) fn client_exchange(
+	server_first: &str,
+	password: &str,
+) -> Client {
 	use base64::Engine;
 	use ring::{digest, hmac, pbkdf2};
 	use std::num::NonZeroU32;

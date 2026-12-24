@@ -14,7 +14,7 @@ use super::{ApiState, DEFAULT_BLOB_TYPE, blobs, jmap_error, objects, sieve_blob}
 pub async fn download(
 	State(state): State<ApiState>,
 	Extension(auth): Extension<MatchedAuth>,
-	Path((account, blob_id, _name)): Path<(String, String, String)>,
+	Path((account, blob_id, name)): Path<(String, String, String)>,
 ) -> impl IntoResponse {
 	let principal = Principal::for_token(&state, &auth);
 	// The URL names the account by its identifier or, as older clients stored
@@ -26,7 +26,7 @@ pub async fn download(
 	let account = named.name.clone();
 	// A script's content is a blob of the account's script store.
 	if let Some(bytes) = sieve_blob::content(state.data_dir(), &account, &blob_id) {
-		return ([(header::CONTENT_TYPE, sieve_blob::MEDIA_TYPE)], bytes).into_response();
+		return download_response(sieve_blob::MEDIA_TYPE, &name, bytes);
 	}
 	let (message_id, part_id) = blob_id
 		.split_once('.')
@@ -58,9 +58,38 @@ pub async fn download(
 		return *refused;
 	}
 	match blob {
-		Some((content_type, bytes)) => {
-			([(header::CONTENT_TYPE, content_type)], bytes).into_response()
-		}
+		Some((content_type, bytes)) => download_response(&content_type, &name, bytes),
 		None => jmap_error(StatusCode::NOT_FOUND, "notFound", "blob not found"),
 	}
+}
+
+/// RFC 8620 section 6.2 asks that a Content-Disposition carry the name of the URL,
+/// and RFC 8187 is its encoding.
+fn attachment(name: &str) -> String {
+	let component = name.rsplit(['/', '\\']).next().unwrap_or_default();
+	if component.is_empty() || component == "." || component == ".." {
+		return "attachment".to_owned();
+	}
+	let mut disposition = String::from("attachment; filename*=UTF-8''");
+	for byte in component.bytes() {
+		if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+			disposition.push(char::from(byte));
+		} else {
+			use std::fmt::Write as _;
+			write!(disposition, "%{byte:02X}").expect("writing to a String cannot fail");
+		}
+	}
+	disposition
+}
+
+fn download_response(content_type: &str, name: &str, bytes: Vec<u8>) -> axum::response::Response {
+	(
+		[
+			(header::CONTENT_TYPE, content_type.to_owned()),
+			(header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
+			(header::CONTENT_DISPOSITION, attachment(name)),
+		],
+		bytes,
+	)
+		.into_response()
 }

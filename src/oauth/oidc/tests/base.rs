@@ -185,15 +185,27 @@ fn is_internal_classifies_address_ranges() {
 	assert!(is_internal(v4(127, 0, 0, 1)));
 	assert!(is_internal(v4(169, 254, 169, 254)));
 	assert!(is_internal(v4(0, 0, 0, 0)));
+	// Shared (CGNAT), multicast and broadcast.
+	assert!(is_internal(v4(100, 100, 100, 200)));
+	assert!(is_internal(v4(100, 64, 0, 1)));
+	assert!(is_internal(v4(224, 0, 0, 1)));
+	assert!(is_internal(v4(255, 255, 255, 255)));
 
 	// Public IPv6.
 	assert!(!is_internal(v6("2001:4860:4860::8888")));
+	assert!(!is_internal(v6("2606:4700:4700::1111")));
+	// IPv6 forms that carry an internal IPv4 payload: NAT64, IPv4-compatible,
+	// 6to4.
+	assert!(is_internal(v6("64:ff9b::7f00:1")));
+	assert!(is_internal(v6("::7f00:1")));
+	assert!(is_internal(v6("2002:0a00:1::1")));
 	// IPv6 internal: loopback, unspecified, unique-local (RFC 4193),
 	// link-local.
 	assert!(is_internal(v6("::1")));
 	assert!(is_internal(v6("::")));
 	assert!(is_internal(v6("fc00::1")));
 	assert!(is_internal(v6("fe80::1")));
+	assert!(is_internal(v6("fd00::1")));
 
 	// IPv4-mapped IPv6 carrying a v4 internal address is still internal: a v6
 	// URL must not be able to sneak past the v4 check by using the mapped
@@ -205,12 +217,10 @@ fn is_internal_classifies_address_ranges() {
 	assert!(!is_internal(v4_mapped(8, 8, 8, 8)));
 }
 
-/// The four scenarios the rule was written for, expressed against the pure
-/// decision so the tests do not depend on DNS resolving. Third argument is
-/// `allow_private_jwks`; the closed-by-default tests assert the rule's
-/// default behaviour (refuse on private without opt-in, accept on the
-/// self-pivot edge case for a legitimate internal IdP, accept when the
-/// opt-in is set).
+/// The scenarios the rule was written for, expressed against the pure decision
+/// so the tests do not depend on DNS resolving. Second argument is
+/// `allow_private_jwks`: without it an internal `jwks_uri` is refused, with it
+/// every set is accepted.
 #[test]
 fn jwks_uri_allowed_matches_the_rule() {
 	use std::net::Ipv4Addr;
@@ -219,63 +229,38 @@ fn jwks_uri_allowed_matches_the_rule() {
 	let private = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1));
 	let cloud_meta = IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254));
 
-	// jwks_uri public: passes with or without the opt-in. Discovery content is
-	// irrelevant when no jwks IP is internal, so pass an empty discovery set to
-	// prove it.
-	assert!(jwks_uri_allowed(&[public], &[], false));
-	assert!(jwks_uri_allowed(&[public], &[], true));
-	assert!(jwks_uri_allowed(&[public, public], &[private], false));
+	// jwks_uri public: passes with or without the opt-in.
+	assert!(jwks_uri_allowed(&[public], false));
+	assert!(jwks_uri_allowed(&[public], true));
+	assert!(jwks_uri_allowed(&[public, public], false));
 
-	// jwks_uri private, discovery public, opt-in off: rejected. This is the
-	// pivot the rule was written for.
-	assert!(!jwks_uri_allowed(&[private], &[public], false));
-	assert!(!jwks_uri_allowed(&[cloud_meta], &[public], false));
+	// jwks_uri private, opt-in off: rejected. This is the pivot the rule was
+	// written for.
+	assert!(!jwks_uri_allowed(&[private], false));
+	assert!(!jwks_uri_allowed(&[cloud_meta], false));
+	assert!(!jwks_uri_allowed(&[private, public], false));
 
-	// jwks_uri and discovery_url on the same private host: passes under the
-	// legacy self-pivot shortcut when the operator has not opted in. This is
-	// the legitimate internal IdP case the rule preserves.
-	assert!(jwks_uri_allowed(&[private], &[private], false));
-	assert!(jwks_uri_allowed(
-		&[private, public],
-		&[private, public],
-		false
-	));
-
-	// With allow_private_jwks = true, every private set passes regardless of
-	// overlap. The opt-in is the gate; the network does not second-guess.
-	assert!(jwks_uri_allowed(&[private], &[public], true));
-	assert!(jwks_uri_allowed(&[cloud_meta], &[public], true));
-	assert!(jwks_uri_allowed(&[private, public], &[public], true));
+	// With allow_private_jwks = true, every private set passes. The opt-in is
+	// the gate; the network does not second-guess.
+	assert!(jwks_uri_allowed(&[private], true));
+	assert!(jwks_uri_allowed(&[cloud_meta], true));
+	assert!(jwks_uri_allowed(&[private, public], true));
 }
 
-/// IPv4-mapped IPv6 to a private range is rejected even when the discovery
-/// host is purely public — the mapped form is unwrapped before the check.
+/// IPv4-mapped IPv6 to a private range is refused without the opt-in: the
+/// mapped form is unwrapped before the check.
 #[test]
 fn jwks_uri_allowed_rejects_ipv4_mapped_ipv6_to_private() {
-	use std::net::{Ipv4Addr, Ipv6Addr};
+	use std::net::Ipv6Addr;
 
 	let mapped_private = IpAddr::V6("::ffff:10.0.0.1".parse::<Ipv6Addr>().unwrap());
-	let public = IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8));
-	let discovery_with_mapped_public = IpAddr::V6("::ffff:8.8.8.8".parse::<Ipv6Addr>().unwrap());
+	let mapped_public = IpAddr::V6("::ffff:8.8.8.8".parse::<Ipv6Addr>().unwrap());
 
-	// The mapped form is detected as internal and does not overlap with the
-	// pure-v4 public discovery address, so the default policy refuses it.
-	assert!(!jwks_uri_allowed(&[mapped_private], &[public], false));
-	// A mapped-private jwks self-pivots only when the discovery set also
-	// contains that exact mapped address — not just any v4 from the same
-	// range.
-	assert!(jwks_uri_allowed(
-		&[mapped_private],
-		&[mapped_private],
-		false
-	));
-	assert!(!jwks_uri_allowed(
-		&[mapped_private],
-		&[discovery_with_mapped_public],
-		false
-	));
-	// With the opt-in set, the self-pivot check is bypassed entirely.
-	assert!(jwks_uri_allowed(&[mapped_private], &[public], true));
+	// The mapped form is judged by its IPv4 payload: refused without the
+	// opt-in, accepted when the payload is public or the opt-in is set.
+	assert!(!jwks_uri_allowed(&[mapped_private], false));
+	assert!(jwks_uri_allowed(&[mapped_public], false));
+	assert!(jwks_uri_allowed(&[mapped_private], true));
 }
 
 /// The error variant carries the resolved internal address(es) in its
@@ -297,17 +282,34 @@ fn jwks_uri_off_scope_error_mentions_the_resolved_address() {
 }
 
 #[test]
-fn jwks_uri_allowed_rejects_a_set_mixing_the_discovery_host_with_another_internal_address() {
+fn jwks_uri_allowed_refuses_any_internal_address_without_the_opt_in() {
 	use std::net::{IpAddr, Ipv4Addr};
 	let lan: IpAddr = Ipv4Addr::new(192, 168, 1, 5).into();
 	let metadata: IpAddr = Ipv4Addr::new(169, 254, 169, 254).into();
 	assert!(
-		!super::jwks_uri_allowed(&[lan, metadata], &[lan], false),
-		"a jwks set containing an internal address the discovery host does not have must be rejected"
+		!super::jwks_uri_allowed(&[lan, metadata], false),
+		"a jwks set with any internal address must be refused without the opt-in"
 	);
-	// With the opt-in set, every internal address is admitted even if it is
-	// unrelated to the discovery host.
-	assert!(super::jwks_uri_allowed(&[lan, metadata], &[lan], true));
+	// With the opt-in set, every internal address is admitted.
+	assert!(super::jwks_uri_allowed(&[lan, metadata], true));
+}
+
+/// An IPv6 address that carries a private IPv4 (NAT64, 6to4, IPv4-compatible)
+/// is judged by the IPv4 it carries, so it is refused without the opt-in.
+#[test]
+fn jwks_uri_allowed_refuses_ipv6_forms_that_carry_a_private_ipv4() {
+	use std::net::Ipv6Addr;
+	for form in ["64:ff9b::10.0.0.1", "2002:0a00:0001::1", "::10.0.0.1"] {
+		let ip = IpAddr::V6(form.parse::<Ipv6Addr>().unwrap());
+		assert!(
+			!super::jwks_uri_allowed(&[ip], false),
+			"{form} must be refused without the opt-in"
+		);
+		assert!(
+			super::jwks_uri_allowed(&[ip], true),
+			"{form} must pass with the opt-in"
+		);
+	}
 }
 
 /// `ensure_jwks_uri_in_scope` is the integration of the pure policy above
@@ -316,8 +318,8 @@ fn jwks_uri_allowed_rejects_a_set_mixing_the_discovery_host_with_another_interna
 #[cfg(test)]
 mod screen_with_resolver_stub {
 	use std::collections::HashMap;
-	use std::net::{IpAddr, Ipv4Addr};
-	use std::sync::{Arc, Mutex};
+	use std::net::IpAddr;
+	use std::sync::Arc;
 
 	use crate::net::HttpsUrl;
 
@@ -340,33 +342,24 @@ mod screen_with_resolver_stub {
 		}
 	}
 
-	fn https_url(host: &str) -> HttpsUrl {
-		crate::net::HttpsUrl::parse(&format!("https://{host}/.well-known/openid-configuration"))
-			.expect("https URL")
+	fn stub(entries: &[(&str, &str)]) -> Arc<StubResolver> {
+		let mut stub = StubResolver::default();
+		for (host, ip) in entries {
+			stub.by_host
+				.insert(host.to_string(), vec![ip.parse::<IpAddr>().expect("ip")]);
+		}
+		Arc::new(stub)
+	}
+
+	fn jwks_url(host: &str) -> HttpsUrl {
+		HttpsUrl::parse(&format!("https://{host}/jwks.json")).expect("https jwks URL")
 	}
 
 	#[tokio::test]
 	async fn private_jwks_uri_is_refused_without_opt_in() {
-		// Discovery host resolves to a public address, JWKS host resolves
-		// to a private one. Without the opt-in, the screen rejects.
-		let mut stub = StubResolver::default();
-		stub.by_host.insert(
-			"idp.example".to_string(),
-			vec!["8.8.8.8".parse::<Ipv4Addr>().unwrap().into()],
-		);
-		stub.by_host.insert(
-			"jwks.idp.example".to_string(),
-			vec!["10.0.0.5".parse::<Ipv4Addr>().unwrap().into()],
-		);
-		let resolver = Arc::new(stub);
-
-		let discovery = https_url("idp.example");
-		let jwks_uri = crate::net::HttpsUrl::parse("https://jwks.idp.example/jwks.json")
-			.expect("https jwks URL");
-
+		let resolver = stub(&[("keys.idp.example", "10.0.0.5")]);
 		let err = super::super::super::ensure_jwks_uri_in_scope_for_test(
-			&discovery,
-			&jwks_uri,
+			&jwks_url("keys.idp.example"),
 			false,
 			&*resolver as &dyn NameResolver,
 		)
@@ -385,26 +378,9 @@ mod screen_with_resolver_stub {
 
 	#[tokio::test]
 	async fn private_jwks_uri_is_accepted_with_opt_in() {
-		// Same setup, with allow_private_jwks = true. The exact same private
-		// address is admitted because the operator accepted the risk.
-		let mut stub = StubResolver::default();
-		stub.by_host.insert(
-			"idp.example".to_string(),
-			vec!["8.8.8.8".parse::<Ipv4Addr>().unwrap().into()],
-		);
-		stub.by_host.insert(
-			"jwks.idp.example".to_string(),
-			vec!["10.0.0.5".parse::<Ipv4Addr>().unwrap().into()],
-		);
-		let resolver = Arc::new(stub);
-
-		let discovery = https_url("idp.example");
-		let jwks_uri = crate::net::HttpsUrl::parse("https://jwks.idp.example/jwks.json")
-			.expect("https jwks URL");
-
+		let resolver = stub(&[("keys.idp.example", "10.0.0.5")]);
 		super::super::super::ensure_jwks_uri_in_scope_for_test(
-			&discovery,
-			&jwks_uri,
+			&jwks_url("keys.idp.example"),
 			true,
 			&*resolver as &dyn NameResolver,
 		)
@@ -414,35 +390,63 @@ mod screen_with_resolver_stub {
 
 	#[tokio::test]
 	async fn public_jwks_uri_is_unaffected_by_the_opt_in() {
-		// Both URLs resolve to public addresses. The opt-in is neither
-		// required nor load-bearing.
-		let mut stub = StubResolver::default();
-		stub.by_host.insert(
-			"idp.example".to_string(),
-			vec!["8.8.8.8".parse::<Ipv4Addr>().unwrap().into()],
-		);
-		stub.by_host.insert(
-			"jwks.idp.example".to_string(),
-			vec!["1.1.1.1".parse::<Ipv4Addr>().unwrap().into()],
-		);
-		let resolver = Arc::new(stub);
+		let resolver = stub(&[("keys.idp.example", "1.1.1.1")]);
+		for allow in [false, true] {
+			super::super::super::ensure_jwks_uri_in_scope_for_test(
+				&jwks_url("keys.idp.example"),
+				allow,
+				&*resolver as &dyn NameResolver,
+			)
+			.await
+			.expect("public jwks_uri passes with or without the opt-in");
+		}
+	}
 
-		let discovery = https_url("idp.example");
-		let jwks_uri = crate::net::HttpsUrl::parse("https://jwks.idp.example/jwks.json")
-			.expect("https jwks URL");
-
-		super::super::super::ensure_jwks_uri_in_scope_for_test(
-			&discovery,
-			&jwks_uri,
+	/// The discovery host and the JWKS host both resolve to one private address.
+	/// The discovery host does not make it public: refused without the opt-in.
+	#[tokio::test]
+	async fn a_private_address_shared_with_the_discovery_host_is_refused_without_opt_in() {
+		let resolver = stub(&[
+			("idp.example", "10.0.0.5"),
+			("keys.idp.example", "10.0.0.5"),
+		]);
+		let err = super::super::super::ensure_jwks_uri_in_scope_for_test(
+			&jwks_url("keys.idp.example"),
 			false,
 			&*resolver as &dyn NameResolver,
 		)
 		.await
-		.expect("public jwks_uri passes by default");
-		// Arc placeholder so the Mutex import is not flagged as unused when
-		// the resolver grows parallel writers; today the stub is read-only
-		// and the lock would be unnecessary, so silence the warning with an
-		// explicit reference.
-		let _ = Mutex::new(());
+		.expect_err("a shared private address must be refused without the opt-in");
+		assert!(matches!(err, OidcError::JwksUriOffScope(_)), "{err:?}");
+	}
+
+	/// The JWKS URL is on the discovery host itself and that host is private:
+	/// refused without the opt-in.
+	#[tokio::test]
+	async fn a_jwks_uri_on_a_private_discovery_host_is_refused_without_opt_in() {
+		let resolver = stub(&[("idp.example", "10.0.0.5")]);
+		let err = super::super::super::ensure_jwks_uri_in_scope_for_test(
+			&jwks_url("idp.example"),
+			false,
+			&*resolver as &dyn NameResolver,
+		)
+		.await
+		.expect_err("a private jwks_uri on the discovery host must be refused");
+		assert!(matches!(err, OidcError::JwksUriOffScope(_)), "{err:?}");
+	}
+
+	#[tokio::test]
+	async fn a_private_address_shared_with_the_discovery_host_is_accepted_with_opt_in() {
+		let resolver = stub(&[
+			("idp.example", "10.0.0.5"),
+			("keys.idp.example", "10.0.0.5"),
+		]);
+		super::super::super::ensure_jwks_uri_in_scope_for_test(
+			&jwks_url("keys.idp.example"),
+			true,
+			&*resolver as &dyn NameResolver,
+		)
+		.await
+		.expect("explicit opt-in admits the shared private address");
 	}
 }

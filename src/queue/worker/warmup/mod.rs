@@ -148,6 +148,22 @@ impl Worker {
 		warmup.give_back(group, Sender::of(envelope).as_str(), unoffered, now);
 	}
 
+	/// Give back `count` recipients of `envelope` that were granted and left
+	/// for another transaction, so the retry takes its own grant and the cap
+	/// is not charged twice for the same recipient.
+	pub(super) fn give_back_granted(
+		&self,
+		envelope: &Envelope,
+		group: Group,
+		count: usize,
+		now: u64,
+	) {
+		let Some(warmup) = &self.warmup else {
+			return;
+		};
+		warmup.give_back(group, Sender::of(envelope).as_str(), count, now);
+	}
+
 	/// When the cap a waiting recipient waits for opens for `sender`, while
 	/// it is closed; `None` when it is open, gone, or the recipient does not
 	/// wait for one.

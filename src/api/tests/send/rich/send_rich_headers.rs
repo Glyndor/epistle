@@ -2,6 +2,7 @@
 //! ones it refuses to let a caller set.
 
 use super::send_rich::{queued, send};
+use crate::storage::FsSpool;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 
@@ -73,6 +74,54 @@ async fn headers_that_would_override_the_message_are_refused() {
 		assert_eq!(status, StatusCode::BAD_REQUEST, "{name} must be refused");
 		assert_eq!(code, "invalid_input", "{name}");
 	}
+}
+
+#[tokio::test]
+async fn header_names_outside_ascii_are_refused() {
+	for name in ["a€", "€", "😀"] {
+		let (status, code) = refused("headers", json!({ name: "v" })).await;
+		assert_eq!(status, StatusCode::BAD_REQUEST, "{name}");
+		assert_eq!(code, "invalid_input", "{name}");
+	}
+}
+
+#[tokio::test]
+async fn recipients_keep_their_first_place_across_lists() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let (status, body) = send(
+		dir.path(),
+		json!({
+			"to": ["First@elsewhere.example", "second@elsewhere.example"],
+			"cc": ["SECOND@elsewhere.example", "third@elsewhere.example"],
+			"bcc": ["first@elsewhere.example", "FOURTH@elsewhere.example"],
+			"text": "x"
+		}),
+	)
+	.await;
+	assert_eq!(status, StatusCode::OK, "{body}");
+	let (recipients, _) = queued(dir.path());
+	assert_eq!(
+		recipients,
+		[
+			"first@elsewhere.example",
+			"second@elsewhere.example",
+			"third@elsewhere.example",
+			"fourth@elsewhere.example"
+		]
+	);
+}
+
+#[tokio::test]
+async fn a_long_recipient_list_is_refused() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let recipients: Vec<String> = (0..20_000)
+		.map(|index| format!("recipient{index}@elsewhere.example"))
+		.collect();
+	let (status, body) = send(dir.path(), json!({"to": recipients, "text": "x"})).await;
+	assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+	assert_eq!(body["error"]["code"], "invalid_input");
+	let spool = FsSpool::open(dir.path()).expect("spool");
+	assert!(spool.list().expect("list").is_empty());
 }
 
 #[tokio::test]

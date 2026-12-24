@@ -1,7 +1,7 @@
 //! IMAP METADATA command handlers (RFC 5464). Server-level annotations use an
 //! empty mailbox name; mailbox annotations require an existing mailbox.
 
-use crate::imap::metadata;
+use crate::imap::metadata::{self, MAX_VALUE_OCTETS, SetError};
 use crate::imap::session::commands::utf8::astring;
 
 use super::super::mailbox;
@@ -64,11 +64,16 @@ impl Session {
 				return Output::text(format!("{tag} BAD [CLIENTBUG] invalid entry name\r\n"));
 			}
 		}
-		for (entry, value) in items {
-			if metadata::set(&self.data_dir, &account, mailbox, entry, value.as_deref()).is_err() {
-				return Output::text(format!("{tag} NO [SERVERBUG] SETMETADATA failed\r\n"));
+		let response = match metadata::set_all(&self.data_dir, &account, mailbox, items) {
+			Ok(()) => format!("{tag} OK SETMETADATA completed\r\n"),
+			Err(SetError::ValueTooLarge) => format!(
+				"{tag} NO [METADATA MAXSIZE {MAX_VALUE_OCTETS}] annotation value too large\r\n"
+			),
+			Err(SetError::TooMany) => {
+				format!("{tag} NO [METADATA TOOMANY] too many annotations\r\n")
 			}
-		}
-		Output::text(format!("{tag} OK SETMETADATA completed\r\n"))
+			Err(SetError::Io(_)) => format!("{tag} NO [SERVERBUG] SETMETADATA failed\r\n"),
+		};
+		Output::text(response)
 	}
 }

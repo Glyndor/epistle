@@ -189,12 +189,15 @@ struct Watch {
 /// spawns it on `serve` startup and lets it run until shutdown.
 pub struct FileWatcher {
 	watches: Vec<Watch>,
-	/// Last fingerprint successfully applied. `None` means "the file
-	/// was absent at the last poll".
+	/// Fingerprint of each file as the store last applied it. `None` is the
+	/// absent file, applied as the empty state. A watched file with no entry
+	/// has not been applied yet: the first pass applies it.
 	last: HashMap<PathBuf, Option<Fingerprint>>,
-	/// Last fingerprint we already warned about. A repeated bad poll
-	/// with the same fingerprint stays silent; a brand-new bad version
-	/// logs once. Cleared on a successful apply.
+	/// The version that failed to parse last, per file. It is not parsed
+	/// again until the file changes, and it is never published as loaded.
+	rejected: HashMap<PathBuf, Fingerprint>,
+	/// The fingerprint last warned about for each file, so a version that
+	/// keeps failing logs one warning.
 	last_warned: HashMap<PathBuf, Option<Fingerprint>>,
 	store: Arc<AccountStore>,
 	/// Optional hot-reload target for `api_keys.toml`. `None` means the
@@ -280,9 +283,9 @@ impl From<ReloadKind> for PollTarget {
 
 impl FileWatcher {
 	/// Build a watcher over the dynamic-store files under `data_dir`.
-	/// The `last` map is seeded with the fingerprint the server saw at
-	/// startup, so the first poll only fires when the file moved
-	/// between `AccountStore::open` and the first poll.
+	/// Nothing is applied yet: the first pass (the first `poll`, or the
+	/// start in `spawn`) applies each file, so a change made after
+	/// `AccountStore::open` is not missed.
 	pub fn new(data_dir: PathBuf, store: Arc<AccountStore>) -> Self {
 		let watches = vec![
 			Watch {
@@ -310,17 +313,11 @@ impl FileWatcher {
 				kind: ReloadKind::Warmup,
 			},
 		];
-		let mut last = HashMap::with_capacity(watches.len());
-		let mut last_warned = HashMap::with_capacity(watches.len());
-		for watch in &watches {
-			let fp = fingerprint(&watch.path);
-			last.insert(watch.path.clone(), fp);
-			last_warned.insert(watch.path.clone(), None);
-		}
 		FileWatcher {
 			watches,
-			last,
-			last_warned,
+			last: HashMap::new(),
+			rejected: HashMap::new(),
+			last_warned: HashMap::new(),
 			store,
 			api_keys: None,
 			warmup: None,
@@ -354,9 +351,6 @@ impl FileWatcher {
 				path: self.data_dir.join(name),
 				kind: ReloadKind::State(name),
 			};
-			self.last
-				.insert(watch.path.clone(), fingerprint(&watch.path));
-			self.last_warned.insert(watch.path.clone(), None);
 			self.watches.push(watch);
 		}
 		self.state = Some(reloader);
@@ -376,12 +370,7 @@ impl FileWatcher {
 	/// per-file events the cycle produced; the server spawns this in a
 	/// loop and ignores the return value.
 	pub fn poll(&mut self) -> PollReport {
-		let watches: Vec<Watch> = self.watches.clone();
-		let mut report = PollReport::default();
-		for watch in &watches {
-			let event = self.poll_one(watch);
-			report.events.push(event);
-		}
+		let report = self.scan();
 		// One status write per poll that loaded something, and a bare
 		// mtime update on every other poll, so the CLI sees both what
 		// is loaded and that the server is still polling.
@@ -397,95 +386,77 @@ impl FileWatcher {
 		report
 	}
 
+	/// Check every watched file once and apply the ones that moved.
+	fn scan(&mut self) -> PollReport {
+		let watches: Vec<Watch> = self.watches.clone();
+		let mut report = PollReport::default();
+		for watch in &watches {
+			report.events.push(self.poll_one(watch));
+		}
+		report
+	}
+
 	fn poll_one(&mut self, watch: &Watch) -> PollEvent {
 		let target = watch.kind.into();
 		let current = fingerprint(&watch.path);
-		let previous = self.last.get(&watch.path).copied().flatten();
-		match current {
-			Some(now) => {
-				if previous == Some(now) {
-					// Fingerprint unchanged: nothing to do. The warning
-					// tracker is left as-is so a recovered file we
-					// already complained about gets one chance to log
-					// if it persists across versions.
-					if self.last_warned.get(&watch.path).copied().flatten() != previous {
-						self.last_warned.insert(watch.path.clone(), previous);
-					}
-					return PollEvent::Unchanged(target);
+		let applied = self.last.get(&watch.path).copied();
+		if applied == Some(current) {
+			return match current {
+				Some(_) => PollEvent::Unchanged(target),
+				None => PollEvent::Absent(target),
+			};
+		}
+		if current.is_some() && self.rejected.get(&watch.path).copied() == current {
+			// This version already failed to parse: wait for the file to change.
+			return PollEvent::Unchanged(target);
+		}
+		let first_pass = applied.is_none();
+		match watch.kind.apply(&self.store, self.targets(), &watch.path) {
+			Ok(()) => {
+				self.last.insert(watch.path.clone(), current);
+				self.rejected.remove(&watch.path);
+				self.last_warned.remove(&watch.path);
+				if first_pass {
+					tracing::debug!(
+						target: "epistle::directory_store::file_watcher",
+						file = watch.kind.label(),
+						"applied dynamic-store file at start",
+					);
+				} else {
+					tracing::info!(
+						target: "epistle::directory_store::file_watcher",
+						file = watch.kind.label(),
+						"reloaded dynamic-store file",
+					);
 				}
-				// File moved: read, parse, swap. The store reads the
-				// file under the lock its writers take, so the swap
-				// cannot carry a state older than the last write.
-				match watch.kind.apply(&self.store, self.targets(), &watch.path) {
-					Ok(()) => {
-						self.last.insert(watch.path.clone(), Some(now));
-						self.last_warned.insert(watch.path.clone(), None);
-						tracing::info!(
-							target: "epistle::directory_store::file_watcher",
-							file = watch.kind.label(),
-							"reloaded dynamic-store file",
-						);
-						PollEvent::Loaded(target)
-					}
-					Err(error) => {
-						// Record the bad fingerprint as the file's
-						// current identity so the next poll with the
-						// exact same content reports `Unchanged`
-						// instead of `BadParse` again. The warning
-						// is logged exactly once per bad version.
-						self.last.insert(watch.path.clone(), Some(now));
-						let already_warned =
-							self.last_warned.get(&watch.path).copied().flatten() == Some(now);
-						if !already_warned {
-							match &error {
-								StoreError::Io(io) => tracing::warn!(
-									target: "epistle::directory_store::file_watcher",
-									file = watch.kind.label(),
-									%io,
-									"cannot read dynamic-store file for reload",
-								),
-								_ => tracing::warn!(
-									target: "epistle::directory_store::file_watcher",
-									file = watch.kind.label(),
-									%error,
-									"dynamic-store file failed to parse; running directory is unchanged",
-								),
-							}
-							self.last_warned.insert(watch.path.clone(), Some(now));
-						}
-						PollEvent::BadParse(target)
-					}
-				}
+				PollEvent::Loaded(target)
 			}
-			None => {
-				// File absent. Treat the absence as the empty
-				// configuration: the store reloads from an empty
-				// payload, the directory rebuild reflects it.
-				if previous.is_none() {
-					// Still absent: no-op.
-					return PollEvent::Absent(target);
+			Err(error) => {
+				// A version that does not parse is kept apart. An I/O or lock
+				// failure leaves `last` alone, so the next poll tries it again.
+				if let Some(now) = current
+					&& !matches!(error, StoreError::Io(_))
+				{
+					self.rejected.insert(watch.path.clone(), now);
 				}
-				match watch.kind.apply(&self.store, self.targets(), &watch.path) {
-					Ok(()) => {
-						self.last.insert(watch.path.clone(), None);
-						self.last_warned.insert(watch.path.clone(), None);
-						tracing::info!(
+				if self.last_warned.get(&watch.path).copied() != Some(current) {
+					match &error {
+						StoreError::Io(io) => tracing::warn!(
 							target: "epistle::directory_store::file_watcher",
 							file = watch.kind.label(),
-							"reloaded dynamic-store file (now absent)",
-						);
-						PollEvent::Loaded(target)
-					}
-					Err(error) => {
-						tracing::warn!(
+							%io,
+							"cannot read dynamic-store file for reload",
+						),
+						_ => tracing::warn!(
 							target: "epistle::directory_store::file_watcher",
 							file = watch.kind.label(),
 							%error,
-							"cannot apply absent dynamic-store file; running directory is unchanged",
-						);
-						PollEvent::BadParse(target)
+							"dynamic-store file failed to apply; running directory is unchanged",
+						),
 					}
+					self.last_warned.insert(watch.path.clone(), current);
 				}
+				PollEvent::BadParse(target)
 			}
 		}
 	}
@@ -495,9 +466,10 @@ impl FileWatcher {
 	/// `JoinHandle` for callers that want to await the loop on
 	/// graceful shutdown.
 	pub fn spawn(mut self, interval: Duration) -> tokio::task::JoinHandle<()> {
-		// Publish what the server loaded at startup before the first
-		// poll, so a CLI write in the first interval has a status to
-		// wait on instead of reading the server as absent.
+		// Apply every watched file first, then publish what the store holds,
+		// so a CLI write in the first interval has a status to wait on and the
+		// status never carries a file that was not applied.
+		self.scan();
 		self.write_status();
 		tokio::spawn(async move {
 			let mut ticker = tokio::time::interval(interval);
@@ -569,8 +541,9 @@ impl FileWatcher {
 	fn write_status(&self) {
 		let mut status = ReloadStatus::default();
 		for watch in &self.watches {
-			let loaded = self.last.get(&watch.path).copied().flatten();
-			status.files.insert(watch.kind.label().to_string(), loaded);
+			if let Some(loaded) = self.last.get(&watch.path) {
+				status.files.insert(watch.kind.label().to_string(), *loaded);
+			}
 		}
 		let path = self.status_path();
 		if let Err(error) = reload_status::write(&path, &status) {

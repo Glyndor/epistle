@@ -11,7 +11,7 @@ use std::collections::HashMap;
 
 use super::super::Session;
 use super::super::commands::codes;
-use super::super::fetch::store::collect_mailbox_keywords;
+use super::super::fetch::store::{added_keywords, collect_mailbox_keywords};
 use super::super::mailbox::{Snapshot, render_flags};
 use super::super::state::State;
 use super::select::flags_line_for;
@@ -76,10 +76,7 @@ fn changes(known: &Snapshot, fresh: &Snapshot, uidonly: bool) -> String {
 	}
 	let known_keywords = collect_mailbox_keywords(known);
 	let fresh_keywords = collect_mailbox_keywords(fresh);
-	if fresh_keywords
-		.iter()
-		.any(|name| !known_keywords.iter().any(|k| k.eq_ignore_ascii_case(name)))
-	{
+	if !added_keywords(&known_keywords, &fresh_keywords).is_empty() {
 		response.push_str(&format!("* {}", flags_line_for(&fresh_keywords)));
 	}
 	for (index, (before, now)) in survivors.iter().enumerate() {

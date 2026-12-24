@@ -16,6 +16,16 @@ impl Directory {
 		self
 	}
 
+	/// Name the accounts held outside LDAP (static, dynamic and SQL). The
+	/// LDAP fallback never signs in as one of them.
+	pub fn with_local_accounts(mut self, names: impl IntoIterator<Item = String>) -> Self {
+		self.local_accounts = names
+			.into_iter()
+			.map(|name| name.to_ascii_lowercase())
+			.collect();
+		self
+	}
+
 	/// Attach the shared metrics handle so every password-based
 	/// authentication attempt bumps `auth_login_succeeded` /
 	/// `auth_login_failed`. The structured tracing event is always emitted

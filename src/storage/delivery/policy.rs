@@ -56,7 +56,7 @@ impl LocalDelivery {
 		});
 		if refused > 0 && self.may_say("forward-policy", account) {
 			tracing::warn!(
-				account,
+				account = %crate::log_id::account(account),
 				refused,
 				"the forwarding policy does not let this account forward to some addresses; they were not forwarded and the message was kept"
 			);
@@ -88,7 +88,7 @@ impl LocalDelivery {
 		}
 		if self.may_say("forward-limit", account) {
 			tracing::warn!(
-				account,
+				account = %crate::log_id::account(account),
 				"the account's forwarding limit is spent; the copies were not forwarded and the message was kept"
 			);
 		}
@@ -130,7 +130,7 @@ impl LocalDelivery {
 		if size > crate::managesieve::store::MAX_SCRIPT_BYTES as u64 {
 			if self.may_say("sieve-size", account) {
 				tracing::warn!(
-					account,
+					account = %crate::log_id::account(account),
 					size,
 					"the account's Sieve filter is over the size limit; it was not run"
 				);
@@ -147,7 +147,7 @@ impl LocalDelivery {
 			// goes to INBOX, and the owner is told why their filter is idle.
 			if self.may_say("sieve-parse", account) {
 				tracing::warn!(
-					account,
+					account = %crate::log_id::account(account),
 					"the account's Sieve filter could not be read as a Sieve script; it was not run and mail goes to INBOX. Save a corrected script"
 				);
 			}
@@ -165,7 +165,7 @@ impl LocalDelivery {
 		let outcome = crate::sieve::interp::evaluate(&commands, &parsed);
 		if outcome.aborted && self.may_say("sieve-aborted", account) {
 			tracing::warn!(
-				account,
+				account = %crate::log_id::account(account),
 				redirects_dropped = outcome.dropped.redirects,
 				reject_dropped = outcome.dropped.reject,
 				vacation_dropped = outcome.dropped.vacation,
@@ -181,14 +181,14 @@ impl LocalDelivery {
 			}
 			if self.may_say("sieve-truncated", account) {
 				tracing::warn!(
-					account,
+					account = %crate::log_id::account(account),
 					"a Sieve test of the account's filter looked at part of a message only (the first mebibyte of the body, the first 10 000 headers, or the first mebibyte or thousand values of the headers of a lookup); a rule that matches text past that did not see it"
 				);
 			}
 		}
 		if outcome.pattern_over_caps && self.may_say("sieve-pattern", account) {
 			tracing::warn!(
-				account,
+				account = %crate::log_id::account(account),
 				max_chars = crate::sieve::MAX_PATTERN_CHARS,
 				max_wildcards = crate::sieve::MAX_WILDCARDS,
 				"the account's Sieve filter has a :matches key over the length or wildcard limit; its test is false and the rest of the script ran, but from that test on the run keeps the message instead of discarding or rejecting it. Shorten the key"
@@ -196,7 +196,7 @@ impl LocalDelivery {
 		}
 		if outcome.fileinto_over_limit > 0 && self.may_say("sieve-fileinto", account) {
 			tracing::warn!(
-				account,
+				account = %crate::log_id::account(account),
 				ignored = outcome.fileinto_over_limit,
 				limit = crate::sieve::interp::MAX_FILEINTO,
 				"the account's Sieve filter files into folders beyond the limit of folders for one message; those were not carried out"
@@ -204,7 +204,7 @@ impl LocalDelivery {
 		}
 		if outcome.redirects_over_limit > 0 && self.may_say("sieve-redirects", account) {
 			tracing::warn!(
-				account,
+				account = %crate::log_id::account(account),
 				ignored = outcome.redirects_over_limit,
 				limit = crate::sieve::interp::MAX_REDIRECTS,
 				"the account's Sieve filter asked for redirects beyond the limit; they were not forwarded"

@@ -221,6 +221,11 @@ impl Server {
 				Action::Deliver(reply, message) => {
 					self.deliver(&mut stream, &mut session, peer, reply, message)
 						.await?;
+					// The account may have been withdrawn while the message
+					// was being checked; `deliver` then handed nothing on.
+					if self.account_withdrawn(&session) {
+						return end_withdrawn(&mut stream, session).await;
+					}
 				}
 				Action::UpgradeTls(reply) => {
 					let Some(upgraded) = self.upgrade_tls(stream, &mut session, &reply).await?

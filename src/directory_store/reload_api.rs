@@ -45,6 +45,17 @@ pub(super) fn read_state(path: &Path) -> Result<String, StoreError> {
 	}
 }
 
+/// Read the file at `path` for a reload the way the store's `open` reads
+/// it: `None` when the file is absent, and the text of a file that exists,
+/// even an empty one (which then fails to parse).
+fn read_existing(path: &Path) -> Result<Option<String>, StoreError> {
+	match std::fs::read_to_string(path) {
+		Ok(text) => Ok(Some(text)),
+		Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+		Err(error) => Err(StoreError::Io(error)),
+	}
+}
+
 impl AccountStore {
 	/// The path of a dynamic-store file under the store's data directory.
 	pub(super) fn dynamic_file(&self, name: &str) -> PathBuf {
@@ -121,9 +132,11 @@ impl AccountStore {
 		let path = self.dynamic_file("masked.json");
 		let mut mirror = self.masked.write().expect("masked lock");
 		let _lock = Self::lock_of(&path)?;
-		let text = read_state(&path)?;
-		let parsed: super::masked::MaskedFile =
-			serde_json::from_str(&text).map_err(|error| StoreError::Invalid(error.to_string()))?;
+		let parsed: super::masked::MaskedFile = match read_existing(&path)? {
+			Some(text) => serde_json::from_str(&text)
+				.map_err(|error| StoreError::Invalid(error.to_string()))?,
+			None => super::masked::MaskedFile::default(),
+		};
 		mirror.replace_entries(parsed.addresses);
 		drop(mirror);
 		drop(_lock);
@@ -138,18 +151,11 @@ impl AccountStore {
 	pub fn reload_disabled_aliases(&self) -> Result<(), StoreError> {
 		let path = self.dynamic_file("aliases.json");
 		let _lock = Self::lock_of(&path)?;
-		let text = read_state(&path)?;
-		let parsed: super::aliases::DisabledAliasesFile =
-			serde_json::from_str(&text).map_err(|error| StoreError::Invalid(error.to_string()))?;
-		let lower = parsed
-			.addresses
-			.into_iter()
-			.map(|address| address.to_ascii_lowercase())
-			.collect();
+		let disabled = super::aliases::read_disabled(&path)?;
 		self.aliases_disabled
 			.write()
 			.expect("aliases lock")
-			.replace_disabled(lower);
+			.replace_disabled(disabled);
 		drop(_lock);
 		self.rebuild_directory();
 		Ok(())

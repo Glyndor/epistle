@@ -1,5 +1,7 @@
 //! IMAP EXPUNGE and UID EXPUNGE (RFC 9051 §6.4.5, RFC 4315).
 
+use std::collections::HashSet;
+
 use super::super::super::command::SequenceSet;
 use super::super::commands::codes::uid_set;
 use super::super::mailbox::Flag;
@@ -68,10 +70,11 @@ impl Session {
 			.map(|m| m.uid)
 			.filter(|uid| sequence.contains(*uid, max_uid, &saved))
 			.collect();
+		let selected: HashSet<u32> = uids.iter().copied().collect();
 		// The UIDs actually removed are the in-set ones flagged \Deleted.
 		let deleted_uids: Vec<u32> = snapshot
 			.messages()
-			.filter(|m| m.flags.contains(&Flag::Deleted) && uids.contains(&m.uid))
+			.filter(|m| m.flags.contains(&Flag::Deleted) && selected.contains(&m.uid))
 			.map(|m| m.uid)
 			.collect();
 		match snapshot.expunge_uids(&uids) {

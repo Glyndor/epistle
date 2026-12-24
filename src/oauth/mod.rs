@@ -33,6 +33,8 @@ pub struct OauthVerifier {
 	audience: String,
 	source: KeySource,
 	policy: identity::IdentityPolicy,
+	/// The data directory whose revocation list a token of the built-in server is checked against.
+	revocations: Option<std::path::PathBuf>,
 }
 
 /// Why a verifier could not be built.
@@ -70,6 +72,7 @@ impl OauthVerifier {
 				public_key,
 			},
 			policy: identity::IdentityPolicy::default(),
+			revocations: None,
 		})
 	}
 
@@ -86,7 +89,14 @@ impl OauthVerifier {
 			audience: audience.into(),
 			source: KeySource::Jwks(Arc::new(RwLock::new(keys))),
 			policy: identity::IdentityPolicy::default(),
+			revocations: None,
 		}
+	}
+
+	/// Set the data directory used to check revocation of this server's tokens.
+	pub fn with_revocations(mut self, data_dir: impl Into<std::path::PathBuf>) -> Self {
+		self.revocations = Some(data_dir.into());
+		self
 	}
 
 	/// Set what the operator declares about the identity provider: whether it
@@ -154,6 +164,15 @@ impl OauthVerifier {
 	/// Verify a bearer token and say who it names. A refusal is logged with
 	/// its reason and nothing taken from the token.
 	pub fn verify_identity(&self, token: &str, now_secs: u64) -> Option<Verified> {
+		self.verified_claims(token, now_secs)
+			.map(|(verified, _)| verified)
+	}
+
+	fn verified_claims(
+		&self,
+		token: &str,
+		now_secs: u64,
+	) -> Option<(Verified, crate::jwt::Claims)> {
 		let claims = match self.validate(token, now_secs) {
 			Ok(claims) => claims,
 			// A client that keeps its old token is routine, not a fault.
@@ -167,12 +186,38 @@ impl OauthVerifier {
 			}
 		};
 		match self.policy.identity(&claims) {
-			Ok(verified) => Some(verified),
+			Ok(verified) => Some((verified, claims)),
 			Err(refusal) => {
 				tracing::warn!("bearer token refused: {}", refusal.reason());
 				None
 			}
 		}
+	}
+
+	/// [`Self::verify_identity`] for a client that signs in to a mail
+	/// protocol. A token of epistle's own authorization server must also
+	/// hold every scope of `needed` and not be revoked; without a
+	/// revocation list to ask, it is refused. A token of an external
+	/// provider carries no scope of epistle's and is judged by its identity.
+	pub(crate) fn verify_login(
+		&self,
+		token: &str,
+		now_secs: u64,
+		needed: &[crate::api::api_keys::Scope],
+	) -> Option<Verified> {
+		let (verified, claims) = self.verified_claims(token, now_secs)?;
+		if self.policy.own_tokens {
+			let opens = self.revocations.as_deref().is_some_and(|dir| {
+				crate::api::oauth::opens_session(&claims, dir, now_secs, needed)
+			});
+			if !opens {
+				tracing::info!(
+					"bearer token refused: it is revoked or lacks the scope of this protocol"
+				);
+				return None;
+			}
+		}
+		Some(verified)
 	}
 
 	fn validate(&self, token: &str, now_secs: u64) -> Result<crate::jwt::Claims, Invalid> {

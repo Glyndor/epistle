@@ -46,7 +46,10 @@ impl Session {
 				.iter()
 				.any(|target| scopes.refuses_sender(sender, target))
 				.then(|| {
-					tracing::info!(%recipient, "refused at RCPT: the sender is on a deny list");
+					tracing::info!(
+						recipient = %recipient_pseudonym(recipient, resolution),
+						"refused at RCPT: the sender is on a deny list"
+					);
 					Reply::single(550, "5.7.1 sender not accepted for this recipient")
 				}),
 			Some(account) => scopes
@@ -57,12 +60,22 @@ impl Session {
 				)
 				.then(|| {
 					tracing::info!(
-						%recipient,
+						recipient = %recipient_pseudonym(recipient, resolution),
 						account = %crate::log_id::account(account),
 						"refused at RCPT: the recipient is on a deny list"
 					);
 					Reply::single(550, "5.7.1 sending to this recipient is not allowed")
 				}),
 		}
+	}
+}
+
+/// The pseudonym of the account `recipient` resolves to, or of the address
+/// itself when it resolves to no account, so a log line never names a local
+/// mailbox in clear.
+fn recipient_pseudonym(recipient: &Address, resolution: &Resolution) -> String {
+	match resolution {
+		Resolution::Account(account) => crate::log_id::account(account),
+		_ => crate::log_id::account(&recipient.to_string()),
 	}
 }

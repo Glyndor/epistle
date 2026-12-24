@@ -9,6 +9,8 @@ use super::objects;
 use super::state;
 use crate::api::api_keys::Scope;
 
+mod patch;
+
 /// `Email/copy` (RFC 8620 section 5.4): copy messages from an accessible
 /// source account into the destination account, leaving the source intact.
 pub(super) fn email_copy(
@@ -100,8 +102,8 @@ fn copy_email(
 	}))
 }
 
-/// `Email/set` (RFC 8621 §4.6): apply keyword updates (mark read/flagged etc.).
-/// Only full `keywords` replacement on `update` is supported so far.
+/// `Email/set` (RFC 8621 §4.6): create, update and destroy. An update
+/// changes `keywords` and `mailboxIds`, whole or by patch path.
 pub(super) fn email_set(
 	state: &ApiState,
 	principal: &Principal,
@@ -290,7 +292,7 @@ fn destroy_email(data_dir: &std::path::Path, account: &str, id: &str) -> Result<
 	Err("notFound")
 }
 
-/// Apply a `keywords` replacement to a message, mapping JMAP keywords to IMAP
+/// Apply one `Email/set` update to a message, mapping JMAP keywords to IMAP
 /// flags. Returns a JMAP SetError type string on failure.
 fn apply_email_update(
 	state: &ApiState,
@@ -299,13 +301,9 @@ fn apply_email_update(
 	patch: &Value,
 	lessons: &mut crate::antispam::training_queue::LessonBudget,
 ) -> Result<(), &'static str> {
-	use crate::imap::mailbox::{self, Flag};
+	use crate::imap::mailbox;
 	let uuid = uuid::Uuid::parse_str(id).map_err(|_| "notFound")?;
-	let target = patch
-		.get("mailboxIds")
-		.and_then(Value::as_object)
-		.and_then(|m| m.iter().find(|(_, v)| v.as_bool() == Some(true)))
-		.map(|(name, _)| name.clone());
+	let patch = patch::EmailPatch::parse(patch)?;
 
 	let data_dir = state.data_dir();
 	let crypto = state.crypto();
@@ -333,24 +331,8 @@ fn apply_email_update(
 			.by_sequence(sequence)
 			.ok_or_else(|| std::io::Error::other("no such message"))
 			.and_then(|m| snapshot.read(m));
-		let flags: Vec<Flag> = match patch.get("keywords").and_then(Value::as_object) {
-			Some(kw) => {
-				let mut out: Vec<Flag> = Vec::new();
-				for (keyword, set) in kw {
-					if set.as_bool() != Some(true) {
-						continue;
-					}
-					out.push(keyword_to_flag(keyword)?);
-				}
-				// Same per-message cap IMAP STORE / APPEND enforce;
-				// refusing here keeps the three paths consistent.
-				if mailbox::count_keywords(&out).is_none() {
-					return Err("invalidProperties");
-				}
-				out
-			}
-			None => current_flags.clone(),
-		};
+		let flags = patch.flags(&current_flags)?;
+		let target = patch.target_mailbox(&source)?;
 		// A different target mailbox means move (append there, drop here).
 		if let Some(target) = &target
 			&& !target.eq_ignore_ascii_case(&source)
@@ -371,8 +353,9 @@ fn apply_email_update(
 				&& result.is_ok()
 			{
 				let keyword = patch
-					.get("keywords")
-					.and_then(|_| crate::imap::junk_trainer::junk_signal(&current_flags, &flags));
+					.sets_keywords()
+					.then(|| crate::imap::junk_trainer::junk_signal(&current_flags, &flags))
+					.flatten();
 				let moved = crate::imap::junk_moves::move_signal_for(
 					&crate::imap::special_use::Roles::load(data_dir, account),
 					&source,
@@ -396,7 +379,7 @@ fn apply_email_update(
 			}
 			return result;
 		}
-		if patch.get("keywords").is_some() {
+		if patch.sets_keywords() {
 			let updated = snapshot
 				.store_flags(sequence, flags)
 				.map_err(|_| "serverFail")?;
@@ -423,7 +406,8 @@ fn apply_email_update(
 /// Map a JMAP keyword to an IMAP flag, or `Err` for unsupported keywords.
 ///
 /// The four fixed JMAP keywords (`$seen`, `$answered`, `$flagged`, `$draft`)
-/// map to the matching IMAP system flags. Any other `$keyword` token is
+/// map to the matching IMAP system flags, in any letter case: keywords are
+/// case-insensitive (RFC 8621 section 4.1.1). Any other `$keyword` token is
 /// validated against the IMAP atom rules (see
 /// [`crate::imap::keyword::validate`]) and turned into a [`Flag::Keyword`]
 /// when valid; an invalid token returns `Err` so the caller can refuse
@@ -431,7 +415,7 @@ fn apply_email_update(
 /// flag the client sent.
 fn keyword_to_flag(keyword: &str) -> Result<crate::imap::mailbox::Flag, &'static str> {
 	use crate::imap::mailbox::Flag;
-	match keyword {
+	match keyword.to_ascii_lowercase().as_str() {
 		"$seen" => Ok(Flag::Seen),
 		"$answered" => Ok(Flag::Answered),
 		"$flagged" => Ok(Flag::Flagged),

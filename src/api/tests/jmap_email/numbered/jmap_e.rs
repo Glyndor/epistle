@@ -9,7 +9,7 @@ use tower::ServiceExt;
 
 /// POST a raw body, optionally setting a request `Content-Type`, and parse the
 /// JSON response — exercises JMAP blob upload's media-type handling.
-async fn post_raw_ct(
+pub(super) async fn post_raw_ct(
 	app: &Router,
 	path: &str,
 	token: Option<&str>,

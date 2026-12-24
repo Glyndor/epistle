@@ -201,7 +201,15 @@ fn run(
 				}
 				// vacation (RFC 5230): autoresponse alongside normal delivery
 				// (does not cancel the implicit keep).
-				"vacation" => outcome.vacation = parse_vacation(args),
+				"vacation" => {
+					// As `discard`: a run that may be wrong about the message
+					// sends no reply for it.
+					if vars.pattern_over_caps() {
+						outcome.keep = true;
+					} else {
+						outcome.vacation = parse_vacation(args);
+					}
+				}
 				"fileinto" => {
 					if let Some(target) = first_str(args) {
 						let folder = vars.expand(&target);
@@ -241,7 +249,11 @@ fn run(
 						if vars.exhausted() {
 							return true;
 						}
-						if !outcome
+						if vars.pattern_over_caps() {
+							// As `discard`: no copy leaves for a message the run
+							// may be wrong about, and it is kept.
+							outcome.keep = true;
+						} else if !outcome
 							.redirects
 							.iter()
 							.any(|t| t.eq_ignore_ascii_case(&target))

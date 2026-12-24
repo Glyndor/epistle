@@ -25,6 +25,7 @@ use std::time::SystemTime;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 
+use super::caldav_filter::{MAX_QUERY_WORK, MAX_REQUEST_WORK, TooMuchWork};
 use super::path;
 use super::reply::{Added, Reply};
 use super::report_bounds::{
@@ -198,6 +199,9 @@ async fn collect_cards_filtered(
 	let Ok(mut dir) = tokio::fs::read_dir(collection).await else {
 		return;
 	};
+	// One budget for the whole request: every card draws from it, so the
+	// per-card bound cannot be multiplied by the size of the address book.
+	let mut request_left = MAX_REQUEST_WORK;
 	while let Ok(Some(child)) = dir.next_entry().await {
 		let Ok(kind) = child.file_type().await else {
 			continue;
@@ -237,8 +241,28 @@ async fn collect_cards_filtered(
 		// Apply the filter. An empty filter (no `prop-filter`
 		// children) is a no-op, so the call is cheap.
 		let text = String::from_utf8_lossy(&bytes);
-		if !super::carddav_filter::matches(filter, &text) {
-			continue;
+		// A card gets the smaller of its own bound and what the request
+		// has left, and pays for what it spends.
+		let mut left = request_left.min(MAX_QUERY_WORK);
+		let granted = left;
+		let verdict = super::carddav_filter::matches(filter, &text, &mut left);
+		request_left -= granted - left;
+		match verdict {
+			Ok(true) => {}
+			Ok(false) => continue,
+			Err(TooMuchWork::Budget) if granted < MAX_QUERY_WORK => {
+				// The request ran out of work, not the card: nothing after
+				// this point can be searched, so say the answer is cut short.
+				reply.truncated(request);
+				return;
+			}
+			Err(_) => {
+				// The card could not be judged: it holds more property
+				// lines than its bound, or the work ran out inside it. It
+				// is answered on its own instead of being left out.
+				reply.too_large(&href);
+				continue;
+			}
 		}
 		if reply.member(
 			&href,

@@ -354,7 +354,9 @@ pub(crate) fn reserved_remaining(data: &[u8], hostname: &str) -> Option<&'static
 	// When the reader finds no header section at all there is nothing it
 	// could take for a trust field, so there is nothing to refuse; a message
 	// with odd lines before its headers must not be refused for that alone.
-	let message = mail_parser::MessageParser::default().parse_headers(data)?;
+	let message = mail_parser::MessageParser::new()
+		.max_header_size(data.len().max(1024 * 1024))
+		.parse_headers(data)?;
 	for header in message.headers() {
 		let name = header.name();
 		let value = header.value().as_text().map(|cow| cow.as_bytes());

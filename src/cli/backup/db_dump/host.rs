@@ -98,9 +98,7 @@ pub fn split_url_password(url: &str) -> (String, Option<String>) {
 		return (url.to_string(), None);
 	};
 	let userinfo_password = parsed.password().map(|encoded| {
-		percent_encoding::percent_decode_str(encoded)
-			.decode_utf8_lossy()
-			.into_owned()
+		String::from_utf8_lossy(&crate::util::percent::decode(encoded)).into_owned()
 	});
 	if userinfo_password.is_some() {
 		let _ = parsed.set_password(None);

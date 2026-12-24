@@ -44,6 +44,28 @@ impl Directory {
 		!self.disabled.contains(&account) && !self.credential_reset.contains(&account)
 	}
 
+	/// The identifier `account` holds, `None` for an account without one (an
+	/// account of an external directory). A sign-in keeps it, read from the
+	/// directory that checked the credential. Accounts from SQL or LDAP carry
+	/// no identifier, so removing one is noticed at the next sign-in, not by
+	/// this check.
+	pub(crate) fn account_id(&self, account: &str) -> Option<crate::directory_store::AccountId> {
+		self.account_ids.get(&account.to_ascii_lowercase()).copied()
+	}
+
+	/// Whether a session that signed in as `account`, holding the identifier
+	/// `signed_in_as`, may go on: the account is live and is still the one
+	/// that signed in. A removed account, or another one created under its
+	/// name, holds another identifier or none. Every protocol that keeps a
+	/// session asks this against the current directory.
+	pub fn session_is_current(
+		&self,
+		account: &str,
+		signed_in_as: Option<crate::directory_store::AccountId>,
+	) -> bool {
+		self.account_is_live(account) && self.holds_identity(account, signed_in_as)
+	}
+
 	/// Attach the per-account protocol allowlist (account name → set of
 	/// protocols the account may authenticate through). Account names are
 	/// lowercased to match `credentials()`. An absent entry is

@@ -319,6 +319,11 @@ entirely inside them. What is outside is answered `404`, as if it did not
 exist, so a tenant cannot find out which names the others use. The global
 suppression list is refused to it with `403`. The per-route rules are in
 [Domain-confined API keys](configuration.md#domain-confined-api-keys-multi-tenancy).
+The administrator rule covers changes to an account (its data, its archive,
+its settings), not sending: a key with `send` confined to domains sends from
+any address of those domains, an administrator's included, because the
+operator gave it those domains to send for. `--account` ties a key to one
+account instead, and such a key cannot also be confined to domains.
 
 ## Authenticating
 
@@ -938,15 +943,15 @@ curl -s -X DELETE -H "Authorization: Bearer $KEY" "$API/api/v1/accounts/ana?queu
 | `GET`, `POST /api/v1/accounts` | List (not paged), create. A duplicate name or address is `400 invalid_input`, and so is a name that still has data on disk from an account that no longer exists (mailbox, blobs, correspondents, suppression list, app passwords, bound API keys): the message names what is left, and `epistle account purge-trace` clears it. Each listed account carries an optional `id`, its internal identifier (a UUID); it is left out for an account that has none yet (an account of the SQL or LDAP directory gets one when a load of the directory first lists it), and no request takes it |
 | `DELETE /api/v1/accounts/{name}` | Removes the account and its data. Only accounts made through the API; one declared in the configuration file is `404 no such dynamic account`. A suspended account is removed only by a key that is not confined (see [Suspending an account](#suspending-an-account)). The removal runs to its end even if the client goes away. A removal that finishes writes `account.removed` on `epistle::api::audit`. One that stops after it began to clear the account, because a step failed or the server dropped the task, writes `account.removal_incomplete` instead: the account may still exist, and running the removal again takes it over. |
 | `PUT /api/v1/accounts/{name}/password` | New password. The change writes `account.password_reset` on `epistle::api::audit`, with the account and the client address; the password and its hash are never in it |
-| `PUT /api/v1/accounts/{name}/display_name` | `{"display_name": "..."}`; empty clears it |
+| `PUT /api/v1/accounts/{name}/display_name` | `{"display_name": "..."}`; empty clears it. On an administrator account, or a suspended one, only a key that is not confined is admitted (`403` otherwise) |
 | `PUT`, `DELETE /api/v1/accounts/{name}/quota` | Set the storage quota (`{"quota":"10G"}`; `none` for the default) or clear it, as `epistle account quota` does; `manage:write`, and only for a key confined to no account and no domain. See [Account quota](#account-quota) |
-| `POST /api/v1/accounts/{name}/disable`, `POST .../enable` | Suspend an account, or resume it, as `epistle account disable` and `enable` do; `manage:write`. Resuming is for a key that is not confined. See [Suspending an account](#suspending-an-account) |
-| `POST`, `DELETE /api/v1/accounts/{name}/totp` | Enrol a fresh secret (returned once, effective at once) or turn two-factor off |
+| `POST /api/v1/accounts/{name}/disable`, `POST .../enable` | Suspend an account, or resume it, as `epistle account disable` and `enable` do; `manage:write`. Resuming is for a key that is not confined. Suspending an administrator account is for a key that is not confined too (`403` otherwise). See [Suspending an account](#suspending-an-account) |
+| `POST`, `DELETE /api/v1/accounts/{name}/totp` | Enrol a fresh secret (returned once, effective at once) or turn two-factor off. On an administrator account, or a suspended one, only a key that is not confined is admitted (`403` otherwise) |
 | `GET /api/v1/accounts/{name}/mailboxes` | Mailbox names and a tree |
-| `GET`, `POST /api/v1/accounts/{name}/masked` | Masked addresses; create answers `201` |
-| `PATCH`, `DELETE /api/v1/accounts/{name}/masked/{address}` | Enable or disable, remove |
+| `GET`, `POST /api/v1/accounts/{name}/masked` | Masked addresses; create answers `201`. On an administrator account only a key that is not confined is admitted (`403` otherwise) |
+| `PATCH`, `DELETE /api/v1/accounts/{name}/masked/{address}` | Enable or disable, remove. On an administrator account only a key that is not confined is admitted (`403` otherwise) |
 | `POST /api/v1/accounts/{name}/addresses`, `DELETE .../addresses/{address}` | Give an account another address (`201`) or take one off, as `epistle account address` does; `manage:write`. See [Account addresses](#account-addresses) |
-| `GET /api/v1/accounts/{name}/archive`, `POST .../archive/{id}/restore` | Expunged messages kept by `deleted_retention_days`, and put one back |
+| `GET /api/v1/accounts/{name}/archive`, `POST .../archive/{id}/restore` | Expunged messages kept by `deleted_retention_days`, and put one back. On an administrator account only a key that is not confined restores (`403` otherwise) |
 | `POST /api/v1/auth/verify` | Check a login and password; `{"valid": bool, "admin": bool}`. Scope `write` |
 
 Reading and writing the `Created`, `Removed` and other bodies is in the
@@ -1319,10 +1324,9 @@ it.
 
 These rules are those of the two routes above and of `DELETE
 /api/v1/accounts/{name}`. A key confined to domains also changes no address of a
-suspended account ([Account addresses](#account-addresses)), and [SCIM](#scim)
-holds such a key to the same rules through its `active` and `emails` attributes
-and its `DELETE`. Such a key can still set the password or the display name of a
-suspended account in them.
+suspended account ([Account addresses](#account-addresses)), nor its password, its display name or its two-factor (`POST` and `DELETE .../totp`, all `403`), and [SCIM](#scim) holds such a key to the same rules
+through its `active`, `emails`, `password` and `displayName` attributes and its
+`DELETE`.
 
 ### Address aliases
 
@@ -1538,13 +1542,14 @@ were. A SCIM key
 cannot be bound to an account.
 
 A key confined to domains does not resume a suspended account (one that is not
-`active`), change its addresses or remove it. A `PUT` or `PATCH` that would
-leave it `active`, a `PUT` that names other addresses or the same ones in
-another order, and a `DELETE` answer `403`, and nothing of the request is
+`active`), change its addresses, its password or its display name, or remove it.
+A `PUT` or `PATCH` that would leave it `active` or that sets a new `password` or
+`displayName`, a `PUT` that names other addresses or the same ones in another
+order, and a `DELETE` answer `403`, and nothing of the request is
 written. The account and the key are asked again in the write, so an account
 suspended, or a key confined, while the request is under way answers `404`. A
-request that keeps the account suspended with the addresses it holds is taken,
-a new `password` or `displayName` included.
+request that keeps the account suspended with the addresses, the password and
+the display name it holds is taken.
 
 A credential change leaves the same trace as the management route that makes
 it: a password SCIM sets writes `account.password_reset` on

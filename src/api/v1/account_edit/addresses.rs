@@ -23,7 +23,7 @@ use axum::{Extension, Json};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::super::accounts::store_error;
+use super::super::accounts::{admits_admin_write, require_admin_write, store_error};
 use super::super::scope::account_in_scope;
 use crate::api::Principal;
 use crate::api::api_keys::Scope;
@@ -86,6 +86,7 @@ pub async fn add_address(
 	bounded(&body.address)?;
 	let principal = Principal::for_token(&state, &auth);
 	account_in_scope(&state, &principal, &name)?;
+	require_admin_write(&state, &principal, &name)?;
 	let address = normalize(&body.address);
 	if !principal.admits_sender(&address) {
 		return Err(ApiError::forbidden(
@@ -111,6 +112,7 @@ pub async fn remove_address(
 	bounded(&address)?;
 	let principal = Principal::for_token(&state, &auth);
 	account_in_scope(&state, &principal, &name)?;
+	require_admin_write(&state, &principal, &name)?;
 	// Said before the write too, so the key learns why. The write asks again.
 	if !principal.admits_suspended(state.store().is_disabled(&name)) {
 		return Err(ApiError::forbidden(READDRESSING));
@@ -136,15 +138,18 @@ async fn change(
 	let key = principal.key_label().map(str::to_owned);
 	tokio::task::spawn_blocking(move || {
 		let scope = Scope::ManageWrite;
+		let admin_kept = || admits_admin_write(&state, &Principal::for_token(&state, &auth), &name);
 		match event {
 			AddressEvent::Added => state.store().add_address_if(&name, &address, |account| {
 				Principal::still_adds_address(&state, &auth, scope, account, &address)
+					&& admin_kept()
 			})?,
 			AddressEvent::Removed => {
 				state
 					.store()
 					.remove_address_if(&name, &address, |account| {
 						Principal::still_removes_address(&state, &auth, scope, account)
+							&& admin_kept()
 					})?
 			}
 		}

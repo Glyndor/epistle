@@ -1,5 +1,6 @@
 pub use super::*;
 
+pub(super) mod bad_line_feed;
 pub(super) mod base;
 pub(super) mod compress;
 pub(super) mod conn_limit;

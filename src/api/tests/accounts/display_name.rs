@@ -176,3 +176,127 @@ async fn send_uses_the_display_name_in_from_unless_the_request_gives_one() {
 	.await;
 	assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 }
+
+/// Keys for the administrator tests: confined to `a.example`, confined to
+/// `b.example`, and unconfined.
+pub(super) const OF_A: &str = "display-name-key-of-a";
+pub(super) const OF_B: &str = "display-name-key-of-b";
+pub(super) const WRITER: &str = "display-name-key-writer";
+
+fn key(label: &str, secret: &str, domains: &[&str]) -> crate::api::api_keys::ApiKey {
+	crate::api::api_keys::ApiKey {
+		label: label.to_string(),
+		hash: crate::api::api_keys::sha256_hash(secret),
+		expires_at: None,
+		ip_cidr: None,
+		scopes: vec!["manage:write".to_string()],
+		grants: Vec::new(),
+		domains: domains.iter().map(|domain| (*domain).to_string()).collect(),
+		account: None,
+		auto_submitted: false,
+		account_id: None,
+	}
+}
+
+/// `alice`, an administrator, and `carol`, not one, both in `a.example`; `bob`
+/// in `b.example`.
+pub(super) fn admin_app(
+	dir: &std::path::Path,
+) -> (Router, std::sync::Arc<crate::directory_store::AccountStore>) {
+	let domains = vec!["a.example".to_string(), "b.example".to_string()];
+	let store = std::sync::Arc::new(
+		crate::directory_store::AccountStore::open(
+			dir,
+			domains.clone(),
+			std::collections::HashMap::new(),
+			Vec::new(),
+		)
+		.expect("store"),
+	);
+	for (name, address) in [
+		("alice", "alice@a.example"),
+		("carol", "carol@a.example"),
+		("bob", "bob@b.example"),
+	] {
+		store
+			.add(crate::directory_store::DynamicAccount {
+				name: name.to_string(),
+				addresses: vec![address.to_string()],
+				password_hash: crate::smtp::auth::tests::base::hash("a long enough password 1"),
+				..crate::directory_store::DynamicAccount::default()
+			})
+			.expect("add account");
+	}
+	let mut keys = crate::api::ApiKeyStore::open(dir).expect("key store");
+	keys.add(key("of-a", OF_A, &["a.example"])).expect("add");
+	keys.add(key("of-b", OF_B, &["b.example"])).expect("add");
+	keys.add(key("writer", WRITER, &[])).expect("add");
+	drop(keys);
+	let keyset = std::sync::Arc::new(crate::api::ApiKeySet::open(dir).expect("key set"));
+	let state = ApiState::new(
+		&crate::smtp::auth::tests::base::hash(TOKEN.as_str()),
+		dir.to_path_buf(),
+		domains,
+		store.clone(),
+		crate::storage::FsSpool::open(dir).expect("spool"),
+	)
+	.with_directory(store.handle())
+	.with_api_keys(keyset)
+	.with_admins(vec!["alice".to_string()]);
+	(router(state), store)
+}
+
+async fn name_as(
+	app: &Router,
+	bearer: &str,
+	account: &str,
+	value: &str,
+) -> (StatusCode, serde_json::Value) {
+	request_with_body(
+		app,
+		"PUT",
+		&format!("/api/v1/accounts/{account}/display_name"),
+		Some(bearer),
+		Some(serde_json::json!({ "display_name": value })),
+	)
+	.await
+}
+
+#[tokio::test]
+async fn a_confined_key_does_not_name_an_administrator_account() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let (app, store) = admin_app(dir.path());
+	let (status, body) = name_as(&app, OF_A, "alice", "Alice").await;
+	assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+	assert_eq!(store.display_name("alice"), None);
+}
+
+#[tokio::test]
+async fn an_unconfined_key_names_an_administrator_account() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let (app, store) = admin_app(dir.path());
+	let (status, body) = name_as(&app, WRITER, "alice", "Alice").await;
+	assert_eq!(status, StatusCode::OK, "{body}");
+	assert_eq!(store.display_name("alice").as_deref(), Some("Alice"));
+}
+
+#[tokio::test]
+async fn a_confined_key_names_an_active_account_that_is_not_an_administrator() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let (app, store) = admin_app(dir.path());
+	let (status, body) = name_as(&app, OF_A, "carol", "Carol").await;
+	assert_eq!(status, StatusCode::OK, "{body}");
+	assert_eq!(store.display_name("carol").as_deref(), Some("Carol"));
+}
+
+#[tokio::test]
+async fn a_confined_key_of_another_domain_gets_not_found_not_forbidden() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let (app, store) = admin_app(dir.path());
+	let (status, body) = name_as(&app, OF_B, "alice", "Alice").await;
+	assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+	let (status, body) = name_as(&app, OF_A, "bob", "Bob").await;
+	assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+	assert_eq!(store.display_name("alice"), None);
+	assert_eq!(store.display_name("bob"), None);
+}

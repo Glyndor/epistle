@@ -294,10 +294,17 @@ pub fn display_names<'a>(scopes: &'a [String], grants: &'a [String]) -> &'a [Str
 /// `key` with `scopes` and `grants` written the way every writer stores them:
 /// the set the key names, in both vocabularies, `scopes` never empty. The one
 /// place a key enters the file, so no writer can leave 0.14.0 reading it as
-/// every scope.
+/// every scope. The set is the one [`ApiKey::reach`] reads: the names in
+/// `grants` when there are any, otherwise the names in `scopes`. The two
+/// fields are never joined, since a placeholder `read` in `scopes` would then
+/// add both halves of `read` to a key that holds only one of them.
 pub(super) fn normalized(mut key: ApiKey) -> std::io::Result<ApiKey> {
-	let named: Vec<String> = key.scopes.iter().chain(&key.grants).cloned().collect();
-	let (scopes, grants) = stored_form(&named, key.account.is_some())?;
+	let named = if key.grants.is_empty() {
+		&key.scopes
+	} else {
+		&key.grants
+	};
+	let (scopes, grants) = stored_form(named, key.account.is_some())?;
 	key.scopes = scopes;
 	key.grants = grants;
 	Ok(key)

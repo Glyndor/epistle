@@ -14,6 +14,7 @@ mod helpers;
 mod list_status;
 mod mailboxes;
 mod response;
+mod search_content;
 mod search_fields;
 mod search_header;
 mod sort_keys;
@@ -144,9 +145,13 @@ impl Session {
 		self.account().is_some()
 	}
 
-	/// The account the client signed in as, `None` before sign-in.
-	pub(crate) fn signed_in_account(&self) -> Option<&str> {
+	/// The account the client signed in as and the identifier it held then,
+	/// `None` before sign-in.
+	pub(crate) fn signed_in_identity(
+		&self,
+	) -> Option<(&str, Option<crate::directory_store::AccountId>)> {
 		self.account()
+			.map(|account| (account, self.auth_account_id))
 	}
 
 	fn account(&self) -> Option<&str> {

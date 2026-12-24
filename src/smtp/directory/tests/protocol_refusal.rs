@@ -123,9 +123,22 @@ async fn the_same_secrets_open_the_account_on_a_protocol_it_allows() {
 		let directory = directory();
 		let outcome = directory.authenticate(OPEN_TWIN, secret, Protocol::Imaps);
 		assert_eq!(outcome.as_deref(), Some(OPEN_TWIN));
-		let api = directory.authenticate(API_ONLY, secret, Protocol::Api);
-		assert_eq!(api.as_deref(), Some(API_ONLY));
 	}
+	let api = directory().authenticate(API_ONLY, fixtures::password(), Protocol::Api);
+	assert_eq!(api.as_deref(), Some(API_ONLY));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_app_password_on_the_api_costs_what_a_wrong_password_does() {
+	let cost = |secret: &str| {
+		let counters = Arc::new(DecoyCounters::default());
+		let directory = directory().with_decoy_counters(counters.clone());
+		let outcome = directory.authenticate(OPEN_TWIN, secret, Protocol::Api);
+		assert_eq!(outcome, None);
+		counters.hashes()
+	};
+	assert_eq!(cost(fixtures::wrong_password()), 3);
+	assert_eq!(cost(fixtures::second_password()), 3);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

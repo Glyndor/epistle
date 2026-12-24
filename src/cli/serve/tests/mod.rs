@@ -6,6 +6,7 @@ pub(super) async fn serve(config: Config) -> std::io::Result<()> {
 }
 
 mod acme_stop;
+mod admins_warning;
 mod base;
 mod exclusion;
 mod health_gate;

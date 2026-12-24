@@ -5,7 +5,7 @@
 use super::*;
 use crate::queue::tests::test_remote::{FakeRemote, Hang, Script};
 use crate::queue::warmup::settings::{self, Settings};
-use crate::queue::warmup::{Group, Warmup};
+use crate::queue::warmup::{Grant, Group, Warmup};
 use crate::queue::worker::tests::backoff::store;
 use crate::storage::{DeliveryLog, DeliveryOutcome, FsSpool, RecipientStatus};
 
@@ -326,5 +326,88 @@ async fn recipients_never_offered_are_given_back_to_the_cap() {
 		state.group(Group::Gmail).sent,
 		0,
 		"no mail transaction began"
+	);
+}
+
+/// The exchanger takes one recipient per transaction: the second gets
+/// `452 4.5.3` in the first transaction and is taken by the retry. It is
+/// granted twice, but charged to the cap once.
+#[tokio::test(start_paused = true)]
+async fn a_recipient_left_for_another_transaction_is_charged_once() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let remote = FakeRemote::default();
+	let (worker, _, warmup) = capped_worker(dir.path(), &["r1@gmail.com", "r2@gmail.com"], &remote);
+	remote.hosted(
+		"gmail.com",
+		GMAIL_MX,
+		Script {
+			max_recipients: Some(1),
+			..Script::default()
+		},
+	);
+	worker.pass().await.expect("pass");
+	let (_, state) = warmup.snapshot();
+	assert_eq!(
+		state.group(Group::Gmail).sent,
+		2,
+		"two recipients went out, each granted once"
+	);
+}
+
+/// The recipients `grant` let go: all of them, or the no-cap case as a panic.
+fn granted(grant: Grant) -> usize {
+	match grant {
+		Grant::Limited { granted, .. } => granted,
+		Grant::Unlimited => panic!("the warm-up is on: a cap applies"),
+	}
+}
+
+#[test]
+fn a_grant_given_back_the_same_day_is_admitted_whole_again() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let remote = FakeRemote::default();
+	let (worker, now, warmup) = capped_worker(dir.path(), &["r1@gmail.com"], &remote);
+	let id = worker.spool.list().expect("list")[0];
+	let envelope = worker.spool.load_envelope(id).expect("envelope");
+	let sender = crate::queue::worker::waiting::Sender::of(&envelope);
+	assert_eq!(
+		granted(warmup.grant(Group::Gmail, sender.as_str(), 3, now)),
+		3
+	);
+	// Take what the day still allows, so the cap is closed for the next grant.
+	granted(warmup.grant(Group::Gmail, sender.as_str(), usize::MAX, now));
+	assert_eq!(
+		granted(warmup.grant(Group::Gmail, sender.as_str(), 3, now)),
+		0,
+		"the day's cap is used up before the give-back"
+	);
+	worker.give_back_granted(&envelope, Group::Gmail, 3, now);
+	assert_eq!(
+		granted(warmup.grant(Group::Gmail, sender.as_str(), 3, now)),
+		3,
+		"the three given back are admitted whole"
+	);
+}
+
+#[test]
+fn giving_back_without_a_warm_up_changes_nothing() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let remote = FakeRemote::default();
+	let (mut worker, now, warmup) = capped_worker(dir.path(), &["r1@gmail.com"], &remote);
+	let id = worker.spool.list().expect("list")[0];
+	let envelope = worker.spool.load_envelope(id).expect("envelope");
+	let sender = crate::queue::worker::waiting::Sender::of(&envelope);
+	assert_eq!(
+		granted(warmup.grant(Group::Gmail, sender.as_str(), 3, now)),
+		3
+	);
+	let before = warmup.snapshot().1.group(Group::Gmail).sent;
+	assert_eq!(before, 3);
+	worker.warmup = None;
+	worker.give_back_granted(&envelope, Group::Gmail, 3, now);
+	assert_eq!(
+		warmup.snapshot().1.group(Group::Gmail).sent,
+		before,
+		"a worker without the warm-up does not touch its cap"
 	);
 }

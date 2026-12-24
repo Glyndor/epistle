@@ -4,7 +4,7 @@
 use axum::http::StatusCode;
 use serde_json::json;
 
-use super::fixture::{CONFINED, ELSEWHERE, READER, SENDER, get, token, world};
+use super::fixture::{CONFINED, CONFINED_BOTH, ELSEWHERE, READER, SENDER, get, token, world};
 
 #[tokio::test]
 async fn a_domain_reads_with_its_role_overrides_and_what_relies_on_it() {
@@ -91,6 +91,8 @@ async fn a_confined_key_gets_the_same_404_for_a_foreign_and_an_unknown_domain() 
 	let (status, own) = get(&world, "/api/v1/domains/a.example", CONFINED).await;
 	assert_eq!(status, StatusCode::OK, "its own domain: {own}");
 	assert_eq!(own["domain"], "a.example");
+	assert_eq!(own["aliases_to"], json!([]), "{own}");
+	assert_eq!(own["aliases_from"], json!([]), "{own}");
 	let (foreign_status, foreign) = get(&world, "/api/v1/domains/b.example", CONFINED).await;
 	let (unknown_status, unknown) = get(&world, "/api/v1/domains/nope.example", CONFINED).await;
 	assert_eq!(foreign_status, StatusCode::NOT_FOUND, "{foreign}");
@@ -112,6 +114,8 @@ async fn a_confined_key_lists_only_its_own_rows() {
 		.map(|row| row["domain"].as_str().expect("domain"))
 		.collect();
 	assert_eq!(rows, ["a.example"]);
+	assert_eq!(body["details"][0]["aliases_to"], json!([]), "{body}");
+	assert_eq!(body["details"][0]["aliases_from"], json!([]), "{body}");
 }
 
 /// A key confined to a domain the server does not host reaches none of the
@@ -124,4 +128,23 @@ async fn a_key_confined_to_a_domain_not_hosted_reaches_nothing() {
 	assert_eq!(body["details"], json!([]), "{body}");
 	let (status, _) = get(&world, "/api/v1/domains/a.example", ELSEWHERE).await;
 	assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// A key confined to a domain and to its alias domain sees the alias name in
+/// that domain, in the listing and in the detail.
+#[tokio::test]
+async fn a_key_confined_to_a_domain_and_its_alias_sees_the_alias() {
+	let world = world();
+	let (status, body) = get(&world, "/api/v1/domains/a.example", CONFINED_BOTH).await;
+	assert_eq!(status, StatusCode::OK, "{body}");
+	assert_eq!(body["aliases_to"], json!(["alias.example"]), "{body}");
+	assert_eq!(body["aliases_from"], json!([]), "{body}");
+	let (status, body) = get(&world, "/api/v1/domains", CONFINED_BOTH).await;
+	assert_eq!(status, StatusCode::OK, "{body}");
+	assert_eq!(body["domains"], json!(["a.example"]), "{body}");
+	assert_eq!(
+		body["details"][0]["aliases_to"],
+		json!(["alias.example"]),
+		"{body}"
+	);
 }

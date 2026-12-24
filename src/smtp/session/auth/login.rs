@@ -134,6 +134,7 @@ impl Session {
 		account: String,
 		label: Option<String>,
 	) -> Action {
+		self.auth_account_id = self.directory.account_id(&account);
 		self.authenticated = Some(account);
 		self.auth_app_password_label = label;
 		Action::Continue(Reply::single(235, "2.7.0 authentication successful"))

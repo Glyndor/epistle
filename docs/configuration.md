@@ -470,7 +470,7 @@ codes. See [the API guide](api.md#turn-it-on).
 |---|---|
 | `token_hash` | Optional `sha256:<hex>` (from `epistle token-hash`) or legacy argon2id PHC string. Omit for labelled keys only; an empty string is invalid. |
 | `trusted_proxies` | Optional CIDR list for trusted reverse proxies. Default `[]`. See below. |
-| `admins` | Optional list of account names allowed to authenticate to the admin panel (via `POST /api/v1/auth/verify`). Empty (default) means no account can administer the panel. |
+| `admins` | Optional list of account names allowed to authenticate to the admin panel (via `POST /api/v1/auth/verify`) and the accounts only a key that is not confined may change (a key confined to domains gets `403` on them, and the same answer as for any other refused write). Write each name exactly as the directory stores it: an entry grants the account of the same spelling or of its lowercase form (`Ops` grants `ops`; `alice` does not grant `Alice`; `Alice` grants both `Alice` and `alice`), and a confined key is refused every spelling of a listed name. Take account names, not addresses: an entry that is not an account name, such as `ops@example.org`, names no local account and protects none; it is warned about at startup (only when no LDAP or SQL directory is configured, since those may hold names the local rule refuses). Empty (default) means no account can administer the panel and no account is protected by the rule. |
 | `event_streams_per_key` | Streams of `GET /api/v1/events` one API key may hold open, 1 to 1024. Default `4`. The next one is refused with `429` and `Retry-After`. |
 | `event_streams_per_server` | Streams of `GET /api/v1/events` the server holds open in all, 1 to 65536. Default `64`. |
 | `event_stream_max_secs` | Seconds a stream of `GET /api/v1/events` stays open before the server closes it and the client reconnects, 60 to 86400. Default `3600`. |
@@ -752,6 +752,24 @@ client that kept that value sees a new mailbox with a new id on its next
 JMAP `Mailbox` id is not changed by this and still follows the folder name.
 `EMAILID` and `THREADID` are the message UUID and did not change.
 
+### IMAP FETCH limits
+
+A `FETCH` answer is built in memory. Past 32 MiB it stops between messages
+and answers `NO [LIMIT]`, so the client asks for the rest in another command.
+The items asked of one message are capped too, at 32 MiB or the message plus
+64 KiB, whichever is larger: a command that names more than that (the same
+body many times, or overlapping sections of a large message) answers
+`NO [LIMIT]` and sends nothing of that message.
+
+### IMAP annotations
+
+`SETMETADATA` keeps at most 16 KiB per value, 100 entries and 64 KiB per
+mailbox (and for the server level), and 1 MiB per account. A larger value
+answers `NO [METADATA MAXSIZE 16384]`, and too many annotations
+`NO [METADATA TOOMANY]`; the command then stores nothing. Annotations stored
+over a bound by an earlier release stay readable and can be removed or made
+smaller.
+
 ### IMAP keywords
 
 `SELECT` advertises the system flags (`\Seen`, `\Answered`, `\Flagged`,
@@ -865,7 +883,7 @@ rather than as an SQL syntax error in the first query.
 | `url` | Connection URL. Must be `sslmode=require` (or `verify-ca` / `verify-full`); an absent or weaker `sslmode` is rejected. A Unix-domain socket URL (`postgres://%2Fpath/...` or `postgres:///db?host=/path`) is accepted as is because there is no network on the path to intercept. Omit the password when `password_file` is set; sqlx rejects the empty-host form `postgres://user@/db?host=...`. |
 | `password_file` | Path to a file holding the PostgreSQL password. Read once at pool construction; one trailing newline is stripped (and a preceding carriage return, the form a Windows editor would leave). The file must exist, be a regular file, and not be group- or world-accessible (`mode & 0o077 == 0`, the rule `Config::load` applies to the config file itself; `0400` and `0600` both pass). Refused when the URL also carries a password (two sources for one secret is ambiguous). Use this when the secret cannot live in the config file: the recommended container deployment mounts the password as a read-only podup secret at a known path. |
 | `max_connections` | Pool size. |
-| `tls` | How the connection authenticates the PostgreSQL server. Defaults to `require`, which rejects any `sslmode` weaker than `require`. Set to `insecure` to assert that the connection stays on a network you trust (typically an internal container network with no gateway to the outside); an `insecure` connection is the operator's responsibility. |
+| `tls` | Minimum TLS the connection demands. Defaults to `require`, which rejects any `sslmode` weaker than `require` and never lowers `verify-ca` or `verify-full`. `sslmode=require` encrypts but does **not** authenticate the server: neither the certificate chain nor the host name is checked, even when `sslrootcert` is set, so it does not stop an active man in the middle. `sslmode=verify-ca` also checks that the certificate chains to a trusted CA, without checking the host name; `sslmode=verify-full` checks both. The trusted CAs are the Mozilla roots built into the binary plus the file named by the `sslrootcert` URL parameter (needed for a private CA); the system certificate store is not read. Set `tls` to `insecure` to assert that the connection stays on a network you trust (typically an internal container network with no gateway to the outside); the URL's `sslmode` is then used as is and the connection is the operator's responsibility. |
 | `directory` | Resolve mail accounts from the SQL directory tables (off by default). |
 
 Example: a Unix-socket deployment with the password held outside the config file.
@@ -1237,6 +1255,11 @@ outside its bounds is a load error naming the key.
 ### `[oauth]`
 OAuth2/OIDC bearer-token verification (OAUTHBEARER/XOAUTH2) for IMAP/SMTP/JMAP.
 
+A token of the built-in authorization server opens IMAP with the scopes `read
+write` and SMTP submission with `send`; a client that uses both asks for `read
+write send`. A revoked token opens neither. Tokens of an external provider carry
+no epistle scope and are judged by their identity.
+
 | Key | Meaning |
 |---|---|
 | `issuer` | Expected token issuer. |
@@ -1246,7 +1269,7 @@ OAuth2/OIDC bearer-token verification (OAUTHBEARER/XOAUTH2) for IMAP/SMTP/JMAP.
 | `discovery_url` | OIDC discovery URL (alternative to `public_key`). |
 | `signing_key` | Base64 PKCS#8 ES256 private key; turns the server into its own OAuth 2.0 authorization server. |
 | `signing_key_file` | A file holding the same key, read at startup; instead of `signing_key`. `epistle init` keeps one at `secrets/oauth_signing.key` beside data_dir, mounted read-only into `mail`. A file that cannot be read stops the server, and so does one that is not a regular file or that group or others can read (mode `0600`, as for the other key files). |
-| `allow_private_jwks` | Permit the discovery document's `jwks_uri` to resolve to a loopback, private (RFC 1918 / RFC 4193), link-local or unspecified address. Default `false`. The check exists because the `jwks_uri` is chosen by the IdP, not the operator, and a hostile or compromised IdP could pivot it at a cloud-metadata service (`169.254.169.254`) or an internal host. Set this only when the IdP genuinely lives on a private network and the trust relationship justifies it. |
+| `allow_private_jwks` | Permit the discovery document's `jwks_uri` to resolve to an address that is not global: loopback, private (RFC 1918 / RFC 4193), link-local, shared (CGNAT), multicast, broadcast or unspecified, including an IPv6 address that carries one of those in its IPv4 part (mapped, compatible, NAT64 or 6to4). Default `false`, with no exception for an address the discovery host also resolves to. The check exists because the `jwks_uri` is chosen by the IdP, not the operator, and a hostile or compromised IdP could pivot it at a cloud-metadata service (`169.254.169.254`) or an internal host. Set this only when the IdP genuinely lives on a private network and the trust relationship justifies it. |
 | `allow_unverified_email` | Accept a token whose `email` claim has no `email_verified` claim at all. Default `false`: the address in a token names the mailbox only when the identity provider says it verified it (`true`, or the string `"true"`), and a token that says `false` is refused either way. The `sub` claim of an external provider is never read as an identity, and the address must be the exact address of an account: a catch-all, a masked address or a sub-address does not match. Set this only for a provider that does not emit `email_verified` but confirms every address it issues tokens for. A refused token is logged with its reason (`bearer token refused: ...`), never with a value from the token. |
 | `idp_enforces_second_factor` | Declare that the identity provider enforces a second factor itself before it issues a token. Default `false`: a bearer token cannot carry a TOTP code, so an account that has a TOTP secret cannot sign in with OAUTHBEARER or XOAUTH2 (the same refusal SCRAM gets; the log says so), and its owner uses a password plus code instead. When `true`, a valid token stands for the second factor as well, for every account. It has no effect with `signing_key`: tokens of the built-in authorization server are matched by `sub` and always count as having passed the second factor, because the server asks for the code when it issues them. `epistle config-check`, `epistle status` and the startup log warn when an external provider is configured, accounts have a TOTP secret and this is `false`; `status` and the log also carry a plain line about `email_verified` for an external provider, which is not a warning. |
 | `access_token_ttl_secs` | Lifetime of an access token the built-in authorization server issues (needs `signing_key` or `signing_key_file`; the loader refuses it otherwise). Default `3600`. Floor and ceiling the loader enforces: `60` to `86400`. A token is only checked against the revocation list and its account, never renewed, so a long lifetime is how long a revoked grant keeps working elsewhere; lowering the value later also refuses the tokens issued under the old one that outlive the new one. |
@@ -1615,6 +1638,16 @@ address the operator knows. Mail from a peer in `trusted_networks` skips the
 checks that judge the connecting address: the DNS blocklist check of the
 client address, greylisting, the first-time sender delay, and SPF, DKIM and
 DMARC. It also keeps the per-IP connection cap off the peer, as before.
+
+A message that fails DMARC is refused when the domain publishes `p=reject`,
+and accepted and filed in the Junk folder when it publishes `p=quarantine`.
+Outside the published `pct` sample, the next lower policy applies: reject
+becomes quarantine, and quarantine becomes none (RFC 7489 section 6.6.4).
+Quarantined mail is filed exactly like mail the spam filter sends to Junk: in
+`Junk`, in the spam folder the account chose, or in the single spam folder when
+`single_spam_folder` is on. The account's Sieve script, forwards and vacation
+reply do not run on it, so a rule cannot move it back to the inbox and nothing
+is sent on its behalf. The account's allow and deny lists still apply.
 
 What does not change, whatever the network: nothing the relay says is
 believed (its `Authentication-Results` and other trust fields are stripped as
@@ -3113,7 +3146,7 @@ Outbound queue settings. Absent keeps the secure defaults.
 |---|---|
 | `outbound_tls` | STARTTLS certificate authentication for a hop that is **not** otherwise mandated or DANE-protected. `strict` (the default) verifies the certificate against the public trust anchors and the MX hostname, exactly like a browser — a self-signed/expired certificate with no DANE/MTA-STS defers the message. `opportunistic` completes the handshake with any certificate (encryption without authentication): it stops passive eavesdropping but not an active man-in-the-middle, and is the historical SMTP norm. |
 | `tlsrpt_reports` | Send TLS-RPT reports (RFC 8460) about our outbound TLS, default `true`. Each direct delivery to a recipient MX records its TLS outcome (success, or the failure type: `starttls-not-supported`, `certificate-expired`, `certificate-host-mismatch`, `certificate-not-trusted`, `tlsa-invalid`, `sts-policy-invalid`, `validation-failure`) under `data_dir/reports/tlsrpt-outbound/`. Once a UTC day is over, every domain with sessions that publishes a `_smtp._tls` TXT record gets one report per `rua=`: `mailto:` as a message from `postmaster@<hostname>` with the gzip report attached, queued and DKIM-signed like other mail; `https:` as a POST with `Content-Type: application/tlsrpt+gzip` (30 s timeout, no redirects, at most 1 MiB). Domains without the record get nothing, and the day's sessions are deleted once reported. The `report-id` of each report is a fresh UUID version 7 (one per report, the same for every `rua=` of it), and the `Message-ID` of the message is `<report-id@hostname>`. Mail through a `[[transport]]` relay is not recorded. `false` records and sends nothing. |
-| `dmarc_reports` | Send DMARC aggregate reports (RFC 7489) about the mail we receive, default `true`. Every inbound message with one From domain leaves one delivery record under `data_dir/dmarc-reports/{YYYYMMDD}/{from domain}.jsonl`. Once a UTC day is over, the records of each domain that asks for reports (`rua=`) become one gzip XML report per `rua=`, queued like any other outbound mail; the report quotes the `p=`, `sp=` and `pct=` of the record that was evaluated, so the receiver sees what its own record says. The `report_id` of each report is a fresh UUID version 7 (one per report, the same for every `rua=` of it), and the `Message-ID` of the message is `<report_id@hostname>`. A `rua=` on another domain only receives the report when the policy domain authorizes it (RFC 7489 section 7.1). `false` records nothing and sends nothing; a journal written before the switch was turned off stays on disk until reports are turned back on. |
+| `dmarc_reports` | Send DMARC aggregate reports (RFC 7489) about the mail we receive, default `true`. Every inbound message with one From domain leaves one delivery record under `data_dir/dmarc-reports/{YYYYMMDD}/{from domain}.jsonl`. Once a UTC day is over, the records of each domain that asks for reports (`rua=`) become one gzip XML report per `rua=`, queued like any other outbound mail; the report quotes the `p=`, `sp=` and `pct=` of the record that was evaluated, so the receiver sees what its own record says. The disposition of each record is what was applied: none, quarantine or reject. The `report_id` of each report is a fresh UUID version 7 (one per report, the same for every `rua=` of it), and the `Message-ID` of the message is `<report_id@hostname>`. A `rua=` on another domain only receives the report when the policy domain authorizes it (RFC 7489 section 7.1). `false` records nothing and sends nothing; a journal written before the switch was turned off stays on disk until reports are turned back on. |
 | `dmarc_report_from` | Address the DMARC aggregate reports come from, and the contact the report XML names. Absent uses `postmaster@<hostname>`. It must be one plain mailbox (`local@domain`, printable ASCII, no display name, quotes, spaces, commas or angle brackets) with a valid domain name: the value goes into the `From:` header, so anything else is refused when the configuration loads. The envelope sender of the queued message stays `postmaster@<hostname>`, so a report sent from another domain still leaves from the server's own domain. |
 | `concurrency` | Outbound SMTP conversations running at once, all destinations together, default `8`, between 1 and 1024. A slow or silent destination holds its own conversations and no others. Read and change it with `epistle limits show` and `epistle limits set queue-concurrency N`. |
 | `per_domain_concurrency` | Outbound conversations running at once with any one recipient domain, default `2`, between 1 and `concurrency`. The cap covers every exchanger of the domain together. `epistle limits set queue-per-domain-concurrency N`. |

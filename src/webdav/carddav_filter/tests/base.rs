@@ -1,4 +1,5 @@
-use super::{Test, matches, parse};
+use super::{MAX_CARD_PROPERTIES, Test, matches, parse};
+use crate::webdav::caldav_filter::{MAX_QUERY_WORK, comparison_charge};
 
 const CARD_ADA: &str = "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ada Lovelace\r\nEMAIL:ada@example.org\r\nitem1.EMAIL;TYPE=home:ada@personal.example.org\r\nEND:VCARD\r\n";
 
@@ -18,7 +19,10 @@ fn selected(filter: &str) -> Vec<char> {
 	CARDS
 		.iter()
 		.zip(['a', 'b', 'c'])
-		.filter(|(card, _)| matches(&parsed, card))
+		.filter(|(card, _)| {
+			let mut left = MAX_QUERY_WORK;
+			matches(&parsed, card, &mut left).expect("within the budget")
+		})
 		.map(|(_, name)| name)
 		.collect()
 }
@@ -141,4 +145,84 @@ fn unsupported_shapes_are_refused() {
 		let body = format!("<CR:addressbook-query xmlns:CR=\"x\">{filter}</CR:addressbook-query>");
 		assert!(parse(&body).is_err(), "accepted: {filter}");
 	}
+}
+
+/// The `addressbook-query` for a `FN` property whose text contains `Ada`.
+fn fn_contains_ada() -> crate::webdav::carddav_filter::AddressbookQueryFilter {
+	let body = "<CR:addressbook-query xmlns:CR=\"urn:ietf:params:xml:ns:carddav\"><CR:filter><CR:prop-filter name=\"FN\"><CR:text-match>Ada</CR:text-match></CR:prop-filter></CR:filter></CR:addressbook-query>";
+	parse(body).expect("supported filter")
+}
+
+#[test]
+fn a_card_over_the_property_limit_is_too_much_work() {
+	let mut vcf = String::from("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ada Lovelace\r\n");
+	for _ in 0..=MAX_CARD_PROPERTIES {
+		vcf.push_str("X-PAD:1\r\n");
+	}
+	vcf.push_str("END:VCARD\r\n");
+	let mut left = MAX_QUERY_WORK;
+	assert_eq!(
+		matches(&fn_contains_ada(), &vcf, &mut left),
+		Err(crate::webdav::caldav_filter::TooMuchWork::Object)
+	);
+}
+
+#[test]
+fn a_text_match_that_uses_up_the_budget_is_too_much_work() {
+	// One unit pays for the one comparison of this value; with none left the
+	// card cannot be judged.
+	let filter = fn_contains_ada();
+	let mut enough = 1;
+	assert_eq!(matches(&filter, CARD_ADA, &mut enough), Ok(true));
+	let mut none = 0;
+	assert_eq!(
+		matches(&filter, CARD_ADA, &mut none),
+		Err(crate::webdav::caldav_filter::TooMuchWork::Budget)
+	);
+}
+
+#[test]
+fn anyof_stops_before_a_costly_filter_after_a_match() {
+	let filters = format!(
+		"{}{}",
+		"<CR:prop-filter name=\"FN\"><CR:text-match match-type=\"equals\">Ada</CR:text-match></CR:prop-filter>",
+		"<CR:prop-filter name=\"X-P\"><CR:text-match negate-condition=\"yes\">z</CR:text-match></CR:prop-filter>"
+	);
+	let filter = parse(&format!(
+		"<CR:addressbook-query xmlns:CR=\"urn:ietf:params:xml:ns:carddav\"><CR:filter test=\"anyof\">{filters}</CR:filter></CR:addressbook-query>"
+	))
+	.expect("supported filter");
+	let mut left = MAX_QUERY_WORK;
+	assert_eq!(
+		matches(
+			&filter,
+			"BEGIN:VCARD\r\nFN:Ada\r\nX-P:v\r\nEND:VCARD\r\n",
+			&mut left
+		),
+		Ok(true)
+	);
+	assert_eq!(left, MAX_QUERY_WORK - comparison_charge(3, 3));
+}
+
+#[test]
+fn allof_stops_before_a_costly_filter_after_a_miss() {
+	let filters = format!(
+		"{}{}",
+		"<CR:prop-filter name=\"FN\"><CR:text-match match-type=\"equals\">Bob</CR:text-match></CR:prop-filter>",
+		"<CR:prop-filter name=\"X-P\"><CR:text-match negate-condition=\"yes\">z</CR:text-match></CR:prop-filter>"
+	);
+	let filter = parse(&format!(
+		"<CR:addressbook-query xmlns:CR=\"urn:ietf:params:xml:ns:carddav\"><CR:filter test=\"allof\">{filters}</CR:filter></CR:addressbook-query>"
+	))
+	.expect("supported filter");
+	let mut left = MAX_QUERY_WORK;
+	assert_eq!(
+		matches(
+			&filter,
+			"BEGIN:VCARD\r\nFN:Ada\r\nX-P:v\r\nEND:VCARD\r\n",
+			&mut left
+		),
+		Ok(false)
+	);
+	assert_eq!(left, MAX_QUERY_WORK - comparison_charge(3, 3));
 }

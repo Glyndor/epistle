@@ -5,7 +5,7 @@
 
 use uuid::Uuid;
 
-use crate::storage::spool::write_sync;
+use crate::storage::spool::{sync_dir, write_sync};
 use crate::util::path_component::AccountName;
 
 /// Persist Sieve-assigned flags as the message's IMAP `.flags` sidecar, so
@@ -29,6 +29,26 @@ pub(super) fn write_flag_sidecar(
 	let path = message_file(new_dir, id, MessageExt::Flags).ok()?;
 	write_sync(&path, &bytes).ok()?;
 	Some(path)
+}
+
+/// Sync `leaf` and every directory above it up to `data_dir`, so a message
+/// renamed into `leaf`, and whatever directory was made on the way to it,
+/// survives a power cut.
+///
+/// The whole chain is synced on every delivery, not only what this one
+/// created: a directory made by another writer, or by an earlier attempt
+/// that failed before its sync, may not be durable yet.
+pub(super) fn sync_up_to(
+	leaf: &std::path::Path,
+	data_dir: &std::path::Path,
+) -> std::io::Result<()> {
+	// Both are resolved: a data directory reached through a link would
+	// otherwise share no prefix with the leaf, and nothing would be synced.
+	let root = std::fs::canonicalize(data_dir)?;
+	let leaf = std::fs::canonicalize(leaf)?;
+	leaf.ancestors()
+		.take_while(|dir| dir.starts_with(&root))
+		.try_for_each(sync_dir)
 }
 
 /// The most folders an account may hold before a Sieve `fileinto` stops

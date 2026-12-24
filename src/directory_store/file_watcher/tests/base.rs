@@ -260,7 +260,7 @@ passwords = [
 	let directory = store.handle().current();
 	assert_eq!(
 		directory
-			.authenticate("alice", &secret, crate::config::Protocol::Api)
+			.authenticate("alice", &secret, crate::config::Protocol::Imap)
 			.as_deref(),
 		Some("alice"),
 		"app password from the reload must authenticate",

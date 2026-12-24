@@ -135,6 +135,50 @@ fn condstore_reports_and_advances_modseq() {
 }
 
 #[test]
+fn store_system_flags_do_not_add_a_mailbox_flags_line() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	deliver(dir.path(), b"Subject: one\r\n\r\none\r\n");
+	let mut session = logged_in(dir.path());
+	session.command_line("a2 SELECT INBOX");
+	let response = text(&session.command_line(r"a3 STORE 1 +FLAGS (\Seen)"));
+	assert!(!response.contains("* FLAGS ("), "{response}");
+}
+
+#[test]
+fn store_keyword_flags_line_only_reports_new_mailbox_keywords() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	deliver(dir.path(), b"Subject: one\r\n\r\none\r\n");
+	deliver(dir.path(), b"Subject: two\r\n\r\ntwo\r\n");
+	let mut session = logged_in(dir.path());
+	session.command_line("a2 SELECT INBOX");
+	let response = text(&session.command_line("a3 STORE 1 +FLAGS ($Junk)"));
+	assert!(response.contains("* FLAGS ("), "{response}");
+	assert!(response.contains("$Junk"), "{response}");
+	let response = text(&session.command_line("a4 STORE 2 +FLAGS ($Junk)"));
+	assert!(!response.contains("* FLAGS ("), "{response}");
+	let response = text(&session.command_line("a5 STORE 1 -FLAGS ($Junk)"));
+	assert!(!response.contains("* FLAGS ("), "{response}");
+}
+
+#[test]
+fn a_fetch_limit_refusal_keeps_the_session_open() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let body = vec![b'x'; 1000];
+	let raw = [b"Subject: big\r\n\r\n".as_slice(), body.as_slice()].concat();
+	deliver(dir.path(), &raw);
+	deliver(dir.path(), &raw);
+	let mut session = logged_in(dir.path());
+	session.command_line("a2 SELECT INBOX");
+	session.fetch_response_limit = 10;
+	let response = text(&session.command_line("a3 FETCH 1:* (BODY.PEEK[])"));
+	assert!(response.contains("a3 NO [LIMIT]"), "{response}");
+	assert_eq!(
+		text(&session.command_line("f NOOP")),
+		"f OK NOOP completed\r\n"
+	);
+}
+
+#[test]
 fn append_stores_message_with_flags() {
 	let dir = tempfile::tempdir().expect("tempdir");
 	let mut session = logged_in(dir.path());

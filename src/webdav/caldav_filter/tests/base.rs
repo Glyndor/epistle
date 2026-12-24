@@ -1,4 +1,12 @@
 use super::{CalendarQueryFilter, CompFilter, PropFilter, TextMatch, TimeRange, matches, parse};
+use crate::webdav::caldav_filter::{
+	MAX_QUERY_WORK, TooMuchWork, folded_needle, matches_within, text_passes_with,
+};
+
+/// Whether `value` passes `tm`, folding the needle the way the matcher does.
+fn passes(value: &str, tm: &TextMatch) -> bool {
+	text_passes_with(value, &folded_needle(tm), tm)
+}
 
 /// A filter with one comp-filter on `component` restricted to `range`.
 fn time_range_only(component: &str, range: TimeRange) -> Option<CalendarQueryFilter> {
@@ -304,26 +312,26 @@ fn text_passes_basics() {
 		collation: "i;unicode-casemap".to_string(),
 		negate_condition: false,
 	};
-	assert!(super::text_passes("foobar", &tm_contains));
-	assert!(!super::text_passes("baz", &tm_contains));
+	assert!(passes("foobar", &tm_contains));
+	assert!(!passes("baz", &tm_contains));
 	let tm_starts = TextMatch {
 		match_type: "starts-with".to_string(),
 		..tm_contains.clone()
 	};
-	assert!(super::text_passes("foobar", &tm_starts));
-	assert!(!super::text_passes("bazfoo", &tm_starts));
+	assert!(passes("foobar", &tm_starts));
+	assert!(!passes("bazfoo", &tm_starts));
 	let tm_ends = TextMatch {
 		match_type: "ends-with".to_string(),
 		..tm_contains.clone()
 	};
-	assert!(super::text_passes("barfoo", &tm_ends));
-	assert!(!super::text_passes("foobar", &tm_ends));
+	assert!(passes("barfoo", &tm_ends));
+	assert!(!passes("foobar", &tm_ends));
 	let tm_equals = TextMatch {
 		match_type: "equals".to_string(),
 		..tm_contains.clone()
 	};
-	assert!(super::text_passes("foo", &tm_equals));
-	assert!(!super::text_passes("foobar", &tm_equals));
+	assert!(passes("foo", &tm_equals));
+	assert!(!passes("foobar", &tm_equals));
 }
 
 #[test]
@@ -334,8 +342,8 @@ fn text_passes_octet_is_case_sensitive() {
 		collation: "i;octet".to_string(),
 		negate_condition: false,
 	};
-	assert!(super::text_passes("FOObar", &tm));
-	assert!(!super::text_passes("foobar", &tm));
+	assert!(passes("FOObar", &tm));
+	assert!(!passes("foobar", &tm));
 }
 
 #[test]
@@ -359,4 +367,78 @@ fn text_match_default_is_contains_and_default_collation_is_unicode_casemap() {
 	let tm = prop.text_match.as_ref().expect("text-match");
 	assert_eq!(tm.match_type, "contains");
 	assert_eq!(tm.collation, "i;unicode-casemap");
+}
+
+/// A filter for the components named `component` whose `SUMMARY` contains `text`.
+fn summary_contains(component: &str, text: &str) -> CalendarQueryFilter {
+	CalendarQueryFilter {
+		components: vec![CompFilter {
+			name: component.to_string(),
+			prop_filters: vec![PropFilter {
+				name: "SUMMARY".to_string(),
+				text_match: Some(TextMatch {
+					text: text.to_string(),
+					match_type: "contains".to_string(),
+					collation: "i;unicode-casemap".to_string(),
+					negate_condition: false,
+				}),
+				is_not_defined: false,
+			}],
+			..CompFilter::default()
+		}],
+	}
+}
+
+#[test]
+fn an_object_over_the_component_budget_is_too_much_work() {
+	// Every component misses the filter and costs one unit: one more than the
+	// budget of a whole object runs out on the last one.
+	let mut ics = String::from("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n");
+	for _ in 0..=MAX_QUERY_WORK {
+		ics.push_str("BEGIN:VEVENT\r\nEND:VEVENT\r\n");
+	}
+	ics.push_str("END:VCALENDAR\r\n");
+	let filter = summary_contains("VEVENT", "zzz");
+	assert_eq!(
+		crate::webdav::caldav_filter::matches(&filter, &ics),
+		Err(TooMuchWork::Budget)
+	);
+}
+
+#[test]
+fn a_text_match_passes_when_a_later_value_of_the_property_matches() {
+	let ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:m1\r\nSUMMARY:Apple\r\nSUMMARY:Banana\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+	assert!(matches(&summary_contains("VEVENT", "Banana"), ics));
+	assert!(!matches(&summary_contains("VEVENT", "Cherry"), ics));
+}
+
+#[test]
+fn a_large_property_the_filter_does_not_name_is_not_charged() {
+	// Only the values of the property a prop-filter names are paid for: a
+	// megabyte PHOTO that the filter never reads leaves the budget as it was.
+	let photo = "A".repeat(1 << 20);
+	let ics = format!(
+		"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:p1\r\nSUMMARY:One\r\nPHOTO:{photo}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	);
+	let mut left = MAX_QUERY_WORK;
+	assert_eq!(
+		matches_within(&summary_contains("VEVENT", "One"), &ics, &mut left),
+		Ok(true)
+	);
+	assert!(
+		left > MAX_QUERY_WORK - 100,
+		"the photo was charged: {left} left"
+	);
+}
+
+#[test]
+fn empty_filter_matches_an_object_over_the_property_line_limit() {
+	let ics = format!(
+		"BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{}END:VCALENDAR\r\n",
+		"X-P:v\r\n".repeat(crate::webdav::caldav_filter_ical::MAX_OBJECT_PROPERTIES + 1)
+	);
+	assert_eq!(
+		matches_within(&CalendarQueryFilter::default(), &ics, &mut 0),
+		Ok(true)
+	);
 }

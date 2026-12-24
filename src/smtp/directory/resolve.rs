@@ -83,15 +83,23 @@ impl Directory {
 	/// masked address that is. Either can be switched on again, so a
 	/// recipient that does not resolve for this reason is not gone for good.
 	pub fn is_paused(&self, address: &Address) -> bool {
-		let domain = self
-			.domain_aliases
-			.get(address.domain())
-			.map(String::as_str)
-			.unwrap_or(address.domain());
-		self.disabled_domains.contains(domain)
-			|| self
-				.masked_paused
-				.contains(&normalize(&format!("{}@{domain}", address.local_part())))
+		self.disabled_domains
+			.contains(self.canonical_domain(address))
+			|| self.is_paused_mask(address)
+	}
+
+	/// Whether `address` is a masked address held by an earlier account.
+	pub(super) fn is_refused_mask(&self, address: &Address) -> bool {
+		let domain = self.canonical_domain(address);
+		self.masked_rejected
+			.contains(&normalize(&format!("{}@{domain}", address.local_part())))
+	}
+
+	/// Whether `address` is a masked address its owner switched off.
+	pub(super) fn is_paused_mask(&self, address: &Address) -> bool {
+		let domain = self.canonical_domain(address);
+		self.masked_paused
+			.contains(&normalize(&format!("{}@{domain}", address.local_part())))
 	}
 
 	/// The error for a local recipient that no longer resolves: gone for
@@ -178,13 +186,7 @@ impl Directory {
 	/// switch says. For identity (a login by address, SCRAM), where an account
 	/// that sends and does not receive must still sign in as itself.
 	pub(super) fn resolve_identity(&self, address: &Address) -> Resolution {
-		let local = address.local_part();
-		// A domain alias resolves as its target domain.
-		let domain = self
-			.domain_aliases
-			.get(address.domain())
-			.map(String::as_str)
-			.unwrap_or(address.domain());
+		let domain = self.canonical_domain(address);
 		if !self.domains.contains(domain) {
 			return Resolution::NotLocal;
 		}
@@ -193,6 +195,30 @@ impl Directory {
 		if self.disabled_domains.contains(domain) {
 			return Resolution::UnknownUser;
 		}
+		self.resolve_hosted(address.local_part(), domain)
+	}
+
+	/// The domain `address` names, with a domain alias mapped to its target.
+	fn canonical_domain<'a>(&'a self, address: &'a Address) -> &'a str {
+		self.domain_aliases
+			.get(address.domain())
+			.map(String::as_str)
+			.unwrap_or(address.domain())
+	}
+
+	/// What `address` names, even on a switched-off domain. Only for deciding
+	/// who owns a login; nothing is delivered or signed in from this answer.
+	pub(super) fn resolve_owner(&self, address: &Address) -> Resolution {
+		let domain = self.canonical_domain(address);
+		if !self.domains.contains(domain) {
+			return Resolution::NotLocal;
+		}
+		self.resolve_hosted(address.local_part(), domain)
+	}
+
+	/// What `local@domain` names on a hosted domain, switched on or not: an
+	/// account, an alias, a masked address, a sub-address or a catch-all.
+	fn resolve_hosted(&self, local: &str, domain: &str) -> Resolution {
 		let key = normalize(&format!("{local}@{domain}"));
 		if let Some(account) = self.accounts_by_address.get(&key) {
 			return Resolution::Account(account.clone());
@@ -211,6 +237,11 @@ impl Directory {
 		// refused here, before the sub-address and the catch-all, which would
 		// hand the mail to another account.
 		if self.masked_rejected.contains(&key) {
+			return Resolution::UnknownUser;
+		}
+		// A mask switched off stops here: it must not fall through to a
+		// sub-address or a catch-all, which may belong to someone else.
+		if self.masked_paused.contains(&key) {
 			return Resolution::UnknownUser;
 		}
 		// Enabled masked email address: deliver to its owner. Disabled masks

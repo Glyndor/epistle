@@ -24,6 +24,7 @@ const FREE: &str = "alice.new@a.test";
 const RESUMING: &str = "resuming an account is for a key";
 const REMOVING: &str = "removing a suspended account is for a key";
 const READDRESSING: &str = "changing the addresses of a suspended account is for a key";
+const CHANGING: &str = "changing the password or display name of a suspended account is for a key";
 
 pub(super) struct World {
 	pub(super) dir: tempfile::TempDir,
@@ -129,7 +130,6 @@ pub(super) fn undoing() -> Vec<(Request, &'static str)> {
 
 /// Requests that leave a suspended account suspended, with its addresses.
 pub(super) fn leaving() -> Vec<Request> {
-	let password = fixtures::second_password();
 	vec![
 		request("PUT as it is", "PUT", put(false, &[MAIN, OTHER])),
 		request(
@@ -142,6 +142,24 @@ pub(super) fn leaving() -> Vec<Request> {
 		),
 		request("PUT naming no address", "PUT", put(false, &[])),
 		request(
+			"PATCH suspends",
+			"PATCH",
+			patch(&[("active", json!(false))]),
+		),
+		request(
+			"PATCH resumes and then suspends",
+			"PATCH",
+			patch(&[("active", json!(true)), ("active", json!(false))]),
+		),
+	]
+}
+
+/// Requests that change the password or the display name of a suspended
+/// account, which only an unconfined key may make.
+pub(super) fn changing_credentials() -> Vec<Request> {
+	let password = fixtures::second_password();
+	vec![
+		request(
 			"PUT with a password and a name",
 			"PUT",
 			json!({
@@ -152,9 +170,9 @@ pub(super) fn leaving() -> Vec<Request> {
 			}),
 		),
 		request(
-			"PATCH suspends",
-			"PATCH",
-			patch(&[("active", json!(false))]),
+			"PUT with a name",
+			"PUT",
+			json!({"userName": "alice", "active": false, "displayName": "Alice"}),
 		),
 		request(
 			"PATCH password",
@@ -165,11 +183,6 @@ pub(super) fn leaving() -> Vec<Request> {
 			"PATCH name",
 			"PATCH",
 			patch(&[("displayName", json!("Alice"))]),
-		),
-		request(
-			"PATCH resumes and then suspends",
-			"PATCH",
-			patch(&[("active", json!(true)), ("active", json!(false))]),
 		),
 	]
 }
@@ -292,6 +305,89 @@ async fn an_unconfined_key_undoes_a_suspension_as_before() {
 			if !status.is_success() || world.file() == before {
 				wrong.push(format!("{}: {status} {body}", request.what));
 			}
+		}
+	}
+	assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_confined_key_does_not_change_the_credentials_of_a_suspended_account() {
+	let mut wrong = Vec::new();
+	for request in changing_credentials() {
+		let world = world(true);
+		let before = world.file();
+		let answer = send_captured(&world, tenant_key(), &request);
+		wrong.extend(refusal_differences(
+			&world,
+			&request,
+			&before,
+			answer,
+			StatusCode::FORBIDDEN,
+			CHANGING,
+		));
+	}
+	assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_confined_put_clears_an_omitted_name_only_if_allowed() {
+	let mut wrong = Vec::new();
+	for (what, name, expected) in [
+		("PUT without displayName", None, StatusCode::FORBIDDEN),
+		("PUT with the same displayName", Some("Ana"), StatusCode::OK),
+	] {
+		let world = world(true);
+		world.store.set_display_name("alice", "Ana").expect("name");
+		let before = world.file();
+		let body = match name {
+			Some(name) => {
+				json!({"userName":"alice", "active":false, "emails":[{"value":MAIN},{"value":OTHER}], "displayName":name})
+			}
+			None => {
+				json!({"userName":"alice", "active":false, "emails":[{"value":MAIN},{"value":OTHER}]})
+			}
+		};
+		let request = request(what, "PUT", body);
+		let answer = send_captured(&world, tenant_key(), &request);
+		if expected == StatusCode::FORBIDDEN {
+			wrong.extend(refusal_differences(
+				&world, &request, &before, answer, expected, CHANGING,
+			));
+		} else {
+			let (status, body, _) = answer;
+			if status != expected || world.store.display_name("alice").as_deref() != Some("Ana") {
+				wrong.push(format!("{}: {status} {body}", request.what));
+			}
+		}
+	}
+	assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unconfined_key_changes_the_credentials_of_a_suspended_account() {
+	let mut wrong = Vec::new();
+	for key in [unconfined_key(), CONFIGURED_TOKEN.as_str()] {
+		for request in changing_credentials() {
+			let world = world(true);
+			let before = world.file();
+			let (status, body, _) = send_captured(&world, key, &request);
+			if !status.is_success() || world.file() == before {
+				wrong.push(format!("{}: {status} {body}", request.what));
+			}
+		}
+	}
+	assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_confined_key_changes_the_credentials_of_an_active_account() {
+	let mut wrong = Vec::new();
+	for request in changing_credentials() {
+		let world = world(false);
+		let before = world.file();
+		let (status, body, _) = send_captured(&world, tenant_key(), &request);
+		if !status.is_success() || world.file() == before {
+			wrong.push(format!("{}: {status} {body}", request.what));
 		}
 	}
 	assert!(wrong.is_empty(), "{wrong:#?}");

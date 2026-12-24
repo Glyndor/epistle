@@ -14,7 +14,9 @@ use crate::directory_store::AccountStore;
 use crate::storage::lock::{FileLock, reached};
 
 use super::base::app;
-use super::suspended::{MAIN, OTHER, Request, World, leaving, refusal_differences, undoing, world};
+use super::suspended::{
+	MAIN, OTHER, Request, World, changing_credentials, leaving, refusal_differences, undoing, world,
+};
 use super::tenants::{call, tenant_key, unconfined_key};
 
 /// A second handle on the same files, the way a command run beside the server
@@ -228,4 +230,329 @@ async fn a_key_still_unconfined_after_the_wait_undoes_a_suspension() {
 		}
 	}
 	assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The PATCH requests that change a password or a display name.
+fn patch_credentials() -> Vec<Request> {
+	changing_credentials()
+		.into_iter()
+		.filter(|request| request.method == "PATCH")
+		.collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_suspension_beside_the_server_stops_a_confined_patch_of_credentials() {
+	let mut wrong = Vec::new();
+	for request in patch_credentials() {
+		let world = world(false);
+		suspend_beside_the_server(&world);
+		let before = world.file();
+		let answer = send_captured(&world, tenant_key(), &request, None);
+		wrong.extend(refusal_differences(
+			&world,
+			&request,
+			&before,
+			answer,
+			StatusCode::NOT_FOUND,
+			"no such user",
+		));
+	}
+	assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rename_beside_the_server_is_the_name_a_confined_patch_is_checked_against() {
+	// The server holds `Alice`; beside it the account is renamed to
+	// `Operator name` and suspended. A PATCH that repeats `Alice` changes the
+	// name, so it is refused, password or not.
+	let mut wrong = Vec::new();
+	for request in patch_credentials() {
+		let world = world(false);
+		world
+			.store
+			.set_display_name("alice", "Alice")
+			.expect("the server's name");
+		let other = beside_the_server(&world);
+		other
+			.set_display_name("alice", "Operator name")
+			.expect("rename beside the server");
+		other
+			.set_disabled("alice", true)
+			.expect("suspend beside the server");
+		assert!(
+			!world.store.is_disabled("alice"),
+			"the server's copy is old"
+		);
+		let before = world.file();
+		let answer = send_captured(&world, tenant_key(), &request, None);
+		wrong.extend(refusal_differences(
+			&world,
+			&request,
+			&before,
+			answer,
+			StatusCode::NOT_FOUND,
+			"no such user",
+		));
+	}
+	assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A `PUT` that reactivates or re-addresses `alice`, with a password, while a
+/// second handle has suspended her: refused as no such user, nothing written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_put_with_a_password_beside_a_suspension_is_refused() {
+	let world = world(false);
+	suspend_beside_the_server(&world);
+	let before = world.file();
+	let request = Request {
+		what: "PUT deactivates with a password",
+		method: "PUT",
+		body: Some(serde_json::json!({
+			"userName": "alice",
+			"active": false,
+			"emails": [{"value": MAIN}, {"value": OTHER}],
+			"password": crate::test_support::fixtures::second_password(),
+		})),
+	};
+	let answer = send_captured(&world, tenant_key(), &request, None);
+	let wrong = refusal_differences(
+		&world,
+		&request,
+		&before,
+		answer,
+		StatusCode::NOT_FOUND,
+		"no such user",
+	);
+	assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A `PUT` that changes the display name of a suspended `alice` the server
+/// holds as active is refused, and the name on disk stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_put_that_renames_beside_a_suspension_is_refused() {
+	let world = world(false);
+	let other = beside_the_server(&world);
+	other
+		.set_display_name("alice", "Operator name")
+		.expect("rename beside the server");
+	suspend_beside_the_server(&world);
+	let before = world.file();
+	let request = Request {
+		what: "PUT renames",
+		method: "PUT",
+		body: Some(serde_json::json!({
+			"userName": "alice",
+			"active": true,
+			"displayName": "Renamed",
+			"emails": [{"value": MAIN}, {"value": OTHER}],
+		})),
+	};
+	let answer = send_captured(&world, tenant_key(), &request, None);
+	let wrong = refusal_differences(
+		&world,
+		&request,
+		&before,
+		answer,
+		StatusCode::NOT_FOUND,
+		"no such user",
+	);
+	assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A `PUT` with a password while a second handle has moved `alice` to
+/// `alice@b.test`: the server still holds her in `a.test`, so it is refused as
+/// no such user, and the account in `b.test` keeps its password.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_put_with_a_password_after_a_move_out_of_the_scope_is_refused() {
+	let world = world(false);
+	let other = beside_the_server(&world);
+	other
+		.add_address("alice", "alice@b.test")
+		.expect("the new address");
+	other
+		.remove_address("alice", MAIN)
+		.expect("drop the old one");
+	other
+		.remove_address("alice", OTHER)
+		.expect("drop the other");
+	let before = world.file();
+	let request = Request {
+		what: "PUT reactivates with a password",
+		method: "PUT",
+		body: Some(serde_json::json!({
+			"userName": "alice",
+			"active": true,
+			"emails": [{"value": MAIN}, {"value": OTHER}],
+			"password": crate::test_support::fixtures::second_password(),
+		})),
+	};
+	let answer = send_captured(&world, tenant_key(), &request, None);
+	let wrong = refusal_differences(
+		&world,
+		&request,
+		&before,
+		answer,
+		StatusCode::NOT_FOUND,
+		"no such user",
+	);
+	assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A display name that differs from the stored one only by a trailing space is
+/// the same name: a suspended account keeps it, and nothing is written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_padded_display_name_beside_a_suspension_is_the_same_name() {
+	let world = world(true);
+	world
+		.store
+		.set_display_name("alice", "Alice")
+		.expect("the stored name");
+	let before = world.file();
+	let request = Request {
+		what: "PATCH padded name",
+		method: "PATCH",
+		body: Some(serde_json::json!({
+			"Operations": [{"op": "replace", "path": "displayName", "value": "Alice "}],
+		})),
+	};
+	let (status, answer, audit) = send_captured(&world, tenant_key(), &request, None);
+	assert_eq!(status, StatusCode::OK, "{answer}");
+	assert_eq!(answer["displayName"], "Alice", "{answer}");
+	assert_eq!(world.file(), before, "the account file changed");
+	assert!(audit.is_empty(), "an audit line was written: {audit:?}");
+}
+
+/// The snapshot says `Operator name` and the account under the lock says
+/// `Alice`. The request asks for `Alice`, which under the lock would change
+/// nothing; it is refused on the snapshot before the lock is taken. A stale
+/// snapshot can refuse a request that would have changed nothing: that is the
+/// deliberate, safe side, and the client may retry. The decision is not moved
+/// under the lock in this release. The name stays `Alice`, nothing is written,
+/// and no audit line is made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_name_refused_on_a_stale_snapshot_is_refused_and_unwritten() {
+	let world = world(true);
+	world
+		.store
+		.set_display_name("alice", "Operator name")
+		.expect("the snapshot's name");
+	beside_the_server(&world)
+		.set_display_name("alice", "Alice")
+		.expect("the name on disk");
+	let before = world.file();
+	let request = Request {
+		what: "PATCH name the lock holds",
+		method: "PATCH",
+		body: Some(serde_json::json!({
+			"Operations": [{"op": "replace", "path": "displayName", "value": "Alice"}],
+		})),
+	};
+	let (status, answer, audit) = send_captured(&world, tenant_key(), &request, None);
+	assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+	assert_eq!(world.file(), before, "the account file changed");
+	assert_eq!(
+		beside_the_server(&world)
+			.dynamic("alice")
+			.expect("alice")
+			.display_name
+			.as_deref(),
+		Some("Alice")
+	);
+	assert!(audit.is_empty(), "an audit line was written: {audit:?}");
+}
+
+/// On an active account `"Alice "` is stored and answered as `"Alice"`, through
+/// a PATCH.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_padded_display_name_patched_on_an_active_account_is_stored_trimmed() {
+	let world = world(false);
+	world
+		.store
+		.set_display_name("alice", "Bob")
+		.expect("the stored name");
+	let request = Request {
+		what: "PATCH padded name",
+		method: "PATCH",
+		body: Some(serde_json::json!({
+			"Operations": [{"op": "replace", "path": "displayName", "value": "Alice "}],
+		})),
+	};
+	let (status, answer, _audit) = send_captured(&world, tenant_key(), &request, None);
+	assert_eq!(status, StatusCode::OK, "{answer}");
+	assert_eq!(answer["displayName"], "Alice", "{answer}");
+	assert_eq!(
+		world
+			.store
+			.dynamic("alice")
+			.expect("alice")
+			.display_name
+			.as_deref(),
+		Some("Alice")
+	);
+}
+
+/// The same on an active account through a PUT: the stored and the returned
+/// name have no trailing space.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_padded_display_name_put_on_an_active_account_is_stored_trimmed() {
+	let world = world(false);
+	world
+		.store
+		.set_display_name("alice", "Bob")
+		.expect("the stored name");
+	let request = Request {
+		what: "PUT padded name",
+		method: "PUT",
+		body: Some(serde_json::json!({
+			"userName": "alice",
+			"active": true,
+			"displayName": "Alice ",
+			"emails": [{"value": MAIN}, {"value": OTHER}],
+		})),
+	};
+	let (status, answer, _audit) = send_captured(&world, tenant_key(), &request, None);
+	assert_eq!(status, StatusCode::OK, "{answer}");
+	assert_eq!(answer["displayName"], "Alice", "{answer}");
+	assert_eq!(
+		world
+			.store
+			.dynamic("alice")
+			.expect("alice")
+			.display_name
+			.as_deref(),
+		Some("Alice")
+	);
+}
+
+/// A PUT on a suspended account that repeats the stored name with outer spaces is
+/// the same name: it is not refused as a change to a suspended account, and the
+/// stored name stays `Alice`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_put_repeating_a_padded_name_beside_a_suspension_is_the_same_name() {
+	let world = world(true);
+	world
+		.store
+		.set_display_name("alice", "Alice")
+		.expect("the stored name");
+	let request = Request {
+		what: "PUT padded name",
+		method: "PUT",
+		body: Some(serde_json::json!({
+			"userName": "alice",
+			"active": false,
+			"displayName": "Alice ",
+			"emails": [{"value": MAIN}, {"value": OTHER}],
+		})),
+	};
+	let (status, answer, _audit) = send_captured(&world, tenant_key(), &request, None);
+	assert_eq!(status, StatusCode::OK, "{answer}");
+	assert_eq!(
+		world
+			.store
+			.dynamic("alice")
+			.expect("alice")
+			.display_name
+			.as_deref(),
+		Some("Alice")
+	);
 }

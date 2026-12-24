@@ -161,8 +161,8 @@ fn recipient_fields(kind: Kind, recipient: &ReportRecipient, reason: &str) -> St
 		None => format!("{class}.0.0"),
 	};
 	let mut fields = format!(
-		"Final-Recipient: rfc822; {}\r\nAction: {action}\r\nStatus: {status}\r\n",
-		recipient.recipient
+		"Final-Recipient: {}\r\nAction: {action}\r\nStatus: {status}\r\n",
+		final_recipient(&recipient.recipient)
 	);
 	// The delivery-status part is 7-bit: the remote host and the server's
 	// reply keep their ASCII characters, and every other one becomes `?`.
@@ -182,7 +182,10 @@ fn recipient_fields(kind: Kind, recipient: &ReportRecipient, reason: &str) -> St
 			ascii_only(reason)
 		));
 	} else if let Some((_, sentence)) = local {
-		fields.push_str(&format!("Diagnostic-Code: X-epistle; {sentence}\r\n"));
+		fields.push_str(&format!(
+			"Diagnostic-Code: X-epistle; {}\r\n",
+			ascii_only(sentence)
+		));
 	}
 	fields.push_str("\r\n");
 	fields
@@ -274,6 +277,13 @@ fn build_report(
 		return None;
 	}
 	let original_headers = original_header_block(original_data);
+	let message_id = report_message_id(
+		kind,
+		hostname,
+		original_reverse_path,
+		recipients,
+		&original_headers,
+	);
 	let schedule = retry.map(explain::schedule).unwrap_or_default();
 	// The human-readable part is the whole text of the report. When any of it
 	// is not ASCII (the remote reply), the part is sent base64 encoded, which
@@ -303,6 +313,7 @@ fn build_report(
 To: <{original_reverse_path}>\r\n\
 Subject: {subject}\r\n\
 Date: {date}\r\n\
+Message-ID: {message_id}\r\n\
 {auto}\
 MIME-Version: 1.0\r\n\
 Content-Type: multipart/report; report-type=delivery-status;\r\n\
@@ -342,6 +353,59 @@ Content-Type: message/rfc822-headers\r\n\
 /// parser is the one the inbound path applies to every recipient.
 fn is_address(raw: &str) -> bool {
 	crate::util::address_reason::parse(raw).is_ok()
+}
+
+/// The `Final-Recipient` value (RFC 3464 section 2.3.2). An ASCII address is
+/// written as it is. Any other address uses the `utf-8` type of RFC 6533
+/// section 3, where every character outside printable ASCII and each of `\`,
+/// `+` and `=` becomes `\x{HEX}`, so the field stays 7-bit.
+fn final_recipient(address: &str) -> String {
+	if address.is_ascii() {
+		return format!("rfc822; {address}");
+	}
+	let mut escaped = String::with_capacity(address.len() * 2);
+	for ch in address.chars() {
+		if ('!'..='~').contains(&ch) && !matches!(ch, '\\' | '+' | '=') {
+			escaped.push(ch);
+		} else {
+			escaped.push_str(&format!("\\x{{{:02X}}}", u32::from(ch)));
+		}
+	}
+	format!("utf-8; {escaped}")
+}
+
+/// The `Message-ID` of a report (RFC 3464 section 2.1): 32 hex characters
+/// derived from the kind, the sender, the original header block and the set of
+/// recipients, so the same report built twice carries the same value. Nothing
+/// of the input is shown in it.
+fn report_message_id(
+	kind: Kind,
+	hostname: &str,
+	original_reverse_path: &str,
+	recipients: &[ReportRecipient],
+	original_headers: &str,
+) -> String {
+	let mut addresses: Vec<&str> = recipients.iter().map(|r| r.recipient.as_str()).collect();
+	addresses.sort_unstable();
+	addresses.dedup();
+	let kind = match kind {
+		Kind::Failed => "failed",
+		Kind::Delayed => "delayed",
+	};
+	let mut input = String::new();
+	for part in [kind, original_reverse_path, original_headers]
+		.into_iter()
+		.chain(addresses)
+	{
+		input.push_str(part);
+		input.push('\0');
+	}
+	let digest = ring::digest::digest(&ring::digest::SHA256, input.as_bytes());
+	let hex: String = digest.as_ref()[..16]
+		.iter()
+		.map(|byte| format!("{byte:02x}"))
+		.collect();
+	format!("<{hex}@{hostname}>")
 }
 
 /// `text` with every non-ASCII character replaced by `?`, for the 7-bit

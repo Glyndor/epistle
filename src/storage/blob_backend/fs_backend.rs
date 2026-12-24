@@ -120,9 +120,12 @@ impl BlobBackend for FsBackend {
 			// reach it, held back only by its sidecar.
 			let path = blob_path::account_path(&inner.data_dir, &account, id, &suffix)?;
 			if let Some(parent) = path.parent() {
-				std::fs::create_dir_all(parent)?;
+				crate::storage::create_private_dir(
+					&blob_path::private_root(&inner.data_dir)?,
+					parent,
+				)?;
 			}
-			std::fs::write(&path, &payload)?;
+			crate::storage::write_secret(&path, &payload)?;
 			Ok(())
 		})
 	}
@@ -181,14 +184,6 @@ impl BlobBackend for FsBackend {
 	fn purge_account(&self, account: &BlobAccount) -> BoxFuture<'static, u64> {
 		let account = account.clone();
 		let inner = self.inner.clone();
-		Box::pin(async move {
-			// The partition is cleared only when it belongs to the account: a
-			// partition that records another identifier holds another
-			// account's blobs, and a removal is not what gets rid of them.
-			if !blob_path::partition_of(&inner.data_dir, &account).is_ours() {
-				return Ok(0);
-			}
-			purge::account(&inner.data_dir, &account).map_err(BlobError::Io)
-		})
+		Box::pin(async move { purge::account(&inner.data_dir, &account).map_err(BlobError::Io) })
 	}
 }

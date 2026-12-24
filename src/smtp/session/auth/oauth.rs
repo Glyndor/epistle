@@ -6,6 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 
+use crate::api::api_keys::Scope;
 use crate::smtp::directory::bearer_proof;
 use crate::smtp::reply::Reply;
 use crate::smtp::session::{Action, Session};
@@ -49,7 +50,7 @@ impl Session {
 		let outcome = initial
 			.as_deref()
 			.and_then(parse_bearer)
-			.and_then(|token| verifier.verify_identity(&token, unix_now()))
+			.and_then(|token| verifier.verify_login(&token, unix_now(), &[Scope::Send]))
 			.and_then(|verified| verified.account(&self.directory))
 			.and_then(|account| {
 				// The account rules (disabled, protocol allowlist) apply to a
@@ -73,8 +74,7 @@ impl Session {
 					crate::smtp::session_log::SUCCEEDED,
 					self.auth_failures,
 				);
-				self.authenticated = Some(account);
-				Action::Continue(Reply::single(235, "2.7.0 authentication successful"))
+				self.auth_success(account, None)
 			}
 			None => self.oauth_failure(),
 		}

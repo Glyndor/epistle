@@ -154,9 +154,15 @@ fn a_key_over_the_caps_under_not_never_loses_the_message() {
 	// `not` turns the false of an over-cap key into true, so a script written
 	// for 0.12.1 (where such a key could match) would discard everything: an
 	// allow-list kept as "discard what is not on it". The test is not
-	// trustworthy, so no `discard` or `reject` of the run stands.
+	// trustworthy, so no `discard`, `reject`, `redirect` or `vacation` of the
+	// run stands.
 	let long = format!("{}@work.example", "a*".repeat(40));
-	for action in ["discard;", "reject \"no\";"] {
+	for action in [
+		"discard;",
+		"reject \"no\";",
+		"redirect \"x@target.example\";",
+		"vacation \"away\";",
+	] {
 		let script = format!(
 			"require \"reject\";\n\
 			if not header :matches \"from\" \"{long}\" {{ {action} stop; }}\n"
@@ -164,10 +170,41 @@ fn a_key_over_the_caps_under_not_never_loses_the_message() {
 		let outcome = run_with(&script, b"From: boss@work.example\r\n\r\nx\r\n");
 		assert!(outcome.pattern_over_caps, "{action}: {outcome:?}");
 		assert!(
-			!outcome.discarded && outcome.reject.is_none() && outcome.keep,
+			!outcome.discarded
+				&& outcome.reject.is_none()
+				&& outcome.keep
+				&& outcome.redirects.is_empty()
+				&& outcome.vacation.is_none(),
 			"{action}: {outcome:?}"
 		);
 	}
+}
+
+#[test]
+fn vacation_after_an_over_cap_branch_is_suppressed_and_keeps_the_message() {
+	let script = format!(
+		"require \"vacation\";\n\
+		if header :matches \"subject\" \"{}\" {{ keep; }}\n\
+		vacation \"away\";\n",
+		"a".repeat(300)
+	);
+	let outcome = run(&script);
+	assert!(outcome.pattern_over_caps);
+	assert!(outcome.vacation.is_none());
+	assert!(outcome.keep);
+}
+
+#[test]
+fn redirect_after_an_over_cap_branch_is_suppressed_and_keeps_the_message() {
+	let script = format!(
+		"if header :matches \"subject\" \"{}\" {{ keep; }}\n\
+		redirect \"x@target.example\";\n",
+		"a".repeat(300)
+	);
+	let outcome = run(&script);
+	assert!(outcome.pattern_over_caps);
+	assert!(outcome.redirects.is_empty());
+	assert!(outcome.keep);
 }
 
 #[test]
@@ -249,4 +286,26 @@ fn what_was_decided_before_a_key_over_the_caps_stands() {
 	assert!(spam.discarded && !spam.pattern_over_caps, "{spam:?}");
 	let other = run_with(&script, b"Subject: hello\r\n\r\nx\r\n");
 	assert!(other.pattern_over_caps && other.keep && !other.discarded);
+}
+
+#[test]
+fn a_test_over_the_caps_guards_neither_a_vacation_nor_a_redirect() {
+	// Without `not`, an over-cap key is a false test: the block that holds the
+	// reply or the redirect is skipped, and the message is only kept.
+	let long = "a".repeat(300);
+	for (require, action) in [
+		("require \"vacation\";\n", "vacation \"away\";"),
+		("", "redirect \"x@target.example\";"),
+	] {
+		let script = format!("{require}if header :matches \"subject\" \"{long}\" {{ {action} }}\n");
+		let outcome = run(&script);
+		assert!(outcome.pattern_over_caps, "{action}: {outcome:?}");
+		assert!(
+			!outcome.aborted
+				&& outcome.keep
+				&& outcome.vacation.is_none()
+				&& outcome.redirects.is_empty(),
+			"{action}: {outcome:?}"
+		);
+	}
 }

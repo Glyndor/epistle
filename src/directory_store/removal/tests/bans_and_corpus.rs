@@ -45,7 +45,7 @@ async fn a_recreated_account_does_not_inherit_the_previous_app_passwords() {
 		store
 			.handle()
 			.current()
-			.authenticate("alice", &app_secret, crate::config::Protocol::Api)
+			.authenticate("alice", &app_secret, crate::config::Protocol::Imap)
 			.as_deref(),
 		Some("alice"),
 		"sanity: the app password authenticates the original alice"
@@ -75,7 +75,7 @@ async fn a_recreated_account_does_not_inherit_the_previous_app_passwords() {
 		store
 			.handle()
 			.current()
-			.authenticate("alice", &app_secret, crate::config::Protocol::Api)
+			.authenticate("alice", &app_secret, crate::config::Protocol::Imap)
 			.is_none(),
 		"a recreated account must not inherit the previous owner's app password"
 	);

@@ -128,14 +128,13 @@ fn lookup(state: &ApiState, name: &str) -> Result<DynamicAccount, ScimError> {
 	state.store().dynamic(name).ok_or_else(no_such_user)
 }
 
-/// Look up the dynamic account `target` names that the calling key may act
-/// on. A key confined to some domains (`--domain` on `api-key add`)
+/// Look up the dynamic account `target` names that the calling key may see. A key confined to some domains (`--domain` on `api-key add`)
 /// provisions the accounts that sit entirely inside them and nobody else's.
 /// An account outside the scope is reported exactly like one that does not
 /// exist, and so is one that no longer holds the identifier the request asked
 /// by (its name went to another account), so the key cannot learn another
 /// tenant's account names from the status code or the body.
-fn lookup_in_scope(
+fn lookup_visible(
 	state: &ApiState,
 	principal: &Principal,
 	target: &WireTarget,
@@ -147,6 +146,39 @@ fn lookup_in_scope(
 	} else {
 		Err(no_such_user())
 	}
+}
+
+/// The account a write is aimed at: one the key sees, and not an
+/// administrator's (`[api] admins`) unless the key is unrestricted.
+fn lookup_in_scope(
+	state: &ApiState,
+	principal: &Principal,
+	target: &WireTarget,
+) -> Result<DynamicAccount, ScimError> {
+	let account = lookup_visible(state, principal, target)?;
+	if !principal.is_unrestricted() && state.is_protected_admin(&account.name) {
+		return Err(ScimError::forbidden(
+			"an administrator account is changed only by an unrestricted key",
+		));
+	}
+	Ok(account)
+}
+
+/// The account a write answers with, read again as the caller holds it at the
+/// answer: another administrator may have moved it out of the caller's domains
+/// between the commit and this read. Outside the caller's reach, or once the
+/// caller no longer holds the SCIM scope, it is answered as an account that
+/// does not exist.
+pub(super) fn answer_in_scope(
+	state: &ApiState,
+	auth: &MatchedAuth,
+	target: &WireTarget,
+) -> Result<DynamicAccount, ScimError> {
+	let now = Principal::for_token(state, auth);
+	if !now.admits_scope(Scope::Scim) {
+		return Err(no_such_user());
+	}
+	lookup_in_scope(state, &now, target)
 }
 
 /// Whether `current`, the account the store holds under the lock, is the one
@@ -194,7 +226,11 @@ fn require_name_available(
 		return Ok(());
 	}
 	let held_outside = state.name_held_outside(principal, name);
-	if held_outside || crate::directory_store::validate_new_name(name).is_err() {
+	// An administrator's name is answered like one held elsewhere.
+	if held_outside
+		|| state.is_protected_admin(name)
+		|| crate::directory_store::validate_new_name(name).is_err()
+	{
 		return Err(ScimError::invalid("userName is not available"));
 	}
 	Ok(())
@@ -443,7 +479,11 @@ pub async fn create_user(
 		.store()
 		.add_if_with_name_conflict(
 			account,
-			|| Principal::still_reaches_addresses(&state, &auth, Scope::Scim, &addresses),
+			|| {
+				Principal::still_reaches_addresses(&state, &auth, Scope::Scim, &addresses)
+					&& (!state.is_protected_admin(&name)
+						|| Principal::still_unrestricted(&state, &auth, Scope::Scim))
+			},
 			// Decided on the account that holds the name under the store's
 			// lock: one outside the key's reach is not named.
 			|known, held| {
@@ -466,7 +506,7 @@ pub async fn create_user(
 		changes.active(false);
 	}
 	changes.write();
-	let stored = lookup(&state, &name)?;
+	let stored = answer_in_scope(&state, &auth, &WireTarget::Name(name.clone()))?;
 	Ok(scim_resource(StatusCode::CREATED, render_user(&stored)))
 }
 
@@ -478,7 +518,7 @@ pub async fn get_user(
 ) -> Result<impl IntoResponse, ScimError> {
 	let principal = Principal::for_token(&state, &auth);
 	let target = path_target(&state, &id)?;
-	let account = lookup_in_scope(&state, &principal, &target)?;
+	let account = lookup_visible(&state, &principal, &target)?;
 	Ok(scim_resource(StatusCode::OK, render_user(&account)))
 }
 
@@ -520,6 +560,7 @@ pub async fn delete_user(
 				&& now.admits_scope(Scope::Scim)
 				&& now.admits_account(&current.name, &current.addresses)
 				&& now.admits_suspended(current.disabled)
+				&& (now.is_unrestricted() || !removal_state.is_protected_admin(&current.name))
 		},
 	)
 	.await

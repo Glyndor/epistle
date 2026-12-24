@@ -25,9 +25,12 @@ pub async fn get(
 	if !principal.admits_domain(&domain) {
 		return Err(not_hosted());
 	}
-	state
+	let mut view = state
 		.domain_catalog()
 		.view(&domain)
-		.map(Json)
-		.ok_or_else(not_hosted)
+		.ok_or_else(not_hosted)?;
+	view.aliases_to.retain(|name| principal.admits_domain(name));
+	view.aliases_from
+		.retain(|name| principal.admits_domain(name));
+	Ok(Json(view))
 }

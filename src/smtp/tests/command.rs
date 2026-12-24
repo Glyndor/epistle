@@ -66,6 +66,7 @@ fn parses_mail_from() {
 			size: None,
 			body: None,
 			require_tls: false,
+			smtputf8: false,
 			ret: None,
 			envid: None,
 		})
@@ -81,6 +82,7 @@ fn parses_null_reverse_path() {
 			size: None,
 			body: None,
 			require_tls: false,
+			smtputf8: false,
 			ret: None,
 			envid: None,
 		})
@@ -96,6 +98,7 @@ fn parses_size_and_body_parameters() {
 			size: Some(1000),
 			body: Some(Body::EightBitMime),
 			require_tls: false,
+			smtputf8: false,
 			ret: None,
 			envid: None,
 		})
@@ -107,6 +110,7 @@ fn parses_size_and_body_parameters() {
 			size: None,
 			body: Some(Body::SevenBit),
 			require_tls: false,
+			smtputf8: false,
 			ret: None,
 			envid: None,
 		})
@@ -122,6 +126,7 @@ fn parses_requiretls_parameter() {
 			size: None,
 			body: None,
 			require_tls: true,
+			smtputf8: false,
 			ret: None,
 			envid: None,
 		})
@@ -135,11 +140,27 @@ fn parses_requiretls_parameter() {
 
 #[test]
 fn accepts_smtputf8_parameter() {
-	// RFC 6531: a valueless parameter accepted on an internationalized sender.
+	// An internationalized sender.
 	assert!(parse("MAIL FROM:<用户@example.org> SMTPUTF8").is_ok());
+	assert_eq!(
+		parse("MAIL FROM:<a@b.example> SMTPUTF8"),
+		Ok(Command::MailFrom {
+			reverse_path: "a@b.example".into(),
+			size: None,
+			body: None,
+			require_tls: false,
+			smtputf8: true,
+			ret: None,
+			envid: None,
+		})
+	);
 	// A value on the valueless parameter is a syntax error.
 	assert_eq!(
 		parse("MAIL FROM:<a@example.org> SMTPUTF8=1"),
+		Err(ParseError::InvalidArguments)
+	);
+	assert_eq!(
+		parse("MAIL FROM:<a@example.org> SMTPUTF8 SMTPUTF8"),
 		Err(ParseError::InvalidArguments)
 	);
 }
@@ -201,6 +222,7 @@ fn parses_dsn_mail_parameters() {
 			size: None,
 			body: None,
 			require_tls: false,
+			smtputf8: false,
 			ret: Some(Ret::Headers),
 			envid: Some("abc123".into()),
 		})
@@ -358,4 +380,38 @@ fn rejects_control_characters_but_allows_utf8() {
 fn rejects_overlong_lines() {
 	let line = format!("HELO {}", "a".repeat(MAX_COMMAND_LINE));
 	assert_eq!(parse(&line), Err(ParseError::LineTooLong));
+}
+
+#[test]
+fn an_auth_line_holds_a_token_and_is_still_bounded() {
+	let line = |length: usize| format!("AUTH OAUTHBEARER {}", "a".repeat(length - 17));
+	assert!(parse(&line(MAX_COMMAND_LINE + 100)).is_ok());
+	assert!(parse(&line(crate::smtp::line::MAX_LINE_LENGTH)).is_ok());
+	assert_eq!(
+		parse(&line(crate::smtp::line::MAX_LINE_LENGTH + 1)),
+		Err(ParseError::LineTooLong)
+	);
+}
+
+#[test]
+fn only_the_auth_verb_gets_the_longer_line() {
+	let token = "a".repeat(600);
+	assert_eq!(
+		parse(&format!("auth OAUTHBEARER {token}")),
+		parse(&format!("AUTH OAUTHBEARER {token}"))
+	);
+	assert!(parse(&format!("auth OAUTHBEARER {token}")).is_ok());
+	for line in [
+		format!("AUTHENTICATE {token}"),
+		format!("auth\tplain {token}"),
+		format!("AUTH OAUTHBEARER {}", "é".repeat(500)),
+		format!("HELO {}", "a".repeat(MAX_COMMAND_LINE - 4)),
+	] {
+		assert_eq!(parse(&line), Err(ParseError::LineTooLong), "{}", &line[..5]);
+	}
+	assert!(parse(&format!("HELO {}", "a".repeat(MAX_COMMAND_LINE - 5))).is_ok());
+	assert_eq!(
+		parse(&format!("AUTH OAUTHBEARER {token}\r")),
+		Err(ParseError::InvalidCharacters)
+	);
 }

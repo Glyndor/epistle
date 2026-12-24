@@ -8,7 +8,7 @@ use super::Worker;
 use crate::evidence::record::{OutcomeKind, TlsSummary};
 use crate::evidence::service::{Delivery, EvidenceService};
 use crate::queue::client::SessionFacts;
-use crate::storage::{Envelope, PendingOutcome};
+use crate::storage::{Envelope, PendingOutcome, RecipientStatus};
 
 /// One outcome to record.
 pub(super) struct Recorded<'a> {
@@ -195,7 +195,13 @@ impl Worker {
 			}) else {
 				continue;
 			};
-			if updated.outcomes_pending.is_empty() && updated.pending().is_empty() {
+			// A failure report not yet sent keeps the entry too: the next
+			// delivery pass sends it and lets the entry go.
+			let unreported = updated
+				.recipients_in(RecipientStatus::Failed)
+				.iter()
+				.any(|recipient| !updated.recipient_state(recipient).reported);
+			if updated.outcomes_pending.is_empty() && updated.pending().is_empty() && !unreported {
 				let _ = self.spool.remove(id);
 			}
 		}

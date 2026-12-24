@@ -254,6 +254,9 @@ impl LocalDelivery {
 			Change::mailbox(Op::Updated, name),
 		];
 		crate::imap::changelog::note(account_dir.as_path(), &changes);
+		// After the journal: the message is visible from the rename, whether
+		// or not the sync that makes it durable succeeds.
+		io::sync_up_to(&new_dir, &self.data_dir)?;
 		Ok(id)
 	}
 
@@ -416,7 +419,7 @@ impl LocalDelivery {
 		} else if received_hops(&message.data) > MAX_FORWARD_HOPS {
 			if !outcome.redirects.is_empty() && self.may_say("sieve-redirect-hops", account) {
 				tracing::warn!(
-					account,
+					account = %crate::log_id::account(account),
 					"a Sieve redirect was not forwarded: the message has crossed too many hops"
 				);
 			}
@@ -435,7 +438,7 @@ impl LocalDelivery {
 		if unusable > 0 {
 			if self.may_say("sieve-redirect-address", account) {
 				tracing::warn!(
-					account,
+					account = %crate::log_id::account(account),
 					unusable,
 					"a Sieve redirect names something that is not an address; the message was kept"
 				);
@@ -473,7 +476,7 @@ impl LocalDelivery {
 				if !io::create_mailbox_within_limit(&self.data_dir, account, folder) {
 					if self.may_say("sieve-folder", account) {
 						tracing::warn!(
-							account,
+							account = %crate::log_id::account(account),
 							limit = io::MAX_AUTO_FOLDERS,
 							"a Sieve fileinto cannot make its folder (past the account's limit, too deep, or no lock); the message was kept"
 						);

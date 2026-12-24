@@ -21,8 +21,13 @@
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 
-use super::caldav_filter::{TextMatch, text_hits, text_match};
+use super::caldav_filter::{
+	TextMatch, TooMuchWork, comparison_charge, folded_needle, text_hits_with, text_match,
+};
 use super::caldav_filter_xml::{Element, elements, local_names, tag_attr};
+
+/// A card is one person: it holds far fewer lines than a calendar.
+pub const MAX_CARD_PROPERTIES: usize = 20_000;
 
 /// How a list of tests combines.
 #[derive(Debug, Default, PartialEq, Eq, Clone, Copy)]
@@ -135,60 +140,128 @@ fn prop_filter(element: &Element<'_>) -> Result<PropFilter, Unsupported> {
 	})
 }
 
-/// Whether the vCard `vcf` matches `filter`.
-pub fn matches(filter: &AddressbookQueryFilter, vcf: &str) -> bool {
+/// Whether the vCard `vcf` matches `filter`. Every value compared is paid for
+/// from `left`; `Err(TooMuchWork::Object)` means the card holds more than
+/// [`MAX_CARD_PROPERTIES`] properties, and `Err(TooMuchWork::Budget)` that the
+/// work ran out.
+pub fn matches(
+	filter: &AddressbookQueryFilter,
+	vcf: &str,
+	left: &mut usize,
+) -> Result<bool, TooMuchWork> {
 	if filter.prop_filters.is_empty() {
-		return true;
+		return Ok(true);
 	}
-	let properties = properties(vcf);
-	let mut results = filter
-		.prop_filters
-		.iter()
-		.map(|pf| prop_filter_matches(pf, &properties));
+	let (properties, truncated) = properties(vcf);
+	if truncated {
+		return Err(TooMuchWork::Object);
+	}
 	match filter.test {
-		Test::AnyOf => results.any(|hit| hit),
-		Test::AllOf => results.all(|hit| hit),
+		Test::AnyOf => {
+			for prop_filter in &filter.prop_filters {
+				if prop_filter_matches(prop_filter, &properties, left)? {
+					return Ok(true);
+				}
+			}
+			Ok(false)
+		}
+		Test::AllOf => {
+			for prop_filter in &filter.prop_filters {
+				if !prop_filter_matches(prop_filter, &properties, left)? {
+					return Ok(false);
+				}
+			}
+			Ok(true)
+		}
 	}
 }
 
-fn prop_filter_matches(filter: &PropFilter, properties: &[(String, String)]) -> bool {
+fn prop_filter_matches(
+	filter: &PropFilter,
+	properties: &[(String, String)],
+	left: &mut usize,
+) -> Result<bool, TooMuchWork> {
 	let values: Vec<&str> = properties
 		.iter()
 		.filter(|(name, _)| *name == filter.name)
 		.map(|(_, value)| value.as_str())
 		.collect();
 	if filter.is_not_defined {
-		return values.is_empty();
+		return Ok(values.is_empty());
 	}
 	if values.is_empty() {
-		return false;
+		return Ok(false);
 	}
-	let mut results = filter.text_matches.iter().map(|tm| {
-		let hit = values.iter().any(|value| text_hits(value, tm));
-		hit != tm.negate_condition
-	});
 	match filter.test {
-		Test::AnyOf => filter.text_matches.is_empty() || results.any(|hit| hit),
-		Test::AllOf => results.all(|hit| hit),
+		Test::AnyOf => {
+			for tm in &filter.text_matches {
+				if text_match_passes(tm, &values, left)? {
+					return Ok(true);
+				}
+			}
+			Ok(filter.text_matches.is_empty())
+		}
+		Test::AllOf => {
+			for tm in &filter.text_matches {
+				if !text_match_passes(tm, &values, left)? {
+					return Ok(false);
+				}
+			}
+			Ok(true)
+		}
 	}
 }
 
-/// Every content line of a vCard as `(NAME, value)`, after unfolding. The
-/// name loses its parameters and its group prefix (`item1.EMAIL` is
-/// `EMAIL`), which Apple clients put on almost every line.
-fn properties(vcf: &str) -> Vec<(String, String)> {
-	super::caldav::unfold(vcf)
-		.lines()
-		.filter_map(|line| {
-			let (name_and_params, value) = line.trim_end_matches('\r').split_once(':')?;
-			let name = name_and_params.split(';').next()?;
-			let name = name.rsplit('.').next()?.to_ascii_uppercase();
-			if name == "BEGIN" || name == "END" {
-				return None;
-			}
-			Some((name, value.to_string()))
-		})
-		.collect()
+/// Whether one `text-match` passes the property's values: some value hits
+/// it, and `negate-condition` inverts that answer for the property.
+fn text_match_passes(
+	tm: &TextMatch,
+	values: &[&str],
+	left: &mut usize,
+) -> Result<bool, TooMuchWork> {
+	let needle = folded_needle(tm);
+	let mut hit = false;
+	for &value in values {
+		*left = left
+			.checked_sub(comparison_charge(value.len(), needle.len()))
+			.ok_or(TooMuchWork::Budget)?;
+		if text_hits_with(value, &needle, tm) {
+			hit = true;
+			break;
+		}
+	}
+	Ok(hit != tm.negate_condition)
+}
+
+/// Every content line of a vCard as `(NAME, value)`, after unfolding, and
+/// whether the card holds more than [`MAX_CARD_PROPERTIES`] of them (then
+/// the list is cut there and incomplete). The name loses its parameters and
+/// its group prefix (`item1.EMAIL` is `EMAIL`), which Apple clients put on
+/// almost every line.
+fn properties(vcf: &str) -> (Vec<(String, String)>, bool) {
+	let mut out = Vec::new();
+	for line in super::caldav::unfold(vcf).lines() {
+		let line = line.trim_end_matches('\r');
+		let Some((name_and_params, value)) = line.split_once(':') else {
+			continue;
+		};
+		let Some(name) = name_and_params
+			.split(';')
+			.next()
+			.and_then(|name| name.rsplit('.').next())
+		else {
+			continue;
+		};
+		let name = name.to_ascii_uppercase();
+		if name == "BEGIN" || name == "END" {
+			continue;
+		}
+		if out.len() == MAX_CARD_PROPERTIES {
+			return (out, true);
+		}
+		out.push((name, value.to_string()));
+	}
+	(out, false)
 }
 
 #[cfg(test)]

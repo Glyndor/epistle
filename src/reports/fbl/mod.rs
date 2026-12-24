@@ -33,8 +33,8 @@
 //! match the form and is ignored.
 //!
 //! Nothing of the message is logged: not the recipient, the subject or the
-//! body. The log line carries the account, the class, the domain and the
-//! provider's domain.
+//! body. The log line carries the account's pseudonym, the class, the domain
+//! and the provider's domain.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
@@ -187,7 +187,7 @@ pub fn process(
 	let class_name = class.to_string();
 	if fbl.reports.suppresses() {
 		if !fbl.allow(&account, now()) {
-			tracing::warn!(%account, %provider, "complaints over the hourly cap are not recorded");
+			tracing::warn!(account = %crate::log_id::account(&account), %provider, "complaints over the hourly cap are not recorded");
 			return Outcome::Limited;
 		}
 		let reason = format!("spam complaint via {provider} ({class_name})");
@@ -196,11 +196,11 @@ pub fn process(
 		}) {
 			Ok(true) => {}
 			Ok(false) => {
-				tracing::info!(%account, class = %class_name, %domain, %provider, "complaint already recorded");
+				tracing::info!(account = %crate::log_id::account(&account), class = %class_name, %domain, %provider, "complaint already recorded");
 				return Outcome::Duplicate;
 			}
 			Err(error) => {
-				tracing::warn!(%account, %error, "cannot record the complaint in the suppression list");
+				tracing::warn!(account = %crate::log_id::account(&account), %error, "cannot record the complaint in the suppression list");
 				return Outcome::Unreadable;
 			}
 		}
@@ -208,7 +208,7 @@ pub fn process(
 	if let Some(metrics) = metrics {
 		metrics.fbl_complaint(&account, &class_name);
 	}
-	tracing::info!(%account, class = %class_name, %domain, %provider, "spam complaint recorded");
+	tracing::info!(account = %crate::log_id::account(&account), class = %class_name, %domain, %provider, "spam complaint recorded");
 	Outcome::Counted { account, class }
 }
 

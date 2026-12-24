@@ -246,7 +246,7 @@ impl BackfillStats {
 	pub fn log(&self) {
 		for failure in &self.failures {
 			tracing::warn!(
-				account = %failure.account,
+				account = %crate::log_id::account(&failure.account),
 				blob = failure.blob.as_deref().unwrap_or("-"),
 				reason = %failure.reason,
 				"jmap blob-ownership backfill error"

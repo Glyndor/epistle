@@ -20,16 +20,39 @@ pub(crate) fn store(dir: &Path, names: &[&str]) -> AccountStore {
 	)
 	.expect("open store");
 	for name in names {
-		store
-			.add(DynamicAccount {
-				name: (*name).to_string(),
-				addresses: vec![format!("{name}@example.org")],
-				password_hash: crate::smtp::auth::tests::base::hash(fixtures::password()),
-				..DynamicAccount::default()
-			})
-			.expect("add account");
+		add(&store, name);
 	}
 	store
+}
+
+/// Add the account `name`, owning `<name>@example.org`.
+pub(crate) fn add(store: &AccountStore, name: &str) {
+	store
+		.add(DynamicAccount {
+			name: name.to_string(),
+			addresses: vec![format!("{name}@example.org")],
+			password_hash: crate::smtp::auth::tests::base::hash(fixtures::password()),
+			..DynamicAccount::default()
+		})
+		.expect("add account");
+}
+
+/// Remove `name` and create another account under the same name, which holds
+/// another identifier. The name cannot be taken again while the old data is on
+/// disk, so it is deleted in between, as `epistle account purge-trace` does.
+pub(crate) fn replace(dir: &Path, store: &AccountStore, name: &str) {
+	let before = store.account_id(name).expect("an identifier");
+	store.remove(name).expect("remove account");
+	match std::fs::remove_dir_all(dir.join("accounts").join(name)) {
+		Err(error) if error.kind() != std::io::ErrorKind::NotFound => panic!("purge: {error}"),
+		_ => {}
+	}
+	add(store, name);
+	assert_ne!(
+		store.account_id(name),
+		Some(before),
+		"{name} kept its identifier"
+	);
 }
 
 /// Disable `name` the way `epistle account disable` does.

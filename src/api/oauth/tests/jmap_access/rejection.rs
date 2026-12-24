@@ -239,3 +239,57 @@ async fn a_token_that_names_no_identifier_is_refused_for_an_account_that_holds_o
 	let (status, _) = request(&app, "GET", "/jmap/session", &current, Value::Null).await;
 	assert_eq!(status, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn a_token_stops_working_when_the_account_is_closed_to_the_api_protocol() {
+	let dir = tempfile::tempdir().unwrap();
+	let state = world_with(dir.path(), Some(vec![crate::config::Protocol::Imap]));
+	let token = issued(&state, "bob", "read");
+	let app = router(state);
+	assert_eq!(
+		request(&app, "GET", "/jmap/session", &token, Value::Null)
+			.await
+			.0,
+		StatusCode::UNAUTHORIZED
+	);
+}
+
+#[tokio::test]
+async fn an_account_with_api_or_without_a_list_keeps_its_token_working() {
+	for protocols in [Some(vec![crate::config::Protocol::Api]), None] {
+		let dir = tempfile::tempdir().unwrap();
+		let state = world_with(dir.path(), protocols);
+		let token = issued(&state, "bob", "read");
+		let app = router(state);
+		assert_eq!(
+			request(&app, "GET", "/jmap/session", &token, Value::Null)
+				.await
+				.0,
+			StatusCode::OK
+		);
+	}
+}
+
+#[tokio::test]
+async fn closing_the_account_to_api_after_the_token_was_issued_refuses_the_next_request() {
+	let dir = tempfile::tempdir().unwrap();
+	let state = world_with(dir.path(), None);
+	let token = issued(&state, "bob", "read");
+	let app = router(state.clone());
+	assert_eq!(
+		request(&app, "GET", "/jmap/session", &token, Value::Null)
+			.await
+			.0,
+		StatusCode::OK
+	);
+	state
+		.store()
+		.set_allowed_protocols("bob", Some(vec![crate::config::Protocol::Imap]))
+		.unwrap();
+	assert_eq!(
+		request(&app, "GET", "/jmap/session", &token, Value::Null)
+			.await
+			.0,
+		StatusCode::UNAUTHORIZED
+	);
+}

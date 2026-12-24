@@ -179,7 +179,12 @@ impl SplitDelivery {
 			.reverse_path
 			.rsplit_once('@')
 			.map(|(_, domain)| domain.to_ascii_lowercase());
-		let rule = crate::rules::evaluate(&self.rules, &message.data, sender_domain.as_deref())?;
+		let rule = crate::rules::evaluate(
+			&self.rules,
+			&message.data,
+			sender_domain.as_deref(),
+			message.sender_verified,
+		)?;
 		match &rule.mailbox {
 			Some(mailbox) => Some(mailbox.clone()),
 			None if rule.junk => Some("Junk".to_string()),
