@@ -108,3 +108,34 @@ fn a_poll_that_loads_a_change_publishes_the_new_fingerprint() {
 		"the status must carry the fingerprint the poll loaded"
 	);
 }
+
+#[test]
+fn an_accounts_file_that_does_not_parse_at_start_has_no_entry_until_it_is_fixed() {
+	let dir = data_dir();
+	let store = Arc::new(open_store(dir.path()));
+	let accounts = dir.path().join("accounts.toml");
+	std::fs::write(&accounts, "this is not = = valid toml").expect("bad accounts.toml");
+	let mut watcher = FileWatcher::new(dir.path().to_path_buf(), store);
+	// The first pass runs at start and finds the file unparsable.
+	watcher.poll();
+	let status = read_reload_status(dir.path()).expect("the status is written at start");
+	assert!(
+		!status.files.contains_key("accounts.toml"),
+		"an unparsable file must not be published: {:?}",
+		status.files
+	);
+	// The operator fixes the file: the next poll loads it and publishes it.
+	std::fs::write(
+		&accounts,
+		"[[accounts]]\nname = \"bob\"\naddresses = [\"bob@example.org\"]\npassword_hash = \"x\"\n",
+	)
+	.expect("fix accounts.toml");
+	watcher.poll();
+	let status = read_reload_status(dir.path()).expect("status");
+	let fingerprint = reload_fingerprint(&accounts);
+	assert!(fingerprint.is_some());
+	assert!(
+		status.matches("accounts.toml", fingerprint),
+		"the next poll must publish the fixed file's fingerprint"
+	);
+}

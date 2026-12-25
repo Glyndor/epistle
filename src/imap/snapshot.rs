@@ -7,6 +7,7 @@
 use super::changelog::{Change, Op};
 use super::mailbox::Snapshot;
 use crate::util::path_component::{AccountName, AccountRoot, MessageExt, message_file};
+use std::collections::HashSet;
 
 #[cfg(test)]
 thread_local! {
@@ -361,6 +362,7 @@ impl Snapshot {
 	/// Expunge only `\Deleted` messages whose UID is in `uids` (UID EXPUNGE,
 	/// RFC 4315).
 	pub fn expunge_uids(&mut self, uids: &[u32]) -> std::io::Result<Vec<u32>> {
+		let uids: HashSet<u32> = uids.iter().copied().collect();
 		self.expunge_where(|uid| uids.contains(&uid))
 	}
 
@@ -370,7 +372,8 @@ impl Snapshot {
 	/// a chance to set `\Deleted` on the replacement target. Returns
 	/// the sequence numbers that were removed, in increasing order.
 	pub fn remove_uids(&mut self, uids: &[u32]) -> std::io::Result<Vec<u32>> {
-		let removed = self.take_where(|message| uids.contains(&message.uid));
+		let wanted: HashSet<u32> = uids.iter().copied().collect();
+		let removed = self.take_where(|message| wanted.contains(&message.uid));
 		if !removed.is_empty() {
 			super::vanished::record_advancing(
 				self.account_root.data_dir(),

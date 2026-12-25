@@ -69,6 +69,11 @@ impl BlobBackend for FsBackend {
 		let suffix = suffix.to_string();
 		let inner = self.inner.clone();
 		Box::pin(async move {
+			// A partition that records another account's identifier holds
+			// blobs that are not this account's: they are not read.
+			if !blob_path::partition_of(&inner.data_dir, &account).is_ours() {
+				return Ok(None);
+			}
 			// The account's partition first, then the shared pool an older
 			// version wrote. Another account's partition is never looked at.
 			let partitioned = blob_path::account_path(&inner.data_dir, &account, id, &suffix)?;
@@ -98,14 +103,29 @@ impl BlobBackend for FsBackend {
 		let payload = bytes.to_vec();
 		let inner = self.inner.clone();
 		Box::pin(async move {
+			// A partition that records another account's identifier belongs
+			// to another account: nothing is written into it.
+			if !blob_path::partition_of(&inner.data_dir, &account).is_ours() {
+				return Err(BlobError::Io(std::io::Error::new(
+					std::io::ErrorKind::PermissionDenied,
+					"the blob partition belongs to another account",
+				)));
+			}
+			// The partition records the account it belongs to, so that the
+			// account that takes the name later does not read what this one
+			// wrote.
+			blob_path::claim_partition(&inner.data_dir, &account)?;
 			// Always into the account's partition: writing to the shared
 			// pool would put the blob back where every account's name can
 			// reach it, held back only by its sidecar.
 			let path = blob_path::account_path(&inner.data_dir, &account, id, &suffix)?;
 			if let Some(parent) = path.parent() {
-				std::fs::create_dir_all(parent)?;
+				crate::storage::create_private_dir(
+					&blob_path::private_root(&inner.data_dir)?,
+					parent,
+				)?;
 			}
-			std::fs::write(&path, &payload)?;
+			crate::storage::write_secret(&path, &payload)?;
 			Ok(())
 		})
 	}
@@ -115,6 +135,13 @@ impl BlobBackend for FsBackend {
 		let suffix = suffix.to_string();
 		let inner = self.inner.clone();
 		Box::pin(async move {
+			// A partition that records another account's identifier holds
+			// blobs that are not this account's: they are not removed. The
+			// answer is the one `get` gives for it — the blob is not there
+			// for this account — so nothing is deleted.
+			if !blob_path::partition_of(&inner.data_dir, &account).is_ours() {
+				return Ok(());
+			}
 			// Remove every copy this account could be served: its partition,
 			// and the sharded and flat locations of the shared pool, so a
 			// stale older copy cannot shadow the deletion.

@@ -87,3 +87,32 @@ fn acl_owner_rights_are_immutable() {
 	let response = text(&session.command_line("a3 MYRIGHTS INBOX"));
 	assert!(response.contains("lrswipkxtea"), "{response}");
 }
+
+#[test]
+fn an_identifier_with_a_quote_is_answered_as_one_escaped_string() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let mut session = logged_in(dir.path());
+	let response = text(&session.command_line(r#"a2 SETACL INBOX "x\"y" lrs"#));
+	assert!(response.contains("a2 OK SETACL completed"), "{response}");
+
+	let response = text(&session.command_line("a3 GETACL INBOX"));
+	assert!(response.contains(r#""x\"y" lrs"#), "{response}");
+	assert_eq!(response.matches(r#"x\"y"#).count(), 1, "{response}");
+
+	let response = text(&session.command_line(r#"a4 LISTRIGHTS INBOX "x\"y""#));
+	assert!(
+		response.contains(r#"* LISTRIGHTS "INBOX" "x\"y" "#),
+		"{response}"
+	);
+}
+
+#[test]
+fn an_identifier_with_a_backslash_is_answered_with_it_escaped() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let mut session = logged_in(dir.path());
+	let response = text(&session.command_line(r#"a2 SETACL INBOX "x\\y" lrs"#));
+	assert!(response.contains("a2 OK SETACL completed"), "{response}");
+
+	let response = text(&session.command_line("a3 GETACL INBOX"));
+	assert!(response.contains(r#""x\\y" lrs"#), "{response}");
+}

@@ -18,7 +18,6 @@ use std::path::Path;
 
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use percent_encoding::percent_decode_str;
 
 use super::caldav_filter_xml::{elements, first_open, unescape};
 use super::reply::{Added, Reply};
@@ -227,11 +226,11 @@ async fn live_member(
 	if change.deleted {
 		return None;
 	}
-	let name = percent_decode_str(&change.name).decode_utf8().ok()?;
+	let name = String::from_utf8(crate::util::percent::decode(&change.name)).ok()?;
 	if name.contains('/') || !is_member_name(&name, calendar) {
 		return None;
 	}
-	let disk = collection.join(name.as_ref());
+	let disk = collection.join(name.as_str());
 	let meta = tokio::fs::symlink_metadata(&disk).await.ok()?;
 	if !meta.is_file() {
 		return None;

@@ -143,7 +143,7 @@ pub fn found(data_dir: &Path, name: &str) -> std::io::Result<Vec<String>> {
 	let mut labels = Vec::new();
 	for (label, path) in locations(data_dir, name)? {
 		if holds_data(&path)? {
-			labels.push(label);
+			labels.push(label_of(data_dir, name, &label));
 		}
 	}
 	let (passwords, keys) = credentials(data_dir, name)?;
@@ -158,6 +158,28 @@ pub fn found(data_dir: &Path, name: &str) -> std::io::Result<Vec<String>> {
 		labels.push(format!("{masked} masked address(es) in masked.json"));
 	}
 	Ok(labels)
+}
+
+/// The label of a place that holds data. The blob partition names the
+/// identifier of the account whose blobs it holds when that is another
+/// account than the one that holds the name now: the operator sees whose the
+/// partition is. A partition that belongs to the account that holds the name
+/// is named as it always was.
+fn label_of(data_dir: &Path, name: &str, label: &str) -> String {
+	if !label.starts_with("blobs/accounts/") {
+		return label.to_string();
+	}
+	let current = crate::directory_store::current_id(name);
+	let Some(account) = crate::storage::BlobAccount::new_with_id(name, current) else {
+		return label.to_string();
+	};
+	let Some(recorded) = crate::api::jmap::blob_path::partition_id(data_dir, &account) else {
+		return label.to_string();
+	};
+	if crate::directory_store::same_holder(Some(recorded), current) {
+		return label.to_string();
+	}
+	format!("{label} (of the account {recorded})")
 }
 
 /// Delete the trace of `name` and return the labels of what was there. The

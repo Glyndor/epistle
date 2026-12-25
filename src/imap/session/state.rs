@@ -115,6 +115,8 @@ pub struct Session {
 	pub(super) data_dir: PathBuf,
 	pub(super) directory: Arc<Directory>,
 	pub(super) state: State,
+	/// The identifier the account held when it signed in.
+	pub(super) auth_account_id: Option<crate::directory_store::AccountId>,
 	pub(super) pending_append: Option<PendingLiteral>,
 	/// UIDONLY (RFC 9586) enabled: sequence-number commands are refused and
 	/// responses use UID forms (UIDFETCH, VANISHED).
@@ -267,6 +269,7 @@ impl Session {
 			hostname: hostname.to_string(),
 			data_dir,
 			directory,
+			auth_account_id: None,
 			state: State::NotAuthenticated { login_failures: 0 },
 			pending_append: None,
 			uidonly: false,

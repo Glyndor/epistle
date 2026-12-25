@@ -58,7 +58,7 @@ async fn local_spam_and_attachment_verdicts_replace_sender_supplied_fields() {
 }
 
 #[tokio::test]
-async fn authenticated_submission_keeps_its_existing_header_policy() {
+async fn authenticated_submission_drops_the_verdicts_the_client_wrote() {
 	let sink = Arc::new(MemorySink::new());
 	let data = format!(
 		"{FORGED}Bcc: hidden@example.net\r\n\
@@ -78,7 +78,7 @@ async fn authenticated_submission_keeps_its_existing_header_policy() {
 		"Delivered-To",
 		"Return-Path",
 	] {
-		assert!(!header_values(data, name).is_empty(), "{name}");
+		assert!(header_values(data, name).is_empty(), "{name}");
 	}
 	assert!(header_values(data, "Epistle-Class").is_empty());
 	assert!(header_values(data, "Bcc").is_empty());
@@ -86,7 +86,7 @@ async fn authenticated_submission_keeps_its_existing_header_policy() {
 	assert_eq!(header_values(data, "Date").len(), 1);
 	// The client's own view of the path does not survive: this hop wrote
 	// one trace header, one set of authentication results and no local
-	// verdicts, and none of the fields above is one of ours to speak for.
+	// verdicts, and the client-supplied verdict and delivery headers were removed.
 	assert_eq!(header_values(data, "Received").len(), 1);
 	assert!(header_values(data, "Received")[0].contains("mail.example.org"));
 	assert!(header_values(data, "Authentication-Results").is_empty());

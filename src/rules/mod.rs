@@ -10,7 +10,10 @@ use serde::Deserialize;
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Rule {
-	/// Match when the verified sender domain equals this (case-insensitive).
+	/// Match when the sender domain equals this (case-insensitive). A rule with
+	/// `mailbox`, or without `junk`, matches only a verified sender
+	/// (`sender_verified`). A junk rule with no `mailbox` also matches the
+	/// claimed domain: filing as junk needs no proof.
 	pub sender_domain: Option<String>,
 	/// Header name whose value must contain `header_contains`.
 	pub header: Option<String>,
@@ -24,8 +27,17 @@ pub struct Rule {
 }
 
 impl Rule {
-	fn matches(&self, raw: &[u8], sender_domain: Option<&str>) -> bool {
+	/// Whether the sender domain condition needs the sender to be verified.
+	/// Filing into a mailbox does; a junk-only rule does not.
+	fn needs_verified_sender(&self) -> bool {
+		self.mailbox.is_some() || !self.junk
+	}
+
+	fn matches(&self, raw: &[u8], sender_domain: Option<&str>, sender_verified: bool) -> bool {
 		if let Some(want) = &self.sender_domain {
+			if self.needs_verified_sender() && !sender_verified {
+				return false;
+			}
 			match sender_domain {
 				Some(got) if got.eq_ignore_ascii_case(want) => {}
 				_ => return false,
@@ -46,44 +58,72 @@ impl Rule {
 	}
 }
 
-/// The first rule whose conditions all match `message`, if any.
+/// The first rule whose conditions all match `message`, if any. `sender_verified`
+/// says whether the server verified the envelope sender of this message.
 pub fn evaluate<'a>(
 	rules: &'a [Rule],
 	raw: &[u8],
 	sender_domain: Option<&str>,
+	sender_verified: bool,
 ) -> Option<&'a Rule> {
-	rules.iter().find(|rule| rule.matches(raw, sender_domain))
+	rules
+		.iter()
+		.find(|rule| rule.matches(raw, sender_domain, sender_verified))
 }
 
+/// Most of the header block that header matching reads.
+const HEADER_BLOCK_CAP: usize = 1 << 20;
+/// Most of a field's unfolded value that header matching keeps.
+const HEADER_VALUE_CAP: usize = 64 << 10;
+
 /// The value of the first header named `name` (case-insensitive), unfolded to
-/// a single line. `None` if absent or the header block is not valid UTF-8.
+/// a single line. Reads at most the first 1 MiB of the header block and stops
+/// at the first empty line (CRLF or LF alone). Only the matching field is
+/// decoded, lossily, so a field that is not UTF-8 does not hide the others.
 fn header_value(raw: &[u8], name: &str) -> Option<String> {
-	let end = find_header_end(raw).unwrap_or(raw.len());
-	let headers = std::str::from_utf8(&raw[..end]).ok()?;
-	let prefix = format!("{name}:").to_ascii_lowercase();
-	let mut lines = headers.split_inclusive("\r\n").peekable();
+	let block = &raw[..raw.len().min(HEADER_BLOCK_CAP)];
+	let mut lines = block.split_inclusive(|&b| b == b'\n').peekable();
 	while let Some(line) = lines.next() {
-		if line.to_ascii_lowercase().starts_with(&prefix) {
-			let mut value = line[prefix.len()..].trim().to_string();
-			// Absorb folded continuation lines (start with space/tab).
-			while let Some(cont) = lines.peek() {
-				if cont.starts_with(' ') || cont.starts_with('\t') {
-					value.push(' ');
-					value.push_str(cont.trim());
-					lines.next();
-				} else {
-					break;
-				}
-			}
-			return Some(value);
+		let line = strip_eol(line);
+		if line.is_empty() {
+			return None;
 		}
+		let Some(colon) = line.iter().position(|&b| b == b':') else {
+			continue;
+		};
+		if !line[..colon].eq_ignore_ascii_case(name.as_bytes()) {
+			continue;
+		}
+		let mut value = line[colon + 1..].trim_ascii().to_vec();
+		// Absorb folded continuation lines (start with space/tab).
+		while let Some(&next) = lines.peek() {
+			let next = strip_eol(next);
+			if !matches!(next.first(), Some(b' ' | b'\t')) || value.len() >= HEADER_VALUE_CAP {
+				break;
+			}
+			value.push(b' ');
+			value.extend_from_slice(next.trim_ascii());
+			lines.next();
+		}
+		value.truncate(HEADER_VALUE_CAP);
+		let mut text = String::from_utf8_lossy(&value).into_owned();
+		let mut end = text.len().min(HEADER_VALUE_CAP);
+		while !text.is_char_boundary(end) {
+			end -= 1;
+		}
+		text.truncate(end);
+		return Some(text);
 	}
 	None
 }
 
-/// Index of the end of the header block (the empty line), if present.
-fn find_header_end(raw: &[u8]) -> Option<usize> {
-	raw.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 2)
+/// `line` without its line ending: a trailing LF, and the CR before it if any.
+/// A line with no LF keeps its bytes.
+fn strip_eol(line: &[u8]) -> &[u8] {
+	match line.strip_suffix(b"\n") {
+		Some(rest) => rest.strip_suffix(b"\r").unwrap_or(rest),
+		None => line,
+	}
 }
 
 #[cfg(test)]

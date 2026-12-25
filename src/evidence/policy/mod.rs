@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use super::MailClass;
 use super::record::{Retention, RetentionMode};
+use crate::directory_store::AccountId;
 
 /// Days kept when no rule says otherwise.
 pub const DEFAULT_DAYS: u32 = 365;
@@ -61,6 +62,10 @@ pub struct Rule {
 	/// The class, or `None` for every class.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub class: Option<MailClass>,
+	/// The identifier of the account the rule applies to, when the account has
+	/// one. `None` for a rule written before the identifier existed.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub account_id: Option<crate::directory_store::AccountId>,
 	/// What it keeps.
 	pub mode: Mode,
 	/// For how long, in days.
@@ -83,21 +88,46 @@ impl Scope {
 		}
 	}
 
-	fn covers(&self, account: &str, tenant: Option<&str>) -> bool {
+	/// Whether the scope covers the account `account` (its name and the
+	/// identifier it holds now) in `tenant`. The identifier of the rule that
+	/// carries the scope is compared by [`Rule::covers`], which is where both
+	/// sides are known.
+	fn covers(&self, account: (&str, Option<AccountId>), tenant: Option<&str>) -> bool {
 		match self {
 			Scope::Server => true,
 			Scope::Tenant(name) => tenant.is_some_and(|tenant| tenant.eq_ignore_ascii_case(name)),
-			Scope::Account(name) => name.eq_ignore_ascii_case(account),
+			Scope::Account(name) => name.eq_ignore_ascii_case(account.0),
+		}
+	}
+}
+
+impl Rule {
+	/// Whether the rule applies to the account `account` (its name and the
+	/// identifier it holds now) in `tenant`.
+	///
+	/// The identifier decides when both sides have one: a rule written for
+	/// the account that held the name before does not apply to the account
+	/// that holds it now. When either side has none, the name decides, as it
+	/// did before the identifier existed.
+	fn covers(&self, account: (&str, Option<AccountId>), tenant: Option<&str>) -> bool {
+		match &self.scope {
+			Scope::Account(name) => {
+				name.eq_ignore_ascii_case(account.0)
+					&& crate::directory_store::same_holder(self.account_id, account.1)
+			}
+			Scope::Tenant(_) | Scope::Server => self.scope.covers(account, tenant),
 		}
 	}
 }
 
 impl Policy {
 	/// The retention for `class` mail from `account` (in `tenant`), or
-	/// `None` when no evidence is kept.
+	/// `None` when no evidence is kept. The account is named by its name and
+	/// by the identifier it holds now: a rule written for another account of
+	/// the same name does not apply.
 	pub fn retention(
 		&self,
-		account: &str,
+		account: (&str, Option<AccountId>),
 		tenant: Option<&str>,
 		class: MailClass,
 	) -> Option<Retention> {
@@ -105,7 +135,7 @@ impl Policy {
 			.rules
 			.iter()
 			.filter(|rule| rule.class.is_none_or(|wanted| wanted == class))
-			.filter(|rule| rule.scope.covers(account, tenant))
+			.filter(|rule| rule.covers(account, tenant))
 			.max_by_key(|rule| (rule.scope.rank(), rule.class.is_some()));
 		let (mode, days) = match best {
 			Some(rule) => (rule.mode, rule.days),
@@ -159,20 +189,31 @@ impl Policy {
 		self.rules.push(rule);
 	}
 
-	/// Whether a rule applies to the account `name` alone.
-	pub fn holds_account(&self, name: &str) -> bool {
+	/// Whether a rule applies to the account `name` alone, the identifier it
+	/// holds now being `current`. A rule written for another account of the
+	/// same name is not the account's rule: it does not apply and is left
+	/// alone.
+	pub fn holds_account(&self, name: &str, current: Option<AccountId>) -> bool {
 		self.rules.iter().any(|rule| match &rule.scope {
-			Scope::Account(account) => account.eq_ignore_ascii_case(name),
+			Scope::Account(account) => {
+				account.eq_ignore_ascii_case(name)
+					&& crate::directory_store::same_holder(rule.account_id, current)
+			}
 			Scope::Tenant(_) | Scope::Server => false,
 		})
 	}
 
 	/// Drop every rule that applies to the account `name` alone, and say how
-	/// many there were. The rules of its tenant and of the server stay.
-	pub fn remove_account(&mut self, name: &str) -> usize {
+	/// many there were. The rules of its tenant and of the server stay, and so
+	/// does a rule written for another account of the same name: it is not
+	/// this account's rule to drop.
+	pub fn remove_account(&mut self, name: &str, current: Option<AccountId>) -> usize {
 		let before = self.rules.len();
 		self.rules.retain(|rule| match &rule.scope {
-			Scope::Account(account) => !account.eq_ignore_ascii_case(name),
+			Scope::Account(account) => {
+				!(account.eq_ignore_ascii_case(name)
+					&& crate::directory_store::same_holder(rule.account_id, current))
+			}
 			Scope::Tenant(_) | Scope::Server => true,
 		});
 		before - self.rules.len()
@@ -231,14 +272,66 @@ pub fn update<R>(
 
 /// Drop the rules of the account `name` from the policy under
 /// `evidence_root`, so an account created later with that name does not keep
-/// the retention its predecessor was given. Returns how many rules went. A
-/// policy with none of the account's is neither locked nor written, and a
-/// directory with no policy is left as it is.
-pub fn forget_account(evidence_root: &Path, name: &str) -> std::io::Result<usize> {
-	if !load(evidence_root)?.holds_account(name) {
+/// the retention its predecessor was given. The account is named by its name
+/// and by the identifier it holds now (`current`): a rule written for another
+/// account of the same name is not the account's rule and stays. Returns how
+/// many rules went. A policy with none of the account's is neither locked nor
+/// written, and a directory with no policy is left as it is.
+pub fn forget_account(
+	evidence_root: &Path,
+	name: &str,
+	current: Option<AccountId>,
+) -> std::io::Result<usize> {
+	if !load(evidence_root)?.holds_account(name, current) {
 		return Ok(0);
 	}
-	update(evidence_root, |policy| Ok(policy.remove_account(name)))
+	update(evidence_root, |policy| {
+		Ok(policy.remove_account(name, current))
+	})
+}
+
+/// Give the rules of the accounts that hold an identifier the one they hold
+/// now, and say how many got it. Only the rules of an account that has an
+/// identifier and whose rule has none change: a rule that already carries
+/// one is never rewritten, and a rule of an account without an identifier
+/// keeps none. The file is not written when there is nothing to fill, so a
+/// start after the first changes nothing.
+pub fn fill_account_ids(
+	evidence_root: &Path,
+	id_of: impl Fn(&str) -> Option<AccountId>,
+) -> std::io::Result<usize> {
+	if fill_rules(&mut load(evidence_root)?, &id_of) == 0 {
+		return Ok(0);
+	}
+	let _held = lock(evidence_root)?;
+	// The file is read again under the lock: a rule that got its identifier
+	// in the meantime keeps it.
+	let mut policy = load(evidence_root)?;
+	let filled = fill_rules(&mut policy, &id_of);
+	if filled > 0 {
+		save(evidence_root, &policy)?;
+	}
+	Ok(filled)
+}
+
+/// The rules of the accounts that hold an identifier, given it. How many were
+/// changed.
+fn fill_rules(policy: &mut Policy, id_of: &impl Fn(&str) -> Option<AccountId>) -> usize {
+	let mut filled = 0;
+	for rule in &mut policy.rules {
+		if rule.account_id.is_some() {
+			continue;
+		}
+		let Scope::Account(name) = &rule.scope else {
+			continue;
+		};
+		let Some(id) = id_of(name) else {
+			continue;
+		};
+		rule.account_id = Some(id);
+		filled += 1;
+	}
+	filled
 }
 
 #[cfg(test)]

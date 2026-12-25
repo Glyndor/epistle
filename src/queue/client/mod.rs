@@ -225,7 +225,8 @@ where
 
 	conn.command(&format!("EHLO {ehlo_hostname}"), 250, Phase::Command)
 		.await?;
-	let offers_starttls = conn.last_reply_contains("STARTTLS");
+	let offers_starttls = conn.offers_keyword("STARTTLS");
+	let mut offers_8bitmime = conn.last_reply().to_ascii_uppercase().contains("8BITMIME");
 	if !offers_starttls {
 		trace.tls = Some(TlsOutcome::Failure(STARTTLS_NOT_SUPPORTED));
 	}
@@ -282,6 +283,7 @@ where
 		conn = Conn::new(Box::new(stream));
 		conn.command(&format!("EHLO {ehlo_hostname}"), 250, Phase::Command)
 			.await?;
+		offers_8bitmime = conn.last_reply().to_ascii_uppercase().contains("8BITMIME");
 		tls_active = true;
 	}
 
@@ -299,9 +301,19 @@ where
 			.await?;
 	}
 
+	let has_8bit = data.iter().any(|byte| byte & 0x80 != 0);
+	if has_8bit && !offers_8bitmime {
+		return Err(DeliveryError::Permanent(
+			"remote does not support 8BITMIME for 8-bit message".into(),
+		));
+	}
+	let mail_from = if has_8bit {
+		format!("MAIL FROM:<{reverse_path}> BODY=8BITMIME")
+	} else {
+		format!("MAIL FROM:<{reverse_path}>")
+	};
 	trace.transaction = true;
-	conn.command(&format!("MAIL FROM:<{reverse_path}>"), 250, Phase::Command)
-		.await?;
+	conn.command(&mail_from, 250, Phase::Command).await?;
 	let mut results = Vec::with_capacity(recipients.len());
 	// Once the remote says the transaction has too many recipients, the
 	// rest are not offered: they wait for a transaction of their own.

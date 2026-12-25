@@ -5,6 +5,7 @@
 //! feeds lives in `session` and is unit-tested there. Excluded from the
 //! no-filesystem coverage gate.
 
+use crate::directory_store::AccountId;
 use std::path::PathBuf;
 
 use crate::directory_store::DirectoryHandle;
@@ -63,7 +64,7 @@ impl MailboxBackend {
 		}
 		if seen > keep && super::log_gate::due(account, "trimmed") {
 			tracing::warn!(
-				account,
+				account = %crate::log_id::account(account),
 				listed = keep,
 				hidden = seen - keep,
 				"POP3 inbox over the session limit, oldest messages not listed"
@@ -93,7 +94,7 @@ impl MailboxBackend {
 			.collect();
 		if too_large > 0 && super::log_gate::due(account, "too large") {
 			tracing::warn!(
-				account,
+				account = %crate::log_id::account(account),
 				omitted = too_large,
 				limit = MAX_MESSAGE_OCTETS,
 				"POP3 messages over the size limit are not listed"
@@ -179,8 +180,24 @@ impl Backend for MailboxBackend {
 		)
 	}
 
-	fn account_is_live(&self, account: &str) -> bool {
-		self.directory.account_is_live(account)
+	fn verify_identity(
+		&self,
+		user: &str,
+		pass: &str,
+		peer_ip: Option<std::net::IpAddr>,
+	) -> (Verdict, Option<AccountId>) {
+		let directory = self.directory.current();
+		let verdict =
+			directory.authenticate_verdict(user, pass, peer_ip, crate::config::Protocol::Pop3s);
+		let id = match &verdict {
+			Verdict::Admitted { account, .. } => directory.account_id(account),
+			_ => None,
+		};
+		(verdict, id)
+	}
+
+	fn session_is_current(&self, account: &str, signed_in_as: Option<AccountId>) -> bool {
+		self.directory.session_is_current(account, signed_in_as)
 	}
 
 	fn list(&self, account: &str) -> Vec<(String, usize)> {

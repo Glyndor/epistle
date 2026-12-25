@@ -17,10 +17,11 @@ impl Server {
 	/// and a resolver is configured. Returns the trace headers to prepend
 	/// (empty when nothing ran) and whether the sender passed SPF or DKIM
 	/// (see [`sender_passed`]), or the reply that refuses the message: SPF
-	/// or DMARC failed, or either could not be evaluated right now.
+	/// or DMARC failed, or either could not be evaluated right now. A DMARC
+	/// failure whose policy asks for quarantine files the message in Junk.
 	pub(super) async fn authenticate_inbound(
 		&self,
-		message: &AcceptedMessage,
+		message: &mut AcceptedMessage,
 		session: &Session,
 		peer: Option<IpAddr>,
 	) -> Result<(String, bool), Reply> {
@@ -105,6 +106,7 @@ impl Server {
 					if let (Some(report_data_dir), Some(from_domain)) = (&self.report_dir, &from) {
 						let disposition = match &dmarc {
 							crate::dmarc::DmarcOutcome::Reject => "reject",
+							crate::dmarc::DmarcOutcome::Quarantine => "quarantine",
 							_ => "none",
 						};
 						let ts = std::time::SystemTime::now()
@@ -152,6 +154,16 @@ impl Server {
 								from.as_deref().unwrap_or("the From domain"),
 								published,
 							));
+						}
+						crate::dmarc::DmarcOutcome::Quarantine => {
+							// The domain owner's policy is not a judgement of
+							// the content, so the message does not train the
+							// spam corpus; it is accepted and filed in Junk.
+							tracing::info!(
+								from = from.as_deref().unwrap_or("unknown"),
+								"dmarc: the domain asks for quarantine, routing to Junk"
+							);
+							message.mailbox = Some("Junk".to_string());
 						}
 						crate::dmarc::DmarcOutcome::TempError => {
 							return Err(refusal_text::dmarc_unavailable(

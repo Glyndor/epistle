@@ -228,9 +228,14 @@ pub const MAX_QUERY_WORK: usize = 100_000;
 /// request as a whole draws from.
 pub const MAX_REQUEST_WORK: usize = 2_000_000;
 
-/// The search could not tell whether the object matches: it ran out of work.
+/// The search could not tell whether the object matches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TooMuchWork;
+pub enum TooMuchWork {
+	/// The units ran out.
+	Budget,
+	/// The object holds more property lines than its bound, whatever units are left.
+	Object,
+}
 
 /// What the search of one component concluded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -246,10 +251,12 @@ pub enum Verdict {
 /// Whether the object matches the filter.
 ///
 /// The work of every component and every recurrence expansion of the object
-/// shares one budget, [`MAX_QUERY_WORK`]. `Err(TooMuchWork)` means the search
-/// ran out of work before it could tell, so the answer is not "no match": the
-/// caller has to say the object could not be searched, because a series that
-/// was not expanded may still hold an occurrence inside the window.
+/// shares one budget, [`MAX_QUERY_WORK`]. `Err(TooMuchWork::Budget)` means the
+/// search ran out of work before it could tell, so the answer is not "no
+/// match": the caller has to say the object could not be searched, because a
+/// series that was not expanded may still hold an occurrence inside the
+/// window. `Err(TooMuchWork::Object)` means the object holds more property
+/// lines than its bound.
 pub fn matches(filter: &CalendarQueryFilter, ics: &str) -> Result<bool, TooMuchWork> {
 	let mut left = MAX_QUERY_WORK;
 	matches_within(filter, ics, &mut left)
@@ -266,12 +273,16 @@ pub fn matches_within(
 	if filter.components.is_empty() {
 		return Ok(true);
 	}
-	let components = super::caldav_filter_ical::top_level(ics);
+	let (components, truncated) = super::caldav_filter_ical::top_level(ics);
+	if truncated {
+		// Part of the object is unseen, so it cannot be judged.
+		return Err(TooMuchWork::Object);
+	}
 	for comp_filter in &filter.components {
 		let mut matched = false;
 		let mut unknown = false;
 		for comp in components.iter().filter(|c| c.name == comp_filter.name) {
-			*left = left.checked_sub(1).ok_or(TooMuchWork)?;
+			*left = left.checked_sub(1).ok_or(TooMuchWork::Budget)?;
 			if comp_filter.is_not_defined {
 				// The object holds such a component, so it cannot be absent.
 				return Ok(false);
@@ -293,7 +304,7 @@ pub fn matches_within(
 			continue;
 		}
 		if unknown {
-			return Err(TooMuchWork);
+			return Err(TooMuchWork::Budget);
 		}
 		return Ok(false);
 	}
@@ -311,7 +322,7 @@ fn component_matches(
 	comp: &super::caldav_filter_ical::Component,
 	left: &mut usize,
 ) -> Result<Verdict, TooMuchWork> {
-	if !prop_filters_pass(filter, comp) {
+	if !prop_filters_pass(filter, comp, left)? {
 		return Ok(Verdict::No);
 	}
 	let Some(range) = filter.time_range else {
@@ -320,42 +331,91 @@ fn component_matches(
 	Ok(comp.overlaps(range, left))
 }
 
-/// Whether every prop-filter of the filter accepts the component.
-fn prop_filters_pass(filter: &CompFilter, comp: &super::caldav_filter_ical::Component) -> bool {
-	filter.prop_filters.iter().all(|prop_filter| {
-		let mut values = comp.values(&prop_filter.name).peekable();
-		if prop_filter.is_not_defined {
-			return values.peek().is_none();
+/// Whether every prop-filter of the filter accepts the component. Each value
+/// that a prop-filter reads is paid for from `left`.
+fn prop_filters_pass(
+	filter: &CompFilter,
+	comp: &super::caldav_filter_ical::Component,
+	left: &mut usize,
+) -> Result<bool, TooMuchWork> {
+	for prop_filter in &filter.prop_filters {
+		if !prop_filter_passes(prop_filter, comp, left)? {
+			return Ok(false);
 		}
-		match &prop_filter.text_match {
-			Some(tm) => values.any(|value| text_passes(value, tm)),
-			None => values.peek().is_some(),
-		}
-	})
+	}
+	Ok(true)
 }
 
-/// Apply a `text-match` to a property value. The two collations
-/// (`i;unicode-casemap` and `i;octet`) and the four match-types
-/// (`contains`, `equals`, `starts-with`, `ends-with`) are honoured, and
-/// `negate-condition` inverts the result.
-pub fn text_passes(value: &str, tm: &TextMatch) -> bool {
-	text_hits(value, tm) != tm.negate_condition
+/// Whether one prop-filter accepts the component. `is-not-defined` holds only
+/// when the property is absent; a `text-match` holds when one value passes it;
+/// a bare prop-filter holds when the property is present.
+fn prop_filter_passes(
+	filter: &PropFilter,
+	comp: &super::caldav_filter_ical::Component,
+	left: &mut usize,
+) -> Result<bool, TooMuchWork> {
+	let needle = filter
+		.text_match
+		.as_ref()
+		.map(folded_needle)
+		.unwrap_or_default();
+	for value in comp.values(&filter.name) {
+		*left = left
+			.checked_sub(comparison_charge(value.len(), needle.len()))
+			.ok_or(TooMuchWork::Budget)?;
+		if filter.is_not_defined {
+			return Ok(false);
+		}
+		match &filter.text_match {
+			Some(tm) if !text_passes_with(value, &needle, tm) => {}
+			_ => return Ok(true),
+		}
+	}
+	Ok(filter.is_not_defined)
 }
 
-/// The positive half of a `text-match`: the collation and match-type
-/// applied to `value`, ignoring `negate-condition`. CardDAV negates once
-/// per property rather than once per value, so it needs this form.
-pub fn text_hits(value: &str, tm: &TextMatch) -> bool {
-	let (value, needle) = if tm.collation == "i;octet" {
-		(value.to_string(), tm.text.clone())
+/// The work one comparison of a property value against a needle costs: one
+/// unit, plus one unit per 256 bytes of the two, so a megabyte value is paid
+/// for in full before it is compared.
+pub(super) fn comparison_charge(value_len: usize, needle_len: usize) -> usize {
+	1 + (value_len + needle_len) / 256
+}
+
+/// Apply a `text-match` to a property value, with the needle already folded
+/// by [`folded_needle`] so that a filter comparing many values lowers its
+/// needle once, not per value. The two collations (`i;unicode-casemap` and
+/// `i;octet`) and the four match-types (`contains`, `equals`, `starts-with`,
+/// `ends-with`) are honoured, and `negate-condition` inverts the result.
+pub(super) fn text_passes_with(value: &str, needle: &str, tm: &TextMatch) -> bool {
+	text_hits_with(value, needle, tm) != tm.negate_condition
+}
+
+/// The needle of a `text-match` as it is compared: lower-cased, except under
+/// `i;octet`.
+pub(super) fn folded_needle(tm: &TextMatch) -> String {
+	if tm.collation == "i;octet" {
+		tm.text.clone()
 	} else {
-		(value.to_lowercase(), tm.text.to_lowercase())
+		tm.text.to_lowercase()
+	}
+}
+
+/// The positive half of a `text-match`: the collation and match-type applied
+/// to `value` against a folded `needle`, ignoring `negate-condition`. CardDAV
+/// negates once per property rather than once per value, so it needs this form.
+pub(super) fn text_hits_with(value: &str, needle: &str, tm: &TextMatch) -> bool {
+	let lowered;
+	let value = if tm.collation == "i;octet" {
+		value
+	} else {
+		lowered = value.to_lowercase();
+		lowered.as_str()
 	};
 	match tm.match_type.as_str() {
 		"equals" => value == needle,
-		"starts-with" => value.starts_with(&needle),
-		"ends-with" => value.ends_with(&needle),
-		_ => value.contains(&needle),
+		"starts-with" => value.starts_with(needle),
+		"ends-with" => value.ends_with(needle),
+		_ => value.contains(needle),
 	}
 }
 

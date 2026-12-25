@@ -209,18 +209,55 @@ impl ApiState {
 			.authenticate_with_ip(login, password, ip, protocol)
 	}
 
-	/// Set the account names allowed to authenticate to the admin panel. Must be
-	/// set before the state is shared (it rebuilds the `Arc` inner).
+	/// Set the account names allowed to administer the panel and the accounts
+	/// only an unrestricted key may change. Each entry is kept twice: as written
+	/// (trimmed) and folded with the directory's own rule
+	/// ([`crate::directory_store::account_name`]). Empty entries are dropped. An
+	/// entry that is not an account name is kept but matches no local account;
+	/// the loader warns about it at start. The list is stored beside the shared
+	/// state, so it applies to this clone whether or not other clones exist; a
+	/// clone taken earlier keeps the list it had.
 	pub fn with_admins(mut self, admins: Vec<String>) -> Self {
-		if let Some(inner) = Arc::get_mut(&mut self.inner) {
-			inner.admins = admins;
+		let mut forms: Vec<String> = Vec::new();
+		for admin in admins {
+			let written = admin.trim().to_string();
+			if written.is_empty() {
+				continue;
+			}
+			let folded = crate::directory_store::account_name(&written);
+			for form in [written, folded] {
+				if !forms.contains(&form) {
+					forms.push(form);
+				}
+			}
 		}
+		self.admins = Arc::new(forms);
 		self
 	}
 
-	/// Whether a resolved account name carries the admin-panel privilege.
+	/// Whether a name carries the admin-panel privilege (the grant: who is shown
+	/// as an administrator). `name` must be the canonical name the directory
+	/// returned for the account, never the raw text a client sent. It is compared
+	/// verbatim, never lowercased: it matches an entry written the same way or in
+	/// its folded form. So `admins = ["Ops"]` grants `ops`, `admins = ["alice"]`
+	/// does not grant `Alice`, `admins = ["Alice"]` grants `Alice` and `alice`,
+	/// and neither `" alice"` nor `"alice\u{00A0}"` is granted.
 	pub fn is_admin(&self, name: &str) -> bool {
-		self.inner.admins.iter().any(|admin| admin == name)
+		self.admins.contains(&name.to_string())
+	}
+
+	/// Whether an account is an administrator for the purpose of refusing a
+	/// confined key: such a key may not change or create it (the protection).
+	/// `name` should be the canonical name the directory returned for the
+	/// account. It is folded with the directory's own rule
+	/// ([`crate::directory_store::account_name`]: trim, ASCII lowercase) and each
+	/// entry is folded the same way, so every spelling the directory would treat
+	/// as that account is protected too.
+	pub fn is_protected_admin(&self, name: &str) -> bool {
+		let canonical = crate::directory_store::account_name(name);
+		self.admins
+			.iter()
+			.any(|admin| crate::directory_store::account_name(admin) == canonical)
 	}
 
 	/// The currently loaded API keys. Read-only snapshot; callers that

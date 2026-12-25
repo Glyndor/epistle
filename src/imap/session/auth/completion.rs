@@ -40,6 +40,8 @@ impl Session {
 				}
 			}
 		}
+		// From the directory that checked the credential.
+		self.auth_account_id = self.directory.account_id(&account);
 		self.state = State::Authenticated { account };
 		Output::text(format!("{tag} OK {completion}\r\n"))
 	}

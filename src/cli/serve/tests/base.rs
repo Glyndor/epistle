@@ -30,6 +30,20 @@ fn run_with_no_listeners_exits_cleanly() {
 	);
 }
 
+/// A configuration that still has `[otel]` loads and runs: the section is read
+/// and ignored.
+#[test]
+fn run_with_an_otel_section_exits_cleanly() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let toml = format!(
+		"hostname = \"mail.example.org\"\ndata_dir = \"{}\"\n\n[otel]\nendpoint = \"http://127.0.0.1:4318\"\n",
+		dir.path().display()
+	);
+	let config: Config = toml::from_str(&toml).expect("a configuration with [otel] loads");
+	assert!(config.otel.is_some(), "the section is read");
+	assert_eq!(run(config, ServeRole::All), std::process::ExitCode::SUCCESS);
+}
+
 #[tokio::test]
 async fn serve_binds_and_answers() {
 	// Port 0 lets the OS pick a free port; we then talk to it.

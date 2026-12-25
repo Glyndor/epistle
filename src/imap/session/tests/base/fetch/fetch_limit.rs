@@ -45,9 +45,76 @@ fn the_first_message_is_sent_whole_even_when_it_alone_is_over_the_cap() {
 }
 
 #[test]
+fn a_large_second_message_is_not_sent_after_the_first_exceeds_the_cap() {
+	let dir = tempfile::tempdir_in(".").unwrap();
+	for size in [1000, 200_000] {
+		let body = vec![b'x'; size];
+		let raw = [b"Subject: big\r\n\r\n".as_slice(), body.as_slice()].concat();
+		deliver(dir.path(), &raw);
+	}
+	let mut session = logged_in(dir.path());
+	session.command_line("s SELECT INBOX");
+	session.fetch_response_limit = 10;
+	let text = String::from_utf8(
+		session
+			.command_line("f FETCH 1:* (BODY.PEEK[] BODY.PEEK[])")
+			.bytes,
+	)
+	.unwrap();
+	assert_eq!(count(&text, "* 1 FETCH (BODY[]"), 1, "{text}");
+	assert!(!text.contains("* 2 FETCH"), "{text}");
+	assert!(text.ends_with(BETWEEN_MESSAGES), "{text}");
+}
+
+#[test]
 fn a_fetch_under_the_cap_completes() {
 	let (_dir, mut session) = mailbox_of(3, 100);
 	let text = String::from_utf8(session.command_line("f FETCH 1:* (BODY.PEEK[])").bytes).unwrap();
 	assert_eq!(count(&text, " FETCH (BODY[]"), 3, "{text}");
+	assert!(text.ends_with("f OK FETCH completed\r\n"), "{text}");
+}
+
+const TOO_MUCH: &str =
+	"f NO [LIMIT] FETCH asks for too much of one message, ask for fewer items\r\n";
+const BETWEEN_MESSAGES: &str =
+	"f NO [LIMIT] FETCH answer too large, fetch the remaining messages in another command\r\n";
+
+#[test]
+fn an_item_named_many_times_stops_at_the_cap_of_one_message() {
+	let (_dir, mut session) = mailbox_of(1, 1000);
+	session.fetch_response_limit = 10;
+	let items = "BODY[] ".repeat(1000);
+	let text =
+		String::from_utf8(session.command_line(&format!("f FETCH 1 ({items})")).bytes).unwrap();
+	// A thousand copies are about 1 MiB; nothing of the message is sent and
+	// it stays unread.
+	assert_eq!(text, TOO_MUCH);
+	let flags = String::from_utf8(session.command_line("g FETCH 1 (FLAGS)").bytes).unwrap();
+	assert!(!flags.contains("\\Seen"), "{flags}");
+}
+
+#[test]
+fn sections_that_overlap_on_a_large_message_stop_at_the_cap() {
+	let (_dir, mut session) = mailbox_of(1, 100_000);
+	session.fetch_response_limit = 10;
+	let text = String::from_utf8(
+		session
+			.command_line("f FETCH 1 (BODY.PEEK[] BODY.PEEK[TEXT] BODY.PEEK[TEXT]<1.99000>)")
+			.bytes,
+	)
+	.unwrap();
+	assert_eq!(text, TOO_MUCH);
+}
+
+#[test]
+fn a_few_items_of_one_message_stay_under_its_cap() {
+	let (_dir, mut session) = mailbox_of(1, 1000);
+	session.fetch_response_limit = 10;
+	let text = String::from_utf8(
+		session
+			.command_line("f FETCH 1 (BODY.PEEK[] BODY.PEEK[] BODY.PEEK[HEADER] FLAGS)")
+			.bytes,
+	)
+	.unwrap();
 	assert!(text.ends_with("f OK FETCH completed\r\n"), "{text}");
 }

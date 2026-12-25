@@ -79,6 +79,7 @@ impl Session {
 		reverse_path: String,
 		size: Option<u64>,
 		require_tls: bool,
+		smtputf8: bool,
 	) -> Action {
 		match self.state {
 			State::Greeted => {
@@ -190,6 +191,7 @@ impl Session {
 					reverse_path,
 					require_tls,
 				};
+				self.smtputf8 = smtputf8;
 				Action::Continue(Reply::ok())
 			}
 			_ => Action::Continue(Reply::bad_sequence()),

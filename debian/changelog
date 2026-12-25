@@ -1,3 +1,31 @@
+epistle (0.19.0) unstable; urgency=medium
+
+  * Breaking: The jwks_uri of an identity provider must resolve to a global address unless [oauth] allow_private_jwks is true.
+  * Breaking: Accounts named in [api] admins change only with an unrestricted key; a key confined to domains gets 403 for them.
+  * Breaking: A token opens IMAP only with the mail scopes and SMTP AUTH only with send; a revoked token opens neither.
+  * Breaking: A forward added for a domain with no SRS secret is refused, naming the domain, instead of going out with the original sender.
+  * Breaking: Direct delivery connects only to the global addresses of a recipient's mail exchanger.
+  * Breaking: The [otel] section is still read, but it exports no traces any more; endpoint and service_name have no effect.
+  * Breaking: A key confined to domains cannot change a suspended account's password, display name or TOTP, nor resume, re-address or delete it.
+  * Breaking: A delivery rule on sender_domain that files into a mailbox, or does more than mark junk, matches only a verified sender.
+  * Breaking: Mail failing DMARC under p=quarantine is filed in Junk, but not forwarded, answered by vacation or run through Sieve.
+  * Breaking: A masked address that is switched off no longer falls through to a sub-address or the catch-all; the mail is refused as an unknown user.
+  * Breaking: A Sieve :matches pattern over the caps no longer redirects or sends a vacation reply for the message, which is kept.
+  * The warning for keys holding the legacy read or write scopes now names 0.20.0 as the release from which stack update refuses them.
+  * A key holds exactly the scopes it was given, and a key made by a key is never wider than its maker.
+  * An account not allowed the api protocol gets no access token, and a login naming a local account is never resolved to an external one.
+  * Submission removes the Return-Path, Delivered-To, Received-SPF and X-Spam fields that a client writes.
+  * Mail failing DMARC under p=quarantine is filed in Junk instead of refused, and the pct sampling is applied.
+  * Spam scoring reads the visible words of HTML mail and the markup after stored elements such as iframe and svg.
+  * IMAP PREVIEW and JMAP previews use the decoded text body and unfold format=flowed text; Sieve header tests compare decoded values.
+  * Outbound delivery fails 8-bit content permanently when the remote does not offer 8BITMIME, before any message data is sent.
+  * Retention rules and blob partitions record the account identifier; rpm packages are built; serde leaves the yanked 1.0.229.
+  * rpm packages run no scriptlet, so run sudo /usr/lib/epistle/setup after installing and after every upgrade.
+  * [database] tls = require keeps a stricter sslmode such as verify-ca or verify-full instead of lowering it to require.
+  * Blob partition directories are created with mode 0700, and an existing one is tightened when an account claims it.
+
+ -- Glyndor <packages@glyndor.net>  Thu, 24 Dec 2026 20:53:00 +0000
+
 epistle (0.18.1) unstable; urgency=medium
 
   * Mail from another server whose envelope sender has a local part over 64 octets, such as an automatically forwarded message, is accepted and no longer refused with `553 5.1.7`. Authenticated submission and recipients keep the 64-octet limit.

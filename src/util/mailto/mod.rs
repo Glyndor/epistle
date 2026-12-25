@@ -5,29 +5,31 @@
 /// The characters RFC 6068 leaves alone in a `mailto` address: the unreserved
 /// set and the delimiters an address spec may carry. Everything else, `%`
 /// and `?` and `&` and `/` included, is percent-encoded.
-const MAILTO_TEXT: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
-	.remove(b'-')
-	.remove(b'.')
-	.remove(b'_')
-	.remove(b'~')
-	.remove(b'!')
-	.remove(b'$')
-	.remove(b'\'')
-	.remove(b'(')
-	.remove(b')')
-	.remove(b'*')
-	.remove(b'+')
-	.remove(b',')
-	.remove(b';')
-	.remove(b':')
-	.remove(b'@');
+fn kept(byte: u8) -> bool {
+	byte.is_ascii_alphanumeric()
+		|| byte == b'-'
+		|| byte == b'.'
+		|| byte == b'_'
+		|| byte == b'~'
+		|| byte == b'!'
+		|| byte == b'$'
+		|| byte == b'\''
+		|| byte == b'('
+		|| byte == b')'
+		|| byte == b'*'
+		|| byte == b'+'
+		|| byte == b','
+		|| byte == b';'
+		|| byte == b':'
+		|| byte == b'@'
+}
 
 /// A `mailto:` URI naming `address`, percent-encoded per RFC 6068 so a `?`,
 /// an `&` or a `%` in the address cannot read as a query separator.
 pub fn uri(address: &str) -> String {
 	format!(
 		"<mailto:{}>",
-		percent_encoding::utf8_percent_encode(address, MAILTO_TEXT)
+		super::percent::encode(address.as_bytes(), kept)
 	)
 }
 
@@ -36,7 +38,7 @@ pub fn uri(address: &str) -> String {
 pub fn unsubscribe(address: &str) -> String {
 	format!(
 		"<mailto:{}?subject=unsubscribe>",
-		percent_encoding::utf8_percent_encode(address, MAILTO_TEXT)
+		super::percent::encode(address.as_bytes(), kept)
 	)
 }
 

@@ -217,7 +217,7 @@ async fn dmarc_item(
 			Level::Pass,
 			"SPF or DKIM passes and aligns with the From domain",
 		),
-		DmarcOutcome::Reject | DmarcOutcome::Fail => (
+		DmarcOutcome::Reject | DmarcOutcome::Quarantine | DmarcOutcome::Fail => (
 			Level::Fail,
 			"neither SPF nor DKIM passes aligned with the From domain",
 		),

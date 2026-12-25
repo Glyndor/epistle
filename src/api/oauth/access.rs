@@ -56,6 +56,16 @@ impl super::AuthzServer {
 	}
 }
 
+/// Whether `account` may still reach the `api` protocol, which JMAP belongs
+/// to. An access token and a refresh family both ask it, so an account the
+/// operator closed to `api` keeps neither. With no directory attached there
+/// is no allowlist to read, and the answer is yes.
+pub(super) fn api_protocol_allowed(state: &ApiState, account: &str) -> bool {
+	state.directory_snapshot().is_none_or(|directory| {
+		directory.is_protocol_allowed(account, crate::config::Protocol::Api)
+	})
+}
+
 impl ApiState {
 	/// Called at HTTP authentication and again when a long-lived stream rechecks.
 	pub(in crate::api) fn oauth_principal(
@@ -73,6 +83,9 @@ impl ApiState {
 		}
 		let account = claims.string("sub")?;
 		if self.store().is_locked(account) || !self.accounts().iter().any(|a| a.name == account) {
+			return None;
+		}
+		if !api_protocol_allowed(self, account) {
 			return None;
 		}
 		// A token is the token of the account generation it was issued to. The

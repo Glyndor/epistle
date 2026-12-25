@@ -60,6 +60,9 @@ pub enum BlobError {
 	Remote(String),
 }
 
+/// The longest marker read: an identifier, a newline, and room to spare.
+pub(crate) const MAX_MARKER: u64 = 128;
+
 /// The account partition a blob lives in.
 ///
 /// Built only from a name that passes the same check the mailbox storage
@@ -68,20 +71,40 @@ pub enum BlobError {
 /// character. A backend joins it into a path (or an object key) only
 /// through this type, so a request cannot steer a blob outside its
 /// account's partition.
+///
+/// The partition also carries the identifier of the account that owns it,
+/// when the account holds one. The directory the partition is named after is
+/// the account's name and stays it: the identifier travels beside the name,
+/// so no blob moves and no file under the data directory changes shape. A
+/// partition that records another identifier belongs to another account and
+/// is neither read nor written.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BlobAccount(String);
+pub struct BlobAccount(String, Option<crate::directory_store::AccountId>);
 
 impl BlobAccount {
 	/// Validate `name` as an account partition, `None` when it is not one
-	/// plain path component.
+	/// plain path component. The partition belongs to whoever holds the name:
+	/// the identifier is not known here.
 	pub fn new(name: &str) -> Option<Self> {
+		Self::new_with_id(name, None)
+	}
+
+	/// [`Self::new`] with the identifier the account holds now, beside its
+	/// name.
+	pub fn new_with_id(name: &str, id: Option<crate::directory_store::AccountId>) -> Option<Self> {
 		crate::util::path_component::AccountName::new(name).ok()?;
-		Some(Self(name.to_string()))
+		Some(Self(name.to_string(), id))
 	}
 
 	/// The validated account name.
 	pub fn as_str(&self) -> &str {
 		&self.0
+	}
+
+	/// The identifier of the account the partition belongs to, when the
+	/// caller knows it.
+	pub fn id(&self) -> Option<crate::directory_store::AccountId> {
+		self.1
 	}
 }
 

@@ -137,10 +137,10 @@ async fn unaligned_with_reject_policy_rejects() {
 }
 
 #[tokio::test]
-async fn quarantine_is_treated_as_reject() {
+async fn quarantine_is_quarantined() {
 	let dns = dns(&[("_dmarc.example.org", "v=DMARC1; p=quarantine")]);
 	let outcome = evaluate(&dns, "example.org", (SpfOutcome::Fail, None), &[]).await;
-	assert_eq!(outcome, DmarcOutcome::Reject);
+	assert_eq!(outcome, DmarcOutcome::Quarantine);
 }
 
 #[tokio::test]
@@ -196,12 +196,28 @@ async fn pct_100_always_enforces() {
 }
 
 #[tokio::test]
-async fn pct_0_never_enforces() {
+async fn pct_0_of_reject_falls_to_quarantine() {
 	let dns = dns(&[("_dmarc.example.org", "v=DMARC1; p=reject; pct=0")]);
 	let outcome = evaluate_inner(&dns, "example.org", (SpfOutcome::Fail, None), &[], 1).await;
-	assert_eq!(outcome, DmarcOutcome::Fail);
+	assert_eq!(outcome, DmarcOutcome::Quarantine);
 	let outcome = evaluate_inner(&dns, "example.org", (SpfOutcome::Fail, None), &[], 100).await;
-	assert_eq!(outcome, DmarcOutcome::Fail);
+	assert_eq!(outcome, DmarcOutcome::Quarantine);
+}
+
+#[tokio::test]
+async fn evaluate_with_policy_reports_pct_0_reject_as_quarantine() {
+	let dns = dns(&[("_dmarc.example.org", "v=DMARC1; p=reject; pct=0")]);
+	let (outcome, published) =
+		evaluate_with_policy(&dns, "example.org", (SpfOutcome::Fail, None), &[]).await;
+	assert_eq!(outcome, DmarcOutcome::Quarantine);
+	assert_eq!(
+		published,
+		Some(PublishedPolicy {
+			policy: "reject",
+			subdomain_policy: "reject",
+			pct: 0,
+		})
+	);
 }
 
 #[tokio::test]
@@ -210,7 +226,48 @@ async fn pct_50_boundary() {
 	let outcome = evaluate_inner(&dns, "example.org", (SpfOutcome::Fail, None), &[], 50).await;
 	assert_eq!(outcome, DmarcOutcome::Reject);
 	let outcome = evaluate_inner(&dns, "example.org", (SpfOutcome::Fail, None), &[], 51).await;
+	assert_eq!(outcome, DmarcOutcome::Quarantine);
+}
+
+#[tokio::test]
+async fn pct_0_of_quarantine_falls_to_none() {
+	let dns = dns(&[("_dmarc.example.org", "v=DMARC1; p=quarantine; pct=0")]);
+	// pct=0 samples no message, so no roll reaches the quarantine policy.
+	let low_roll = evaluate_inner(&dns, "example.org", (SpfOutcome::Fail, None), &[], 1).await;
+	let high_roll = evaluate_inner(&dns, "example.org", (SpfOutcome::Fail, None), &[], 100).await;
+	assert_eq!(low_roll, DmarcOutcome::Fail);
+	assert_eq!(high_roll, DmarcOutcome::Fail);
+}
+
+#[tokio::test]
+async fn evaluate_with_policy_pct_0_quarantine_is_fail() {
+	let dns = dns(&[("_dmarc.example.org", "v=DMARC1; p=quarantine; pct=0")]);
+	let (outcome, _) =
+		evaluate_with_policy(&dns, "example.org", (SpfOutcome::Fail, None), &[]).await;
 	assert_eq!(outcome, DmarcOutcome::Fail);
+}
+
+#[tokio::test]
+async fn evaluate_with_policy_without_record_returns_none_and_no_policy() {
+	let dns = dns(&[]);
+	let result = evaluate_with_policy(&dns, "example.org", (SpfOutcome::Fail, None), &[]).await;
+	assert_eq!(result, (DmarcOutcome::None, None));
+}
+
+#[tokio::test]
+async fn organizational_sp_quarantine_applies_to_subdomain() {
+	let dns = dns(&[("_dmarc.example.org", "v=DMARC1; p=none; sp=quarantine")]);
+	let outcome = evaluate_inner(&dns, "news.example.org", (SpfOutcome::Fail, None), &[], 1).await;
+	assert_eq!(outcome, DmarcOutcome::Quarantine);
+}
+
+#[tokio::test]
+async fn pct_50_quarantine_boundary() {
+	let dns = dns(&[("_dmarc.example.org", "v=DMARC1; p=quarantine; pct=50")]);
+	let inside = evaluate_inner(&dns, "example.org", (SpfOutcome::Fail, None), &[], 50).await;
+	let outside = evaluate_inner(&dns, "example.org", (SpfOutcome::Fail, None), &[], 51).await;
+	assert_eq!(inside, DmarcOutcome::Quarantine);
+	assert_eq!(outside, DmarcOutcome::Fail);
 }
 
 #[tokio::test]
@@ -232,6 +289,110 @@ async fn pct_sampling_does_not_affect_policy_none() {
 	let dns = dns(&[("_dmarc.example.org", "v=DMARC1; p=none; pct=0")]);
 	let outcome = evaluate_inner(&dns, "example.org", (SpfOutcome::Fail, None), &[], 1).await;
 	assert_eq!(outcome, DmarcOutcome::Fail);
+}
+
+#[tokio::test]
+async fn pct_sampling_follows_the_policy_that_applies() {
+	// SPF fails and no DKIM passes, so the policy that applies decides.
+	// A subdomain inherits the organizational record through its `sp=`.
+	for (from, record, roll, expected) in [
+		(
+			"sub.example.org",
+			"v=DMARC1; p=reject; pct=0",
+			1,
+			DmarcOutcome::Quarantine,
+		),
+		(
+			"sub.example.org",
+			"v=DMARC1; p=none; sp=reject; pct=50",
+			50,
+			DmarcOutcome::Reject,
+		),
+		(
+			"sub.example.org",
+			"v=DMARC1; p=none; sp=reject; pct=50",
+			51,
+			DmarcOutcome::Quarantine,
+		),
+		(
+			"sub.example.org",
+			"v=DMARC1; p=none; sp=quarantine; pct=50",
+			50,
+			DmarcOutcome::Quarantine,
+		),
+		(
+			"sub.example.org",
+			"v=DMARC1; p=none; sp=quarantine; pct=50",
+			51,
+			DmarcOutcome::Fail,
+		),
+		(
+			"example.org",
+			"v=DMARC1; p=quarantine; sp=none",
+			1,
+			DmarcOutcome::Quarantine,
+		),
+		(
+			"example.org",
+			"v=DMARC1; p=reject; sp=none",
+			1,
+			DmarcOutcome::Reject,
+		),
+	] {
+		let dns = dns(&[("_dmarc.example.org", record)]);
+		let outcome = evaluate_inner(&dns, from, (SpfOutcome::Fail, None), &[], roll).await;
+		assert_eq!(
+			outcome, expected,
+			"record {record:?} from {from} with roll {roll}"
+		);
+	}
+}
+
+#[test]
+fn a_failed_draw_rolls_1_and_keeps_the_message_in_the_sample() {
+	assert_eq!(pct_roll(&[]), 1);
+	assert_eq!(pct_roll(&[0]), 1);
+	assert_eq!(pct_roll(&[99]), 100);
+	assert_eq!(pct_roll(&[100]), 1);
+	assert_eq!(pct_roll(&[200, 255, 7]), 8);
+	assert_eq!(pct_roll(&[255; 16]), 1);
+}
+
+#[tokio::test]
+async fn a_failed_draw_preserves_nonzero_policies_and_steps_down_at_zero_pct() {
+	for (record, expected) in [
+		("v=DMARC1; p=reject; pct=50", DmarcOutcome::Reject),
+		("v=DMARC1; p=quarantine; pct=50", DmarcOutcome::Quarantine),
+		("v=DMARC1; p=reject; pct=0", DmarcOutcome::Quarantine),
+	] {
+		let dns = dns(&[("_dmarc.example.org", record)]);
+		let outcome = evaluate_detailed(
+			&dns,
+			"example.org",
+			(SpfOutcome::Fail, None),
+			&[],
+			pct_roll(&[]),
+		)
+		.await
+		.0;
+		assert_eq!(outcome, expected, "record {record:?}");
+	}
+}
+
+#[test]
+fn each_sampling_roll_has_two_values_below_200() {
+	let mut counts = [0usize; 100];
+	for byte in 0..=199 {
+		counts[(pct_roll(&[byte]) - 1) as usize] += 1;
+	}
+	assert!(counts.into_iter().all(|count| count == 2));
+}
+
+#[test]
+fn sampled_pct_rolls_stay_in_range() {
+	for _ in 0..1000 {
+		assert!((1..=100).contains(&sample_pct()));
+	}
 }
 
 // PSL-based organizational domain tests
@@ -277,6 +438,7 @@ async fn relaxed_alignment_uses_psl_for_co_uk() {
 fn outcome_keywords_cover_all_variants() {
 	assert_eq!(DmarcOutcome::Pass.as_str(), "pass");
 	assert_eq!(DmarcOutcome::Reject.as_str(), "fail");
+	assert_eq!(DmarcOutcome::Quarantine.as_str(), "fail");
 	assert_eq!(DmarcOutcome::Fail.as_str(), "fail");
 	assert_eq!(DmarcOutcome::None.as_str(), "none");
 	assert_eq!(DmarcOutcome::TempError.as_str(), "temperror");
@@ -308,4 +470,11 @@ async fn subdomain_policy_applies_via_org_lookup() {
 	let dns = dns(&[("_dmarc.example.org", "v=DMARC1; p=none; sp=reject")]);
 	let outcome = evaluate(&dns, "sub.example.org", (SpfOutcome::Fail, None), &[]).await;
 	assert_eq!(outcome, DmarcOutcome::Reject);
+}
+
+#[tokio::test]
+async fn subdomain_quarantine_policy_applies_via_org_lookup() {
+	let dns = dns(&[("_dmarc.example.org", "v=DMARC1; p=none; sp=quarantine")]);
+	let outcome = evaluate(&dns, "sub.example.org", (SpfOutcome::Fail, None), &[]).await;
+	assert_eq!(outcome, DmarcOutcome::Quarantine);
 }

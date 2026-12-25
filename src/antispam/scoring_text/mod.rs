@@ -10,6 +10,7 @@
 //!   put the filler there. Parts that are not `text/*` are skipped, and cost
 //!   nothing of the window nor of the decoding budget, so a large file
 //!   cannot use up what the text after it needs.
+//! - Markup is not text: HTML tags, attributes and style rules are not read.
 //! - Whitespace, punctuation and one-letter words are not tokens, so filler
 //!   made of them costs nothing of the window either; a message of 25 MiB
 //!   with a spam paragraph in the middle of spaces is read in full.
@@ -33,8 +34,10 @@
 
 use super::attachments::walk::{self, Limits, MAX_HEADER_BYTES};
 use super::training_queue::MAX_TRAINING_BYTES;
+use crate::util::mail_parser::unfold_flowed;
 
-mod read;
+mod html;
+pub(crate) mod read;
 
 /// Most decoded bytes the walk produces for one message. Decoded text parts
 /// are held in memory while the message is read.
@@ -120,6 +123,18 @@ fn reduce(raw: &[u8]) -> ScoringText {
 	}
 }
 
+/// One text part of the message, as the walk hands it over.
+struct TextPart {
+	/// The decoded bytes of the part.
+	bytes: Vec<u8>,
+	/// The charsets the part declares.
+	charsets: Vec<String>,
+	/// The parameters of the `Content-Type` the part declares.
+	params: Vec<(String, String)>,
+	/// Every declared media type is HTML.
+	html: bool,
+}
+
 /// Feed the header block and the text parts of `raw` to `window`. `None`
 /// when the message could not be read part by part.
 fn extract(raw: &[u8], window: &mut Window) -> Option<()> {
@@ -132,7 +147,7 @@ fn extract(raw: &[u8], window: &mut Window) -> Option<()> {
 	};
 	let mut complete = true;
 	let mut ambiguous = false;
-	let mut parts: Vec<(Vec<u8>, Vec<String>)> = Vec::new();
+	let mut parts: Vec<TextPart> = Vec::new();
 	let walked = walk::walk_text(raw, &limits, |leaf| {
 		ambiguous |= leaf.ambiguous;
 		// A part that declares two types is text to one reader and a file to
@@ -145,13 +160,29 @@ fn extract(raw: &[u8], window: &mut Window) -> Option<()> {
 		if text {
 			// A text part cut short by the budget is not all of the text.
 			complete &= !leaf.truncated;
-			parts.push((leaf.content, leaf.charsets.clone()));
+			let charsets = leaf.charsets.clone();
+			let params = leaf.content_type_params.clone();
+			let html = leaf.declared_type == "text/html"
+				&& !leaf.declared_types.is_empty()
+				&& leaf
+					.declared_types
+					.iter()
+					.all(|declared| declared == "text/html");
+			parts.push(TextPart {
+				bytes: leaf.content,
+				charsets: charsets.clone(),
+				params: params.clone(),
+				html,
+			});
 			// A client may have taken another of the encodings it declares.
-			parts.extend(
-				leaf.alternates
-					.into_iter()
-					.map(|content| (content, leaf.charsets.clone())),
-			);
+			for content in leaf.alternates {
+				parts.push(TextPart {
+					bytes: content,
+					charsets: charsets.clone(),
+					params: params.clone(),
+					html,
+				});
+			}
 		} else if leaf.truncated
 			&& leaf
 				.declared_types
@@ -166,8 +197,27 @@ fn extract(raw: &[u8], window: &mut Window) -> Option<()> {
 	if walked.stopped.is_some() || !complete {
 		return None;
 	}
-	for (part, charsets) in &parts {
-		read::push_part(window, part, charsets);
+	for part in &parts {
+		if part.html && html::readable(&part.bytes, &part.charsets) {
+			read::push_part(window, &html::visible(&part.bytes), &part.charsets);
+			for host in crate::antispam::urls::extract_hosts(&part.bytes, 50) {
+				window.push_str(&host);
+			}
+			continue;
+		}
+		// A part that declares `format=flowed` is read twice: as sent and
+		// unfolded. A client that honours the format sees a split word as one,
+		// one that ignores it sees two, and the sender chooses which to show.
+		let bytes = unfold_flowed(
+			&part.bytes,
+			part.params
+				.iter()
+				.map(|(name, value)| (name.as_str(), value.as_str())),
+		);
+		read::push_part(window, &part.bytes, &part.charsets);
+		if bytes[..] != part.bytes[..] {
+			read::push_part(window, &bytes, &part.charsets);
+		}
 	}
 	// Two readers could see this message differently: read the bytes as well,
 	// so that whatever either of them shows is read.

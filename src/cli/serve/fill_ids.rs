@@ -60,6 +60,18 @@ fn fill_credentials(store: &AccountStore, data_dir: &Path) {
 		"masked addresses",
 		store.fill_masked_owner_ids().map_err(store_reason),
 	);
+	report(
+		"evidence policy",
+		fill_evidence_policy(store, data_dir).map_err(io_reason),
+	);
+}
+
+/// The retention rules of the accounts that hold an identifier: a rule whose
+/// account has one and that has none gets it, so that the rule of an account
+/// that took a name does not apply to it.
+fn fill_evidence_policy(store: &AccountStore, data_dir: &Path) -> std::io::Result<usize> {
+	let root = crate::evidence::service::root_of(data_dir);
+	crate::evidence::policy::fill_account_ids(&root, |name| store.account_id(name))
 }
 
 /// The queue entries, the vacation settings and the delivery log.
@@ -203,11 +215,38 @@ mod tests {
 		)
 		.expect("app passwords");
 		fill_credentials(&store, dir.path());
-		let written = std::fs::read(dir.path().join("app_passwords.toml")).expect("file");
+		let written = std::fs::read_to_string(dir.path().join("app_passwords.toml")).expect("file");
 		fill_credentials(&store, dir.path());
 		assert_eq!(
-			std::fs::read(dir.path().join("app_passwords.toml")).expect("file"),
+			std::fs::read_to_string(dir.path().join("app_passwords.toml")).expect("file"),
 			written
+		);
+	}
+
+	#[test]
+	fn the_retention_rules_of_an_account_get_the_identifier_it_holds() {
+		let dir = tempfile::tempdir().expect("tempdir");
+		let store = store_with_account(dir.path());
+		let id = store.account_id("fillbob").expect("identifier");
+		let root = crate::evidence::service::root_of(dir.path());
+		let policy = crate::evidence::policy::Policy {
+			rules: vec![crate::evidence::policy::Rule {
+				scope: crate::evidence::policy::Scope::Account("fillbob".into()),
+				class: None,
+				account_id: None,
+				mode: crate::evidence::policy::Mode::Full,
+				days: 30,
+			}],
+		};
+		crate::evidence::policy::save(&root, &policy).expect("save");
+
+		fill_credentials(&store, dir.path());
+
+		let left = crate::evidence::policy::load(&root).expect("load");
+		assert_eq!(
+			left.rules[0].account_id,
+			Some(id),
+			"the rule of an account with an identifier holds it"
 		);
 	}
 }

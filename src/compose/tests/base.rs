@@ -56,6 +56,114 @@ fn text_html_inline_and_attachment_nest_as_mixed_alternative_related() {
 	);
 	let text = String::from_utf8_lossy(&raw);
 	assert!(text.contains("Content-ID: <logo@x>\r\n"), "{text}");
+	let message = MessageParser::default().parse(&raw).expect("parse");
+	let related = message
+		.root()
+		.parts()
+		.find(|part| {
+			part.content_type()
+				.is_some_and(|ct| ct.subtype() == Some("related"))
+		})
+		.expect("related part");
+	let related_type = related.content_type().expect("related content type");
+	assert_eq!(related_type.attribute("type"), Some("text/html"));
+	assert!(related_type.attribute("boundary").is_some());
+}
+
+#[test]
+fn related_type_uses_multipart_root_content_type() {
+	let raw = write(
+		&[],
+		&multipart(
+			"RELATED",
+			vec![multipart(
+				"alternative",
+				vec![Part::Leaf(Leaf::text("plain", "x"))],
+			)],
+		),
+	)
+	.expect("write");
+	let message = MessageParser::default().parse(&raw).expect("parse");
+	let related = message.root().parts().next().expect("related part");
+	let ct = related.content_type().expect("related content type");
+	assert_eq!(ct.attribute("type"), Some("multipart/alternative"));
+	assert!(ct.attribute("boundary").is_some());
+}
+
+#[test]
+fn mixed_and_alternative_have_no_type_parameter() {
+	let raw = write(
+		&[],
+		&multipart(
+			"mixed",
+			vec![multipart(
+				"alternative",
+				vec![Part::Leaf(Leaf::text("plain", "x"))],
+			)],
+		),
+	)
+	.expect("write");
+	let message = MessageParser::default().parse(&raw).expect("parse");
+	for part in message.root().parts() {
+		let ct = part.content_type().expect("content type");
+		assert_eq!(ct.attribute("type"), None);
+	}
+}
+
+#[test]
+fn related_takes_its_type_from_the_first_part() {
+	let raw = write(
+		&[],
+		&multipart(
+			"related",
+			vec![
+				Part::Leaf(Leaf::text("plain", "plain")),
+				Part::Leaf(Leaf::text("html", "<p>html</p>")),
+			],
+		),
+	)
+	.expect("write");
+	let message = MessageParser::default().parse(&raw).expect("parse");
+	let ct = message.root().content_type().expect("content type");
+	assert_eq!(ct.attribute("type"), Some("text/plain"));
+}
+
+#[test]
+fn related_takes_a_nested_first_part_as_its_multipart_type() {
+	let raw = write(
+		&[],
+		&multipart(
+			"related",
+			vec![
+				multipart("ALTERNATIVE", vec![Part::Leaf(Leaf::text("plain", "x"))]),
+				Part::Leaf(Leaf::text("html", "<p>x</p>")),
+			],
+		),
+	)
+	.expect("write");
+	let message = MessageParser::default().parse(&raw).expect("parse");
+	let ct = message.root().content_type().expect("content type");
+	assert_eq!(ct.attribute("type"), Some("multipart/alternative"));
+}
+
+#[test]
+fn an_empty_related_has_no_type_parameter() {
+	let raw = write(&[], &multipart("related", Vec::new())).expect("write");
+	let text = String::from_utf8_lossy(&raw);
+	assert!(!text.contains("type=\""), "{text}");
+	let message = MessageParser::default().parse(&raw).expect("parse");
+	let ct = message.root().content_type().expect("content type");
+	assert_eq!(ct.attribute("type"), None);
+}
+
+#[test]
+fn related_refuses_a_first_part_type_with_parameters_in_it() {
+	let mut first = Leaf::text("html", "x");
+	first.content_type = "text/html\"; x=y".to_string();
+	assert!(matches!(
+		write(&[], &multipart("related", vec![Part::Leaf(first)])),
+		Err(ComposeError::ContentType(_))
+	));
 }
 
 #[test]
@@ -100,6 +208,114 @@ fn binary_attachments_round_trip_byte_for_byte() {
 	let message = MessageParser::default().parse(&raw).expect("parse");
 	let part = message.attachments().next().expect("attachment");
 	assert_eq!(part.decoded().as_ref(), data.as_slice());
+}
+
+#[test]
+fn an_attachment_name_keeps_only_its_last_component() {
+	for (input, expected) in [
+		("../../x", "x"),
+		("/etc/passwd", "passwd"),
+		("C:\\dir\\y.txt", "y.txt"),
+		("a/b\\c.txt", "c.txt"),
+		("plain name.txt", "plain name.txt"),
+	] {
+		let raw = build(Bodies {
+			attachments: vec![attachment("application/octet-stream", b"x", Some(input))],
+			..Bodies::default()
+		});
+		let text = String::from_utf8_lossy(&raw);
+		assert!(text.contains(&format!("name=\"{expected}\"")), "{text}");
+		assert!(text.contains(&format!("filename=\"{expected}\"")), "{text}");
+	}
+}
+
+#[test]
+fn an_attachment_name_with_unicode_and_directories_is_encoded_safely() {
+	let raw = build(Bodies {
+		attachments: vec![attachment(
+			"application/pdf",
+			b"%PDF",
+			Some("dir/Überweisung.pdf"),
+		)],
+		..Bodies::default()
+	});
+	let text = String::from_utf8_lossy(&raw);
+	assert!(
+		text.contains("filename*=utf-8''%C3%9Cberweisung.pdf"),
+		"{text}"
+	);
+	assert!(!text.contains("%2F"), "{text}");
+}
+
+#[test]
+fn a_long_attachment_name_does_not_encode_or_preserve_directories() {
+	let name = format!("dir/{}", "x".repeat(70));
+	let raw = build(Bodies {
+		attachments: vec![attachment("application/pdf", b"%PDF", Some(&name))],
+		..Bodies::default()
+	});
+	let text = String::from_utf8_lossy(&raw);
+	assert!(!text.contains("%2F"), "{text}");
+	assert!(!text.contains("dir"), "{text}");
+	assert!(text.contains("filename*0*=utf-8''"), "{text}");
+	assert!(text.contains("filename*1*="), "{text}");
+}
+
+#[test]
+fn a_name_with_no_last_component_is_called_attachment() {
+	for input in ["", "..", ".", "dir/", "a/..", "\\"] {
+		let raw = build(Bodies {
+			attachments: vec![attachment("application/octet-stream", b"x", Some(input))],
+			..Bodies::default()
+		});
+		let text = String::from_utf8_lossy(&raw);
+		assert!(text.contains("name=\"attachment\""), "{text}");
+		assert!(text.contains("filename=\"attachment\""), "{text}");
+	}
+}
+
+#[test]
+fn a_quote_in_an_attachment_name_is_encoded_and_read_back() {
+	let raw = build(Bodies {
+		attachments: vec![attachment(
+			"application/octet-stream",
+			b"x",
+			Some("dir/x\"y.txt"),
+		)],
+		..Bodies::default()
+	});
+	let text = String::from_utf8_lossy(&raw);
+	assert!(!text.contains("filename=\"x\"y.txt\""), "{text}");
+	assert!(text.contains("filename*=utf-8''x%22y.txt"), "{text}");
+	let message = MessageParser::default().parse(&raw).expect("parse");
+	let part = message.attachments().next().expect("attachment");
+	assert_eq!(part.attachment_name(), Some("x\"y.txt"));
+}
+
+#[test]
+fn a_named_leaf_without_disposition_has_only_its_content_type_name() {
+	let mut leaf = attachment("image/png", b"x", Some("dir/logo.png"));
+	leaf.disposition = None;
+	let raw = build(Bodies {
+		attachments: vec![leaf],
+		..Bodies::default()
+	});
+	let text = String::from_utf8_lossy(&raw);
+	assert!(text.contains("name=\"logo.png\""), "{text}");
+	assert!(!text.contains("Content-Disposition:"), "{text}");
+}
+
+#[test]
+fn a_line_break_in_the_directory_part_is_still_refused() {
+	let result = write(
+		&[],
+		&Part::Leaf(attachment(
+			"application/octet-stream",
+			b"x",
+			Some("a\r\nX-Injected: 1/b.txt"),
+		)),
+	);
+	assert_eq!(result.unwrap_err(), ComposeError::HeaderBreak);
 }
 
 #[test]

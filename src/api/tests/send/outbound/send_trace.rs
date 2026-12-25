@@ -9,8 +9,7 @@ use super::send_outbound::{alice_messages, routed_state};
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 
-/// alice's stored messages that final delivery wrote (a draft has no
-/// `Return-Path`).
+/// alice's stored messages that contain a `Return-Path` field.
 fn delivered(dir: &std::path::Path) -> Vec<String> {
 	alice_messages(dir)
 		.into_iter()
@@ -69,11 +68,17 @@ async fn jmap_submission_to_a_local_recipient_stores_the_return_path_first() {
 	)
 	.await;
 	assert_eq!(status, StatusCode::OK, "{body}");
+	let stored = alice_messages(dir.path());
+	assert_eq!(
+		stored.len(),
+		3,
+		"the draft, the delivered copy, and the Sent copy"
+	);
 	let copies = delivered(dir.path());
 	assert_eq!(
 		copies.len(),
-		3,
-		"the draft, the delivered copy, and the Sent copy"
+		2,
+		"delivered returns the draft as the client wrote it and the delivered copy"
 	);
 	let stamped: Vec<&String> = copies
 		.iter()
@@ -85,6 +90,26 @@ async fn jmap_submission_to_a_local_recipient_stores_the_return_path_first() {
 		.collect();
 	assert_eq!(stamped.len(), 1, "{copies:?}");
 	assert!(!stamped[0].contains("forged@"), "{}", stamped[0]);
+	assert_eq!(
+		stored
+			.iter()
+			.filter(|raw| String::from_utf8_lossy(raw)
+				.to_ascii_lowercase()
+				.contains("forged@"))
+			.count(),
+		1,
+		"only the client's draft retains forged@"
+	);
+	assert_eq!(
+		stored
+			.iter()
+			.filter(|raw| !String::from_utf8_lossy(raw)
+				.to_ascii_lowercase()
+				.contains("return-path:"))
+			.count(),
+		1,
+		"the Sent copy has no Return-Path field"
+	);
 }
 
 #[tokio::test]

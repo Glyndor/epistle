@@ -77,6 +77,7 @@ pub(super) fn build(config: &Config, inputs: Inputs<'_>) -> std::io::Result<crat
 		.api
 		.as_ref()
 		.ok_or_else(|| std::io::Error::other("api listener without [api] section"))?;
+	warn_unusable_admins(config, &api.admins);
 	// Resolve the blob backend the operator configured: a missing
 	// or empty `[storage.blobs]` section defaults to the historical
 	// on-disk pool at `data_dir`; the S3 backend replaces it when
@@ -137,6 +138,67 @@ pub(super) fn build(config: &Config, inputs: Inputs<'_>) -> std::io::Result<crat
 		state = state.with_authz(authz);
 	}
 	Ok(state)
+}
+
+/// Warn about each `[api] admins` entry that no account can be called. The
+/// server starts either way.
+fn warn_unusable_admins(config: &Config, admins: &[String]) {
+	let external = config.ldap.is_some() || config.database.as_ref().is_some_and(|db| db.directory);
+	for unusable in unusable_admins(external, admins) {
+		let hint = unusable.hint;
+		tracing::warn!(
+			entry = %unusable.entry,
+			reason = %unusable.reason,
+			?hint,
+			"[api] admins names something that no account can be called",
+		);
+	}
+}
+
+/// An `[api] admins` entry that names no account, and why.
+pub(super) struct UnusableAdmin {
+	/// The entry as the operator wrote it, escaped for a log line.
+	pub(super) entry: String,
+	/// What makes it unusable.
+	pub(super) reason: String,
+	/// The usual mistake, when it is the one made.
+	pub(super) hint: Option<&'static str>,
+}
+
+/// The entries that name no account. An address stays silent when an external
+/// directory could hold it as an account name (an LDAP entry without an account
+/// attribute is named by its mail address); the shapes `AccountName` refuses are
+/// warned about even then. The grant and the protection read an entry
+/// folded with the directory's rule (trimmed, ASCII lowercase), so the entry is
+/// judged folded. Without an LDAP or SQL directory the local rule decides. With
+/// one, a name is held as it is written, and an LDAP entry without an account
+/// attribute takes its mail address as its name, so an address may be a name a
+/// directory holds: only what no directory name can be is refused.
+pub(super) fn unusable_admins(external_directory: bool, admins: &[String]) -> Vec<UnusableAdmin> {
+	admins
+		.iter()
+		.filter_map(|admin| {
+			let name = crate::directory_store::account_name(admin);
+			let reason = if external_directory {
+				crate::util::path_component::AccountName::new(&name)
+					.err()
+					.map(|_| "not a name any directory can hold".to_string())
+			} else {
+				crate::util::account_rule::check(&name)
+					.err()
+					.map(|fault| fault.to_string())
+			}?;
+			// An address is the common mistake: the list takes account names.
+			let hint = name
+				.contains('@')
+				.then_some("an account name is expected, not an address");
+			Some(UnusableAdmin {
+				entry: crate::util::address_reason::escaped(admin.trim()),
+				reason,
+				hint,
+			})
+		})
+		.collect()
 }
 
 /// The bounds on the admin event stream: the operator's, and the defaults for

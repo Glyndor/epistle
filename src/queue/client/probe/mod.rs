@@ -54,7 +54,7 @@ where
 		.await?;
 	steps.push("EHLO");
 	if starttls {
-		if !conn.last_reply_contains("STARTTLS") {
+		if !conn.offers_keyword("STARTTLS") {
 			return Err(DeliveryError::Permanent(
 				"smarthost does not offer STARTTLS".into(),
 			));

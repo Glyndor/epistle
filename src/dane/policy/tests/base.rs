@@ -41,12 +41,12 @@ fn cert(certificate: &rcgen::Certificate) -> Cert {
 
 /// A CA certificate and a leaf it signed for the MX host.
 fn signed_chain() -> (Cert, Cert) {
-	let ca_key = rcgen::KeyPair::generate().expect("ca key");
+	let ca_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("ca key");
 	let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("ca params");
 	ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
 	let ca = ca_params.self_signed(&ca_key).expect("ca cert");
 	let issuer = rcgen::Issuer::new(ca_params, ca_key);
-	let leaf_key = rcgen::KeyPair::generate().expect("leaf key");
+	let leaf_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("leaf key");
 	let leaf_params = rcgen::CertificateParams::new(vec![MX.to_string()]).expect("leaf params");
 	let leaf = leaf_params
 		.signed_by(&leaf_key, &issuer)
@@ -109,7 +109,7 @@ fn dane_ta_rejects_a_chain_that_does_not_reach_the_anchor() {
 	let (ca, _) = signed_chain();
 	// A leaf that the anchor did not sign: the anchor is presented, but the
 	// chain does not lead to it.
-	let leaf_key = rcgen::KeyPair::generate().expect("leaf key");
+	let leaf_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("leaf key");
 	let leaf_params = rcgen::CertificateParams::new(vec![MX.to_string()]).expect("leaf params");
 	let leaf = leaf_params.self_signed(&leaf_key).expect("leaf cert");
 	let leaf = cert(&leaf);

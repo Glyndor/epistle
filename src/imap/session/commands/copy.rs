@@ -55,11 +55,10 @@ impl Session {
 				if uid {
 					saved.uids.clone()
 				} else {
-					saved
-						.uids
-						.iter()
-						.filter_map(|u| snapshot.sequence_of_uid(*u))
-						.collect()
+					SequenceSet::saved_sequence_numbers(
+						&saved.uids,
+						snapshot.messages().map(|message| message.uid),
+					)
 				}
 			}
 			_ => Vec::new(),

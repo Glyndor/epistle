@@ -54,7 +54,8 @@ pub fn challenge_certificate(
 	let mut params = rcgen::CertificateParams::new(vec![domain.to_string()])
 		.map_err(|error| ChallengeError(error.to_string()))?;
 	params.custom_extensions.push(extension);
-	let key = rcgen::KeyPair::generate().map_err(|error| ChallengeError(error.to_string()))?;
+	let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+		.map_err(|error| ChallengeError(error.to_string()))?;
 	let cert = params
 		.self_signed(&key)
 		.map_err(|error| ChallengeError(error.to_string()))?;

@@ -173,6 +173,7 @@ fn rule(scope: Scope) -> Rule {
 	Rule {
 		scope,
 		class: None,
+		account_id: None,
 		mode: Mode::Full,
 		days: 30,
 	}

@@ -62,6 +62,8 @@ pub struct Session {
 	/// Whether the connection is already inside TLS.
 	tls_active: bool,
 	authenticated: Option<String>,
+	/// The identifier the account held when it signed in.
+	auth_account_id: Option<crate::directory_store::AccountId>,
 	/// The label of the app password that authenticated this session,
 	/// when the credential was a secondary one. `None` for primary
 	/// passwords and EXTERNAL authentication. Stored so the submission
@@ -73,6 +75,8 @@ pub struct Session {
 	helo_domain: Option<String>,
 	/// Whether the client greeted with EHLO (ESMTP) rather than HELO.
 	esmtp: bool,
+	/// Whether the accepted MAIL command declared SMTPUTF8 (RFC 6531).
+	smtputf8: bool,
 	/// Recipient resolution; an empty directory rejects everything (fail closed).
 	directory: Arc<Directory>,
 	/// In-flight SCRAM exchange, between the challenge rounds.
@@ -163,10 +167,12 @@ impl Session {
 			tls_available: false,
 			tls_active: false,
 			authenticated: None,
+			auth_account_id: None,
 			auth_app_password_label: None,
 			auth_failures: 0,
 			helo_domain: None,
 			esmtp: false,
+			smtputf8: false,
 			directory: Arc::new(Directory::default()),
 			pending_scram: None,
 			pending_login: None,
@@ -220,6 +226,16 @@ impl Session {
 		self.authenticated.as_deref()
 	}
 
+	/// Whether the session is not signed in, or signed in as an account that
+	/// `directory` still lets act and that is the one that signed in.
+	pub(crate) fn identity_is_current(
+		&self,
+		directory: &crate::smtp::directory::Directory,
+	) -> bool {
+		self.authenticated()
+			.is_none_or(|account| directory.session_is_current(account, self.auth_account_id))
+	}
+
 	/// The label of the app password that authenticated this session,
 	/// or `None` for a primary-password login (or EXTERNAL).
 	pub fn auth_app_password_label(&self) -> Option<&str> {
@@ -245,6 +261,11 @@ impl Session {
 		self.esmtp
 	}
 
+	/// Whether the current transaction declared SMTPUTF8 (RFC 6531).
+	pub fn smtputf8(&self) -> bool {
+		self.smtputf8
+	}
+
 	/// Whether the connection is inside TLS.
 	pub fn tls_active(&self) -> bool {
 		self.tls_active
@@ -258,6 +279,7 @@ impl Session {
 		self.tls_active = true;
 		self.helo_domain = None;
 		self.esmtp = false;
+		self.smtputf8 = false;
 	}
 }
 

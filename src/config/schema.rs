@@ -359,7 +359,8 @@ pub struct Config {
 	/// account/domain/global routing. Empty means direct MX delivery for all.
 	#[serde(default)]
 	pub transport: Vec<Transport>,
-	/// OpenTelemetry OTLP trace export. Present enables span export.
+	/// The former OTLP trace export. Still read so an existing configuration loads;
+	/// `serve` warns that it is ignored.
 	#[serde(default)]
 	pub otel: Option<Otel>,
 	/// Multi-target aliases: an address that delivers to several accounts.

@@ -1,6 +1,6 @@
 use super::super::command::SequenceSet;
 use super::mailbox::Snapshot;
-use super::{Command, SearchKey, mailbox, search_fields, search_header};
+use super::{Command, SearchKey, mailbox, search_content, search_fields, search_header};
 pub(super) use crate::util::header::header_value as header_value_raw;
 
 /// The command verb when it relies on message sequence numbers (and so is
@@ -140,7 +140,7 @@ fn age_seconds(t: std::time::SystemTime) -> i64 {
 pub(super) fn load_content(snapshot: &Snapshot, message: &mailbox::MessageRef) -> String {
 	snapshot
 		.read(message)
-		.map(|data| String::from_utf8_lossy(&data).to_ascii_lowercase())
+		.map(|data| search_content::searchable(&data))
 		.unwrap_or_default()
 }
 

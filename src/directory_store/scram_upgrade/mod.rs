@@ -150,7 +150,7 @@ impl super::AccountStore {
 				tracing::warn!(
 					target: "epistle::auth",
 					event = "scram.upgrade.failed",
-					account = %account,
+					account = %crate::log_id::account(account),
 					error = %error,
 					"could not rewrite low-iteration SCRAM verifier"
 				);
@@ -159,7 +159,7 @@ impl super::AccountStore {
 				tracing::warn!(
 					target: "epistle::auth",
 					event = "scram.upgrade.failed",
-					account = %account,
+					account = %crate::log_id::account(account),
 					error = %other,
 					"could not rewrite low-iteration SCRAM verifier"
 				);

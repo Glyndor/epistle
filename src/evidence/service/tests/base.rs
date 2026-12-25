@@ -74,6 +74,7 @@ fn personal_mail_keeps_nothing_by_default_and_a_tenant_rule_applies() {
 	policy.set(Rule {
 		scope: Scope::Tenant("sena".into()),
 		class: Some(MailClass::Transactional),
+		account_id: None,
 		mode: Mode::Full,
 		days: 30,
 	});
@@ -489,6 +490,7 @@ pub(super) fn full_rule_for(name: &str) -> Policy {
 	policy.set(Rule {
 		scope: Scope::Account(name.into()),
 		class: Some(MailClass::Personal),
+		account_id: None,
 		mode: Mode::Full,
 		days: 30,
 	});
@@ -507,7 +509,7 @@ fn a_rule_of_a_removed_account_stops_applying_without_a_reload() {
 		.expect("the rule applies");
 	assert_eq!((kept.mode, kept.days), (RetentionMode::Full, 30));
 
-	super::super::super::policy::forget_account(service.root(), "dora").expect("forget");
+	super::super::super::policy::forget_account(service.root(), "dora", None).expect("forget");
 
 	assert_eq!(
 		service

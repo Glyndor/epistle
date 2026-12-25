@@ -11,9 +11,10 @@ pub enum DmarcOutcome {
 	/// Either SPF or DKIM passed and was aligned with the RFC5322.From
 	/// domain under the record's alignment mode.
 	Pass,
-	/// Failed with the record requesting rejection (quarantine is treated
-	/// as reject until a quarantine mailbox exists).
+	/// Failed with the record requesting rejection.
 	Reject,
+	/// Failed with the record asking for quarantine: the message is accepted and filed as spam.
+	Quarantine,
 	/// Failed but the record requests no action.
 	Fail,
 	/// No DMARC record was found (or one was found but the strict
@@ -33,7 +34,7 @@ impl DmarcOutcome {
 	pub fn as_str(self) -> &'static str {
 		match self {
 			DmarcOutcome::Pass => "pass",
-			DmarcOutcome::Reject | DmarcOutcome::Fail => "fail",
+			DmarcOutcome::Reject | DmarcOutcome::Quarantine | DmarcOutcome::Fail => "fail",
 			DmarcOutcome::None => "none",
 			DmarcOutcome::TempError => "temperror",
 			DmarcOutcome::PermError => "permerror",
@@ -93,11 +94,26 @@ pub async fn evaluate_with_policy(
 fn sample_pct() -> u8 {
 	use ring::rand::{SecureRandom, SystemRandom};
 	let rng = SystemRandom::new();
-	let mut buf = [0u8; 1];
-	// Ignore fill errors — on failure the result is 0, which causes
-	// non-sampled treatment (safe: slightly over-permissive, not under).
-	let _ = rng.fill(&mut buf);
-	(buf[0] % 100) + 1
+	let mut buf = [0u8; 16];
+	// A failed draw yields the smallest roll, which lies inside every sample
+	// above zero and therefore never weakens the published policy.
+	if rng.fill(&mut buf).is_ok() {
+		pct_roll(&buf)
+	} else {
+		pct_roll(&[])
+	}
+}
+
+/// The sampling roll in [1, 100]. Bytes 200–255 are skipped because 256 is
+/// not divisible by 100, and including them would favour the low rolls.
+/// No usable byte (including a failed draw) yields 1, putting the message
+/// inside every sample above zero so a failed draw never weakens a policy.
+fn pct_roll(bytes: &[u8]) -> u8 {
+	bytes
+		.iter()
+		.copied()
+		.find(|byte| *byte < 200)
+		.map_or(1, |byte| (byte % 100) + 1)
 }
 
 /// Testable inner evaluator that accepts an explicit pct roll (1–100).
@@ -147,13 +163,21 @@ async fn evaluate_detailed(
 	if dkim_aligned || spf_aligned {
 		return (DmarcOutcome::Pass, Some(published));
 	}
+	let not_sampled = record.pct < 100 && pct_roll > record.pct;
 	let outcome = match applied_policy {
 		Policy::None => DmarcOutcome::Fail,
-		// RFC 7489 §6.6.2: apply policy only to pct% of failing messages;
-		// non-sampled messages are treated as if policy were "none".
-		Policy::Quarantine | Policy::Reject => {
-			if record.pct < 100 && pct_roll > record.pct {
+		// RFC 7489 §6.6.4 applies the next lower policy outside the pct sample:
+		// reject falls to quarantine, and quarantine falls to none.
+		Policy::Quarantine => {
+			if not_sampled {
 				DmarcOutcome::Fail
+			} else {
+				DmarcOutcome::Quarantine
+			}
+		}
+		Policy::Reject => {
+			if not_sampled {
+				DmarcOutcome::Quarantine
 			} else {
 				DmarcOutcome::Reject
 			}

@@ -1,6 +1,7 @@
 //! The masked addresses an account creates and keeps.
 
 use super::base::{TOKEN, request, request_with_body, test_state};
+use super::display_name::{OF_A, OF_B, WRITER, admin_app};
 use super::*;
 use axum::http::StatusCode;
 
@@ -262,4 +263,136 @@ async fn create_still_mints_a_mask_when_only_another_domain_is_disabled() {
 		address.ends_with("@second.example"),
 		"unexpected address: {address}"
 	);
+}
+
+/// A mask of `alice`, the administrator of `admin_app`, made in the store.
+fn mask_of_alice(store: &crate::directory_store::AccountStore) -> String {
+	store
+		.add_masked("alice", "shop", "a.example", 0)
+		.expect("mask")
+		.address
+}
+
+#[tokio::test]
+async fn a_confined_key_does_not_write_the_masks_of_an_administrator_account() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let (app, store) = admin_app(dir.path());
+	let address = mask_of_alice(&store);
+	let path = "/api/v1/accounts/alice/masked";
+	let (status, body) = request_with_body(
+		&app,
+		"POST",
+		path,
+		Some(OF_A),
+		Some(serde_json::json!({ "label": "news" })),
+	)
+	.await;
+	assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+	let (status, body) = request_with_body(
+		&app,
+		"PATCH",
+		&format!("{path}/{address}"),
+		Some(OF_A),
+		Some(serde_json::json!({ "enabled": false })),
+	)
+	.await;
+	assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+	let (status, body) = request(&app, "DELETE", &format!("{path}/{address}"), Some(OF_A)).await;
+	assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+	let masks = store.list_masked("alice");
+	assert_eq!(masks.len(), 1, "{masks:?}");
+	assert!(masks[0].enabled);
+	assert_eq!(masks[0].address, address);
+}
+
+#[tokio::test]
+async fn an_unrestricted_key_writes_the_masks_of_an_administrator_account() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let (app, store) = admin_app(dir.path());
+	let address = mask_of_alice(&store);
+	let path = "/api/v1/accounts/alice/masked";
+	let (status, body) = request_with_body(
+		&app,
+		"PATCH",
+		&format!("{path}/{address}"),
+		Some(WRITER),
+		Some(serde_json::json!({ "enabled": false })),
+	)
+	.await;
+	assert_eq!(status, StatusCode::OK, "{body}");
+	let (status, body) = request_with_body(
+		&app,
+		"POST",
+		path,
+		Some(WRITER),
+		Some(serde_json::json!({ "label": "news" })),
+	)
+	.await;
+	assert_eq!(status, StatusCode::CREATED, "{body}");
+	let (status, body) = request(&app, "DELETE", &format!("{path}/{address}"), Some(WRITER)).await;
+	assert_eq!(status, StatusCode::OK, "{body}");
+	assert_eq!(store.list_masked("alice").len(), 1);
+}
+
+#[tokio::test]
+async fn a_confined_key_writes_the_masks_of_an_active_account_that_is_not_an_administrator() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let (app, store) = admin_app(dir.path());
+	let path = "/api/v1/accounts/carol/masked";
+	let (status, body) = request_with_body(
+		&app,
+		"POST",
+		path,
+		Some(OF_A),
+		Some(serde_json::json!({ "label": "news" })),
+	)
+	.await;
+	assert_eq!(status, StatusCode::CREATED, "{body}");
+	let address = body["address"].as_str().expect("address").to_string();
+	let (status, body) = request_with_body(
+		&app,
+		"PATCH",
+		&format!("{path}/{address}"),
+		Some(OF_A),
+		Some(serde_json::json!({ "enabled": false })),
+	)
+	.await;
+	assert_eq!(status, StatusCode::OK, "{body}");
+	let (status, body) = request(&app, "DELETE", &format!("{path}/{address}"), Some(OF_A)).await;
+	assert_eq!(status, StatusCode::OK, "{body}");
+	assert!(store.list_masked("carol").is_empty());
+}
+
+#[tokio::test]
+async fn a_confined_key_of_another_domain_gets_not_found_for_the_masks_of_an_account() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let (app, store) = admin_app(dir.path());
+	let address = mask_of_alice(&store);
+	let (status, body) = request_with_body(
+		&app,
+		"POST",
+		"/api/v1/accounts/alice/masked",
+		Some(OF_B),
+		Some(serde_json::json!({ "label": "news" })),
+	)
+	.await;
+	assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+	let (status, body) = request(
+		&app,
+		"DELETE",
+		&format!("/api/v1/accounts/alice/masked/{address}"),
+		Some(OF_B),
+	)
+	.await;
+	assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+	let (status, body) = request_with_body(
+		&app,
+		"POST",
+		"/api/v1/accounts/bob/masked",
+		Some(OF_A),
+		Some(serde_json::json!({ "label": "news" })),
+	)
+	.await;
+	assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+	assert_eq!(store.list_masked("alice").len(), 1);
 }

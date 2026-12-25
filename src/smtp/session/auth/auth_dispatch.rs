@@ -46,8 +46,9 @@ impl Session {
 				reverse_path,
 				size,
 				require_tls,
+				smtputf8,
 				..
-			} => self.mail_from(reverse_path, size, require_tls),
+			} => self.mail_from(reverse_path, size, require_tls, smtputf8),
 			Command::RcptTo {
 				forward_path,
 				notify,

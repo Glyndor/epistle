@@ -154,7 +154,7 @@ pub(super) fn push_chars(
 /// Whether `c` takes no room on the screen and is no break between words: a
 /// zero width space or joiner, a soft hyphen, a byte order mark, a variation
 /// selector, a tag character.
-pub(super) fn is_invisible(c: char) -> bool {
+pub(crate) fn is_invisible(c: char) -> bool {
 	matches!(
 		c,
 		'\u{00ad}'

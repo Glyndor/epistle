@@ -110,16 +110,32 @@ pub(super) fn preview(message: &Message<'_>, text: &[&Value]) -> String {
 		.iter()
 		.filter_map(|part| {
 			let index = part["partId"].as_str()?.parse::<usize>().ok()?;
-			let text = parts.get(index)?.text()?;
+			let mime_part = parts.get(index)?;
+			let text = mime_part.text()?;
 			match part["type"].as_str()? {
 				"text/html" => Some(mail_parser::decoders::html::html_to_text(&text)),
-				"text/plain" => Some(text.into_owned()),
+				"text/plain" => Some(
+					String::from_utf8_lossy(&crate::util::mail_parser::unfold_flowed(
+						text.as_bytes(),
+						mime_part
+							.content_type()
+							.into_iter()
+							.flat_map(|content_type| content_type.attributes()),
+					))
+					.into_owned(),
+				),
 				_ => None,
 			}
 		})
 		.collect::<Vec<_>>()
 		.join(" ");
 	content
+		.split_whitespace()
+		.collect::<Vec<_>>()
+		.join(" ")
+		.chars()
+		.filter(|&ch| !crate::antispam::scoring_text::read::is_invisible(ch))
+		.collect::<String>()
 		.split_whitespace()
 		.collect::<Vec<_>>()
 		.join(" ")

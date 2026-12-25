@@ -456,6 +456,7 @@ impl AccountStore {
 			.collect::<Vec<_>>();
 		let mut dir = Directory::new(hosted.domains, address_accounts)
 			.with_password_hashes(hashes)
+			.with_local_accounts(build::local_names(&sql, &self.static_accounts, &dynamic))
 			.with_display_names(display_names)
 			.with_account_ids(account_ids)
 			.with_catch_all(catch_all)

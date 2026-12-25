@@ -541,7 +541,6 @@ impl MaskedAddressStore {
 				tracing::warn!(
 					target: "epistle::directory_store::masked",
 					account = %crate::log_id::account(&account),
-					%address,
 					%error,
 					"cannot persist masked-address last_used_at update"
 				);

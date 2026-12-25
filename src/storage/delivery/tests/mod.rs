@@ -4,6 +4,8 @@ pub(super) mod alias;
 pub(super) mod base;
 pub(super) mod containment;
 pub(super) mod default_mailboxes;
+#[cfg(unix)]
+pub(super) mod durability;
 pub(super) mod flags_first;
 pub(super) mod forward;
 pub(super) mod forward_policy;

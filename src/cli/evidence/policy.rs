@@ -43,6 +43,7 @@ pub(super) fn run(root: &Path, action: PolicyCli, out: &mut impl Write) -> ExitC
 				Rule {
 					scope,
 					class,
+					account_id: None,
 					mode,
 					days,
 				},

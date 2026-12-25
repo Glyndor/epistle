@@ -86,7 +86,10 @@ fn read_still_works_and_says_it_opens_both() {
 	let (code, err) = make(&config, "old", &["read"], None);
 	assert_eq!(code, ExitCode::SUCCESS);
 	assert!(err.contains("management and mail"), "{err}");
-	assert!(err.contains("0.19.0"), "{err}");
+	assert!(
+		err.contains(crate::api::api_keys::legacy_cutoff::LEGACY_SCOPES_REFUSED_FROM),
+		"{err}"
+	);
 	let store = ApiKeyStore::open(dir.path()).expect("open");
 	let key = &store.keys()[0];
 	assert_eq!(key.grants, ["manage:read", "mail:read"]);

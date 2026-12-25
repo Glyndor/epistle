@@ -6,7 +6,7 @@ use crate::util::encoded_word;
 use mail_parser::{HeaderForm, HeaderValue, Mailbox};
 
 /// Whether any field named `name` contains `needle` (both lowercased by the
-/// parser), case-insensitively. An empty needle matches any message that has
+/// parser), without regard to case. An empty needle matches any message that has
 /// the field at all, which is how clients test for a header's presence.
 ///
 /// RFC 2047 encoded-words are decoded before comparison, so `Hola` matches a
@@ -31,7 +31,7 @@ pub(super) fn header_matches(
 			_ => None,
 		}
 		.unwrap_or_else(|| encoded_word::decode(value));
-		haystack.to_ascii_lowercase().contains(needle)
+		haystack.to_lowercase().contains(needle)
 	})
 }
 

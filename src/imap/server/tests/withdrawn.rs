@@ -1,5 +1,5 @@
-//! A session that signed in before its account was disabled, or before its
-//! credentials were reset, ends at its next command, or at the next poll of
+//! A session that signed in before its account was disabled, removed or
+//! replaced under the same name, or before its credentials were reset, ends at its next command, or at the next poll of
 //! an IDLE, with an untagged `BYE`. Another account's change leaves it alone.
 
 use super::base::read_until;
@@ -163,4 +163,61 @@ async fn a_notify_session_ends_at_the_next_poll() {
 	assert!(seen.contains(WITHDRAWN), "{seen}");
 	assert!(!seen.contains("idle timeout"), "{seen}");
 	assert!(task.await.expect("join").is_ok());
+}
+
+#[tokio::test]
+async fn a_command_after_the_account_is_removed_gets_bye() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let store = store(dir.path());
+	let (mut tls, task) = signed_in(dir.path(), &store).await;
+	store.remove("alice").expect("remove");
+	let reply = fetch(&mut tls).await;
+	assert!(reply.contains(WITHDRAWN), "{reply}");
+	assert!(!reply.contains("Subject: hi"), "{reply}");
+	assert!(task.await.expect("join").is_ok());
+}
+
+#[tokio::test]
+async fn a_new_account_under_the_same_name_does_not_continue_the_session() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let store = store(dir.path());
+	let (mut tls, task) = signed_in(dir.path(), &store).await;
+	accounts::replace(dir.path(), &store, "alice");
+	let reply = fetch(&mut tls).await;
+	assert!(reply.contains(WITHDRAWN), "{reply}");
+	assert!(!reply.contains("Subject: hi"), "{reply}");
+	assert!(task.await.expect("join").is_ok());
+}
+
+#[tokio::test]
+async fn an_append_whose_account_is_replaced_midway_stores_nothing() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let store = store(dir.path());
+	let (mut tls, task) = signed_in(dir.path(), &store).await;
+	tls.write_all(b"a3 APPEND Drafts {13}\r\n")
+		.await
+		.expect("append");
+	read_until(&mut tls, "+ ").await;
+	accounts::replace(dir.path(), &store, "alice");
+	tls.write_all(b"Subject: x\r\n\r\r\n")
+		.await
+		.expect("literal");
+	// A session that carries on would wait here for a command for ever.
+	let seen = tokio::time::timeout(std::time::Duration::from_secs(30), rest(&mut tls))
+		.await
+		.expect("the session closes");
+	assert!(seen.contains(WITHDRAWN), "{seen}");
+	assert!(!seen.contains("a3 OK"), "{seen}");
+	assert!(task.await.expect("join").is_ok());
+}
+
+#[tokio::test]
+async fn a_new_unrelated_account_leaves_the_session_alone() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let store = store(dir.path());
+	let (mut tls, task) = signed_in(dir.path(), &store).await;
+	accounts::add(&store, "carol");
+	let reply = fetch(&mut tls).await;
+	assert!(reply.contains("a3 OK"), "{reply}");
+	task.abort();
 }

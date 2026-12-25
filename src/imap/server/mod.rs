@@ -51,9 +51,25 @@ fn refusal(why: Refusal) -> &'static [u8] {
 	}
 }
 
-/// Whether a server response is a `BAD` protocol error (abuse signal).
+/// Whether the answer ends in a protocol error the server itself wrote.
+///
+/// Only the last line is read: the tagged completion, or an untagged `* BAD`,
+/// is always the last line of an answer, while a literal payload may hold any
+/// bytes, the sequence ` BAD ` included, and must never be taken for a status
+/// line. An answer without a final CRLF is judged by its last line all the same.
 fn is_bad_response(bytes: &[u8]) -> bool {
-	bytes.windows(5).any(|window| window == b" BAD ")
+	// The final CRLF ends the last line; without dropping it, `rsplit` would
+	// yield the empty piece after it and no status line would ever be read.
+	let bytes = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+	let bytes = bytes.strip_suffix(b"\r").unwrap_or(bytes);
+	// `rsplit` yields at least one item, so the answer itself is the fallback.
+	let line = bytes.rsplit(|byte| *byte == b'\n').next().unwrap_or(bytes);
+	let Some(space) = line.iter().position(|byte| *byte == b' ') else {
+		return false;
+	};
+	// `* BAD ...` (untagged) or `<tag> BAD ...` (tagged): a non-empty first word.
+	let (first, rest) = (&line[..space], &line[space + 1..]);
+	!first.is_empty() && rest.starts_with(b"BAD ")
 }
 
 /// Anything the connection loop can read from and write to.
@@ -402,6 +418,11 @@ impl Server {
 							}
 						};
 					if trailer == expected {
+						// The literal took time to arrive: ask again before
+						// the message is stored.
+						if self.end_if_withdrawn(&mut *stream, &clock, &session).await {
+							return Ok(());
+						}
 						output = session.literal_done(&literal);
 					} else {
 						// Put the non-CRLF trailer bytes back into the

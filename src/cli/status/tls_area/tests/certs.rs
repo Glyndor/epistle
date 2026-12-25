@@ -116,7 +116,7 @@ fn tls_ctx(dir: &Path, extra: &str) -> Ctx {
 	let (year, month, day) = crate::webdav::rrule::civil_from_secs(secs);
 	params.not_before = rcgen::date_time_ymd(2020, 1, 1);
 	params.not_after = rcgen::date_time_ymd(year as i32, month as u8, day as u8);
-	let key = rcgen::KeyPair::generate().expect("key");
+	let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("key");
 	let cert = params.self_signed(&key).expect("certificate");
 	let (cert_path, key_path) = (dir.join("tls.pem"), dir.join("tls.key"));
 	std::fs::write(&cert_path, cert.pem()).expect("write cert");
@@ -178,7 +178,7 @@ fn write_pair(dir: &Path, days: i64, written: u64) -> (PathBuf, PathBuf) {
 	let (year, month, day) = crate::webdav::rrule::civil_from_secs(secs);
 	params.not_before = rcgen::date_time_ymd(2020, 1, 1);
 	params.not_after = rcgen::date_time_ymd(year as i32, month as u8, day as u8);
-	let key = rcgen::KeyPair::generate().expect("key");
+	let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("key");
 	let cert = params.self_signed(&key).expect("certificate");
 	let (cert_path, key_path) = (dir.join("cert.pem"), dir.join("key.pem"));
 	std::fs::write(&cert_path, cert.pem()).expect("write cert");

@@ -32,12 +32,33 @@ class SelectionTests(unittest.TestCase):
         for path in ("README.md", "docs/a.md", "src/lib.rs", "Cargo.lock", ".gitignore"):
             self.assertTrue(cp.ALWAYS <= self.selected(path, always=True), path)
 
-    def test_docs_edits_skip_unaffected_work(self):
-        self.assertEqual(self.selected("README.md"), set())
-        self.assertEqual(self.selected("docs/operations/queue.md"), {"tests"})
+    def test_docs_edits_run_only_the_wiring_tests(self):
+        self.assertEqual(self.selected("README.md"), {"wiring"})
+        self.assertEqual(self.selected("docs/operations/queue.md"), {"wiring"})
 
-    def test_new_docs_need_the_suite_only(self):
-        self.assertEqual(self.selected("docs/new.md", status="A"), {"tests"})
+    def test_new_docs_run_only_the_wiring_tests(self):
+        self.assertEqual(self.selected("docs/new.md", status="A"), {"wiring"})
+
+    def test_a_deleted_doc_and_a_changed_contributing_guide_run_only_the_wiring_tests(self):
+        self.assertEqual(self.selected("docs/cli.md", status="D"), {"wiring"})
+        self.assertEqual(self.selected("CONTRIBUTING.md", status="M"), {"wiring"})
+
+    def test_a_workflow_change_with_a_test_change_runs_the_suite_and_not_the_wiring_job(self):
+        chosen = self.selected(".github/workflows/ci.yml", "tests/x.rs")
+        self.assertIn("tests", chosen)
+        self.assertNotIn("wiring", chosen)
+
+    def test_a_change_that_mixes_docs_and_source_runs_the_suite_and_not_the_wiring_job(self):
+        self.assertEqual(self.selected("docs/a.md", "src/lib.rs"), cp.BUILD)
+        self.assertNotIn("wiring", self.selected("docs/a.md", "src/lib.rs"))
+        self.assertEqual(self.selected("README.md", "tests/x.rs", "about.hbs"), {"lint", "tests", "supply"})
+
+    def test_a_workflow_change_runs_the_wiring_tests_and_not_the_whole_suite(self):
+        self.assertEqual(self.selected(".github/workflows/reusable-line-limit.yml"), {"wiring"})
+        self.assertEqual(self.selected(".github/workflows/reusable-deprecation-notices.yml"), {"wiring"})
+
+    def test_an_unknown_reusable_workflow_runs_everything(self):
+        self.assertEqual(self.selected(".github/workflows/reusable-new.yml", always=True), set(cp.JOBS) - {"wiring"})
 
     def test_test_only_changes_keep_suite_and_lint(self):
         for path in ("tests/smtp/hostile.rs", "src/cli/tests/base.rs",
@@ -68,7 +89,38 @@ class SelectionTests(unittest.TestCase):
             self.assertEqual(self.selected(path), {"supply"})
 
     def test_debian_changes_keep_packaging_and_contract_tests(self):
-        self.assertEqual(self.selected("debian/rules"), {"debian", "tests"})
+        self.assertEqual(self.selected("debian/rules"), {"debian", "packages", "tests"})
+
+    def test_a_change_to_the_packaging_of_the_other_distributions_runs_the_deb_and_its_checks_and_nothing_else(self):
+        for path in (".github/scripts/distro_packages/stage_payload.py", ".github/scripts/distro_packages/rpm/epistle.spec.in",
+                     ".github/scripts/distro_packages/images.env", "packaging/linux/setup.sh",
+                     "tests/packaging/rpm/verify-rpm.sh", "tests/packaging/payload/verify-matches-deb.sh",
+                     "tests/packaging/host/lifecycle.sh"):
+            with self.subTest(path=path):
+                self.assertEqual(self.selected(path), {"debian", "packages"})
+
+    def test_the_package_checks_never_run_without_the_deb_they_are_packed_from(self):
+        listing = subprocess.check_output(["git", "ls-files"], cwd=ROOT, text=True).split("\n")
+        for path in [p for p in listing if p] + ["a-new-file", ".github/workflows/new.yml"]:
+            chosen = self.selected(path)
+            if "packages" in chosen:
+                self.assertIn("debian", chosen, path)
+
+    def test_changes_that_cannot_reach_a_package_skip_the_package_checks(self):
+        for path in ("README.md", "docs/a.md", "src/smtp/mod.rs", "Cargo.lock", "tests/smtp/hostile.rs",
+                     "tests/packaging/debian/sysctl.rs", ".github/scripts/release/release_files.py", "deny.toml"):
+            self.assertNotIn("packages", self.selected(path), path)
+
+    def test_every_check_under_the_packaging_tests_is_run_by_something_the_plan_selects(self):
+        """A shell check nobody calls is a check that does not exist: each one is named by the CI job or by a script it runs."""
+        callers = [ROOT / ".github/workflows/ci.yml", *sorted((ROOT / ".github/scripts/distro_packages").glob("*.sh"))]
+        checks = sorted((ROOT / "tests/packaging").rglob("*.sh"))
+        self.assertGreater(len(checks), 4)
+        reached = "".join(path.read_text() for path in callers)
+        for check in checks:
+            reached_by = reached + "".join(other.read_text() for other in checks if other != check)
+            self.assertIn(check.name, reached_by, check.name)
+            self.assertIn("packages", self.selected(check.relative_to(ROOT).as_posix()), check.name)
 
     def test_folder_gate_runs_whatever_the_change_is(self):
         for status in ("A", "D", "M"):
@@ -80,8 +132,11 @@ class SelectionTests(unittest.TestCase):
                          {"lint", "tests", "supply"})
 
     def test_classifier_and_unknown_paths_run_everything(self):
-        for path in (*cp.OWN, "a-new-build-input", ".github/workflows/new-build.yml"):
-            self.assertEqual(self.selected(path, always=True), set(cp.JOBS))
+        for path in (*cp.OWN, "a-new-build-input", ".github/workflows/reusable-new-build.yml"):
+            self.assertEqual(self.selected(path, always=True), set(cp.JOBS) - {"wiring"})
+
+    def test_a_new_workflow_selects_the_wiring_job(self):
+        self.assertEqual(self.selected(".github/workflows/new.yml"), {"wiring"})
 
     # The files that select no suite at all, exactly. Moving a file here, or one out,
     # is a decision this list records: each of these either has a workflow of its
@@ -89,11 +144,8 @@ class SelectionTests(unittest.TestCase):
     NOTHING = {
         ".containerignore",  # read by container.yml, which runs on its own paths
         ".editorconfig",  # read by editorconfig.yml
-        ".github/PULL_REQUEST_TEMPLATE.md",
         ".gitignore",
-        "CONTRIBUTING.md",
         "Containerfile",  # built by container.yml
-        "README.md",
         # Judged by the folder gate, which runs on every pull request.
         ".github/folder-limit-exceptions.txt",
         "scripts/folder-limit/folder-limit.sh",
@@ -106,14 +158,16 @@ class SelectionTests(unittest.TestCase):
         self.assertGreater(len(files), 25)
         for path in files:
             chosen = self.selected(path)
-            self.assertIn("tests", chosen, path)
+            # A workflow runs the wiring tests or the whole suite, which holds them; an action runs the suite.
+            self.assertTrue({"tests", "wiring"} & chosen, path)
             owned = cp.WORKFLOWS.get(path.rsplit("/", 1)[-1], set())
             self.assertTrue(owned - cp.ALWAYS <= chosen, path)
-        # Nothing in there selects less than the tests, and a new file with either suffix is treated the same.
-        for path in (".github/workflows/new-suite.yml", ".github/workflows/new-suite.yaml",
-                     ".github/actions/new/action.yaml", ".github/actions/new/action.yml"):
+        # A new workflow with either suffix runs the wiring tests; a new action runs the suite.
+        for path in (".github/workflows/new-suite.yml", ".github/workflows/new-suite.yaml"):
+            self.assertEqual(self.selected(path), {"wiring"}, path)
+        for path in (".github/actions/new/action.yaml", ".github/actions/new/action.yml"):
             self.assertIn("tests", self.selected(path), path)
-        self.assertEqual(self.selected(".github/workflows/ci-e2e.yaml"), set(cp.JOBS) - cp.ALWAYS)
+        self.assertEqual(self.selected(".github/workflows/ci-e2e.yaml"), {"wiring"})
 
     def test_the_files_that_select_no_suite_are_exactly_the_listed_ones(self):
         listing = subprocess.check_output(["git", "ls-files"], cwd=ROOT, text=True).split("\n")
@@ -136,22 +190,23 @@ class SelectionTests(unittest.TestCase):
             "about.hbs": {"supply"},
             "LICENSE": {"supply"},
             "rustfmt.toml": {"lint"},
-            "debian/rules": {"debian", "tests"},
-            "debian/control": {"debian", "tests"},
+            "debian/rules": {"debian", "packages", "tests"},
+            "debian/control": {"debian", "packages", "tests"},
+            "packaging/linux/sysusers.conf": {"debian", "packages"},
             "deploy/images/Dockerfile": {"tests"},
             "scripts/ci/x.sh": {"tests"},
-            "install.sh": set(cp.JOBS) - cp.ALWAYS,
+            "install.sh": set(cp.JOBS) - cp.ALWAYS - {"wiring"},  # the suite holds the wiring tests
             "fuzz/Cargo.lock": {"lint"},
             ".github/codeql/codeql-config.yml": {"lint", "tests"},
             ".github/scripts/ci_codeql/check_paths.py": {"lint", "tests"},
             ".github/scripts/ci_codeql/dep_info.py": {"lint", "tests"},
-            ".github/dependabot.yml": {"freshness"},
-            ".github/workflows/ci.yml": everything_rust | {"freshness", "supply"},
+            ".github/dependabot.yml": {"freshness", "wiring"},
+            ".github/workflows/ci.yml": everything_rust | {"freshness", "packages", "supply"},
             ".github/workflows/reusable-rust-ci.yml": cp.RUST,
-            ".github/workflows/reusable-rust-debian.yml": {"debian", "tests"},
-            ".github/workflows/reusable-rust-supply-chain.yml": {"supply", "tests"},
-            ".github/workflows/reusable-line-limit.yml": {"tests"},
-            ".github/workflows/reusable-dependabot-freshness.yml": {"freshness", "tests"},
+            ".github/workflows/reusable-rust-debian.yml": {"debian", "packages", "wiring"},
+            ".github/workflows/reusable-rust-supply-chain.yml": {"supply", "wiring"},
+            ".github/workflows/reusable-line-limit.yml": {"wiring"},
+            ".github/workflows/reusable-dependabot-freshness.yml": {"freshness", "wiring"},
         }
         for path, expected in table.items():
             with self.subTest(path=path):
@@ -159,13 +214,22 @@ class SelectionTests(unittest.TestCase):
 
     def test_non_pr_events_and_empty_diff_run_everything(self):
         for event in ("merge_group", "push", "schedule", "workflow_dispatch", ""):
-            self.assertEqual(self.selected("README.md", event=event, always=True), set(cp.JOBS))
-        self.assertEqual(self.selected(always=True), set(cp.JOBS))
+            self.assertEqual(self.selected("README.md", event=event, always=True), set(cp.JOBS) - {"wiring"})
+        self.assertEqual(self.selected(always=True), set(cp.JOBS) - {"wiring"})
+        self.assertEqual({job for job, run in cp.select("push", []).items() if run}, set(cp.JOBS) - {"wiring"})
+        self.assertEqual({job for job, run in cp.select("pull_request", []).items() if run}, set(cp.JOBS) - {"wiring"})
+
+    def test_reusable_ci_plan_outputs_name_exactly_the_jobs(self):
+        plan = workflow("reusable-ci-plan.yml")
+        self.assertEqual(set(plan[True]["workflow_call"]["outputs"]), set(cp.JOBS))
+        self.assertEqual(set(plan["jobs"]["plan"]["outputs"]), set(cp.JOBS))
 
     def test_workflows_and_dependency_config_select_their_consumers(self):
         for filename, jobs in cp.WORKFLOWS.items():
-            self.assertTrue(jobs | {"tests"} <= self.selected(f".github/workflows/{filename}", always=True), filename)
-        self.assertEqual(self.selected(".github/dependabot.yml"), {"freshness"})
+            chosen = self.selected(f".github/workflows/{filename}", always=True)
+            self.assertTrue(jobs <= chosen, filename)
+            self.assertIn("tests" if "tests" in jobs else "wiring", chosen, filename)
+        self.assertEqual(self.selected(".github/dependabot.yml"), {"freshness", "wiring"})
 
 
 class GitPlanTests(unittest.TestCase):
@@ -200,13 +264,20 @@ class GitPlanTests(unittest.TestCase):
     def chosen(plan):
         return {job for job, run in plan.items() if run == "true"}
 
-    def plan(self, event="pull_request", base=None, head=None, base_ref="develop"):
+    @staticmethod
+    def everything(plan):
+        """The fallback: every job runs except `wiring`, because `tests` (which holds its tests) runs."""
+        return {job for job, run in plan.items() if run == "true"}
+
+    def plan(self, event="pull_request", base=None, head=None, base_ref="develop", merge_ref=""):
         output = self.repo / "outputs"
         output.write_text("")
         step = workflow("reusable-ci-plan.yml")["jobs"]["plan"]["steps"][-1]["run"]
         done = subprocess.run(["bash", "-c", step], cwd=self.repo,
-                              env={**self.env, "EVENT_NAME": event, "BASE_SHA": base or self.base,
-                                   "HEAD_SHA": head or self.head, "BASE_REF": base_ref, "GITHUB_OUTPUT": str(output),
+                              env={**self.env, "EVENT_NAME": event, "BASE_SHA": self.base if base is None else base,
+                                   "HEAD_SHA": self.head if head is None else head, "BASE_REF": base_ref,
+                                   "MERGE_BASE_REF": merge_ref, "MERGE_BASE_SHA": self.base if base is None else base,
+                                   "MERGE_HEAD_SHA": self.head if head is None else head, "GITHUB_OUTPUT": str(output),
                                    "RUNNER_TEMP": str(self.repo)}, capture_output=True, text=True)
         self.assertEqual(done.returncode, 0, done.stderr)
         return dict(line.split("=", 1) for line in output.read_text().splitlines())
@@ -214,7 +285,7 @@ class GitPlanTests(unittest.TestCase):
     def test_docs_diff_through_actual_workflow_step(self):
         self.write("README.md", "updated docs\n")
         self.head = self.commit()
-        self.assertEqual(self.chosen(self.plan()), cp.ALWAYS)
+        self.assertEqual(self.chosen(self.plan()), cp.ALWAYS | {"wiring"})
 
     def test_rename_keeps_old_production_path_and_new_doc_path(self):
         self.git("mv", "src/service.rs", "service.md")
@@ -236,7 +307,7 @@ class GitPlanTests(unittest.TestCase):
     def test_newline_and_space_in_filename_are_preserved(self):
         self.write("docs/a b\nc.md", "new docs\n")
         self.head = self.commit()
-        self.assertEqual(self.chosen(self.plan()), {"tests"} | cp.ALWAYS)
+        self.assertEqual(self.chosen(self.plan()), {"wiring"} | cp.ALWAYS)
 
     def test_three_dot_excludes_changes_only_on_base_branch(self):
         self.write("README.md", "updated docs\n")
@@ -244,7 +315,37 @@ class GitPlanTests(unittest.TestCase):
         self.git("checkout", "-q", self.base)
         self.write("src/service.rs", "fn changed_on_base() {}\n")
         self.base = self.commit()
-        self.assertEqual(self.chosen(self.plan()), cp.ALWAYS)
+        self.assertEqual(self.chosen(self.plan()), cp.ALWAYS | {"wiring"})
+
+    def test_a_job_the_planner_of_the_base_does_not_know_yet_runs(self):
+        old = (HERE / "ci_plan.py").read_text().replace('"debian", "packages", "supply"', '"debian", "supply"')
+        old = old.replace('PACKAGES = {"debian", "packages"}', 'PACKAGES = {"debian"}')
+        self.assertNotEqual(old, (HERE / "ci_plan.py").read_text())
+        self.write(SCRIPT, old)
+        self.base = self.commit()
+        self.write("README.md", "updated docs\n")
+        self.head = self.commit()
+        result = self.plan()
+        self.assertEqual(self.chosen(result), cp.ALWAYS | {"packages", "wiring"})
+        self.assertEqual(set(result), set(cp.JOBS))
+
+    def test_queue_entry_classified_by_the_change_it_carries(self):
+        self.write("README.md", "updated docs\n")
+        self.head = self.commit()
+        self.assertEqual(self.chosen(self.plan("merge_group", merge_ref="refs/heads/develop")), cp.ALWAYS | {"wiring"})
+
+    def test_queue_entry_with_a_source_change_runs_the_suite(self):
+        self.write("src/service.rs", "fn service() { changed(); }\n")
+        self.head = self.commit()
+        result = self.plan("merge_group", merge_ref="refs/heads/develop")
+        self.assertEqual(result["tests"], "true")
+        self.assertEqual(result["wiring"], "false")
+
+    def test_queue_entry_into_another_base_runs_everything_but_packages_and_wiring(self):
+        self.write("README.md", "updated docs\n")
+        self.head = self.commit()
+        self.assertEqual(self.chosen(self.plan("merge_group", merge_ref="refs/heads/main")),
+                         set(cp.JOBS) - {"packages", "wiring"})
 
     def test_head_cannot_replace_the_classifier(self):
         # The head's classifier would skip everything. The base's reads the diff,
@@ -255,7 +356,7 @@ class GitPlanTests(unittest.TestCase):
                            "['lint', 'tests', 'doc', 'msrv', 'debian', 'supply', 'freshness', 'folder', 'lines']))\n")
         self.head = self.commit()
         result = self.plan()
-        self.assertEqual(self.chosen(result), set(cp.JOBS))
+        self.assertEqual(self.chosen(result), set(cp.JOBS) - {"wiring"})
 
     def test_missing_or_broken_base_classifier_runs_everything(self):
         for content in (None, "raise RuntimeError('broken base classifier')\n"):
@@ -266,19 +367,24 @@ class GitPlanTests(unittest.TestCase):
                     self.write(SCRIPT, content)
                 self.base = self.commit()
                 self.head = self.base
-                self.assertEqual(set(self.plan().values()), {"true"})
+                self.assertEqual(self.everything(self.plan()), set(cp.JOBS) - {"wiring"})
 
     def test_unreadable_history_runs_everything(self):
-        self.assertEqual(set(self.plan(base="f" * 40).values()), {"true"})
-        self.assertEqual(set(self.plan(head="f" * 40).values()), {"true"})
+        self.assertEqual(self.everything(self.plan(base="f" * 40)), set(cp.JOBS) - {"wiring"})
+        self.assertEqual(self.everything(self.plan(head="f" * 40)), set(cp.JOBS) - {"wiring"})
+
+    def test_missing_base_or_head_revision_runs_everything_except_wiring(self):
+        for base, head in (("", self.head), (self.base, "")):
+            with self.subTest(base=base, head=head):
+                self.assertEqual(self.everything(self.plan(base=base, head=head)), set(cp.JOBS) - {"wiring"})
 
     def test_only_a_base_of_exactly_develop_is_planned_from_its_diff(self):
         self.write("README.md", "updated docs\n")
         self.head = self.commit()
-        self.assertEqual(self.chosen(self.plan(base_ref="develop")), cp.ALWAYS)
-        self.assertEqual(self.chosen(self.plan(base_ref="main")), set(cp.JOBS))
+        self.assertEqual(self.chosen(self.plan(base_ref="develop")), cp.ALWAYS | {"wiring"})
+        self.assertEqual(self.chosen(self.plan(base_ref="main")), set(cp.JOBS) - {"wiring"})
         for base in ("feature", "release/1", "Develop", "develop-2", ""):
-            self.assertEqual(self.chosen(self.plan(base_ref=base)), set(cp.JOBS), base)
+            self.assertEqual(self.chosen(self.plan(base_ref=base)), set(cp.JOBS) - {"wiring"}, base)
 
     def test_nightly_run_selects_only_the_jobs_that_seed_the_caches(self):
         result = self.plan("schedule", base="")
@@ -286,8 +392,15 @@ class GitPlanTests(unittest.TestCase):
                          {"lint", "tests", "doc", "msrv", "freshness"})
 
     def test_queue_and_push_do_not_need_a_diff(self):
-        for event in ("merge_group", "push"):
-            self.assertEqual(set(self.plan(event, base="missing").values()), {"true"})
+        self.assertEqual(self.everything(self.plan("push", base="missing")), set(cp.JOBS) - {"wiring"})
+        queue = self.plan("merge_group", base="missing")
+        self.assertEqual(self.chosen(queue), set(cp.JOBS) - {"packages", "wiring"})
+
+    def test_the_package_checks_are_left_out_of_the_queue_only(self):
+        self.assertEqual(self.plan("merge_group", base="missing")["packages"], "false")
+        self.assertEqual(self.plan("push", base="missing")["packages"], "true")
+        self.assertEqual(self.plan(base_ref="main")["packages"], "true")
+        self.assertEqual(self.plan("workflow_dispatch", base="missing")["packages"], "true")
 
 
 class WorkflowContractTests(unittest.TestCase):
@@ -312,7 +425,7 @@ class WorkflowContractTests(unittest.TestCase):
                        {"package-name": "epistle", "run-build": "${{ " + skip("debian") + " }}",
                         "run-tests": "${{ (github.event_name != 'pull_request' && github.event_name != 'merge_group') || github.base_ref == 'main' }}",
                         "rust-toolchain": "1.100.0", "rust-target": "x86_64-unknown-linux-musl",
-                        "apt-packages": "musl-tools fakeroot jq"}),
+                        "apt-packages": "musl-tools fakeroot jq", "upload-artifact": True, "artifact-name": "packaging-deb"}),
             "sbom-and-licenses": ("reusable-rust-supply-chain.yml", "${{ !cancelled() && " + first + " && " + skip("supply") + " }}",
                                   {"run-sbom": "${{ " + skip("supply") + " }}"}),
             "line-limit": ("reusable-line-limit.yml", "${{ !cancelled() }}", None),
@@ -337,6 +450,16 @@ class WorkflowContractTests(unittest.TestCase):
             with_.pop({"rust": "coverage-ignore-regex", "debian": "debian-image"}.get(job_id, ""), None)
             self.assertEqual(with_, inputs, job_id)
         self.assertEqual(jobs["debian"]["with"]["debian-image"][:13], "debian:sid@sh")
+
+    def test_the_package_checks_wait_for_the_deb_and_run_only_when_the_plan_selects_them(self):
+        job = workflow("ci.yml")["jobs"]["packages"]
+        self.assertEqual(job["needs"], ["plan", "debian"])
+        self.assertEqual(job["if"], "${{ !cancelled() && needs.debian.result == 'success' && needs.plan.outputs.packages != 'false' }}")
+        for step in job["steps"]:
+            self.assertFalse({"if", "continue-on-error"} & set(step), step.get("name"))
+        runs = " ".join(step.get("run", "") for step in job["steps"])
+        for script in ("distro_packages/pack-rpm.sh", "rpm/verify-rpm.sh", "rpm/admission.sh"):
+            self.assertIn(script, runs)
 
     def test_test_check_reflects_suite_failure_and_cancellation(self):
         test = workflow("reusable-rust-ci.yml")["jobs"]["test"]

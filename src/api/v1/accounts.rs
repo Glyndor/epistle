@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::api::Principal;
 use crate::api::api_keys::Scope;
 use crate::api::audit::{self, AuditEvent};
-use crate::api::authorization::suspension::REMOVING;
+use crate::api::authorization::suspension::{CREDENTIALS_OR_NAME, REMOVING};
 use crate::api::error::ApiError;
 use crate::api::state::{AccountView, ApiState, ClientIp, MatchedAuth};
 use crate::directory_store::removal::{QueuePolicy, Removed};
@@ -52,6 +52,29 @@ pub(super) fn require_in_scope(
 	name: &str,
 ) -> Result<(), ApiError> {
 	super::scope::account_in_scope(state, principal, name)
+}
+
+/// An account named in `[api] admins` administers the whole server, so only an
+/// unrestricted key may create it, delete it, or change its addresses or the
+/// credentials it signs in with.
+pub(super) fn admits_admin_write(state: &ApiState, principal: &Principal, name: &str) -> bool {
+	principal.is_unrestricted() || !state.is_protected_admin(name)
+}
+
+/// Asked after the scope check, so a key that cannot see the account still
+/// gets the `404`.
+pub(super) fn require_admin_write(
+	state: &ApiState,
+	principal: &Principal,
+	name: &str,
+) -> Result<(), ApiError> {
+	if admits_admin_write(state, principal, name) {
+		Ok(())
+	} else {
+		Err(ApiError::forbidden(
+			"an administrator account is changed only by an unrestricted key.",
+		))
+	}
 }
 
 #[derive(Deserialize)]
@@ -94,6 +117,15 @@ pub async fn create(
 		&principal,
 		&crate::directory_store::account_name(&request.name),
 	)?;
+	// The same answer as a name held outside the key's reach, so the list of
+	// administrators is not told apart from the other names.
+	if !admits_admin_write(
+		&state,
+		&principal,
+		&crate::directory_store::account_name(&request.name),
+	) {
+		return Err(ApiError::invalid_input(super::scope::UNAVAILABLE));
+	}
 	// Per-tenant `max_accounts`: a cap waiting will not lift is a `409`, not
 	// a `429` (`ApiError::conflict` exists exactly for this). Checked before
 	// the password for the same reason as the scope check above.
@@ -131,7 +163,10 @@ pub async fn create(
 		.store()
 		.add_if_with_name_conflict(
 			account,
-			|| Principal::still_reaches_addresses(&state, &auth, Scope::ManageWrite, &addresses),
+			|| {
+				Principal::still_reaches_addresses(&state, &auth, Scope::ManageWrite, &addresses)
+					&& admits_admin_write(&state, &Principal::for_token(&state, &auth), &name)
+			},
 			// Decided on the account that holds the name under the store's
 			// lock: one outside the key's reach is not named.
 			|known, held| {
@@ -185,6 +220,7 @@ pub async fn remove(
 	let principal = Principal::for_token(&state, &auth);
 	require_in_scope(&state, &principal, &name)?;
 	let queue = parse_queue_policy(query.queue.as_deref())?;
+	require_admin_write(&state, &principal, &name)?;
 	// Removing a suspended account would be a way round the suspension, and
 	// then its name and addresses are free to be taken again.
 	if !principal.admits_suspended(state.store().is_disabled(&name)) {
@@ -206,6 +242,7 @@ pub async fn remove(
 			now.admits_scope(Scope::ManageWrite)
 				&& now.admits_account(&account.name, &account.addresses)
 				&& now.admits_suspended(account.disabled)
+				&& admits_admin_write(&removal_state, &now, &account.name)
 		},
 	)
 	.await
@@ -235,6 +272,12 @@ pub async fn set_password(
 ) -> Result<Json<PasswordChanged>, ApiError> {
 	let principal = Principal::for_token(&state, &auth);
 	require_in_scope(&state, &principal, &name)?;
+	require_admin_write(&state, &principal, &name)?;
+	// Refused before the derivations, for a key confined to domains and an
+	// account the operator suspended.
+	if !principal.admits_suspended(state.store().is_disabled(&name)) {
+		return Err(ApiError::forbidden(CREDENTIALS_OR_NAME));
+	}
 	check_password(&request.password)?;
 	// The policy's `prepare` runs both the hash and the SCRAM derive on the
 	// same canonical bytes, so the stored argon2id PHC and the verifier
@@ -259,7 +302,8 @@ pub async fn set_password(
 				Scope::ManageWrite,
 				&account.name,
 				&account.addresses,
-			)
+			) && admits_admin_write(&state, &Principal::for_token(&state, &auth), &account.name)
+				&& Principal::for_token(&state, &auth).admits_suspended(account.disabled)
 		})
 		.map_err(store_error)?;
 	audit::log_privilege_change(AuditEvent::PasswordReset, &name, client_ip.0);
@@ -308,15 +352,29 @@ pub async fn enroll_totp(
 ) -> Result<Json<TotpEnrolled>, ApiError> {
 	let principal = Principal::for_token(&state, &auth);
 	require_in_scope(&state, &principal, &name)?;
+	require_admin_write(&state, &principal, &name)?;
+	// Refused before a secret is made or removed, for a key confined to
+	// domains and an account the operator suspended.
+	if !principal.admits_suspended(state.store().is_disabled(&name)) {
+		return Err(ApiError::forbidden(CREDENTIALS_OR_NAME));
+	}
 	use ring::rand::SecureRandom;
 	let mut bytes = [0u8; 20];
 	ring::rand::SystemRandom::new()
 		.fill(&mut bytes)
 		.map_err(|_| ApiError::internal())?;
 	let secret = crate::totp::encode_base32(&bytes);
+	// The reach was checked before the secret was made; the key is read again
+	// and asked about the account as it is when the secret is written.
 	state
 		.store()
-		.set_totp(&name, Some(secret.clone()))
+		.set_totp_if(&name, Some(secret.clone()), |account| {
+			let now = Principal::for_token(&state, &auth);
+			now.admits_scope(Scope::ManageWrite)
+				&& now.admits_account(&account.name, &account.addresses)
+				&& admits_admin_write(&state, &now, &account.name)
+				&& now.admits_suspended(account.disabled)
+		})
 		.map_err(store_error)?;
 	let hosted = state.domains();
 	let issuer = hosted.first().map(String::as_str).unwrap_or("mail");
@@ -337,7 +395,22 @@ pub async fn disable_totp(
 ) -> Result<Json<PasswordChanged>, ApiError> {
 	let principal = Principal::for_token(&state, &auth);
 	require_in_scope(&state, &principal, &name)?;
-	state.store().set_totp(&name, None).map_err(store_error)?;
+	require_admin_write(&state, &principal, &name)?;
+	// Refused before a secret is made or removed, for a key confined to
+	// domains and an account the operator suspended.
+	if !principal.admits_suspended(state.store().is_disabled(&name)) {
+		return Err(ApiError::forbidden(CREDENTIALS_OR_NAME));
+	}
+	state
+		.store()
+		.set_totp_if(&name, None, |account| {
+			let now = Principal::for_token(&state, &auth);
+			now.admits_scope(Scope::ManageWrite)
+				&& now.admits_account(&account.name, &account.addresses)
+				&& admits_admin_write(&state, &now, &account.name)
+				&& now.admits_suspended(account.disabled)
+		})
+		.map_err(store_error)?;
 	audit::log_privilege_change(AuditEvent::TotpDisabled, &name, client_ip.0);
 	Ok(Json(PasswordChanged { updated: name }))
 }

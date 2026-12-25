@@ -79,6 +79,32 @@ async fn mime_values_charset_and_line_endings_are_decoded() {
 }
 
 #[tokio::test]
+async fn mime_values_missing_charset_decodes_valid_utf8() {
+	assert_eq!(
+		values(
+			b"Content-Type: text/plain\r\n\r\ncaf\xc3\xa9",
+			json!({"fetchAllBodyValues":true})
+		)
+		.await,
+		json!({"0":value("café",false,false)}),
+		"text without a charset must decode valid UTF-8 without an encoding problem"
+	);
+}
+
+#[tokio::test]
+async fn mime_values_missing_charset_reports_invalid_utf8() {
+	assert_eq!(
+		values(
+			b"Content-Type: text/plain\r\n\r\nA\xffB",
+			json!({"fetchAllBodyValues":true})
+		)
+		.await,
+		json!({"0":value("A�B",false,true)}),
+		"text without a charset must replace invalid UTF-8 and report an encoding problem"
+	);
+}
+
+#[tokio::test]
 async fn mime_values_byte_limit_preserves_utf8_boundaries() {
 	let raw = b"Content-Type: text/plain; charset=iso-8859-1\r\n\r\ncaf\xe9";
 	assert_eq!(

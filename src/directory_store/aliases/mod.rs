@@ -51,18 +51,7 @@ impl AliasStore {
 	/// file is an empty overlay: every configured alias starts enabled.
 	pub fn open(data_dir: &Path) -> Result<Self, StoreError> {
 		let path = data_dir.join("aliases.json");
-		let disabled = match std::fs::read_to_string(&path) {
-			Ok(text) => {
-				let file: DisabledAliasesFile = serde_json::from_str(&text)
-					.map_err(|error| StoreError::Invalid(error.to_string()))?;
-				file.addresses
-					.into_iter()
-					.map(|address| address.to_ascii_lowercase())
-					.collect()
-			}
-			Err(error) if error.kind() == std::io::ErrorKind::NotFound => HashSet::new(),
-			Err(error) => return Err(error.into()),
-		};
+		let disabled = read_disabled(&path)?;
 		Ok(Self { path, disabled })
 	}
 
@@ -90,27 +79,47 @@ impl AliasStore {
 	/// so callers can detect a no-op. The address is lowercased on the way
 	/// in to match every other lookup in the directory.
 	///
-	/// Persists on every state change. Setting the same value twice is a
-	/// no-op and does not rewrite the file — matches how
+	/// The file is re-read under its lock, so a change another handle made
+	/// since this one was opened is kept: only this address is changed.
+	/// The in-memory set is replaced after the file is written, so a failed
+	/// write leaves it as it was.
+	///
+	/// Persists only when the flag changes. Setting the same value twice is
+	/// a no-op and does not rewrite the file — matches how
 	/// [`super::masked::MaskedAddressStore::set_enabled`] short-circuits.
 	pub fn set_enabled(&mut self, address: &str, enabled: bool) -> Result<bool, StoreError> {
+		let _lock =
+			crate::storage::lock::FileLock::acquire(&crate::storage::locked::lock_path(&self.path))
+				.map_err(StoreError::Io)?;
+		self.set_enabled_while_locked(address, enabled)
+	}
+
+	/// [`Self::set_enabled`] for a caller that already holds the file lock.
+	pub(crate) fn set_enabled_while_locked(
+		&mut self,
+		address: &str,
+		enabled: bool,
+	) -> Result<bool, StoreError> {
 		let key = address.to_ascii_lowercase();
-		let was_disabled = self.disabled.contains(&key);
-		if enabled && was_disabled {
-			self.disabled.remove(&key);
-			self.persist()?;
-		} else if !enabled && !was_disabled {
-			self.disabled.insert(key);
-			self.persist()?;
+		let mut disabled = read_disabled(&self.path)?;
+		let was_disabled = disabled.contains(&key);
+		if enabled == was_disabled {
+			if enabled {
+				disabled.remove(&key);
+			} else {
+				disabled.insert(key);
+			}
+			self.persist(&disabled)?;
 		}
+		self.disabled = disabled;
 		Ok(was_disabled)
 	}
 
 	/// Atomically rewrite the backing JSON file (write-temp-then-rename,
 	/// mode `0600`). Sorted on the way out so the file is stable across
 	/// rewrites and diff-friendly.
-	fn persist(&self) -> Result<(), StoreError> {
-		let mut addresses: Vec<&String> = self.disabled.iter().collect();
+	fn persist(&self, disabled: &HashSet<String>) -> Result<(), StoreError> {
+		let mut addresses: Vec<&String> = disabled.iter().collect();
 		addresses.sort();
 		let file = DisabledAliasesFile {
 			addresses: addresses.into_iter().cloned().collect(),
@@ -119,6 +128,24 @@ impl AliasStore {
 			.map_err(|error| StoreError::Invalid(error.to_string()))?;
 		crate::storage::write_secret(&self.path, text.as_bytes())?;
 		Ok(())
+	}
+}
+
+/// The disabled set in the file at `path`, lowercased. A missing file is
+/// an empty set.
+pub(crate) fn read_disabled(path: &Path) -> Result<HashSet<String>, StoreError> {
+	match std::fs::read_to_string(path) {
+		Ok(text) => {
+			let file: DisabledAliasesFile = serde_json::from_str(&text)
+				.map_err(|error| StoreError::Invalid(error.to_string()))?;
+			Ok(file
+				.addresses
+				.into_iter()
+				.map(|address| address.to_ascii_lowercase())
+				.collect())
+		}
+		Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(HashSet::new()),
+		Err(error) => Err(error.into()),
 	}
 }
 
@@ -148,7 +175,8 @@ impl AccountStore {
 	/// The write and the swap of the in-memory overlay happen under the
 	/// lock the reload path reads under, so the file watcher cannot read
 	/// the file before this write and put the older flag back into
-	/// memory after it.
+	/// memory after it. The file lock is taken here, before the overlay's own
+	/// lock, the same order the reload path uses.
 	pub fn set_alias_enabled(&self, address: &str, enabled: bool) -> Result<bool, StoreError> {
 		let path = self.dynamic_file("aliases.json");
 		let _lock =
@@ -158,7 +186,7 @@ impl AccountStore {
 			.aliases_disabled
 			.write()
 			.expect("aliases lock")
-			.set_enabled(address, enabled)?;
+			.set_enabled_while_locked(address, enabled)?;
 		self.rebuild_directory();
 		Ok(previous)
 	}

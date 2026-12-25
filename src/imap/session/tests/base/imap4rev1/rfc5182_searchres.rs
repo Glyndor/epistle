@@ -103,3 +103,85 @@ fn searchres_saved_set_tracks_messages_across_expunges() {
 	let response = text(&session.command_line("a9 FETCH 1 (FLAGS)"));
 	assert!(response.contains("\\Flagged"), "{response}");
 }
+
+/// A mailbox holding `m1` to `m5` (UIDs 1 to 5) where `$` was saved by
+/// `search` over m2, m4 and m5, and m4 was then expunged: UIDs 2 and 5 are
+/// left, at sequence numbers 2 and 4.
+fn saved_with_an_expunged_message(dir: &std::path::Path, search: &str) -> Session {
+	for n in 1..=5 {
+		deliver(dir, format!("Subject: m{n}\r\n\r\nbody\r\n").as_bytes());
+	}
+	let mut session = logged_in(dir);
+	session.command_line("s1 SELECT INBOX");
+	let saved = text(&session.command_line(&format!(
+		"s2 {search} OR SUBJECT m2 OR SUBJECT m4 SUBJECT m5 RETURN (SAVE)"
+	)));
+	assert!(saved.contains("s2 OK"), "{saved}");
+	session.command_line(r"s3 STORE 4 +FLAGS (\Deleted)");
+	assert!(text(&session.command_line("s4 EXPUNGE")).contains("s4 OK"));
+	session
+}
+
+fn fetched(response: &str) -> Vec<&str> {
+	response
+		.lines()
+		.filter(|line| line.starts_with("* ") && line.contains(" FETCH "))
+		.collect()
+}
+
+#[test]
+fn searchres_fetch_and_store_use_every_remaining_saved_message() {
+	for (search, prefix) in [("SEARCH", ""), ("UID SEARCH", "UID ")] {
+		let dir = tempfile::tempdir().expect("tempdir");
+		let mut session = saved_with_an_expunged_message(dir.path(), search);
+
+		let response = text(&session.command_line(&format!("a1 {prefix}FETCH $ (UID)")));
+		let lines = fetched(&response);
+		assert_eq!(lines.len(), 2, "{search}: {response}");
+		assert!(lines[0].starts_with("* 2 FETCH") && lines[0].contains("UID 2"));
+		assert!(lines[1].starts_with("* 4 FETCH") && lines[1].contains("UID 5"));
+
+		session.command_line(&format!(r"a2 {prefix}STORE $ +FLAGS (\Flagged)"));
+		let response = text(&session.command_line("a3 FETCH 1:* (FLAGS)"));
+		let flagged: Vec<bool> = fetched(&response)
+			.iter()
+			.map(|line| line.contains("\\Flagged"))
+			.collect();
+		assert_eq!(flagged, [false, true, false, true], "{search}: {response}");
+	}
+}
+
+#[test]
+fn searchres_copy_takes_every_remaining_saved_message() {
+	for (search, prefix) in [("SEARCH", ""), ("UID SEARCH", "UID ")] {
+		let dir = tempfile::tempdir().expect("tempdir");
+		let mut session = saved_with_an_expunged_message(dir.path(), search);
+		session.command_line("a1 CREATE Kept");
+
+		let response = text(&session.command_line(&format!("a2 {prefix}COPY $ Kept")));
+		assert!(response.contains("a2 OK"), "{search}: {response}");
+		session.command_line("a3 SELECT Kept");
+		let response = text(&session.command_line("a4 FETCH 1:* (BODY.PEEK[HEADER])"));
+		assert!(response.contains("Subject: m2"), "{search}: {response}");
+		assert!(response.contains("Subject: m5"), "{search}: {response}");
+		assert!(response.contains("* 2 FETCH"), "{search}: {response}");
+		assert!(!response.contains("* 3 FETCH"), "{search}: {response}");
+	}
+}
+
+#[test]
+fn searchres_uid_expunge_removes_only_saved_messages() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let mut session = saved_with_an_expunged_message(dir.path(), "UID SEARCH");
+	session.command_line(r"a1 STORE 1:* +FLAGS (\Deleted)");
+
+	let response = text(&session.command_line("a2 UID EXPUNGE $"));
+	assert!(response.contains("a2 OK"), "{response}");
+	let response = text(&session.command_line("a3 FETCH 1:* (UID)"));
+	let lines = fetched(&response);
+	assert_eq!(lines.len(), 2, "{response}");
+	assert!(
+		lines[0].contains("UID 1") && lines[1].contains("UID 3"),
+		"{response}"
+	);
+}

@@ -71,7 +71,7 @@ body:
         - label: ManageSieve
         - label: Management API
         - label: CLI
-        - label: Webhooks / metrics (OTLP)
+        - label: Webhooks / metrics
         - label: "None of the above (purely internal: queue, storage, antispam, db, ...)"
     validations:
       required: true

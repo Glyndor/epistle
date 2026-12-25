@@ -1,6 +1,6 @@
 [package]
 name = "epistle"
-version = "0.18.1"
+version = "0.19.0"
 edition = "2024"
 # The floor CI builds on, and the one `epistle` claims to support. It now comes
 # from mail-parser 1.0's own `rust-version` (1.98), so it is a derived floor rather
@@ -44,8 +44,8 @@ clap = { version = "4.6.1", features = ["derive"] }
 clap_complete = "4.6.11"
 clap_mangen = "0.3.3"
 hickory-resolver = { version = "0.26.1", features = ["dnssec-ring"] }
-hyper = { version = "=1.13.0", features = ["server", "http1"] }
-hyper-util = { version = "=0.1.21", features = ["tokio", "service"] }
+hyper = { version = "=1.13.1", features = ["server", "http1"] }
+hyper-util = { version = "=0.1.22", features = ["tokio", "service"] }
 idna = "1.1"
 ldap3 = { version = "0.12.1", default-features = false, features = ["tls-rustls-ring"] }
 libc = "0.2.186"
@@ -71,7 +71,7 @@ libc = "0.2.186"
 # a stable accessor pair on `SourceNtsData`.
 ntp-proto = { version = "=1.9.0", default-features = false, features = ["rustcrypto", "__internal-api", "__internal-test"] }
 psl = "2.1.212"
-rcgen = "0.14.8"
+rcgen = "0.14.12"
 reqwest = { version = "0.13.4", default-features = false, features = ["rustls"] }
 ring = "0.17.14"
 socket2 = "0.6.5"
@@ -88,13 +88,8 @@ tokio-rustls = "0.26.4"
 toml = "1.1.2"
 unicode-security = "0.1.2"
 url = "2.5.9"
-percent-encoding = "2.3.2"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.19", features = ["env-filter", "json"] }
-opentelemetry = "0.33"
-opentelemetry-otlp = { version = "0.33", default-features = false, features = ["trace", "http-proto", "reqwest-client"] }
-opentelemetry_sdk = { version = "0.33", features = ["rt-tokio"] }
-tracing-opentelemetry = "0.34"
 uuid = { version = "1.23.2", features = ["v7", "serde"] }
 webpki-roots = "1.0.7"
 x509-parser = "0.18.1"

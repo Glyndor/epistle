@@ -376,6 +376,19 @@ impl Worker {
 				..*route
 			};
 			let (mut conversation, next) = self.attempt_direct(&going, connection).await;
+			// The recipients the remote left for another transaction give
+			// their grant back now: the retry takes its own, so the cap is
+			// not charged twice for the same recipient.
+			if let Some((group, _, _)) = admitted
+				&& !conversation.retry_now().is_empty()
+			{
+				self.give_back_granted(
+					&route.entry.envelope,
+					group,
+					conversation.retry_now().len(),
+					now,
+				);
+			}
 			if let Some((group, _, until)) = admitted {
 				// Only a session that ended before the mail transaction
 				// began offered nothing: once MAIL is sent, recipients are

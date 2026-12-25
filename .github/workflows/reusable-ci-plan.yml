@@ -15,6 +15,8 @@ on:
         value: ${{ jobs.plan.outputs.msrv }}
       debian:
         value: ${{ jobs.plan.outputs.debian }}
+      packages:
+        value: ${{ jobs.plan.outputs.packages }}
       supply:
         value: ${{ jobs.plan.outputs.supply }}
       freshness:
@@ -23,6 +25,8 @@ on:
         value: ${{ jobs.plan.outputs.lines }}
       folder:
         value: ${{ jobs.plan.outputs.folder }}
+      wiring:
+        value: ${{ jobs.plan.outputs.wiring }}
 
 permissions:
   contents: read
@@ -41,10 +45,12 @@ jobs:
       doc: ${{ steps.diff.outputs.doc }}
       msrv: ${{ steps.diff.outputs.msrv }}
       debian: ${{ steps.diff.outputs.debian }}
+      packages: ${{ steps.diff.outputs.packages }}
       supply: ${{ steps.diff.outputs.supply }}
       freshness: ${{ steps.diff.outputs.freshness }}
       folder: ${{ steps.diff.outputs.folder }}
       lines: ${{ steps.diff.outputs.lines }}
+      wiring: ${{ steps.diff.outputs.wiring }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -59,21 +65,55 @@ jobs:
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          # A queue entry is classified by the change it carries: the diff of its base
+          # and its head, read with the planner of the base like a pull request.
+          MERGE_BASE_REF: ${{ github.event.merge_group.base_ref }}
+          MERGE_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          MERGE_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
         run: |
           set -euo pipefail
           script="$RUNNER_TEMP/ci_plan.py"
-          if [ "$EVENT_NAME" = pull_request ] && [ "$BASE_REF" = develop ] \
-            && git show "$BASE_SHA:.github/scripts/ci_plan/ci_plan.py" > "$script" \
-            && python3 -I "$script"; then
+          jobs="lint tests doc msrv debian packages supply freshness folder lines wiring"
+          # The range the planner reads: a pull request into develop, or a queue entry
+          # whose base is develop (its diff is the change the entry carries). Anything
+          # else has no range and runs everything.
+          plan_base=""
+          if [ "$EVENT_NAME" = pull_request ] && [ "$BASE_REF" = develop ]; then
+            plan_base="$BASE_SHA"
+            plan_head="$HEAD_SHA"
+          elif [ "$EVENT_NAME" = merge_group ] && [ "$MERGE_BASE_REF" = refs/heads/develop ]; then
+            plan_base="$MERGE_BASE_SHA"
+            plan_head="$MERGE_HEAD_SHA"
+          fi
+          if [ -n "$plan_base" ] \
+            && git show "$plan_base:.github/scripts/ci_plan/ci_plan.py" > "$script" \
+            && EVENT_NAME=pull_request BASE_SHA="$plan_base" HEAD_SHA="$plan_head" python3 -I "$script"; then
+            # A job the planner of the base does not know yet runs: the change that
+            # adds it is judged by the planner before it.
+            for job in $jobs; do
+              grep -q "^$job=" "$GITHUB_OUTPUT" || echo "$job=true" >> "$GITHUB_OUTPUT"
+            done
             exit 0
           fi
           echo "No trusted PR plan; running all work on $EVENT_NAME"
-          for job in lint tests doc msrv debian supply freshness folder lines; do
+          for job in $jobs; do
             value=true
+            # The package checks take their tools from the repositories of other
+            # distributions. The queue does not repeat them: the pull request that
+            # changed the packaging ran them, and the promotion into main and the push
+            # to main run them again over what the queue merged.
+            if [ "$EVENT_NAME" = merge_group ] && [ "$job" = packages ]; then
+              value=false
+            fi
             # The nightly run exists to seed the cargo caches, which only the
             # Rust jobs use; the rest would be a second copy of the push to main.
             if [ "$EVENT_NAME" = schedule ]; then
-              case "$job" in debian | supply | folder | lines) value=false ;; esac
+              case "$job" in debian | packages | supply | folder | lines) value=false ;; esac
+            fi
+            # The fallback selects the whole suite, which already holds the tests
+            # the wiring job runs.
+            if [ "$job" = wiring ]; then
+              value=false
             fi
             echo "$job=$value" >> "$GITHUB_OUTPUT"
           done

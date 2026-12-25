@@ -1,4 +1,4 @@
-use super::base::{keys, state_with_authz};
+use super::base::{keys, state_with_authz, state_with_bans};
 use super::*;
 use axum::body::Body;
 use axum::extract::ConnectInfo;
@@ -212,26 +212,26 @@ async fn oauth_retry_after_matches_poll_deadline_and_grant_expiry() {
 	assert_eq!(response.headers()[header::RETRY_AFTER], "5");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn oauth_password_checks_use_the_forwarded_client_address() {
 	let dir = tempfile::tempdir().unwrap();
-	let state = state_with_authz(dir.path(), &keys())
-		.with_trusted_proxies(vec![crate::cidr::Cidr::parse("10.0.0.0/8").unwrap()]);
-	let secret = uuid::Uuid::now_v7().simple().to_string();
-	state
-		.store()
-		.add_app_password(
-			"alice",
-			crate::directory_store::AppPassword {
-				label: "proxy-client".into(),
-				hash: crate::smtp::auth::hash_password(&secret).unwrap(),
-				expires_at: None,
-				ip_cidr: Some("198.51.100.0/24".into()),
-				save_sent: None,
-				account_id: None,
+	let bans = crate::antispam::bans::tests::base::FakeBanStore::new(
+		crate::antispam::bans::BanPolicy::default(),
+	);
+	// The forwarded address of an untrusted hop's claim and the untrusted
+	// peer itself are banned: only the real client behind the proxy passes.
+	for banned in ["203.0.113.1", "192.0.2.1"] {
+		bans.arm_ban(
+			&crate::antispam::bans::subject_ip(banned.parse().unwrap()),
+			crate::antispam::bans::BanInfo {
+				until_secs: u64::MAX,
+				reason: "test".into(),
 			},
-		)
-		.unwrap();
+		);
+	}
+	let state = state_with_bans(dir.path(), &keys(), std::sync::Arc::new(bans))
+		.with_trusted_proxies(vec![crate::cidr::Cidr::parse("10.0.0.0/8").unwrap()]);
+	let secret = crate::test_support::fixtures::password();
 	let now = std::time::SystemTime::now()
 		.duration_since(std::time::UNIX_EPOCH)
 		.unwrap()

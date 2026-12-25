@@ -11,6 +11,8 @@ use crate::domain::catalog::Catalog;
 
 /// `read` and `write`, confined to `a.example`.
 pub(super) const CONFINED: &str = "confined-to-a-secret";
+/// `read`, confined to `a.example` and its alias domain `alias.example`.
+pub(super) const CONFINED_BOTH: &str = "confined-both-secret";
 /// `read`, unconfined.
 pub(super) const READER: &str = "reader-secret";
 /// `send` only, unconfined: a valid key without the scope a read needs.
@@ -123,6 +125,12 @@ fn world_at(dir: tempfile::TempDir, extra: &str) -> World {
 	let mut keys = crate::api::ApiKeyStore::open(&data_dir).expect("key store");
 	for one in [
 		key("confined", CONFINED, &["read", "write"], &["a.example"]),
+		key(
+			"confined-both",
+			CONFINED_BOTH,
+			&["read"],
+			&["a.example", "alias.example"],
+		),
 		key("reader", READER, &["read"], &[]),
 		key("sender", SENDER, &["send"], &[]),
 		key("elsewhere", ELSEWHERE, &["read"], &["c.example"]),

@@ -6,7 +6,7 @@ use crate::test_support::fixtures::fresh_secret;
 
 const HEAD: &str = "hostname = \"mail.example.org\"\ndata_dir = \"/var/lib/mail\"\n";
 
-fn load(body: &str) -> Result<Config, ConfigError> {
+pub(super) fn load(body: &str) -> Result<Config, ConfigError> {
 	let config: Config = toml::from_str(&format!("{HEAD}{body}"))
 		.map_err(|error| ConfigError::Invalid(error.to_string()))?;
 	config.validate()?;
@@ -17,7 +17,7 @@ fn refusal(body: &str) -> String {
 	load(body).expect_err("the loader refuses this").to_string()
 }
 
-fn entry(domain: &str, secret: &str) -> String {
+pub(super) fn entry(domain: &str, secret: &str) -> String {
 	format!("[[srs_domain]]\nname = \"{domain}\"\nsecret = \"{secret}\"\n")
 }
 

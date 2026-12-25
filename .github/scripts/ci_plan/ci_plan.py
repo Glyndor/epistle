@@ -10,17 +10,23 @@ import os
 import re
 import subprocess
 
-JOBS = ("lint", "tests", "doc", "msrv", "debian", "supply", "freshness", "folder", "lines")
+JOBS = ("lint", "tests", "doc", "msrv", "debian", "packages", "supply", "freshness", "folder", "lines", "wiring")
 RUST = {"lint", "tests", "doc", "msrv"}
 ALWAYS = {"lines", "folder"}
 BUILD = RUST | {"debian"}
+# The packages of the other distributions are packed from the .deb, so whatever
+# selects them selects the .deb too.
+PACKAGES = {"debian", "packages"}
+# What only the package checks read: the recipes, the files they add and the checks.
+PACKAGING = (".github/scripts/distro_packages/", "packaging/", "tests/packaging/host/", "tests/packaging/payload/",
+             "tests/packaging/rpm/")
 OWN = {".github/scripts/ci_plan/ci_plan.py", ".github/scripts/ci_plan/test_ci_plan.py",
        ".github/scripts/ci_plan/__init__.py",
        ".github/workflows/reusable-ci-plan.yml"}
 WORKFLOWS = {
-    "ci.yml": RUST | {"freshness", "debian", "supply", "lines"},
+    "ci.yml": RUST | PACKAGES | {"freshness", "supply", "lines"},
     "reusable-rust-ci.yml": RUST,
-    "reusable-rust-debian.yml": {"debian"},
+    "reusable-rust-debian.yml": PACKAGES,
     "reusable-rust-supply-chain.yml": {"supply"},
     "reusable-dependabot-freshness.yml": {"freshness"},
     "reusable-line-limit.yml": {"lines"},
@@ -45,13 +51,19 @@ def affected(path):
     if path in OWN:
         return set(JOBS)
     if path.startswith(".github/workflows/"):
-        # Rust tests assert workflow pins, coverage exclusions and packaging
-        # contracts. Even a workflow unrelated to compilation can affect them.
-        return WORKFLOWS.get(path.rsplit("/", 1)[-1], set(JOBS)) | {"tests"}
+        # The Rust tests that read the workflows run in the wiring job; a suite
+        # that runs the whole test set already contains them (see select).
+        name = path.rsplit("/", 1)[-1]
+        if name in WORKFLOWS:
+            return WORKFLOWS[name] | {"wiring"}
+        # A reusable workflow is called by callers that may compile: run everything.
+        return set(JOBS) if name.startswith("reusable-") else {"wiring"}
     if path in {"Cargo.toml", "Cargo.lock"} or path.startswith(".cargo/"):
         return BUILD | {"supply", "freshness"}
     if path.startswith("rust-toolchain") or path == "build.rs":
         return BUILD | {"supply"}
+    if path.startswith(PACKAGING):
+        return set(PACKAGES)  # before test_only: the shell checks under tests/ are not cargo tests
     if test_only(path):
         return {"lint", "tests"}
     if path.startswith(("src/", "migrations/", ".sqlx/")):
@@ -59,13 +71,13 @@ def affected(path):
     if path.startswith(("benches/", "examples/")):
         return {"lint", "tests"}
     if path.startswith("debian/"):
-        return {"debian", "tests"}
+        return PACKAGES | {"tests"}
     if path in {"about.toml", "about.hbs", "deny.toml", "LICENSE"}:
         return {"supply"}
     if path == "rustfmt.toml" or path.startswith(".clippy"):
         return {"lint"}
     if path == ".github/dependabot.yml":
-        return {"freshness"}
+        return {"freshness", "wiring"}
     if path == ".github/folder-limit-exceptions.txt" or path.startswith("scripts/folder-limit/"):
         return set()  # the folder gate runs on every pull request
     if path.startswith("fuzz/"):
@@ -75,9 +87,9 @@ def affected(path):
     if path.startswith((".github/scripts/", "scripts/", "deploy/")):
         return {"tests"}  # repository and packaging contract tests read these
     if path.startswith("docs/"):
-        return {"tests"}  # tests read docs/configuration.md, cli.md, headers.md and more
+        return {"wiring"}  # tests read docs/configuration.md, cli.md, headers.md and more
     if path.endswith(".md"):
-        return set()
+        return {"wiring"}  # README.md and CONTRIBUTING.md are read by tests of the wiring job
     if path in {".gitignore", ".editorconfig", ".containerignore", "Containerfile"}:
         return set()
     return set(JOBS)
@@ -86,13 +98,23 @@ def affected(path):
 def select(event, changes):
     """Return booleans keyed by job, with non-PR events deliberately ungated."""
     if event != "pull_request" or not changes:
-        return dict.fromkeys(JOBS, True)
+        return everything()
     chosen = set()
     for _status, path in changes:
         chosen |= affected(path)
+    # The full suite contains every test the wiring job runs.
+    if "tests" in chosen:
+        chosen.discard("wiring")
     # These two judge the whole tree and not the diff, so they always run.
     chosen |= ALWAYS
     return {job: job in chosen for job in JOBS}
+
+
+def everything():
+    """The full test suite includes wiring's tests, so wiring can stay off."""
+    plan = dict.fromkeys(JOBS, True)
+    plan["wiring"] = False
+    return plan
 
 
 def changed_paths(base, head):
@@ -118,7 +140,8 @@ def main():
         plan = select(event, changes)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"::warning::cannot narrow CI work: {error}; running everything")
-        plan = dict.fromkeys(JOBS, True)
+        # Everything includes the tests that `wiring` runs, so `wiring` is off.
+        plan = everything()
     lines = "".join(f"{job}={str(run).lower()}\n" for job, run in plan.items())
     print(lines, end="")
     if output := os.environ.get("GITHUB_OUTPUT"):

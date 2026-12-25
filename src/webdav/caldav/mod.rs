@@ -31,7 +31,7 @@ use std::path::Path;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 
-use super::caldav_filter::{MAX_QUERY_WORK, MAX_REQUEST_WORK};
+use super::caldav_filter::{MAX_QUERY_WORK, MAX_REQUEST_WORK, TooMuchWork};
 use super::caldav_hrefs::hrefs;
 #[cfg(test)]
 use super::caldav_hrefs::{SCAN_STEPS, find_open};
@@ -386,7 +386,7 @@ async fn collect_events_filtered(
 		match verdict {
 			Ok(true) => {}
 			Ok(false) => continue,
-			Err(_) if granted < MAX_QUERY_WORK => {
+			Err(TooMuchWork::Budget) if granted < MAX_QUERY_WORK => {
 				// The request ran out of work, not the object: nothing
 				// after this point can be searched, so say the answer is
 				// cut short instead of leaving the rest out.
@@ -394,9 +394,10 @@ async fn collect_events_filtered(
 				return;
 			}
 			Err(_) => {
-				// The object could not be searched within the work bound:
-				// a series it holds may still fall inside the window, so
-				// it is answered on its own instead of being left out.
+				// The object could not be judged: it holds more property
+				// lines than its bound, or the work ran out inside it. A
+				// series it holds may still fall inside the window, so it
+				// is answered on its own instead of being left out.
 				reply.too_large(&href);
 				continue;
 			}

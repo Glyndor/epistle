@@ -14,10 +14,11 @@ pub mod mailto;
 pub mod mutf7;
 pub mod path_component;
 pub mod path_containment;
+pub(crate) mod percent;
 pub mod quota_size;
 pub mod secret;
 pub mod validation;
 pub mod warn_limited;
 
 pub(crate) mod fs_walk;
-pub(crate) mod mail_parser;
+pub mod mail_parser;

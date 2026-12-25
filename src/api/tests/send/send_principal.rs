@@ -88,3 +88,43 @@ async fn configured_token_cannot_send_from_an_address_no_account_owns() {
 	assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
 	assert_eq!(body, forbidden_from());
 }
+
+/// The administrator rule covers changes to an account, not sending: a key
+/// confined to `a.example` with `send` sends from the address of the
+/// administrator `ann` in that domain, because the operator gave it those
+/// domains to send for.
+#[tokio::test]
+async fn a_key_confined_to_a_domain_sends_as_an_administrator_of_that_domain() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let state = state_with_key(dir.path(), key(SECRET, &["a.example"], None, None))
+		.with_admins(vec!["ann".to_string()]);
+	let app = router(state);
+	let (status, body) = request_with_body(
+		&app,
+		"POST",
+		"/api/v1/send",
+		Some(SECRET),
+		Some(message("ann@a.example")),
+	)
+	.await;
+	assert_eq!(status, StatusCode::OK, "{body}");
+	assert!(body["queued"].is_string(), "{body}");
+}
+
+#[tokio::test]
+async fn a_key_confined_to_another_domain_does_not_send_as_that_administrator() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let state = state_with_key(dir.path(), key(SECRET, &["b.example"], None, None))
+		.with_admins(vec!["ann".to_string()]);
+	let app = router(state);
+	let (status, body) = request_with_body(
+		&app,
+		"POST",
+		"/api/v1/send",
+		Some(SECRET),
+		Some(message("ann@a.example")),
+	)
+	.await;
+	assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+	assert_eq!(body, forbidden_from());
+}

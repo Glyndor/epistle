@@ -224,3 +224,51 @@ async fn the_command_and_the_route_agree_on_every_step() {
 		}
 	}
 }
+
+/// The same world, with `alice` an administrator of the server.
+fn admin_world() -> World {
+	let world = world();
+	World {
+		state: world.state.with_admins(vec!["alice".to_string()]),
+		..world
+	}
+}
+
+#[tokio::test]
+async fn a_confined_key_does_not_suspend_an_administrator_account() {
+	let world = admin_world();
+	let (status, body) = post(&world, OF_A, "alice", "disable").await;
+	assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+	assert!(
+		body.to_string().contains("an administrator account"),
+		"{body}"
+	);
+	assert!(!disabled(&world, "alice"));
+}
+
+#[tokio::test]
+async fn an_unconfined_key_suspends_and_resumes_an_administrator_account() {
+	let world = admin_world();
+	let (status, body) = post(&world, WRITER, "alice", "disable").await;
+	assert_eq!(status, StatusCode::OK, "{body}");
+	assert!(disabled(&world, "alice"));
+	let (status, body) = post(&world, WRITER, "alice", "enable").await;
+	assert_eq!(status, StatusCode::OK, "{body}");
+	assert!(!disabled(&world, "alice"));
+}
+
+#[tokio::test]
+async fn a_confined_key_still_suspends_an_account_of_its_domain_that_is_not_an_administrator() {
+	let world = admin_world();
+	world
+		.store
+		.add(crate::directory_store::DynamicAccount {
+			name: "dan".to_string(),
+			addresses: vec!["dan@a.test".to_string()],
+			..crate::directory_store::DynamicAccount::default()
+		})
+		.expect("dan");
+	let (status, body) = post(&world, OF_A, "dan", "disable").await;
+	assert_eq!(status, StatusCode::OK, "{body}");
+	assert!(disabled(&world, "dan"));
+}

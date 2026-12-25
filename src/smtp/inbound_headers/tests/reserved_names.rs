@@ -173,3 +173,19 @@ fn reserved_names_with_interior_or_leading_whitespace_are_still_stripped() {
 		);
 	}
 }
+
+#[test]
+fn a_reserved_name_in_the_last_field_of_a_mebibyte_block_is_still_found() {
+	let padding = format!("X-Pad: {}\r\n", "a".repeat(1000));
+	let mut block = String::new();
+	while block.len() < 1_100_000 {
+		block.push_str(&padding);
+	}
+	let with_field = format!("{block}Delivered-To: forged\r\n\r\nbody");
+	assert_eq!(
+		reserved_remaining(with_field.as_bytes(), HOST),
+		Some("Delivered-To")
+	);
+	let without_field = format!("{block}\r\nbody");
+	assert!(reserved_remaining(without_field.as_bytes(), HOST).is_none());
+}

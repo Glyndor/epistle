@@ -139,6 +139,10 @@ the log.
 | `imap-fetch-response-octets` | 33554432 | octets | own | no standard mandate (FETCH data a session builds before it answers NO [LIMIT]; the first message of an answer is sent whole, so a larger message can still be fetched alone) |
 | `imap-search-depth` | 64 | count | own | no standard mandate |
 | `imap-vanished-log-octets` | 4194304 | octets | own | no standard mandate (the expunge log of one mailbox, which answers VANISHED (EARLIER); past it the oldest entries are dropped, so a client whose last known mod-sequence is older than the oldest entry kept is told the expunges from that entry on) |
+| `imap-metadata-value-octets` | 16384 | octets | own | no standard mandate |
+| `imap-metadata-entries-per-store` | 100 | count | own | no standard mandate |
+| `imap-metadata-store-octets` | 65536 | octets | own | no standard mandate |
+| `imap-metadata-account-octets` | 1048576 | octets | own | no standard mandate |
 | `managesieve-script-size` | 1048576 | octets | own | no standard mandate |
 | `managesieve-scripts-per-account` | 50 | count | own | RFC 9661 (maxNumberScripts capability) |
 | `managesieve-script-name-length` | 128 | characters | must | RFC 5804 §1.6 (names of up to 128 characters) |
@@ -190,6 +194,10 @@ the log.
 | `ban-strike-line` | 256 | count | own | no standard mandate |
 | `tls-minimum-version` | 1.2 | version | must | RFC 8996 (TLS 1.0/1.1 prohibited) |
 
+An `AUTH` command and the lines of its exchange may be 998 octets, because a
+credential does not fit in 512; every other command line keeps the 512 of
+`smtp-command-line`.
+
 ## WebDAV, CalDAV and CardDAV bounds
 
 These bounds are fixed in the server and are not in the catalog above,
@@ -213,6 +221,14 @@ more than a fixed amount of work or memory:
   further budget of 2000000, so a large collection cannot multiply the bound;
   a request that exhausts it ends with a `507` on the collection carrying
   `DAV:number-of-matches-within-limits` and keeps the results found so far.
+  Its property comparisons are part of that budget too: each costs one step plus
+  one per 256 bytes of the value and the needle, so a long value is paid for in
+  full. An object of more than 100000 property lines is not searched at all and
+  gets the same `507`, because part of it would be unseen.
+- An `addressbook-query` has the same step bounds as a `calendar-query` and a
+  lower property bound: a card may cost 100000 steps, the cards of one request
+  share 2000000, a card of more than 20000 property lines gets its own `507`,
+  and a request that runs out ends with a `507` on the collection.
 - A `calendar-query`, `addressbook-query` or `free-busy-query` body is read up
   to 64 KiB; more is `413`.
 - The body of a report reply is at most 24 MiB and 64 KiB, counted after escaping.

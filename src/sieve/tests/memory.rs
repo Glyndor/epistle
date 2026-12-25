@@ -77,6 +77,45 @@ fn the_other_comparisons_copy_none_of_the_text_either() {
 	);
 }
 
+#[test]
+fn a_contains_key_longer_than_the_subject_allocates_nothing() {
+	let key = "k".repeat(1_000_000);
+	let contains = spec("contains");
+	let (found, peak) = peak_bytes(|| contains.test_simple("short subject", &key));
+	assert!(!found);
+	assert!(
+		peak < 64 * 1024,
+		"{peak} octets held for a key longer than the subject"
+	);
+}
+
+#[test]
+fn contains_answers_the_same_for_every_pair_of_the_table() {
+	let table = [
+		("aaab", "aab", true),
+		("aab", "aaab", false),
+		("aaab", "", true),
+		("", "", true),
+		("", "a", false),
+		("abc", "ABC", true),
+		("ABC", "abc", true),
+		("abc", "abcd", false),
+		("ab", "abc", false),
+		("Hello World", "o w", true),
+		("xyz", "x", true),
+		("abcab", "cab", true),
+		("abcab", "cabc", false),
+	];
+	let contains = spec("contains");
+	for (value, key, expected) in table {
+		assert_eq!(
+			contains.test_simple(value, key),
+			expected,
+			"{key:?} in {value:?}"
+		);
+	}
+}
+
 /// A message of about `mib` mebibytes that is nothing but headers.
 fn headers_only(mib: usize) -> Vec<u8> {
 	let mut raw = Vec::with_capacity(mib * MIB + 64);

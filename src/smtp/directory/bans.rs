@@ -254,7 +254,13 @@ impl Directory {
 				crate::util::blocking::may_block(|| ldap.authenticate(login, password))
 			}) {
 				None | Some(Ok(None)) => None,
-				Some(Ok(Some(account))) => Some((account, None)),
+				// The bind runs for every login, so its cost and a busy
+				// directory say nothing about which accounts are local. Its
+				// yes never counts for a local account, by the login given or
+				// by the name the directory answered with.
+				Some(Ok(Some(account))) => (!self.claimed_locally(login)
+					&& !self.claimed_locally(&account))
+				.then_some((account, None)),
 				// The directory could not be asked in time. The answer is the
 				// same for every login, local credential or not, so it says
 				// nothing about which logins exist. It is no verdict on the
@@ -498,6 +504,12 @@ impl Directory {
 		until_secs: u64,
 		protocol: crate::config::Protocol,
 	) {
+		// An address is logged as it is; an account only by its pseudonym.
+		let identifier = if kind == "ip" {
+			identifier.to_string()
+		} else {
+			crate::log_id::account(identifier)
+		};
 		tracing::info!(
 			target: "epistle::auth",
 			event = "auth.banned",
@@ -524,6 +536,8 @@ impl Directory {
 		network: std::net::IpAddr,
 		protocol: crate::config::Protocol,
 	) {
+		// Only an account ban is bypassed, so this is always an account.
+		let identifier = crate::log_id::account(identifier);
 		tracing::info!(
 			target: "epistle::auth",
 			event = "auth.banned_bypass",

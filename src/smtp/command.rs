@@ -33,6 +33,8 @@ pub enum Command {
 		body: Option<Body>,
 		/// `REQUIRETLS` parameter (RFC 8689): the sender mandates TLS.
 		require_tls: bool,
+		/// `SMTPUTF8` parameter (RFC 6531): the transaction uses internationalized email.
+		smtputf8: bool,
 		/// `RET=` parameter (RFC 3461): how much of the message a DSN returns.
 		ret: Option<Ret>,
 		/// `ENVID=` parameter (RFC 3461): envelope identifier echoed in DSNs.
@@ -131,7 +133,17 @@ pub enum ParseError {
 
 /// Parse one command line (without the trailing CRLF).
 pub fn parse(line: &str) -> Result<Command, ParseError> {
-	if line.len() > MAX_COMMAND_LINE {
+	// An AUTH initial response carries a whole bearer token (RFC 4954 section 4),
+	// so it is held to the line reader's limit and not to the command limit.
+	let auth = line
+		.get(..5)
+		.is_some_and(|verb| verb.eq_ignore_ascii_case("AUTH "));
+	let limit = if auth {
+		crate::smtp::line::MAX_LINE_LENGTH
+	} else {
+		MAX_COMMAND_LINE
+	};
+	if line.len() > limit {
 		return Err(ParseError::LineTooLong);
 	}
 	// Control characters are always forbidden (CR/LF/NUL injection); non-ASCII
@@ -156,6 +168,7 @@ pub fn parse(line: &str) -> Result<Command, ParseError> {
 				size: mail.size,
 				body: mail.body,
 				require_tls: mail.require_tls,
+				smtputf8: mail.smtputf8,
 				ret: mail.ret,
 				envid: mail.envid,
 			})
@@ -272,6 +285,7 @@ struct MailParams {
 	size: Option<u64>,
 	body: Option<Body>,
 	require_tls: bool,
+	smtputf8: bool,
 	ret: Option<Ret>,
 	envid: Option<String>,
 }
@@ -308,12 +322,11 @@ fn parse_mail_parameters(params: &str) -> Result<MailParams, ParseError> {
 				out.require_tls = true;
 			}
 			"SMTPUTF8" => {
-				// RFC 6531: a valueless parameter declaring an internationalized
-				// transaction. UTF-8 addresses are accepted regardless; this just
-				// must not be rejected as unknown.
-				if value.is_some() {
+				// RFC 6531: a valueless parameter declaring an internationalized transaction.
+				if value.is_some() || out.smtputf8 {
 					return Err(ParseError::InvalidArguments);
 				}
+				out.smtputf8 = true;
 			}
 			"RET" => {
 				let value = value.ok_or(ParseError::InvalidArguments)?;

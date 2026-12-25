@@ -23,11 +23,21 @@ pub struct Component {
 	properties: Vec<Property>,
 }
 
+/// The most content lines (every property line, at any depth, that is not a
+/// `BEGIN` or `END`) one object may hold. A stored object is at most 4 MiB,
+/// which may hold twenty thousand series of three lines each: those have to
+/// stay searchable. The rest, up to about 800,000 short lines, is not held in
+/// memory; an object past this bound is refused, not searched.
+pub const MAX_OBJECT_PROPERTIES: usize = 100_000;
+
 /// Every top-level component of the iCalendar object `ics`, after unfolding
-/// continuation lines.
-pub fn top_level(ics: &str) -> Vec<Component> {
+/// continuation lines, and whether the object holds more than
+/// [`MAX_OBJECT_PROPERTIES`] property lines. When it does, the parse stops
+/// there and the components are incomplete: the caller must refuse the object.
+pub fn top_level(ics: &str) -> (Vec<Component>, bool) {
 	let mut out = Vec::new();
 	let mut stack: Vec<Component> = Vec::new();
+	let mut properties = 0usize;
 	for line in super::caldav::unfold(ics).lines() {
 		let line = line.trim_end_matches('\r');
 		let Some(property) = parse_line(line) else {
@@ -50,13 +60,17 @@ pub fn top_level(ics: &str) -> Vec<Component> {
 				}
 			}
 			_ => {
+				if properties == MAX_OBJECT_PROPERTIES {
+					return (out, true);
+				}
+				properties += 1;
 				if let Some(top) = stack.last_mut() {
 					top.properties.push(property);
 				}
 			}
 		}
 	}
-	out
+	(out, false)
 }
 
 /// Split a content line at the first `:` outside a quoted parameter value.

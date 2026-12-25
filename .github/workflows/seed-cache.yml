@@ -3,7 +3,8 @@
 # for the lint and coverage prefixes only: the cache quota of the repository does
 # not fit all of them. An exact hit, including one on the entry `main` saved when
 # both branches have the same `Cargo.lock`, means pull requests are already
-# served and nothing is built.
+# served and nothing is built. The toolchain is installed before the lookup
+# because the cache key needs it: the compiler is part of the key.
 name: Seed the Rust cache
 
 on:
@@ -28,17 +29,16 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Install toolchain
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal --component rustfmt,clippy
+          rustup default 1.100.0
+
       - id: cargo-cache
         uses: ./.github/actions/rust-cache
         with:
           prefix: rust-lint
           lookup-only: "true"
-
-      - name: Install toolchain
-        if: steps.cargo-cache.outputs.cache-hit != 'true'
-        run: |
-          rustup toolchain install 1.100.0 --profile minimal --component rustfmt,clippy
-          rustup default 1.100.0
 
       - name: clippy
         if: steps.cargo-cache.outputs.cache-hit != 'true'
@@ -67,18 +67,17 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Install toolchain
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal --component llvm-tools
+          rustup default 1.100.0
+
       - id: cargo-cache
         uses: ./.github/actions/rust-cache
         with:
           prefix: rust-cov-0.9.2
           extra-path: ~/.cargo/bin
           lookup-only: "true"
-
-      - name: Install toolchain
-        if: steps.cargo-cache.outputs.cache-hit != 'true'
-        run: |
-          rustup toolchain install 1.100.0 --profile minimal --component llvm-tools
-          rustup default 1.100.0
 
       - name: Install cargo-llvm-cov
         if: steps.cargo-cache.outputs.cache-hit != 'true'

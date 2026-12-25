@@ -102,3 +102,81 @@ fn uidonly_expunge_reports_vanished() {
 		"no seq EXPUNGE: {response}"
 	);
 }
+
+#[test]
+fn setmetadata_over_a_bound_says_which_one() {
+	use crate::imap::metadata::{MAX_ENTRIES_PER_STORE, MAX_VALUE_OCTETS};
+	let dir = tempfile::tempdir().expect("tempdir");
+	let mut session = logged_in(dir.path());
+
+	let value = "x".repeat(MAX_VALUE_OCTETS + 1);
+	let response =
+		text(&session.command_line(&format!("a2 SETMETADATA INBOX (/private/a \"{value}\")")));
+	assert!(
+		response.starts_with("a2 NO [METADATA MAXSIZE 16384]"),
+		"{response}"
+	);
+
+	for i in 0..MAX_ENTRIES_PER_STORE {
+		session.command_line(&format!("b SETMETADATA INBOX (/private/e{i} \"v\")"));
+	}
+	let response = text(&session.command_line("c SETMETADATA INBOX (/private/more \"v\")"));
+	assert!(
+		response.starts_with("c NO [METADATA TOOMANY]"),
+		"{response}"
+	);
+}
+
+#[test]
+fn setmetadata_rejects_store_octet_overflow_without_partial_write() {
+	use crate::imap::metadata::{MAX_STORE_OCTETS, MAX_VALUE_OCTETS};
+	const { assert!(MAX_STORE_OCTETS == 65_536) };
+	let dir = tempfile::tempdir().expect("tempdir");
+	let mut session = logged_in(dir.path());
+	let value = "x".repeat(16_384);
+	for (tag, entry) in [("a2", "a"), ("a3", "b")] {
+		let command = format!("{tag} SETMETADATA INBOX (/private/{entry} \"{value}\")");
+		let response = text(&session.command_line(&command));
+		assert!(
+			response.starts_with(&format!("{tag} OK SETMETADATA completed")),
+			"{response}"
+		);
+	}
+	let large = "x".repeat(MAX_VALUE_OCTETS);
+	let command = format!("a4 SETMETADATA INBOX (/private/small \"v\" /private/large \"{large}\")");
+	let response = text(&session.command_line(&command));
+	assert_eq!(
+		response,
+		"a4 NO [METADATA TOOMANY] too many annotations\r\n"
+	);
+	let entries = crate::imap::metadata::get_all(dir.path(), "alice", "INBOX");
+	assert_eq!(entries.len(), 2);
+	assert!(entries.iter().all(|(entry, _)| entry != "/private/small"));
+	assert!(entries.iter().all(|(entry, _)| entry != "/private/large"));
+	assert!(
+		entries
+			.iter()
+			.all(|(entry, _)| entry == "/private/a" || entry == "/private/b")
+	);
+}
+
+#[test]
+fn setmetadata_write_failure_returns_serverbug() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let mut session = logged_in(dir.path());
+	let new_dir =
+		crate::imap::mailbox::mailbox_dir(dir.path(), "alice", "INBOX").expect("INBOX path");
+	let store_path = new_dir.parent().expect("store parent").join(".metadata");
+	std::fs::create_dir(&store_path).expect("block store path");
+	let response = text(&session.command_line("a2 SETMETADATA INBOX (/private/a \"v\")"));
+	assert_eq!(response, "a2 NO [SERVERBUG] SETMETADATA failed\r\n");
+}
+
+#[test]
+fn setmetadata_missing_mailbox_returns_nonexistent_without_writing() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let mut session = logged_in(dir.path());
+	let response = text(&session.command_line("a2 SETMETADATA Nope (/private/a \"v\")"));
+	assert_eq!(response, "a2 NO [NONEXISTENT] no such mailbox\r\n");
+	assert!(crate::imap::metadata::get_all(dir.path(), "alice", "Nope").is_empty());
+}

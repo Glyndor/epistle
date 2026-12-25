@@ -366,6 +366,10 @@ impl EvidenceService {
 	/// read (or its lock is poisoned): the answer would be a lesser rule than
 	/// the one in the file, and what a message was not kept as cannot be
 	/// kept afterwards. The caller refuses or retries.
+	///
+	/// The account is named by its name and by the identifier it holds now:
+	/// a rule written for another account of the same name does not apply to
+	/// this one.
 	pub fn retention(
 		&self,
 		account: &str,
@@ -383,7 +387,10 @@ impl EvidenceService {
 				"the evidence policy cannot be read: {error}"
 			)));
 		}
-		Ok(current.policy.retention(account, tenant.as_deref(), class))
+		let account_id = crate::directory_store::current_id(account);
+		Ok(current
+			.policy
+			.retention((account, account_id), tenant.as_deref(), class))
 	}
 
 	/// Record the acceptance of `submitted` under `retention`: the message

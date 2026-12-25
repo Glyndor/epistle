@@ -107,14 +107,14 @@ fn usages(critical: bool, purposes: &[&[u8]]) -> CustomExtension {
 impl FakeTsa {
 	/// A TSA whose tokens are stamped at `gen_time`.
 	pub(crate) fn new(gen_time: u64) -> Self {
-		let root_key = KeyPair::generate().expect("root key");
+		let root_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("root key");
 		let mut root = CertificateParams::new(Vec::<String>::new()).expect("root params");
 		root.distinguished_name
 			.push(DnType::CommonName, "Fake TSA Root");
 		root.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
 		let root_der = root.self_signed(&root_key).expect("root").der().to_vec();
 		let issuer = Issuer::from_params(&root, &root_key);
-		let signer_key = KeyPair::generate().expect("signer key");
+		let signer_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("signer key");
 		let mut signer = CertificateParams::new(Vec::<String>::new()).expect("signer params");
 		signer
 			.distinguished_name
@@ -167,7 +167,8 @@ impl FakeTsa {
 			let levels = if kind == Intermediate::TooLong { 2 } else { 1 };
 			let parts: Vec<(CertificateParams, KeyPair)> = (0..levels)
 				.map(|level| {
-					let key = KeyPair::generate().expect("intermediate key");
+					let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+						.expect("intermediate key");
 					let mut params =
 						CertificateParams::new(Vec::<String>::new()).expect("intermediate params");
 					params

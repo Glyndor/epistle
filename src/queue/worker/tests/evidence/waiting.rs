@@ -89,6 +89,7 @@ async fn an_outcome_keeps_the_retention_of_its_acceptance_not_the_policy_of_the_
 	policy.set(Rule {
 		scope: Scope::Server,
 		class: Some(MailClass::Transactional),
+		account_id: None,
 		mode: Mode::Metadata,
 		days: 30,
 	});
@@ -147,6 +148,52 @@ async fn a_delivery_whose_outcome_was_never_attempted_is_written_by_the_next_wor
 			.list()
 			.expect("list")
 			.is_empty()
+	);
+}
+
+#[tokio::test]
+async fn writing_a_late_outcome_keeps_the_entry_until_its_failure_report_is_sent() {
+	use crate::storage::{PendingOutcome, RecipientStatus};
+	let dir = tempfile::tempdir().expect("tempdir");
+	let spool = store(dir.path(), &["bad@other.example"], true);
+	// What a worker leaves when it dies between saving a refusal and settling
+	// it: a failed recipient, no report sent, the outcome still owed.
+	spool
+		.update_envelope(spool.list().expect("list")[0], |envelope| {
+			let mut state = envelope.recipient_state("bad@other.example");
+			state.status = RecipientStatus::Failed;
+			state.last_error = Some("550 5.1.1 no such user".into());
+			envelope.set_recipient_state("bad@other.example", state);
+			envelope.outcomes_pending.push(PendingOutcome {
+				recipient: "bad@other.example".into(),
+				result: OutcomeKind::Bounced,
+				attempt: 1,
+				remote: None,
+				reply: Some("550 5.1.1 no such user".into()),
+				tls: None,
+				dane: false,
+				mta_sts: None,
+			});
+		})
+		.expect("refused");
+	let remote = FakeRemote::default();
+	let sink = Arc::new(MemorySink::new());
+	worker(dir.path(), spool, &remote)
+		.with_bounce_sink(Arc::clone(&sink) as Arc<dyn MessageSink>)
+		.pass()
+		.await
+		.expect("pass");
+	assert_eq!(outcomes(dir.path()).len(), 1);
+	let reports = sink.messages();
+	assert_eq!(reports.len(), 1, "the failure report was lost");
+	assert_eq!(reports[0].recipients, ["notices@sender.example"]);
+	assert!(
+		FsSpool::open(dir.path())
+			.expect("spool")
+			.list()
+			.expect("list")
+			.is_empty(),
+		"the entry stayed after its report was sent"
 	);
 }
 

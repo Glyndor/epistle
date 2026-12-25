@@ -71,6 +71,20 @@ impl super::AccountStore {
 		name: &str,
 		raw: &str,
 	) -> Result<Option<String>, super::StoreError> {
+		self.set_display_name_if(name, raw, |_| true)
+	}
+
+	/// [`set_display_name`](Self::set_display_name) for a caller whose reach
+	/// over the account was decided before the request reached the store:
+	/// `authorize` is asked about the account as it is under the store's lock,
+	/// just before the name changes, and a refusal answers like an account that
+	/// does not exist, with the name left as it was.
+	pub fn set_display_name_if(
+		&self,
+		name: &str,
+		raw: &str,
+		authorize: impl FnOnce(&super::DynamicAccount) -> bool,
+	) -> Result<Option<String>, super::StoreError> {
 		let display_name = validate_new(raw).map_err(super::StoreError::Invalid)?;
 		self.mutate_store(|state| {
 			let target = state
@@ -78,6 +92,9 @@ impl super::AccountStore {
 				.iter_mut()
 				.find(|account| account.name == name)
 				.ok_or_else(|| super::StoreError::NotFound(name.to_string()))?;
+			if !authorize(target) {
+				return Err(super::StoreError::NotFound(name.to_string()));
+			}
 			target.display_name = display_name.clone();
 			Ok(())
 		})?;

@@ -55,6 +55,12 @@ pub async fn list(
 		.rows()
 		.into_iter()
 		.filter(|row| principal.admits_domain(&row.domain))
+		.map(|mut row| {
+			row.aliases_to.retain(|name| principal.admits_domain(name));
+			row.aliases_from
+				.retain(|name| principal.admits_domain(name));
+			row
+		})
 		.collect();
 	Json(Domains {
 		domains: visible,

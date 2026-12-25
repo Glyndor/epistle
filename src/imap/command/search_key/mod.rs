@@ -134,7 +134,7 @@ fn parse_key(s: &str, depth: usize) -> Option<(SearchKey, &str)> {
 		"FROM" | "TO" | "SUBJECT" | "CC" | "BCC" => {
 			let (needle, rest) = parse_astring(after)?;
 			(
-				SearchKey::Header(upper.to_ascii_lowercase(), needle.to_ascii_lowercase()),
+				SearchKey::Header(upper.to_ascii_lowercase(), needle.to_lowercase()),
 				rest.trim_start(),
 			)
 		}
@@ -143,13 +143,13 @@ fn parse_key(s: &str, depth: usize) -> Option<(SearchKey, &str)> {
 			let (field, rest) = parse_astring(after)?;
 			let (value, rest) = parse_astring(rest.trim_start())?;
 			(
-				SearchKey::Header(field.to_ascii_lowercase(), value.to_ascii_lowercase()),
+				SearchKey::Header(field.to_ascii_lowercase(), value.to_lowercase()),
 				rest.trim_start(),
 			)
 		}
 		"TEXT" | "BODY" => {
 			let (needle, rest) = parse_astring(after)?;
-			let needle = needle.to_ascii_lowercase();
+			let needle = needle.to_lowercase();
 			let key = if upper == "TEXT" {
 				SearchKey::Text(needle)
 			} else {

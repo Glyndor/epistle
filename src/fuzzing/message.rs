@@ -82,7 +82,12 @@ pub fn rules_match(raw: &[u8]) {
 			mailbox: Some("Lists".into()),
 		},
 	];
-	std::hint::black_box(crate::rules::evaluate(&rules, raw, Some("example.org")));
+	std::hint::black_box(crate::rules::evaluate(
+		&rules,
+		raw,
+		Some("example.org"),
+		true,
+	));
 }
 
 /// An ARF feedback report as a remote feedback loop sends it, and the report

@@ -1,6 +1,7 @@
 //! Bounded current behavior, including unsupported SECONDLY's single DTSTART.
 
 use super::{calendar, event, filter, isolated, matches, measured};
+use crate::webdav::caldav_filter::{self, TooMuchWork};
 use crate::webdav::caldav_filter_ical;
 
 #[test]
@@ -15,7 +16,8 @@ fn nested_events_do_not_leak_properties_or_recurse() {
 				"END:VEVENT\r\n".repeat(depth)
 			);
 			let ics = calendar(&events);
-			let components = measured(|| caldav_filter_ical::top_level(&ics));
+			let (components, truncated) = measured(|| caldav_filter_ical::top_level(&ics));
+			assert!(!truncated);
 			assert_eq!(components.len(), 1);
 			assert_eq!(components[0].name, "VEVENT");
 			assert_eq!(components[0].values("SUMMARY").count(), 0);
@@ -117,8 +119,137 @@ fn counted_selectors_refuse_the_object_they_cannot_reach() {
 			// cannot answer: the object is refused, not called a non-match.
 			assert_eq!(
 				measured(|| crate::webdav::caldav_filter::matches(&f, &ics)),
-				Err(crate::webdav::caldav_filter::TooMuchWork)
+				Err(crate::webdav::caldav_filter::TooMuchWork::Budget)
 			);
 		},
 	);
+}
+
+/// An object of exactly `total` property lines: a `DTSTART` and filler `A:B`
+/// lines, all inside one `VEVENT` under `VCALENDAR`.
+fn object_with_properties(total: usize) -> String {
+	format!(
+		"BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nDTSTART:20260101T000000Z\r\n{}END:VEVENT\r\nEND:VCALENDAR\r\n",
+		"A:B\r\n".repeat(total - 1)
+	)
+}
+
+/// `count` negated `text-match` prop-filters on one property name.
+fn negated_prop_filters(count: usize, name: &str, text: &str) -> String {
+	format!(
+		"<C:prop-filter name=\"{name}\"><C:text-match negate-condition=\"yes\">{text}</C:text-match></C:prop-filter>"
+	)
+	.repeat(count)
+}
+
+#[test]
+fn object_at_the_property_bound_is_judged_and_one_past_it_is_not() {
+	isolated(
+		"calendar::object_at_the_property_bound_is_judged_and_one_past_it_is_not",
+		|| {
+			let f = filter("20260101T000000Z", "20260102T000000Z", "");
+			let at_bound = object_with_properties(caldav_filter_ical::MAX_OBJECT_PROPERTIES);
+			assert_eq!(measured(|| caldav_filter::matches(&f, &at_bound)), Ok(true));
+			let past = object_with_properties(caldav_filter_ical::MAX_OBJECT_PROPERTIES + 1);
+			assert_eq!(
+				measured(|| caldav_filter::matches(&f, &past)),
+				Err(TooMuchWork::Object)
+			);
+		},
+	);
+}
+
+#[test]
+fn many_properties_against_many_prop_filters_are_refused() {
+	isolated(
+		"calendar::many_properties_against_many_prop_filters_are_refused",
+		|| {
+			let ics = object_with_properties(200_000);
+			let f = filter(
+				"20260101T000000Z",
+				"20260102T000000Z",
+				&negated_prop_filters(600, "A", "z"),
+			);
+			assert_eq!(
+				measured(|| caldav_filter::matches(&f, &ics)),
+				Err(TooMuchWork::Object)
+			);
+		},
+	);
+}
+
+#[test]
+fn one_two_mebibyte_value_against_many_prop_filters_is_refused() {
+	isolated(
+		"calendar::one_two_mebibyte_value_against_many_prop_filters_is_refused",
+		|| {
+			let value = "x".repeat(2 * 1024 * 1024);
+			let ics = format!(
+				"BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nDTSTART:20260101T000000Z\r\nA:{value}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+			);
+			let f = filter(
+				"20260101T000000Z",
+				"20260102T000000Z",
+				&negated_prop_filters(600, "A", "z"),
+			);
+			assert_eq!(
+				measured(|| caldav_filter::matches(&f, &ics)),
+				Err(TooMuchWork::Budget)
+			);
+		},
+	);
+}
+
+#[test]
+fn ordinary_event_with_five_prop_filters_answers_as_before() {
+	isolated(
+		"calendar::ordinary_event_with_five_prop_filters_answers_as_before",
+		|| {
+			let mut extra = String::from("SUMMARY:Team meeting\r\nLOCATION:Room 4\r\n");
+			for i in 0..26 {
+				extra.push_str(&format!("X-N{i}:v\r\n"));
+			}
+			let ics = calendar(&format!(
+				"BEGIN:VEVENT\r\nDTSTART:20260101T000000Z\r\n{extra}END:VEVENT\r\n"
+			));
+			let hits = "<C:prop-filter name=\"SUMMARY\"><C:text-match>meeting</C:text-match></C:prop-filter>\
+				<C:prop-filter name=\"LOCATION\"><C:text-match match-type=\"equals\">room 4</C:text-match></C:prop-filter>\
+				<C:prop-filter name=\"X-MISSING\"><C:is-not-defined/></C:prop-filter>\
+				<C:prop-filter name=\"SUMMARY\"><C:text-match match-type=\"starts-with\">team</C:text-match></C:prop-filter>\
+				<C:prop-filter name=\"X-N25\"/>";
+			let f = filter("20260101T000000Z", "20260102T000000Z", hits);
+			assert!(measured(|| matches(&f, &ics)));
+			let miss = format!(
+				"{hits}<C:prop-filter name=\"LOCATION\"><C:text-match match-type=\"ends-with\">9</C:text-match></C:prop-filter>"
+			);
+			let f = filter("20260101T000000Z", "20260102T000000Z", &miss);
+			assert!(!measured(|| matches(&f, &ics)));
+		},
+	);
+}
+
+#[test]
+fn a_long_needle_is_compared_in_full() {
+	isolated("calendar::a_long_needle_is_compared_in_full", || {
+		let needle = "n".repeat(100_000);
+		let ics = calendar(&format!(
+			"BEGIN:VEVENT\r\nDTSTART:20260101T000000Z\r\nSUMMARY:{needle}\r\nEND:VEVENT\r\n"
+		));
+		let same = filter(
+			"20260101T000000Z",
+			"20260102T000000Z",
+			&format!(
+				"<C:prop-filter name=\"SUMMARY\"><C:text-match match-type=\"equals\">{needle}</C:text-match></C:prop-filter>"
+			),
+		);
+		assert!(measured(|| matches(&same, &ics)));
+		let longer = filter(
+			"20260101T000000Z",
+			"20260102T000000Z",
+			&format!(
+				"<C:prop-filter name=\"SUMMARY\"><C:text-match match-type=\"equals\">{needle}x</C:text-match></C:prop-filter>"
+			),
+		);
+		assert!(!measured(|| matches(&longer, &ics)));
+	});
 }

@@ -298,10 +298,8 @@ fn zone_of(base: &HttpsUrl, url: &HttpsUrl) -> Option<String> {
 	}
 	// The zone travelled through the URL percent-encoded. The error names
 	// the zone the operation asked for, not the encoded form of it.
-	let zone = percent_encoding::percent_decode_str(zone)
-		.decode_utf8()
-		.ok()?;
-	(!zone.is_empty()).then(|| zone.into_owned())
+	let zone = String::from_utf8(crate::util::percent::decode(zone)).ok()?;
+	(!zone.is_empty()).then_some(zone)
 }
 
 /// The path of `url` relative to the base it was built from. The base of

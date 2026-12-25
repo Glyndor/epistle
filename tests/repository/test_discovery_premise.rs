@@ -40,6 +40,7 @@ const SKIP_DIRS: &[&str] = &["target", ".git", "vendor", "node_modules", "cargo-
 /// MUST carry the name of the workflow that runs it in the comment, so that
 /// deleting the workflow without deleting the exemption surfaces the lie
 /// rather than hiding it.
+/// An entry may name the script that a workflow runs instead of the workflow.
 const WORKFLOW_INVOKED_DIRS: &[(&str, &str, &str)] = &[
 	(
 		".github/scripts",
@@ -55,6 +56,21 @@ const WORKFLOW_INVOKED_DIRS: &[(&str, &str, &str)] = &[
 		"scripts/scan-credentials",
 		".github/workflows/ci.yml",
 		"scripts/scan-credentials/tests/*.test.sh",
+	),
+	(
+		"tests/packaging/rpm",
+		".github/workflows/ci.yml",
+		"tests/packaging/rpm/admission.sh",
+	),
+	(
+		"tests/packaging/payload",
+		".github/scripts/distro_packages/pack-rpm.sh",
+		"bash \"$repo/tests/packaging/payload/verify-matches-deb.sh\"",
+	),
+	(
+		"tests/packaging/host",
+		"tests/packaging/rpm/verify-rpm.sh",
+		"$here/../host/lifecycle.sh:/work/lifecycle.sh",
 	),
 ];
 

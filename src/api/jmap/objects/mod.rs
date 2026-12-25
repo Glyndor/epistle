@@ -10,7 +10,7 @@ use crate::util::header::sanitize_header_value;
 use message_ids::message_ids;
 
 pub(super) mod message_ids;
-pub(super) mod mime;
+pub(crate) mod mime;
 
 #[cfg(test)]
 mod tests;

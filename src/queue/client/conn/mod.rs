@@ -41,8 +41,16 @@ impl Conn {
 		&self.last_reply
 	}
 
-	pub(super) fn last_reply_contains(&self, needle: &str) -> bool {
-		self.last_reply.contains(needle)
+	/// Whether the last reply offers the EHLO keyword `keyword`, in any letter
+	/// case (RFC 5321 section 4.1.1.1). The keyword is the first word after
+	/// the reply code, so a host name or a word inside another keyword does
+	/// not count.
+	pub(super) fn offers_keyword(&self, keyword: &str) -> bool {
+		self.last_reply.lines().any(|line| {
+			line.get(4..)
+				.and_then(|text| text.split(' ').next())
+				.is_some_and(|word| word.eq_ignore_ascii_case(keyword))
+		})
 	}
 
 	/// Whether a step timed out or the stream failed, so the conversation

@@ -125,7 +125,7 @@ fn the_work_of_one_object_is_shared_by_its_components() {
 	// searched: it is refused, not called a non-match.
 	assert_eq!(
 		caldav_filter::matches(&f, &calendar(&series.repeat(2))),
-		Err(TooMuchWork)
+		Err(TooMuchWork::Budget)
 	);
 }
 
@@ -141,7 +141,7 @@ fn an_object_whose_series_cannot_be_reached_is_refused() {
 		"decoy",
 	));
 	let f = filter("25000101T000000Z", "25000102T000000Z");
-	assert_eq!(caldav_filter::matches(&f, &ics), Err(TooMuchWork));
+	assert_eq!(caldav_filter::matches(&f, &ics), Err(TooMuchWork::Budget));
 }
 
 /// The budget is one for the object, so the second comp-filter does not get a
@@ -159,7 +159,7 @@ fn the_work_of_one_object_is_shared_by_its_comp_filters() {
 	// The series of the event spends the budget of the object walking the
 	// window, so the series of the task cannot be looked at and the object
 	// is refused instead of answered with a guess.
-	assert_eq!(caldav_filter::matches(&f, &ics), Err(TooMuchWork));
+	assert_eq!(caldav_filter::matches(&f, &ics), Err(TooMuchWork::Budget));
 }
 
 /// A small object is answered exactly, whichever way the window falls.

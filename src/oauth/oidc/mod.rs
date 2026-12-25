@@ -45,10 +45,10 @@ pub enum OidcError {
 	/// A discovery or JWKS URL was not `https://`.
 	InsecureUrl,
 	/// The `jwks_uri` named by the discovery document resolves to a private,
-	/// loopback, link-local or unspecified address that does not coincide with
-	/// any address the discovery URL itself resolves to. The string is the
-	/// resolved internal address (or addresses) that triggered the rejection,
-	/// so an operator can see exactly what the IdP tried to pivot to.
+	/// loopback, link-local or unspecified address, which is not a global
+	/// address. The string is the resolved internal address (or addresses)
+	/// that triggered the rejection, so an operator can see exactly what the
+	/// IdP tried to pivot to.
 	JwksUriOffScope(String),
 	/// A network request failed.
 	Network(String),
@@ -66,7 +66,7 @@ impl std::fmt::Display for OidcError {
 			OidcError::InsecureUrl => f.write_str("OIDC endpoint must be https://"),
 			OidcError::JwksUriOffScope(address) => write!(
 				f,
-				"OIDC jwks_uri resolves to {address}, which is not the discovery host"
+				"OIDC jwks_uri resolves to {address}, which is not a global address; set [oauth] allow_private_jwks = true if the identity provider is on a private network"
 			),
 			OidcError::Network(e) => write!(f, "OIDC network error: {e}"),
 			OidcError::BadJson(e) => write!(f, "OIDC malformed JSON: {e}"),
@@ -160,8 +160,7 @@ pub async fn fetch_keys(
 	let discovery: Discovery =
 		serde_json::from_str(&body).map_err(|e| OidcError::BadJson(e.to_string()))?;
 	let jwks_uri = parse_endpoint(&discovery.jwks_uri)?;
-	let screened =
-		ensure_jwks_uri_in_scope(discovery_url, &jwks_uri, allow_private_jwks, resolver).await?;
+	let screened = ensure_jwks_uri_in_scope(&jwks_uri, allow_private_jwks, resolver).await?;
 	// The connection goes to the addresses the screen just judged, not to
 	// whatever a second lookup answers: a name that rebinds between the two
 	// cannot move the fetch to an address the screen never saw.
@@ -198,8 +197,8 @@ pub fn client_builder() -> reqwest::ClientBuilder {
 }
 
 /// Confirm the `jwks_uri` published by the IdP does not pivot to a host the
-/// operator did not choose. Returns `Ok(())` when every resolved address is
-/// public, or when `allow_private_jwks` is true (explicit opt-in by the
+/// operator did not choose. Returns the addresses when every resolved address
+/// is public, or when `allow_private_jwks` is true (explicit opt-in by the
 /// operator; documented in `docs/configuration.md`).
 ///
 /// Resolving the host goes through `resolver` so tests can pin the addresses
@@ -208,17 +207,12 @@ pub fn client_builder() -> reqwest::ClientBuilder {
 /// The addresses the screen judged are returned so the caller can connect to
 /// exactly those, which closes the window between this lookup and the connect.
 pub(crate) async fn ensure_jwks_uri_in_scope(
-	discovery_url: &HttpsUrl,
 	jwks_uri: &HttpsUrl,
 	allow_private_jwks: bool,
 	resolver: &dyn NameResolver,
 ) -> Result<Vec<IpAddr>, OidcError> {
 	let jwks_ips = collect_ips(jwks_uri, resolver).await?;
-	if jwks_uri_allowed(&jwks_ips, &[], allow_private_jwks) {
-		return Ok(jwks_ips);
-	}
-	let discovery_ips = collect_ips(discovery_url, resolver).await?;
-	if jwks_uri_allowed(&jwks_ips, &discovery_ips, allow_private_jwks) {
+	if jwks_uri_allowed(&jwks_ips, allow_private_jwks) {
 		Ok(jwks_ips)
 	} else {
 		let offending = jwks_ips
@@ -237,12 +231,11 @@ pub(crate) async fn ensure_jwks_uri_in_scope(
 /// resolver without round-tripping the HTTPS client.
 #[cfg(test)]
 pub(crate) async fn ensure_jwks_uri_in_scope_for_test(
-	discovery_url: &HttpsUrl,
 	jwks_uri: &HttpsUrl,
 	allow_private_jwks: bool,
 	resolver: &dyn NameResolver,
 ) -> Result<(), OidcError> {
-	ensure_jwks_uri_in_scope(discovery_url, jwks_uri, allow_private_jwks, resolver)
+	ensure_jwks_uri_in_scope(jwks_uri, allow_private_jwks, resolver)
 		.await
 		.map(|_| ())
 }
@@ -263,28 +256,15 @@ async fn collect_ips(
 	}
 }
 
-/// True when `ip` is private (RFC 1918 / RFC 4193), loopback, link-local or
-/// unspecified — i.e. an address an attacker could use to pivot to a service
-/// the operator did not choose to expose. IPv4-mapped IPv6 (`::ffff:a.b.c.d`)
-/// is unwrapped to its IPv4 payload so a v6 URL cannot hide a v4 internal
-/// address from the check.
+/// True when `ip` is not a global address: an address an attacker could use
+/// to pivot to a service the operator did not choose to expose. The same
+/// classifier the configuration uses for its own addresses decides it, so an
+/// IPv6 address that carries an IPv4 payload (mapped, compatible, NAT64 or
+/// 6to4) is judged by the IPv4 it carries.
 fn is_internal(ip: IpAddr) -> bool {
 	match ip {
-		IpAddr::V4(v4) => {
-			v4.is_private() || v4.is_loopback() || v4.is_link_local() || v4.is_unspecified()
-		}
-		IpAddr::V6(v6) => {
-			if let Some(v4) = v6.to_ipv4_mapped() {
-				return v4.is_private()
-					|| v4.is_loopback()
-					|| v4.is_link_local()
-					|| v4.is_unspecified();
-			}
-			v6.is_loopback()
-				|| v6.is_unspecified()
-				|| v6.is_unique_local()
-				|| v6.is_unicast_link_local()
-		}
+		IpAddr::V4(v4) => crate::config::non_global_ipv4_reason(v4).is_some(),
+		IpAddr::V6(v6) => crate::config::non_global_ipv6_reason(v6).is_some(),
 	}
 }
 
@@ -300,26 +280,11 @@ fn is_internal(ip: IpAddr) -> bool {
 /// accept the documented risk. Letting self-pivot act as an implicit opt-in
 /// would also describe a successful SSRF pivot on top of an honest IdP, and
 /// after the fact the network cannot tell those two situations apart.
-pub(crate) fn jwks_uri_allowed(
-	jwks_ips: &[IpAddr],
-	discovery_ips: &[IpAddr],
-	allow_private_jwks: bool,
-) -> bool {
-	let internal: Vec<IpAddr> = jwks_ips
-		.iter()
-		.copied()
-		.filter(|ip| is_internal(*ip))
-		.collect();
-	if internal.is_empty() {
-		return true;
-	}
+pub(crate) fn jwks_uri_allowed(jwks_ips: &[IpAddr], allow_private_jwks: bool) -> bool {
 	if allow_private_jwks {
 		return true;
 	}
-	// `all`, not `any`. A jwks set that resolves to the discovery host and one
-	// other internal address would, with `any`, pass on the self-pivot and
-	// leave the other address unsupervised.
-	internal.iter().all(|ip| discovery_ips.contains(ip))
+	jwks_ips.iter().all(|ip| !is_internal(*ip))
 }
 
 /// Parse a discovery or JWKS endpoint, refusing anything that is not HTTPS

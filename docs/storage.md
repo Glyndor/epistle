@@ -184,6 +184,54 @@ reply markers under `accounts/<name>/.vacation/`, the signed evidence records
 and `class-bindings.json` (which refuses unknown fields) are not covered by this
 field.
 
+### Identifier in the retention rules
+
+The rules of the evidence policy that name an account also keep its identifier,
+in an optional `account_id` field written beside the name. The name stays the
+key and every read still goes through it, so an installation with existing data
+keeps working and a release that predates the field reads the same file: it does
+not know the field and ignores it, and a rule of an account with no identifier
+is written exactly as before.
+
+Where a name read back could hand a rule to a later account of the same name,
+the identifiers are compared: a rule written for the account that held the name
+before does not apply to the account that holds it now, and the removal of an
+account drops the rules that apply to it and leaves the rules of another account
+of the same name, which are not its rules to drop. When either side has no
+identifier the name alone decides, as it did before. A rule of an account that
+has no identifier, or that was written before the field existed, keeps applying
+by name until the pass that fills the old records gives it the identifier the
+account holds now.
+
+A rule written by `epistle evidence policy set` has no identifier: the command
+works on the policy alone and does not read the directory of the accounts. The
+pass that fills the old records gives it one at the next start of the server.
+
+### Identifier in the blob partition
+
+Each account's uploaded blobs live in their own partition, and the partition
+records the identifier of the account it belongs to in a marker file inside it:
+`blobs/accounts/<name>/account.id`, holding the identifier and a newline. The
+directory is named after the account and stays it, so no blob moves and no file
+under the data directory changes shape. With `[storage.blobs]` set to S3 the
+marker is an object of the partition, `accounts/<name>/account.id`, beside the
+blobs.
+
+The partition belongs to the account that holds the name now:
+
+- a partition that records no identifier belongs to whoever holds the name, as
+  it did before: a partition written before the marker existed is not claimed
+  until an account that has an identifier writes into it;
+- a partition that records the identifier of the account is that account's: it
+  is read and written by it;
+- a partition that records another identifier holds the blobs of another
+  account: it is not read, nothing is written into it, and the removal of the
+  account that holds the name leaves it as it is.
+
+The name of the account is still what the partition is named after, and the
+`.owner` sidecar of each blob still names the account: the marker tells the two
+apart where the name alone cannot.
+
 ### Records that name an account
 
 Masked addresses (`masked.json`), app passwords (`app_passwords.toml`) and API
@@ -209,12 +257,13 @@ account without an identifier is read by name, as before.
 When `serve` starts, after the SQL and LDAP directories are loaded, one pass
 gives the records that have no identifier the one their account holds at that
 moment. It covers the app passwords, the API keys bound to an account, the
-masked addresses, the envelopes of the queue, the vacation settings and the
-delivery log. The app passwords, the API keys and the masked addresses are
-filled before the server starts to read them; the queue, the vacation settings
-and the delivery log are filled in the background. Each store is filled apart
-from the others and in its own atomic write: the whole file is replaced under
-its lock, or for the queue one envelope at a time.
+masked addresses, the retention rules of the evidence policy, the envelopes of
+the queue, the vacation settings and the delivery log. The app passwords, the
+API keys, the masked addresses and the retention rules are filled before the
+server starts to read them; the queue, the vacation settings and the delivery
+log are filled in the background. Each store is filled apart from the others and
+in its own atomic write: the whole file is replaced under its lock, or for the
+queue one envelope at a time.
 
 - A record that already holds an identifier is never rewritten, and an account
   that has no identifier gives none. The pass issues no identifier of its own.
@@ -234,6 +283,9 @@ its lock, or for the queue one envelope at a time.
   signed evidence records and the evidence class bindings are not filled: they
   hold no identifier to fill, or cannot take one without breaking an older
   release.
+- The blob partitions are not filled either: a partition that records no
+  identifier belongs to whoever holds the name, and the first write of an
+  account that has one claims it.
 
 ### Identifier in the satellite folders
 
@@ -387,7 +439,8 @@ none of it:
   objects of its partition and the shared keys it owns in the bucket. A store
   that cannot be listed, read or deleted from stops the removal; the walk of
   the bucket is bounded by the limits of the backend, so a bucket past them
-  stops it too;
+  stops it too. A partition that records another identifier holds the blobs of
+  another account and is left as it is;
 - its masked addresses, app passwords and the API keys bound to it;
 - its per-account suppression list and correspondent markers;
 - the mail it queued and the mail it holds back by undo send, as the queue
@@ -397,7 +450,7 @@ none of it:
 - the refresh tokens granted to it in `oauth_refresh.json`, found both by its
   name and by its identifier (see below), and the retention rules written for
   it alone in `evidence/policy.json` (the rules of its tenant and of the server
-  stay);
+  stay, and so do the rules of another account of the same name);
 - its JMAP push subscriptions, kept in memory under its name and identifier;
 - last, its row in `accounts.toml`, whose identifier is retired with a
   tombstone in the same write.
