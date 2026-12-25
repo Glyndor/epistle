@@ -53,6 +53,7 @@ updates:
       - "/tests/fixtures/ldap"
       - "/.github/ci-images"
       - "/.github/scripts/distro_packages/rpm"
+      - "/.github/scripts/distro_packages/pacman"
     schedule:
       interval: "weekly"
       day: "monday"
