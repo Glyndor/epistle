@@ -201,19 +201,48 @@ fn account_store_second_handle_enables_alias_first_disabled() {
 	assert!(!account_store(dir.path()).alias_is_disabled("team@example.org"));
 }
 
+/// The directory path length of the store in the failed-write test. The
+/// atomic write names its temporary file `.aliases.json.<uuid>.tmp` in the
+/// same directory, 55 bytes past this path, so the kernel refuses that name
+/// with `ENAMETOOLONG` for every uid. The overlay file itself, 13 bytes past
+/// this path, and its lock file, 19 bytes past it, are still short enough.
+const DEEP_STORE_DIR_LEN: usize = libc::PATH_MAX as usize - 36;
+
+/// A directory under `base` whose path is exactly `len` bytes long, built
+/// from components the kernel accepts (each under 255 bytes).
+fn deep_dir(base: &std::path::Path, len: usize) -> std::path::PathBuf {
+	let mut path = base.to_path_buf();
+	// A full component adds 201 bytes: its 200 characters and the separator.
+	while len - path.as_os_str().len() > 202 {
+		path.push("d".repeat(200));
+		std::fs::create_dir(&path).expect("nested directory");
+	}
+	path.push("e".repeat(len - path.as_os_str().len() - 1));
+	std::fs::create_dir(&path).expect("final directory");
+	assert_eq!(path.as_os_str().len(), len);
+	path
+}
+
 #[test]
 fn failed_write_leaves_memory_unchanged() {
+	// Root ignores directory mode bits, so the failure is made by the path
+	// instead: the write cannot name its temporary file, while the overlay
+	// file can still be read. Both uids get the same error from the kernel.
 	let dir = tempfile::tempdir().expect("tempdir");
-	let mut store = store(dir.path());
-	store
+	store(dir.path())
 		.set_enabled("team@example.org", false)
 		.expect("disable team");
-	set_dir_mode(dir.path(), 0o500);
+	let deep = deep_dir(dir.path(), DEEP_STORE_DIR_LEN);
+	std::fs::rename(dir.path().join("aliases.json"), deep.join("aliases.json"))
+		.expect("move the overlay file");
+	let mut store = store(&deep);
 	let result = store.set_enabled("sales@example.org", false);
-	set_dir_mode(dir.path(), 0o700);
 	assert!(
-		result.is_err(),
-		"the write into the read-only directory must fail"
+		matches!(
+			&result,
+			Err(StoreError::Io(error)) if error.raw_os_error() == Some(libc::ENAMETOOLONG)
+		),
+		"the write must fail with ENAMETOOLONG, got {result:?}"
 	);
 	assert!(!store.is_disabled("sales@example.org"));
 	assert!(store.is_disabled("team@example.org"));
@@ -221,15 +250,25 @@ fn failed_write_leaves_memory_unchanged() {
 
 #[test]
 fn repeating_the_same_value_does_not_rewrite_the_file() {
+	use std::os::unix::fs::MetadataExt as _;
 	let dir = tempfile::tempdir().expect("tempdir");
 	let mut store = store(dir.path());
 	store
 		.set_enabled("team@example.org", false)
 		.expect("disable team");
+	// A rewrite renames a new file into place, so it has a new inode. Root
+	// ignores the read-only mode, so the inode is what shows no write happened.
+	let file = dir.path().join("aliases.json");
+	let inode = std::fs::metadata(&file).expect("file").ino();
 	set_dir_mode(dir.path(), 0o500);
 	let result = store.set_enabled("team@example.org", false);
 	set_dir_mode(dir.path(), 0o700);
 	assert!(result.expect("no write is needed"));
+	assert_eq!(
+		std::fs::metadata(&file).expect("file").ino(),
+		inode,
+		"the file was rewritten"
+	);
 }
 
 #[test]
