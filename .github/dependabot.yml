@@ -21,7 +21,7 @@ updates:
     commit-message:
       prefix: "ci(deps)"
     cooldown:
-      default-days: 3
+      default-days: 7
     groups:
       actions:
         patterns: ["*"]
@@ -61,7 +61,7 @@ updates:
     open-pull-requests-limit: 5
     target-branch: "develop"
     cooldown:
-      default-days: 3
+      default-days: 7
     commit-message:
       prefix: "chore(deps)"
     groups:
@@ -107,7 +107,7 @@ updates:
     commit-message:
       prefix: "chore(deps)"
     cooldown:
-      default-days: 3
+      default-days: 7
     groups:
       rust-minor-patch:
         patterns: ["*"]
@@ -147,7 +147,7 @@ updates:
     commit-message:
       prefix: "chore(deps)"
     cooldown:
-      default-days: 3
+      default-days: 7
     groups:
       # Minor and patch bumps together; a major bump of the signing library
       # stays alone because it needs a reading of its changelog.
