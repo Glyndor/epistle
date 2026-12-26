@@ -1,6 +1,6 @@
 //! Envelope-domain signing through the outbound spool before and after rotation.
 
-use super::*;
+use super::super::*;
 use std::pin::Pin;
 
 use crate::dkim::rotate::Decision;

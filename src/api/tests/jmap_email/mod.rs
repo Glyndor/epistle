@@ -17,15 +17,10 @@ pub(super) mod jmap_framing;
 pub(super) mod jmap_move_admission;
 pub(super) mod jmap_set_if_in_state;
 pub(super) mod jmap_submission;
-pub(super) mod jmap_threads;
-pub(super) mod jmap_threads_counts;
-pub(super) mod jmap_threads_create;
-pub(super) mod jmap_threads_get;
-pub(super) mod jmap_threads_kept;
-pub(super) mod jmap_threads_query;
 pub(super) mod jmap_unopened_mailbox;
 pub(super) mod quota;
 pub(super) mod real_shapes;
+pub(super) mod threads;
 
 pub(super) mod numbered;
 pub(super) use numbered::jmap_f;

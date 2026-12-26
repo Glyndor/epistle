@@ -3,7 +3,7 @@
 //! other domain with the default, and the signature verifies only against
 //! the key of the domain it names.
 
-use super::*;
+use super::super::*;
 use std::sync::Arc;
 
 use crate::dkim::test_support::{KeyDns, signature_fields};

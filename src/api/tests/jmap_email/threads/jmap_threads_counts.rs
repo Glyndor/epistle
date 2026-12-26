@@ -1,7 +1,7 @@
 //! The counts of a mailbox (RFC 8621 section 2): emails are counted one by
 //! one, threads once each, and a thread is unread while one of its emails is.
 
-use super::jmap_email_create::app;
+use super::super::jmap_email_create::app;
 use super::jmap_threads::{call, store};
 use axum::Router;
 use serde_json::{Value, json};

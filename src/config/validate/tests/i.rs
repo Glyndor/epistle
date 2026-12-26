@@ -111,9 +111,10 @@ fn a_disabled_subjectpass_with_an_inverted_band_loads() {
 
 #[test]
 fn an_enabled_subjectpass_with_an_inverted_band_is_refused_naming_the_field() {
-	let error =
+	let Err(error) =
 		load_with_subjectpass("{ enabled = true, uncertain_low = 0.7, uncertain_high = 0.3 }")
-			.err()
-			.expect("an inverted band must be refused when enabled");
+	else {
+		panic!("an inverted band must be refused when enabled");
+	};
 	assert!(error.contains("[subjectpass] uncertain_low"), "{error}");
 }

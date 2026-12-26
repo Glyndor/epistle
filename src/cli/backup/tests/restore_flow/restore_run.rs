@@ -6,12 +6,12 @@
 //! exercised by faking the program resolver rather than mutating the
 //! process `PATH` (which would race other parallel tests).
 
-use super::*;
+use super::super::*;
 
 /// The path of `database.sql` inside the backup archive. Re-exposed
 /// here so the test reads as one block; the production path uses the
 /// same constant.
-const DB_SQL: &str = super::DATABASE_SQL_NAME;
+const DB_SQL: &str = super::super::DATABASE_SQL_NAME;
 
 /// Build a tar.gz archive that contains one `data/...` entry and an
 /// optional `database.sql` entry. The helper keeps the tests free of
@@ -314,4 +314,4 @@ fn backup_fails_when_pg_dump_binary_is_missing() {
 }
 
 #[allow(unused_imports)]
-use super::helpers;
+use super::super::helpers;

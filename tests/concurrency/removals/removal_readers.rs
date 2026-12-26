@@ -25,10 +25,12 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Barrier;
 use tokio::task::JoinSet;
 
+use super::super::revocation_wire::{
+	ACCOUNT, IMAP_OK, MailTls, imap_login, imap_noop, imap_upgraded,
+};
+use super::super::support::{Listener, SEED, TlsStream, data, message, seed};
+use super::super::wire;
 use super::removal::{account_store, add_tester, finish, leftovers, sessions_before_the_dot};
-use super::revocation_wire::{ACCOUNT, IMAP_OK, MailTls, imap_login, imap_noop, imap_upgraded};
-use super::support::{Listener, SEED, TlsStream, data, message, seed};
-use super::wire;
 
 /// IMAP sessions that read the account across the removal.
 const READERS: usize = 4;

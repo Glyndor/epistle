@@ -3,7 +3,7 @@
 //! published, and so passes DKIM and aligns with its From. The failure reports
 //! a delivery writes are signed for the hosted domain of their From the same way.
 
-use super::*;
+use super::super::*;
 use std::collections::HashMap;
 
 use crate::dkim::test_support::{KeyDns, signature_fields};

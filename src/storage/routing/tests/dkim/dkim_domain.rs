@@ -3,7 +3,7 @@
 //! its address in a second hosted domain. Only a From domain the server
 //! holds no key for falls back to the envelope domain.
 
-use super::*;
+use super::super::*;
 use std::collections::HashMap;
 
 use crate::dkim::test_support::{KeyDns, signature_fields};

@@ -4,7 +4,7 @@
 //! bulk/automated mail, reply at most once per sender per `:days`) are applied
 //! by the caller before invoking this.
 
-pub mod entity;
+pub(crate) mod entity;
 
 use crate::clock;
 use crate::smtp::session::AcceptedMessage;

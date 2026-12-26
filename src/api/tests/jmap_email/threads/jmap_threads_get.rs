@@ -1,7 +1,7 @@
 //! `Thread/get` (RFC 8621 section 3.1): the ids it is given, the members of
 //! each thread, and what it names when a root is removed or an id repeats.
 
-use super::jmap_email_create::app;
+use super::super::jmap_email_create::app;
 use super::jmap_threads::{call, remove, respond, store};
 use crate::api::jmap::MAX_OBJECTS_IN_GET;
 use serde_json::json;

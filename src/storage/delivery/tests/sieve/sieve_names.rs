@@ -5,8 +5,8 @@
 
 use std::path::Path;
 
-use super::base::{directory, message};
-use super::*;
+use super::super::base::{directory, message};
+use super::super::*;
 
 fn write_filter(root: &Path, script: &str) {
 	let dir = root.join("accounts").join("alice");

@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use super::*;
+use super::super::*;
 use crate::cli::trace::capture::run_with_capture;
 
 fn directory() -> DirectoryHandle {
@@ -13,7 +13,7 @@ fn directory() -> DirectoryHandle {
 	))
 }
 
-pub(in super::super) fn message(subject: &str) -> AcceptedMessage {
+pub(in super::super::super) fn message(subject: &str) -> AcceptedMessage {
 	AcceptedMessage {
 		reverse_path: "sender@elsewhere.example".into(),
 		recipients: vec!["alice@example.org".to_string()],
@@ -26,7 +26,7 @@ pub(in super::super) fn message(subject: &str) -> AcceptedMessage {
 	}
 }
 
-pub(in super::super) fn setup(root: &Path, script: &str) -> LocalDelivery {
+pub(in super::super::super) fn setup(root: &Path, script: &str) -> LocalDelivery {
 	let delivery = LocalDelivery::new(root, directory()).expect("delivery");
 	let account = root.join("accounts").join("alice");
 	fs::create_dir_all(&account).expect("mkdir");
@@ -34,7 +34,7 @@ pub(in super::super) fn setup(root: &Path, script: &str) -> LocalDelivery {
 	delivery
 }
 
-pub(in super::super) fn count(dir: &Path) -> usize {
+pub(in super::super::super) fn count(dir: &Path) -> usize {
 	fs::read_dir(dir)
 		.map(|entries| {
 			entries
@@ -45,11 +45,11 @@ pub(in super::super) fn count(dir: &Path) -> usize {
 		.unwrap_or(0)
 }
 
-pub(in super::super) fn inbox(root: &Path) -> usize {
+pub(in super::super::super) fn inbox(root: &Path) -> usize {
 	count(&root.join("accounts/alice/new"))
 }
 
-pub(in super::super) fn folders(root: &Path) -> usize {
+pub(in super::super::super) fn folders(root: &Path) -> usize {
 	fs::read_dir(root.join("accounts/alice/folders"))
 		.map(|entries| entries.flatten().count())
 		.unwrap_or(0)

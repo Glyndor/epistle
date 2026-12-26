@@ -2,7 +2,9 @@
 //! arrive and leave, and pages by threads under `maxChanges`.
 
 use super::super::jmap_email::jmap_email_create::app;
-use super::super::jmap_email::jmap_threads::{call, hold_lock, remove, respond, state, store};
+use super::super::jmap_email::threads::jmap_threads::{
+	call, hold_lock, remove, respond, state, store,
+};
 use crate::imap::mailbox;
 use serde_json::json;
 

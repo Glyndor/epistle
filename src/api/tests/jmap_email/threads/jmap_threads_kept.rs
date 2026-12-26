@@ -1,8 +1,8 @@
 //! A copy and a change of mailbox keep the thread.
 
-use super::jmap_email_create::{app, create};
+use super::super::jmap_email_create::{app, create};
+use super::super::router;
 use super::jmap_threads::{call, hold_lock, respond, store, thread_id};
-use super::router;
 use crate::directory_store::DynamicAccount;
 use crate::imap::mailbox;
 use serde_json::json;
@@ -116,7 +116,7 @@ async fn a_change_of_mailbox_keeps_the_thread() {
 async fn a_copy_into_another_account_starts_from_its_own_header() {
 	let dir = tempfile::tempdir().expect("tempdir");
 	std::fs::create_dir_all(dir.path().join("accounts").join("alice")).expect("mkdir");
-	let state = super::base::test_state(dir.path(), 0);
+	let state = super::super::base::test_state(dir.path(), 0);
 	state
 		.store()
 		.add(DynamicAccount {
@@ -133,11 +133,11 @@ async fn a_copy_into_another_account_starts_from_its_own_header() {
 	let req = json!({"using": [], "methodCalls": [["Email/copy", {
 		"accountId": "carol", "fromAccountId": "alice",
 		"create": {"c": {"id": reply, "mailboxIds": {"INBOX": true}}}}, "c1"]]});
-	let (_, body) = super::base::request_with_body(
+	let (_, body) = super::super::base::request_with_body(
 		&app,
 		"POST",
 		"/jmap/api",
-		Some(super::base::TOKEN.as_str()),
+		Some(super::super::base::TOKEN.as_str()),
 		Some(req),
 	)
 	.await;

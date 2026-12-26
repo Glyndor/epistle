@@ -2,7 +2,7 @@
 //! section 4.4.3): the kept email of a thread is the first of it in the
 //! requested order, and paging, totals and filters count the collapsed list.
 
-use super::jmap_email_create::app;
+use super::super::jmap_email_create::app;
 use super::jmap_threads::{call, respond, store};
 use serde_json::json;
 

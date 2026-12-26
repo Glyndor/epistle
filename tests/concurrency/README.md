@@ -20,7 +20,7 @@ new dependency is needed.
   under its mailbox root. One round finalises every delivery after the removal returned;
   several start the removal and the final dots from one barrier.
 - Removing an account while IMAP sessions signed in as it read its mailbox
-  (`removal_readers.rs`): a read sent after the removal returned gets the
+  (`removals/removal_readers.rs`): a read sent after the removal returned gets the
   withdrawal notice and no mail, a read sent before it either completes or gets
   that notice, an account that takes the name afterwards sees no mail of the old
   one, a session signed in before the removal gets the notice for its next

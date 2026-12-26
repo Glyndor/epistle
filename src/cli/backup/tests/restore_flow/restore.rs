@@ -2,11 +2,11 @@
 //! path warning it emits.
 //!
 //! Kept in a sibling file to [`backup_tests`] so neither crosses the 500-line
-//! per-file code limit. The two test modules share [`super::helpers`] for the
+//! per-file code limit. The two test modules share [`super::super::helpers`] for the
 //! in-process tar/gzip reader and the archive extractor.
 
-use super::helpers::*;
-use super::*;
+use super::super::helpers::*;
+use super::super::*;
 use crate::imap::mailbox::{self, Flag, Snapshot};
 use crate::storage::MessageCrypto;
 

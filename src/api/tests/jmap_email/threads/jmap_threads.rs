@@ -2,8 +2,8 @@
 //! mailbox (RFC 8621 sections 2, 3 and 4.4.3) and what a call answers when a
 //! thread cannot be saved.
 
-use super::base::{TOKEN, request_with_body};
-use super::jmap_email_create::{app, create};
+use super::super::base::{TOKEN, request_with_body};
+use super::super::jmap_email_create::{app, create};
 use crate::imap::mailbox::{self, Snapshot};
 use crate::storage::MessageCrypto;
 use axum::Router;
@@ -11,7 +11,12 @@ use base64::Engine as _;
 use serde_json::{Value, json};
 use std::path::Path;
 
-pub(in super::super) fn store(dir: &Path, id: &str, subject: &str, references: &str) -> String {
+pub(in super::super::super) fn store(
+	dir: &Path,
+	id: &str,
+	subject: &str,
+	references: &str,
+) -> String {
 	let raw = format!(
 		"From: a@example.org\r\nSubject: {subject}\r\nMessage-ID: <{id}@x>\r\nReferences: {references}\r\n\r\nbody\r\n"
 	);
@@ -21,7 +26,7 @@ pub(in super::super) fn store(dir: &Path, id: &str, subject: &str, references: &
 		.to_string()
 }
 
-pub(in super::super) fn remove(dir: &Path, id: &str) {
+pub(in super::super::super) fn remove(dir: &Path, id: &str) {
 	let crypto = MessageCrypto::disabled();
 	let inbox = Snapshot::open(dir, "alice", "INBOX", &crypto).expect("inbox");
 	let held: Vec<_> = inbox
@@ -33,7 +38,7 @@ pub(in super::super) fn remove(dir: &Path, id: &str) {
 }
 
 /// The whole method response: its name and its arguments.
-pub(in super::super) async fn respond(app: &Router, method: &str, mut args: Value) -> Value {
+pub(in super::super::super) async fn respond(app: &Router, method: &str, mut args: Value) -> Value {
 	args["accountId"] = json!("alice");
 	let req = json!({"using": [], "methodCalls": [[method, args, "c1"]]});
 	let (_, body) =
@@ -41,21 +46,21 @@ pub(in super::super) async fn respond(app: &Router, method: &str, mut args: Valu
 	body["methodResponses"][0].clone()
 }
 
-pub(in super::super) async fn call(app: &Router, method: &str, args: Value) -> Value {
+pub(in super::super::super) async fn call(app: &Router, method: &str, args: Value) -> Value {
 	respond(app, method, args).await[1].clone()
 }
 
-pub(in super::super) async fn state(app: &Router) -> String {
+pub(in super::super::super) async fn state(app: &Router) -> String {
 	let got = call(app, "Thread/get", json!({"ids": []})).await;
 	got["state"].as_str().expect("state").to_string()
 }
 
-pub(in super::super) async fn thread_id(app: &Router, id: &str) -> Value {
+pub(in super::super::super) async fn thread_id(app: &Router, id: &str) -> Value {
 	let got = call(app, "Email/get", json!({"ids": [id]})).await;
 	got["list"][0]["threadId"].clone()
 }
 
-pub(in super::super) fn hold_lock(dir: &Path) -> std::fs::File {
+pub(in super::super::super) fn hold_lock(dir: &Path) -> std::fs::File {
 	let holder = std::fs::File::options()
 		.create(true)
 		.truncate(false)

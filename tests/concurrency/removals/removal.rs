@@ -9,7 +9,7 @@ use epistle::smtp::server::Server;
 use epistle::storage::{FsSpool, LocalDelivery};
 use tokio::sync::{Barrier, Semaphore};
 
-use super::{support::*, wire};
+use super::super::{support::*, wire};
 
 const LINES: usize = 8;
 const DEPTH: usize = 16;

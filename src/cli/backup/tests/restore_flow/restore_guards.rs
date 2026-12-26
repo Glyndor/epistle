@@ -2,7 +2,7 @@
 //! or run while the mail service is up, unless `--force` is given;
 //! `--dry-run` lists what would be written and changes nothing.
 
-use super::*;
+use super::super::*;
 use crate::cli::backup::restore_stage::STAGING_DIR;
 
 /// Build the smallest possible archive fixture: one `data/...`

@@ -2,8 +2,8 @@
 //! be run, and how often it says it: once an hour per account. Plus the flags
 //! and the lock file a filter touches.
 
+use super::super::*;
 use super::sieve_limits::{count, inbox, message, setup};
-use super::*;
 use crate::cli::trace::capture::run_with_capture;
 
 #[test]

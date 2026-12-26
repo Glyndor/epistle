@@ -1,7 +1,7 @@
 //! What a restore refuses before it writes, and that `--dry-run` refuses the
 //! same archives instead of listing them as restorable.
 
-use super::*;
+use super::super::*;
 
 fn archive(names: &[&str]) -> Vec<u8> {
 	let entries: Vec<(String, u32, Vec<u8>)> = names

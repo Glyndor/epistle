@@ -1,7 +1,7 @@
 //! `Email/set` create with `References` (RFC 8621 section 4.6): a reply that
 //! names a stored message joins the thread of that message.
 
-use super::jmap_email_create::{app, create};
+use super::super::jmap_email_create::{app, create};
 use super::jmap_threads::{call, store, thread_id};
 use serde_json::json;
 
