@@ -16,14 +16,11 @@ pub(super) fn disposition(value: &str) -> &'static str {
 	}
 }
 
-/// `DMARCResultType` of `<policy_evaluated>`: only `pass` or `fail`. Anything
-/// that is not a pass (no signature, softfail, an error) did not align.
-pub(super) fn evaluated(value: &str) -> &'static str {
-	if value.trim().eq_ignore_ascii_case("pass") {
-		"pass"
-	} else {
-		"fail"
-	}
+/// `DMARCResultType` of `<policy_evaluated>`: only `pass` or `fail`. An
+/// identifier that did not align with the From domain is a `fail`, whatever
+/// its own result was.
+pub(super) fn evaluated(aligned: bool) -> &'static str {
+	if aligned { "pass" } else { "fail" }
 }
 
 /// `SPFResultType` of `<auth_results><spf>`.

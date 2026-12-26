@@ -122,3 +122,137 @@ fn without_an_acceptor_a_mismatched_pair_is_still_refused() {
 	);
 	assert_eq!(fs::read_to_string(key_path(dir.path())).expect("key"), key);
 }
+
+/// A pair that cannot be written whole leaves the pair kept before it on
+/// disk, and that pair still loads.
+#[test]
+fn a_pair_that_cannot_be_written_whole_leaves_the_previous_pair_usable() {
+	let dir = tempfile::tempdir().expect("directory");
+	let (first, first_key) = good_pair(dir.path());
+	let (second, second_key) = issued_certificate(2031, 1, 1);
+	let (second, second_key) = (second.pem(), second_key.serialize_pem());
+	install(dir.path(), &second, &second_key, None).expect("second pair");
+	assert_eq!(
+		fs::read_to_string(previous_cert_path(dir.path())).expect("previous certificate"),
+		first
+	);
+	assert_eq!(
+		fs::read_to_string(previous_key_path(dir.path())).expect("previous key"),
+		first_key
+	);
+
+	// The key's place is taken by a directory: the next pair cannot be
+	// written whole, and the one in place is left without its key.
+	fs::remove_file(key_path(dir.path())).expect("key file");
+	fs::create_dir(key_path(dir.path())).expect("directory in the key's place");
+	let (third, third_key) = issued_certificate(2032, 1, 1);
+	let refused = install(dir.path(), &third.pem(), &third_key.serialize_pem(), None);
+
+	assert!(refused.is_err());
+	assert!(
+		crate::tls::usable_pair(
+			&previous_cert_path(dir.path()),
+			&previous_key_path(dir.path())
+		),
+		"the previous pair must load from disk"
+	);
+	assert_eq!(
+		fs::read_to_string(previous_cert_path(dir.path())).expect("previous certificate"),
+		first
+	);
+}
+
+/// The placeholder `init` leaves at the ACME path is not kept as the
+/// previous pair: nobody issued it, so there is nothing to fall back to.
+#[test]
+fn a_self_issued_pair_in_place_is_not_kept_as_the_previous_pair() {
+	let dir = tempfile::tempdir().expect("directory");
+	fs::create_dir_all(dir.path().join("acme")).expect("ACME directory");
+	let placeholder =
+		rcgen::generate_simple_self_signed(vec!["mail.example.org".into()]).expect("placeholder");
+	fs::write(cert_path(dir.path()), placeholder.cert.pem()).expect("certificate file");
+	fs::write(
+		key_path(dir.path()),
+		placeholder.signing_key.serialize_pem(),
+	)
+	.expect("key file");
+	let (cert, key) = issued_certificate(2031, 1, 1);
+	install(dir.path(), &cert.pem(), &key.serialize_pem(), None).expect("install");
+
+	assert!(
+		!previous_cert_path(dir.path()).exists() && !previous_key_path(dir.path()).exists(),
+		"a placeholder is not kept as the previous pair"
+	);
+}
+
+/// The kept pair is a directory of exactly its two files: no staging copy is
+/// left beside it, so the two files are always replaced together.
+#[test]
+fn the_kept_pair_is_a_directory_of_exactly_its_two_files() {
+	let dir = tempfile::tempdir().expect("directory");
+	good_pair(dir.path());
+	let (second, second_key) = issued_certificate(2031, 1, 1);
+	install(dir.path(), &second.pem(), &second_key.serialize_pem(), None).expect("second pair");
+
+	let mut names: Vec<String> = fs::read_dir(dir.path().join("acme/prev"))
+		.expect("the kept pair")
+		.map(|entry| {
+			entry
+				.expect("entry")
+				.file_name()
+				.to_string_lossy()
+				.into_owned()
+		})
+		.collect();
+	names.sort();
+	assert_eq!(names, ["cert.pem", "key.pem"]);
+	assert!(!dir.path().join("acme/prev.staging").exists());
+}
+
+/// A regular file named `prev`, where the kept pair is a directory, does not
+/// stop a renewal: the file is replaced by the pair kept from the one in place.
+#[test]
+fn a_stray_file_named_prev_does_not_stop_a_renewal() {
+	let dir = tempfile::tempdir().expect("directory");
+	let (first, _) = good_pair(dir.path());
+	fs::write(dir.path().join("acme/prev"), "stray").expect("stray file");
+	let (second, second_key) = issued_certificate(2031, 1, 1);
+	install(dir.path(), &second.pem(), &second_key.serialize_pem(), None)
+		.expect("the renewal goes through");
+	assert_eq!(
+		fs::read_to_string(previous_cert_path(dir.path())).expect("previous certificate"),
+		first
+	);
+}
+
+/// A stray file named `prev.staging` is removed before the staged pair is
+/// written, so it does not stop a renewal either.
+#[test]
+fn a_stray_file_named_prev_staging_does_not_stop_a_renewal() {
+	let dir = tempfile::tempdir().expect("directory");
+	good_pair(dir.path());
+	fs::write(dir.path().join("acme/prev.staging"), "stray").expect("stray file");
+	let (second, second_key) = issued_certificate(2031, 1, 1);
+	install(dir.path(), &second.pem(), &second_key.serialize_pem(), None)
+		.expect("the renewal goes through");
+	assert!(previous_cert_path(dir.path()).exists());
+}
+
+/// A swap that cannot put the staged directory in place leaves the kept pair
+/// where it was, and nothing is left under the backup name.
+#[test]
+fn a_failed_swap_leaves_the_kept_pair_in_place() {
+	let dir = tempfile::tempdir().expect("directory");
+	let (first, _) = good_pair(dir.path());
+	let (second, second_key) = issued_certificate(2031, 1, 1);
+	install(dir.path(), &second.pem(), &second_key.serialize_pem(), None).expect("second pair");
+	let previous = previous_dir(dir.path());
+	let missing_staging = dir.path().join("acme/prev.missing");
+	let refused = put_in_place(&missing_staging, &previous, &previous.with_extension("old"));
+	assert!(refused.is_err());
+	assert_eq!(
+		fs::read_to_string(previous_cert_path(dir.path())).expect("previous certificate"),
+		first
+	);
+	assert!(!previous.with_extension("old").exists());
+}

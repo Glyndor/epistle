@@ -97,6 +97,25 @@ pub(super) fn without_new_install_defaults(desired: &mut toml::Value) {
 	}
 }
 
+/// The sections `init` writes and the operator also sets. The operator's
+/// values in them survive a re-run, see `keep_operator_values`.
+const OPERATOR_SECTIONS: &[&str] = &["tls", "dkim", "acme"];
+
+/// The lists `init` adds names to: the operator's entries stay, and the names
+/// `init` asks for that the operator lacks are appended. `[acme] domains` also
+/// loses the names of a domain the configuration no longer hosts, see
+/// `drop_unhosted_acme_names`.
+const GROWN_LISTS: &[&str] = &["domains"];
+
+/// The key files `init` writes under `<data_dir>/keys`, by the section and the
+/// key that hold them. The names match the ones `apply_keys` creates.
+const INIT_KEY_FILES: &[(&str, &str, &str)] = &[
+	("tls", "cert_file", "cert.pem"),
+	("tls", "key_file", "key.pem"),
+	("dkim", "key_file", "s1.pem"),
+	("dkim", "rsa_key_file", "s2.pem"),
+];
+
 /// Reconcile a desired TOML value with an existing one. Every key
 /// listed in `INIT_MANAGED_KEYS` is removed from the root table of
 /// the existing value (so the desired config can drop a previously
@@ -106,6 +125,12 @@ pub(super) fn without_new_install_defaults(desired: &mut toml::Value) {
 /// at the root only: a nested operator table that happens to carry
 /// a key whose name matches a managed key is preserved verbatim,
 /// because `init` does not own the contents of nested tables.
+///
+/// The `[tls]`, `[dkim]` and `[acme]` sections are merged per key
+/// (`keep_operator_values`): a key the operator set keeps its value even
+/// when it differs from what `init` would write. A key file `init` wrote
+/// under the old `data_dir` moves with a changed `data_dir`
+/// (`forget_moved_key_files`).
 ///
 /// When `keep_existing_listeners` is `true`, the `listeners` key is
 /// skipped on both sides: the existing array survives untouched and
@@ -136,6 +161,31 @@ pub(crate) fn reconcile(
 				.get("dkim")
 				.and_then(|dkim| dkim.get("domain"))
 				.cloned();
+			let old_keys_dir = existing_table
+				.get("data_dir")
+				.and_then(Value::as_str)
+				.map(|dir| Path::new(dir).join("keys"));
+			let operator_sections: Vec<(&str, Value)> = OPERATOR_SECTIONS
+				.iter()
+				.filter_map(|name| {
+					let mut section = existing_table.get(*name)?.clone();
+					if let Some(keys_dir) = &old_keys_dir {
+						forget_moved_key_files(
+							&mut section,
+							name,
+							keys_dir,
+							desired_table.get(*name),
+						);
+					}
+					// The `[[dkim.domain]]` entries are filtered by `keep_own_keys`.
+					if *name == "dkim"
+						&& let Value::Table(table) = &mut section
+					{
+						table.remove("domain");
+					}
+					Some((*name, section))
+				})
+				.collect();
 			for key in INIT_MANAGED_KEYS {
 				if *key == "listeners" && keep_existing_listeners {
 					continue;
@@ -166,6 +216,14 @@ pub(crate) fn reconcile(
 					None => value,
 				};
 				existing_table.insert(key, new);
+			}
+			for (name, operator) in operator_sections {
+				let init = existing_table.remove(name);
+				let mut merged = keep_operator_values(operator, init);
+				if name == "acme" {
+					drop_unhosted_acme_names(&mut merged, &existing_table);
+				}
+				existing_table.insert(name.to_string(), merged);
 			}
 			if let Some(own_keys) = own_keys {
 				keep_own_keys(&mut existing_table, own_keys);
@@ -219,6 +277,90 @@ fn keep_own_keys(merged: &mut toml::map::Map<String, toml::Value>, own_keys: tom
 	{
 		dkim.insert("domain".to_string(), toml::Value::Array(kept));
 	}
+}
+
+/// Merge one of the `OPERATOR_SECTIONS` the operator copy `operator` with
+/// the section `init` gives it (`init` is `None` when the desired config
+/// leaves the section out). A key the operator has keeps the operator's
+/// value, even when it differs from the path `init` would write. A key only
+/// `init` writes is added, and a key only the operator has is kept. A list
+/// in `GROWN_LISTS` keeps the operator's entries and gains the names `init`
+/// asks for that it lacks.
+fn keep_operator_values(operator: toml::Value, init: Option<toml::Value>) -> toml::Value {
+	use toml::Value;
+	match (operator, init) {
+		(Value::Table(mut kept), Some(Value::Table(init))) => {
+			for (key, value) in init {
+				if !kept.contains_key(&key) {
+					kept.insert(key, value);
+				} else if GROWN_LISTS.contains(&key.as_str())
+					&& let (Some(Value::Array(operator_list)), Value::Array(names)) =
+						(kept.get_mut(&key), value)
+				{
+					for name in names {
+						if !operator_list.contains(&name) {
+							operator_list.push(name);
+						}
+					}
+				}
+			}
+			Value::Table(kept)
+		}
+		(operator, _) => operator,
+	}
+}
+
+/// Take out of the operator's copy of `section` the key files `init` wrote
+/// under the old data directory (`keys_dir`), when the desired configuration
+/// gives the same key a file of its own. The file moves with `data_dir`. Any
+/// other path the operator set stays where it is.
+fn forget_moved_key_files(
+	section: &mut toml::Value,
+	name: &str,
+	keys_dir: &Path,
+	desired: Option<&toml::Value>,
+) {
+	let Some(table) = section.as_table_mut() else {
+		return;
+	};
+	for (_, key, file) in INIT_KEY_FILES.iter().filter(|(owner, _, _)| *owner == name) {
+		let init_path = keys_dir.join(*file).display().to_string();
+		let moves = desired.is_some_and(|init| init.get(*key).is_some());
+		if moves && table.get(*key).and_then(toml::Value::as_str) == Some(init_path.as_str()) {
+			table.remove(*key);
+		}
+	}
+}
+
+/// Drop the names `[acme] domains` holds for a domain the configuration no
+/// longer hosts. A name stays when it is the hostname, a configured domain or
+/// a public name of one: the test `validate_acme` applies, so a name left over
+/// from a removed domain does not stop the configuration from loading.
+fn drop_unhosted_acme_names(acme: &mut toml::Value, root: &toml::map::Map<String, toml::Value>) {
+	let domains: Vec<String> = root
+		.get("domains")
+		.and_then(toml::Value::as_array)
+		.into_iter()
+		.flatten()
+		.filter_map(toml::Value::as_str)
+		.map(str::to_string)
+		.collect();
+	let hostname = root
+		.get("hostname")
+		.and_then(toml::Value::as_str)
+		.unwrap_or_default();
+	let Some(names) = acme.get_mut("domains").and_then(toml::Value::as_array_mut) else {
+		return;
+	};
+	names.retain(|name| {
+		name.as_str().is_none_or(|name| {
+			name.eq_ignore_ascii_case(hostname)
+				|| domains
+					.iter()
+					.any(|domain| domain.eq_ignore_ascii_case(name))
+				|| crate::dns::names::is_public_name(name, &domains)
+		})
+	});
 }
 
 /// Recurse into a nested table without applying the managed-key

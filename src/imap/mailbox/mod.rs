@@ -7,11 +7,16 @@
 //! callers reach the type through the `crate::imap::mailbox` path
 //! the rest of the crate already uses.
 
+mod append;
 mod defaults;
 mod flag;
 mod hierarchy;
 pub(crate) mod journal;
 
+#[cfg(test)]
+pub(crate) use append::FAIL_SYNC;
+pub(crate) use append::{Arrival, Filing, append_filed, append_filed_unsynced};
+pub use append::{append, append_dated, appenduid, appenduids, remove_appended, sync_mailbox};
 pub(crate) use defaults::{ensure_defaults, ensure_defaults_with};
 
 pub use flag::{
@@ -23,12 +28,9 @@ use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 use crate::imap::changelog::{Change, Op};
-use crate::imap::internal_date::InternalDate;
 use crate::storage::MessageCrypto;
 use crate::util::mailbox_path;
-use crate::util::path_component::{
-	AccountName, AccountRoot, FixedDir, MailboxName, MessageExt, folders_dir, message_file,
-};
+use crate::util::path_component::{AccountName, AccountRoot, FixedDir, MailboxName, folders_dir};
 use crate::util::path_containment::contained_child;
 
 /// A snapshot of one mailbox at SELECT time. Sequence numbers are positions
@@ -58,6 +60,9 @@ pub struct Snapshot {
 	/// message. Sampled once at open in production; injected by [`open_at`]
 	/// so tests are deterministic.
 	pub(super) now: u64,
+	/// The flag changes of a command over many messages, open between
+	/// [`Snapshot::begin_flag_batch`] and [`Snapshot::end_flag_batch`].
+	pub(super) flag_batch: Option<Box<super::snapshot::FlagBatch>>,
 	/// Whether this snapshot came from the metadata index (fast path). Used by
 	/// tests to prove the index path is exercised and skips the sidecar reads.
 	#[cfg(test)]
@@ -196,6 +201,30 @@ pub fn delete(data_dir: &Path, account: &str, mailbox: &str) -> std::io::Result<
 	Ok(())
 }
 
+/// Whether the mailbox `mailbox` of `account` holds a message. A folder
+/// without a directory of its own is reported as holding none; the inbox is
+/// read from `<account_root>/new`.
+pub fn holds_messages(data_dir: &Path, account: &str, mailbox: &str) -> std::io::Result<bool> {
+	let mailbox = mailbox_path::canonical(mailbox);
+	let account_name = AccountName::new(account)?;
+	let Ok(name) = MailboxName::new(&mailbox) else {
+		return Ok(false);
+	};
+	let messages = match name {
+		MailboxName::Inbox => match name.messages_dir(&account_name, data_dir) {
+			Ok(messages) => messages,
+			Err(_) => return Ok(false),
+		},
+		MailboxName::Folder(_) => {
+			let Some(dir) = name.folder_dir(&account_name, data_dir).ok().flatten() else {
+				return Ok(false);
+			};
+			contained_child(&dir, "new")?
+		}
+	};
+	Ok(!journal::message_ids(data_dir, &messages).is_empty())
+}
+
 /// Rename a mailbox with every mailbox below it (RFC 9051 §6.3.6). INBOX
 /// cannot be renamed, and a mailbox cannot move into its own subtree.
 pub fn rename(data_dir: &Path, account: &str, from: &str, to: &str) -> std::io::Result<()> {
@@ -212,127 +241,72 @@ pub fn rename(data_dir: &Path, account: &str, from: &str, to: &str) -> std::io::
 /// not exactly the on-disk spelling of a valid name is not a mailbox. An
 /// account that is not a plain directory name has only INBOX.
 pub fn list(data_dir: &Path, account: &str) -> Vec<String> {
-	let mut names = vec!["INBOX".to_string()];
+	list_checked(data_dir, account).names
+}
+
+/// The mailboxes of an account, as [`list`] gives them, and what the listing
+/// could not read.
+pub struct Listing {
+	/// INBOX, then the folders sorted.
+	pub names: Vec<String>,
+	/// The links in the folders directory. They are not followed, so the
+	/// mailboxes behind them are not in `names`.
+	pub links: Vec<PathBuf>,
+	/// Why the folders directory could not be read in full. `names` then
+	/// holds the folders read before the error.
+	pub error: Option<std::io::Error>,
+}
+
+/// [`list`], keeping what it would otherwise drop: a folders directory that
+/// cannot be read, and the links in it. A folders directory that does not
+/// exist has no folders and is no error.
+pub fn list_checked(data_dir: &Path, account: &str) -> Listing {
+	let mut listing = Listing {
+		names: vec!["INBOX".to_string()],
+		links: Vec::new(),
+		error: None,
+	};
 	let Ok(account) = AccountName::new(account) else {
-		return names;
+		return listing;
 	};
-	let entries = folders_dir(&account, data_dir)
-		.and_then(|folders| crate::util::fs_walk::rooted::read_dir(data_dir, folders));
-	if let Ok(entries) = entries {
-		for entry in entries.flatten() {
-			if entry.file_type().is_ok_and(|kind| kind.is_dir())
-				&& let Some(name) = entry.file_name().to_str()
-				&& let Some(stored) = mailbox_path::stored_name(name)
-			{
-				names.push(stored);
+	let folders = match folders_dir(&account, data_dir) {
+		Ok(folders) => folders,
+		Err(error) => {
+			listing.error = Some(error);
+			return listing;
+		}
+	};
+	let mut entries = match crate::util::fs_walk::rooted::read_dir(data_dir, &folders) {
+		Ok(entries) => entries,
+		Err(error) => {
+			if !crate::util::fs_walk::absent(&folders, &error) {
+				listing.error = Some(error);
 			}
+			return listing;
 		}
-	}
-	names[1..].sort();
-	names
-}
-
-/// Append a message to a mailbox crash-safely, with flags, encoding the body
-/// through `crypto` at rest. Standalone because APPEND may target a mailbox that
-/// is not selected.
-pub fn append(
-	data_dir: &Path,
-	account: &str,
-	mailbox: &str,
-	flags: &[Flag],
-	data: &[u8],
-	crypto: &MessageCrypto,
-) -> std::io::Result<Uuid> {
-	append_dated(data_dir, account, mailbox, flags, None, data, crypto)
-}
-
-/// [`append`] with the INTERNALDATE an IMAP APPEND names or a COPY carries
-/// over. The instant is kept as the message file's modification time, which
-/// is where the scan reads INTERNALDATE from, and a zone other than UTC in a
-/// sidecar written before the message appears; `None` leaves it at the
-/// arrival time.
-pub fn append_dated(
-	data_dir: &Path,
-	account: &str,
-	mailbox: &str,
-	flags: &[Flag],
-	date: Option<InternalDate>,
-	data: &[u8],
-	crypto: &MessageCrypto,
-) -> std::io::Result<Uuid> {
-	let account = AccountName::new(account)?;
-	let mailbox = &*mailbox_path::canonical(mailbox);
-	let account_dir = MailboxName::new(mailbox)
-		.map_err(|_| std::io::Error::other("invalid mailbox name"))?
-		.messages_dir(&account, data_dir)?;
-	let tmp_dir = account.root(data_dir)?.child(FixedDir::Tmp)?;
-	let new_mailbox = !mailbox.eq_ignore_ascii_case("INBOX") && !account_dir.is_dir();
-	let mut changes = Vec::with_capacity(3);
-	if new_mailbox {
-		changes = hierarchy::create_superiors(data_dir, &account, mailbox)?;
-	}
-	std::fs::create_dir_all(&account_dir)?;
-	std::fs::create_dir_all(&tmp_dir)?;
-
-	let id = Uuid::now_v7();
-	let tmp = message_file(&tmp_dir, id, MessageExt::Eml)?;
-	std::fs::write(&tmp, &crypto.encode_for_account(account.as_str(), data)?)?;
-	if let Some(date) = date {
-		std::fs::File::options()
-			.write(true)
-			.open(&tmp)?
-			.set_modified(date.time)?;
-		super::internal_date::write_zone(&account_dir, id, date.zone)?;
-	}
-	// The flags file goes in first: the rename below is what makes the
-	// message visible, and a reader that sees it finds its flags in place.
-	if !flags.is_empty() {
-		super::flags::write_flags(&account_dir, id, flags)?;
-	}
-	if let Err(error) = std::fs::rename(&tmp, message_file(&account_dir, id, MessageExt::Eml)?) {
-		if !flags.is_empty() {
-			let _ = std::fs::remove_file(message_file(&account_dir, id, MessageExt::Flags)?);
-		}
-		return Err(error);
-	}
-	if new_mailbox {
-		changes.push(Change::mailbox(Op::Created, mailbox));
-	}
-	changes.push(Change::email(Op::Created, id));
-	changes.push(Change::mailbox(Op::Updated, mailbox));
-	journal::note(data_dir, &account, &changes);
-	Ok(id)
-}
-
-/// The `(UIDVALIDITY, UID)` assigned to an appended message, for the UIDPLUS
-/// `APPENDUID` response. `None` if the mailbox can no longer be opened or the
-/// message has already vanished.
-pub fn appenduid(data_dir: &Path, account: &str, mailbox: &str, id: Uuid) -> Option<(u32, u32)> {
-	// Only UIDs are read here, never a message body, so no key is needed.
-	let snapshot = Snapshot::open(data_dir, account, mailbox, &MessageCrypto::disabled()).ok()?;
-	let uid = snapshot.messages().find(|message| message.id == id)?.uid;
-	Some((snapshot.uid_validity(), uid))
-}
-
-/// Take back messages [`append`] stored in `mailbox`, by id: a multi-message
-/// write that stops half way calls this so the mailbox keeps none of the
-/// copies it had written. Ids that are no longer there are ignored.
-pub fn remove_appended(data_dir: &Path, account: &str, mailbox: &str, ids: &[Uuid]) {
-	if ids.is_empty() {
-		return;
-	}
-	let Ok(mut snapshot) = Snapshot::open(data_dir, account, mailbox, &MessageCrypto::disabled())
-	else {
-		return;
 	};
-	let uids: Vec<u32> = snapshot
-		.messages()
-		.filter(|message| ids.contains(&message.id))
-		.map(|message| message.uid)
-		.collect();
-	if let Err(error) = snapshot.remove_uids(&uids) {
-		tracing::warn!(%error, "cannot take back the copies of a failed multi-message write");
+	let mut folder_names = Vec::new();
+	for entry in &mut entries {
+		let entry = match entry {
+			Ok(entry) => entry,
+			Err(error) => {
+				if listing.error.is_none() {
+					listing.error = Some(error);
+				}
+				continue;
+			}
+		};
+		if entry.file_type().is_ok_and(|kind| kind.is_dir())
+			&& let Some(name) = entry.file_name().to_str()
+			&& let Some(stored) = mailbox_path::stored_name(name)
+		{
+			folder_names.push(stored);
+		}
 	}
+	folder_names.sort();
+	listing.names.extend(folder_names);
+	listing.links = entries.links().to_vec();
+	listing
 }
 
 /// The `(UIDVALIDITY, UID)` for the message in `mailbox` whose
@@ -345,9 +319,10 @@ pub fn appenduid_for_message_id(
 	account: &str,
 	mailbox: &str,
 	message_id: &str,
+	crypto: &MessageCrypto,
 ) -> Option<(u32, u32)> {
-	let snapshot = Snapshot::open(data_dir, account, mailbox, &MessageCrypto::disabled()).ok()?;
-	let uid = lookup_message_id_in_mailbox(data_dir, account, mailbox, message_id)
+	let snapshot = Snapshot::open(data_dir, account, mailbox, crypto).ok()?;
+	let uid = lookup_message_id_in_mailbox(data_dir, account, mailbox, message_id, crypto)
 		.ok()
 		.flatten()?;
 	// The UIDPLUS code requires UIDVALIDITY + UID; we already know
@@ -410,16 +385,18 @@ pub fn account_usage(data_dir: &Path, account: &str, crypto: &MessageCrypto) -> 
 /// Look up the UID of the message in `mailbox` whose `Message-ID:` header
 /// equals `message_id`. Returns `None` when the mailbox does not exist
 /// or no message matches; an empty `message_id` returns `None` without
-/// a scan. The bytes of the header are read lazily and compared byte for
-/// byte, so a CRLF-vs-LF mismatch between the writer and a follower would
-/// be detected and the caller would see `None`; the saver treats the
-/// absent UID as "unknown", which still de-duplicates through the
+/// a scan. Each message is decrypted with `crypto` before its header is
+/// compared, and one that cannot be opened is not a match. The header is
+/// compared byte for byte, so a CRLF-vs-LF mismatch between the writer and
+/// a follower would be detected and the caller would see `None`; the saver
+/// treats the absent UID as "unknown", which still de-duplicates through the
 /// Message-ID guard.
 pub fn lookup_message_id_in_mailbox(
 	data_dir: &Path,
 	account: &str,
 	mailbox: &str,
 	message_id: &str,
+	crypto: &MessageCrypto,
 ) -> std::io::Result<Option<u32>> {
 	if message_id.is_empty() {
 		return Ok(None);
@@ -439,7 +416,7 @@ pub fn lookup_message_id_in_mailbox(
 	if !dir.is_dir() {
 		return Ok(None);
 	}
-	let snapshot = match Snapshot::open(data_dir, account, mailbox, &MessageCrypto::disabled()) {
+	let snapshot = match Snapshot::open(data_dir, account, mailbox, crypto) {
 		Ok(snapshot) => snapshot,
 		Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
 		Err(error) => return Err(error),
@@ -447,9 +424,12 @@ pub fn lookup_message_id_in_mailbox(
 	let target = message_id.as_bytes().to_vec();
 	for message in snapshot.messages() {
 		let path = std::path::Path::new(&dir).join(format!("{}.eml", message.id));
-		let bytes = match std::fs::read(&path) {
-			Ok(bytes) => bytes,
+		let stored = match std::fs::read(&path) {
+			Ok(stored) => stored,
 			Err(_) => continue,
+		};
+		let Ok(bytes) = crypto.decode(&stored) else {
+			continue;
 		};
 		if message_id_in(&bytes, &target) {
 			return Ok(Some(message.uid));
@@ -465,9 +445,10 @@ pub fn lookup_message_id_in_sent(
 	data_dir: &Path,
 	account: &str,
 	message_id: &str,
+	crypto: &MessageCrypto,
 ) -> std::io::Result<Option<u32>> {
 	let sent = super::special_use::sent_folder(data_dir, account);
-	lookup_message_id_in_mailbox(data_dir, account, &sent, message_id)
+	lookup_message_id_in_mailbox(data_dir, account, &sent, message_id, crypto)
 }
 
 /// Whether `data` carries `Message-ID: <message_id>` in its header

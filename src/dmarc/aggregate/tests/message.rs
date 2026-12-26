@@ -28,6 +28,9 @@ fn sample_records() -> Vec<DeliveryRecord> {
 		published_policy: "reject".to_string(),
 		published_subdomain_policy: "reject".to_string(),
 		pct: 100,
+		spf_aligned: Some(true),
+		dkim_aligned: Some(true),
+		dkim_results: Vec::new(),
 	}]
 }
 

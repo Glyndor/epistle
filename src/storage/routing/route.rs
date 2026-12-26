@@ -2,6 +2,20 @@
 
 use super::*;
 use crate::smtp::sink::SubmitterId;
+use crate::storage::spool::{Staging, StoreOptions};
+
+/// How the message being routed reached this sink.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Route {
+	/// Mail from elsewhere, or a submission handled as it is accepted.
+	Submitted,
+	/// A report the server wrote.
+	Report,
+	/// A held submission at its release: the entry for its remote recipients
+	/// is staged before the local copies and queued later by the caller, and
+	/// a local copy already stored is not stored again.
+	Released,
+}
 
 impl SplitDelivery {
 	/// Queue `message` with `options`, writing next to `options.account` the
@@ -11,12 +25,51 @@ impl SplitDelivery {
 		&self,
 		message: &AcceptedMessage,
 		id: uuid::Uuid,
-		options: &crate::storage::spool::StoreOptions<'_>,
+		options: &StoreOptions<'_>,
 		submitter: SubmitterId,
 	) -> std::io::Result<uuid::Uuid> {
 		let account_id = options.account.and_then(|account| submitter.of(account));
 		self.outbound
 			.store_stamped(message, id, options, account_id)
+	}
+
+	/// Stage or queue the entry for the recipients that leave the server.
+	/// `message` holds those only.
+	fn queue_remote(
+		&self,
+		mut message: AcceptedMessage,
+		presigned: Option<Vec<u8>>,
+		(queue_id, submitter, route): (uuid::Uuid, SubmitterId, Route),
+		options: &StoreOptions<'_>,
+	) -> Result<(), SinkError> {
+		// With evidence the acceptance was recorded over the signed bytes
+		// already: queue exactly those, never a second signature.
+		match presigned {
+			Some(signed) => message.data = signed,
+			None => self.sign_outbound(&mut message),
+		}
+		self.queue_entry(&message, queue_id, options, submitter, route)
+			.map_err(|error| SinkError::Unavailable(error.to_string()))
+	}
+
+	/// [`store_attributed`](Self::store_attributed), stopping at the staged
+	/// entry for a release.
+	pub(super) fn queue_entry(
+		&self,
+		message: &AcceptedMessage,
+		id: uuid::Uuid,
+		options: &StoreOptions<'_>,
+		submitter: SubmitterId,
+		route: Route,
+	) -> std::io::Result<()> {
+		if route != Route::Released {
+			return self
+				.store_attributed(message, id, options, submitter)
+				.map(|_| ());
+		}
+		let account_id = options.account.and_then(|account| submitter.of(account));
+		self.outbound
+			.stage(Staging::Held, message, id, options, account_id)
 	}
 
 	/// Route `message`: local recipients to their mailboxes, the rest to the
@@ -41,7 +94,7 @@ impl SplitDelivery {
 			class,
 			presigned,
 			&mut None,
-			false,
+			Route::Submitted,
 		)
 	}
 
@@ -59,7 +112,7 @@ impl SplitDelivery {
 		(class, evidence): (crate::evidence::MailClass, Option<u32>),
 		presigned: Option<Vec<u8>>,
 		done: &mut Option<LocalDone>,
-		transport_recipients: bool,
+		route: Route,
 	) -> Result<(), SinkError> {
 		let (account, submitter) = match account {
 			Some((name, submitter)) => (Some(name), submitter),
@@ -83,7 +136,7 @@ impl SplitDelivery {
 			// A report the server wrote may be addressed to a sender that another
 			// server accepted with a long local part; a client's recipient keeps the
 			// strict 64-octet limit.
-			let parsed = if transport_recipients {
+			let parsed = if route == Route::Report {
 				Address::parse_transport(recipient)
 			} else {
 				Address::parse(recipient)
@@ -105,6 +158,34 @@ impl SplitDelivery {
 					));
 				}
 			}
+		}
+
+		// The acceptance was recorded before routing: the queue entry
+		// only has to say so, so its outcomes are recorded too.
+		let recorded = |_: &[u8]| Ok(());
+		let remote_options = StoreOptions {
+			account,
+			extra,
+			owner: owner.as_deref(),
+			class,
+			evidence: evidence.map(|_| &recorded as &dyn Fn(&[u8]) -> std::io::Result<()>),
+			retain_days: evidence.unwrap_or(0),
+		};
+		let has_remote = !remote.is_empty();
+		let mut presigned = presigned;
+		// At a release the remote entry is staged first: whatever fails or
+		// stops after a local copy is stored, the entry is already on disk.
+		if route == Route::Released && has_remote {
+			let outbound_message = AcceptedMessage {
+				recipients: std::mem::take(&mut remote),
+				..message.clone()
+			};
+			self.queue_remote(
+				outbound_message,
+				presigned.take(),
+				(queue_id, submitter, route),
+				&remote_options,
+			)?;
 		}
 
 		if !local.is_empty() {
@@ -129,14 +210,19 @@ impl SplitDelivery {
 			let same_owner = owner == local_owner;
 			let inherited_account = if same_owner { account } else { None };
 			let inherited_extra = if same_owner { extra } else { &no_extra };
-			let delivered = match self
+			let released = (route == Route::Released).then_some(queue_id);
+			let stored = self
 				.local
-				.deliver_routed(&local_message, mailbox.as_deref())
-			{
+				.deliver_routed_as(&local_message, mailbox.as_deref(), released);
+			let delivered = match stored {
 				Ok(delivered) => delivered,
-				Err(SinkError::MailboxFull(_)) if !remote.is_empty() || !srs_returns.is_empty() => {
+				Err(SinkError::MailboxFull(_)) if has_remote || !srs_returns.is_empty() => {
 					crate::storage::delivery::Delivered {
 						over_quota: local_message.recipients.clone(),
+						refused: vec![crate::storage::delivery::Refusal {
+							recipients: local_message.recipients.clone(),
+							reason: None,
+						}],
 						..Default::default()
 					}
 				}
@@ -144,19 +230,24 @@ impl SplitDelivery {
 			};
 			*done = Some(LocalDone {
 				recipients: local_message.recipients.clone(),
-				reject: delivered.reject.clone(),
+				refused: delivered.refused.clone(),
 			});
-			// Notify the webhook for messages that actually landed (not rejected).
-			if delivered.reject.is_none()
-				&& let Some(webhook) = &self.webhook
-			{
+			// Notify the webhook for messages that actually landed: every recipient
+			// except those that were not stored, by a rule of theirs or a full mailbox.
+			if let Some(webhook) = &self.webhook {
 				for recipient in &local_message.recipients {
+					if was_refused(&delivered.refused, recipient) {
+						continue;
+					}
 					let webhook = webhook.clone();
 					let event = Self::message_event(recipient, &local_message);
 					tokio::spawn(async move { webhook.notify(&event).await });
 				}
 			}
-			if let Some(reason) = delivered.reject {
+			// One failure report per reason, naming only the recipients that reason refused.
+			for (reason, rejected) in
+				rejections_by_reason(&delivered.refused, &local_message.recipients)
+			{
 				if let Some(metrics) = &self.metrics {
 					metrics.sieve_rejected();
 				}
@@ -167,13 +258,11 @@ impl SplitDelivery {
 					.map(|(_, domain)| domain.to_string())
 					.unwrap_or_else(|| "localhost".to_string());
 				// Recipients with NOTIFY=NEVER (RFC 3461) get no failure DSN.
-				let dsn_recipients: Vec<String> = local_message
-					.recipients
-					.iter()
+				let dsn_recipients: Vec<String> = rejected
+					.into_iter()
 					.filter(|r| !local_message.no_dsn.contains(r))
-					.cloned()
 					.collect();
-				if let Some(bounce) = (!dsn_recipients.is_empty())
+				if let Some(mut bounce) = (!dsn_recipients.is_empty())
 					.then(|| {
 						crate::queue::bounce::build(
 							&hostname,
@@ -188,10 +277,11 @@ impl SplitDelivery {
 					})
 					.flatten()
 				{
+					self.sign_outbound(&mut bounce);
 					self.store_attributed(
 						&bounce,
 						uuid::Uuid::now_v7(),
-						&crate::storage::spool::StoreOptions {
+						&StoreOptions {
 							account: inherited_account,
 							extra: inherited_extra,
 							owner: local_owner.as_deref(),
@@ -208,7 +298,8 @@ impl SplitDelivery {
 				.over_quota
 				.iter()
 				.filter(|recipient| {
-					!local_message.no_dsn.contains(recipient)
+					!delivered.unanswered.contains(recipient)
+						&& !local_message.no_dsn.contains(recipient)
 						&& !local_message.recipients.iter().any(|original| {
 							local_message.no_dsn.contains(original)
 								&& Address::parse(original)
@@ -232,14 +323,14 @@ impl SplitDelivery {
 					hostname,
 					&message.reverse_path,
 					&full,
-					"552 5.2.2 mailbox full",
+					MAILBOX_FULL_REPLY,
 					&message.data,
 					std::time::SystemTime::now(),
 					self.identification.system_auto_submitted,
 					self.identification.system_auto_response_suppress,
 				) {
 				// A report failure does not repeat copies already delivered.
-				if let Err(error) = self.store_outbound(&report, local_owner.as_deref()) {
+				if let Err(error) = self.store_report(report, local_owner.as_deref()) {
 					tracing::warn!(%error, "mailbox-full report not queued");
 				}
 			}
@@ -250,7 +341,7 @@ impl SplitDelivery {
 				self.store_attributed(
 					&reply,
 					uuid::Uuid::now_v7(),
-					&crate::storage::spool::StoreOptions {
+					&StoreOptions {
 						account: inherited_account,
 						extra: inherited_extra,
 						owner: local_owner.as_deref(),
@@ -268,11 +359,13 @@ impl SplitDelivery {
 		}
 		// Forward SRS-return (bounce) messages back to the original senders.
 		for (original, hosted) in srs_returns {
+			// The copy keeps the REQUIRETLS requirement of the bounce, as a
+			// forward keeps the one of the message it forwards.
 			let returned = AcceptedMessage {
 				reverse_path: message.reverse_path.clone(),
 				recipients: vec![original],
 				data: message.data.clone(),
-				require_tls: false,
+				require_tls: message.require_tls,
 				mailbox: None,
 				tlsrpt_verified: false,
 				sender_verified: false,
@@ -287,7 +380,7 @@ impl SplitDelivery {
 			// account's attribution or application ids.
 			let no_extra = BTreeMap::new();
 			let same_owner = owner == returned_owner;
-			let options = crate::storage::spool::StoreOptions {
+			let options = StoreOptions {
 				account: if same_owner { account } else { None },
 				extra: if same_owner { extra } else { &no_extra },
 				owner: returned_owner.as_deref(),
@@ -299,29 +392,16 @@ impl SplitDelivery {
 				.map_err(|error| SinkError::Unavailable(error.to_string()))?;
 		}
 		if !remote.is_empty() {
-			let mut outbound_message = AcceptedMessage {
+			let outbound_message = AcceptedMessage {
 				recipients: remote,
 				..message
 			};
-			// With evidence the acceptance was recorded over the signed bytes
-			// already: queue exactly those, never a second signature.
-			match presigned {
-				Some(signed) => outbound_message.data = signed,
-				None => self.sign_outbound(&mut outbound_message),
-			}
-			// The acceptance was recorded before routing: the queue entry
-			// only has to say so, so its outcomes are recorded too.
-			let recorded = |_: &[u8]| Ok(());
-			let options = crate::storage::spool::StoreOptions {
-				account,
-				extra,
-				owner: owner.as_deref(),
-				class,
-				evidence: evidence.map(|_| &recorded as &dyn Fn(&[u8]) -> std::io::Result<()>),
-				retain_days: evidence.unwrap_or(0),
-			};
-			self.store_attributed(&outbound_message, queue_id, &options, submitter)
-				.map_err(|error| SinkError::Unavailable(error.to_string()))?;
+			self.queue_remote(
+				outbound_message,
+				presigned,
+				(queue_id, submitter, route),
+				&remote_options,
+			)?;
 		}
 		Ok(())
 	}

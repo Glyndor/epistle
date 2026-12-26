@@ -120,7 +120,8 @@ fn lex_all(chars: &[char], located: &mut Located, start: &mut usize) -> Result<(
 			':' => located.tokens.push(lex_tag(chars, &mut pos)),
 			c if c.is_ascii_digit() => located.tokens.push(lex_number(chars, &mut pos)?),
 			c if is_identifier_start(c) => {
-				let ident = lex_identifier(chars, &mut pos);
+				// Identifiers are not case-sensitive (RFC 5228 section 2.1).
+				let ident = lex_identifier(chars, &mut pos).to_ascii_lowercase();
 				// `text:` introduces a multi-line string.
 				if ident == "text" && chars.get(pos) == Some(&':') {
 					pos += 1;
@@ -162,7 +163,7 @@ fn lex_identifier(chars: &[char], pos: &mut usize) -> String {
 
 fn lex_tag(chars: &[char], pos: &mut usize) -> Token {
 	*pos += 1; // skip ':'
-	Token::Tag(lex_identifier(chars, pos))
+	Token::Tag(lex_identifier(chars, pos).to_ascii_lowercase())
 }
 
 fn lex_number(chars: &[char], pos: &mut usize) -> Result<Token, LexError> {

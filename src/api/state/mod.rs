@@ -68,6 +68,9 @@ struct Inner {
 	/// Requests waiting for the gate; past [`MAX_ARGON2_QUEUE`] they are refused.
 	argon2_waiting: std::sync::Mutex<auth_queue::QueueSlots>,
 	argon2_queue_max: usize,
+	/// The places the password derivations of the account writes take, so a
+	/// burst of them cannot hold every worker. See [`auth::PasswordGate`].
+	password_gate: auth::PasswordGate,
 	/// Test-only: argon2 runs started, running now, and the most at once.
 	#[cfg(test)]
 	argon2_stats: [std::sync::atomic::AtomicUsize; 3],
@@ -104,6 +107,9 @@ struct Inner {
 	/// JMAP work in flight per caller and kind (event-source streams, API
 	/// requests, uploads), so one credential cannot hold more than its limits.
 	caller_slots: Arc<std::sync::Mutex<std::collections::HashMap<String, usize>>>,
+	/// The turns of the `/set` calls under way, per account
+	/// ([`crate::api::jmap::set_lock`]).
+	set_locks: Arc<crate::api::jmap::set_lock::SetLocks>,
 	/// At-rest crypto for stored message bodies and uploaded blobs.
 	crypto: MessageCrypto,
 	/// The built-in OAuth 2.0 authorization server, present only when a signing
@@ -147,6 +153,10 @@ struct Inner {
 	/// the deliveries handler turns that into a `404` so the caller is
 	/// not silently handed an empty page.
 	delivery_log_days: u64,
+	/// Retention window in days for expunged messages (`[storage]
+	/// deleted_retention_days`). `0` (the default) deletes a destroyed message
+	/// at once; any positive value archives it instead.
+	deleted_retention_days: u64,
 	/// Optional advisory webhook used for queue cancellation events.
 	webhook: Option<Arc<crate::webhook::Webhook>>,
 	/// Per-instance message-size cap, applied consistently to SMTP
@@ -222,6 +232,7 @@ pub use bearer::require_bearer_token;
 mod auth_queue;
 
 mod auth;
+pub(crate) use auth::{DeriveError, PASSWORD_BUSY_RETRY_SECS};
 
 mod bayes;
 

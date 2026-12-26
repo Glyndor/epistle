@@ -2,6 +2,7 @@
 //! test-process stubs the integration suite also includes by path.
 
 pub(crate) mod accounts;
+pub(crate) mod admission;
 #[path = "../../tests/common/executable.rs"]
 pub(crate) mod executable;
 pub(crate) mod fixtures;

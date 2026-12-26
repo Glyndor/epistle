@@ -130,6 +130,7 @@ fn a_vacation_reply_has_the_documented_headers() {
 		from_name: None,
 		user_address: "me@example.org",
 		html_body: None,
+		entity_headers: None,
 	};
 	let original = Original {
 		subject: Some("hello"),
@@ -140,6 +141,36 @@ fn a_vacation_reply_has_the_documented_headers() {
 		.expect("a reply");
 	assert!(message.reverse_path.is_empty());
 	expect("Vacation reply", &message.data, &[]);
+}
+
+#[test]
+fn a_vacation_reply_with_a_mime_reason_carries_the_entity_headers_and_body() {
+	// RFC 5230 section 4.2: the reason is an entity; its kept header fields are
+	// written before its body, and no plain-text part is added.
+	let fields = vec!["Content-Type: text/html; charset=utf-8".to_string()];
+	let vacation = Vacation {
+		reason: "<p>Away.</p>",
+		subject: None,
+		from: None,
+		from_name: None,
+		user_address: "me@example.org",
+		html_body: None,
+		entity_headers: Some(&fields),
+	};
+	let original = Original {
+		subject: Some("hello"),
+		message_id: None,
+		references: None,
+	};
+	let message = vacation::build_response(&vacation, "sender@example.net", &original, now())
+		.expect("a reply");
+	let text = String::from_utf8_lossy(&message.data);
+	assert!(
+		text.contains("\r\nContent-Type: text/html; charset=utf-8\r\n"),
+		"{text}"
+	);
+	assert!(text.contains("\r\n\r\n<p>Away.</p>"), "{text}");
+	assert!(!text.contains("text/plain"), "{text}");
 }
 
 #[test]

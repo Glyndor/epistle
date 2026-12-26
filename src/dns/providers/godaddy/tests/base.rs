@@ -229,3 +229,4 @@ pub(in super::super) fn txt(name: &str, value: &str) -> DnsRecord {
 mod errors;
 mod listing;
 mod upsert;
+mod zone_scope;

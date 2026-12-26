@@ -125,7 +125,10 @@ fn temporary_dns_is_visible_in_both_crypto_apis() {
 	assert_eq!(seal_result(message(name), dns), (TempError, 1));
 	let mut dns = Dns::arc(name);
 	dns.temporary = true;
-	assert_eq!(arc(message(name), dns), (ChainValidation::Fail, 1));
+	// Two lookups: the signature of the newest instance, and the seal of the
+	// one instance. A temporary failure of the first no longer ends the walk,
+	// so the seal is looked up too before the chain is reported unknown.
+	assert_eq!(arc(message(name), dns), (ChainValidation::Fail, 2));
 }
 
 #[test]

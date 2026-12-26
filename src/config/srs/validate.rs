@@ -6,16 +6,37 @@ use std::collections::{HashMap, HashSet};
 
 use crate::config::{Config, ConfigError};
 
-/// Shortest secret an `[[srs_domain]]` entry may carry. `epistle` writes 43
-/// characters; this only turns away a placeholder.
-const MIN_SECRET_LEN: usize = 16;
+/// Shortest secret an `[[srs_domain]]` entry or `srs_secret` may carry.
+/// `epistle` writes 43 characters; this only turns away a placeholder.
+pub(in crate::config) const MIN_SECRET_LEN: usize = 16;
 
 impl Config {
 	/// Check the SRS secrets against the hosted domains and the accounts that
 	/// forward.
 	pub(in crate::config) fn validate_srs(&self) -> Result<(), ConfigError> {
+		self.validate_srs_global()?;
 		self.validate_srs_domains()?;
 		self.validate_srs_coverage()
+	}
+
+	/// The server-wide secret, when one is set, is as long as a domain's: an
+	/// empty or short key lets anyone compute the signature of an address.
+	fn validate_srs_global(&self) -> Result<(), ConfigError> {
+		let Some(secret) = &self.srs_secret else {
+			return Ok(());
+		};
+		if secret.len() >= MIN_SECRET_LEN || self.kept_short_srs_secret {
+			return Ok(());
+		}
+		let reason = if secret.is_empty() {
+			"is empty, so SRS would sign with a key anyone can compute"
+		} else {
+			"is shorter than the minimum, so a key that short can be guessed"
+		};
+		Err(ConfigError::Invalid(format!(
+			"`srs_secret` {reason}: use a secret of at least {MIN_SECRET_LEN} characters, \
+			 the same minimum as an [[srs_domain]] secret"
+		)))
 	}
 
 	/// The entries name hosted domains once and keep their secrets apart.

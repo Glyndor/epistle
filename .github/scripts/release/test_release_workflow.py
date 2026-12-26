@@ -176,6 +176,23 @@ class TheCommit(unittest.TestCase):
         self.assertIn("^v(0|[1-9][0-9]*)", first)
         self.assertIn('[[ "$TAG" =~ $pattern ]]', first)
 
+    def test_a_prerelease_tag_is_refused_with_the_reason_and_a_final_tag_passes(self):
+        first = jobs()["verify"]["steps"][0]["run"]
+        for tag in ("v1.2.3-rc.1", "v1.2.3-beta", "v1.2.3-"):
+            code, out = sh(first, TAG=tag)
+            self.assertEqual(code, 1, tag)
+            self.assertIn("this project does not publish prereleases", out, tag)
+        for tag in ("v1.2.3", "v10.0.0"):
+            self.assertEqual(sh(first, TAG=tag)[0], 0, tag)
+
+    def test_a_tag_of_another_shape_is_refused_as_a_bad_tag_and_never_named_a_prerelease(self):
+        first = jobs()["verify"]["steps"][0]["run"]
+        for tag in ("v1.2-3", "v1.2.3.4", "v01.2.3", "v1.2.3+build"):
+            code, out = sh(first, TAG=tag)
+            self.assertEqual(code, 1, tag)
+            self.assertIn(f"{tag} is not a release tag of the form vMAJOR.MINOR.PATCH", out, tag)
+            self.assertNotIn("prerelease", out, tag)
+
     def test_every_job_that_builds_checks_out_the_verified_commit_and_none_of_them_uses_a_cache(self):
         for name in ("build-deb", "image-build"):
             checkout = next(s for s in jobs()[name]["steps"] if "actions/checkout" in s.get("uses", ""))

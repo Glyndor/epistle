@@ -3,12 +3,22 @@
 use mail_parser::{Message, MessagePart, PartFlags};
 use serde_json::{Map, Value, json};
 
+/// Most body octets one `Email/get` call returns across all its messages and
+/// parts. A value the call has no room left for is cut and marked
+/// `isTruncated`. The cap bounds the reply only: every message the call names
+/// is still read and parsed, and every selected value is still decoded before
+/// it is cut.
+pub(crate) const MAX_BODY_OCTETS_PER_CALL: usize = 8 * 1024 * 1024;
+
+/// The body values of `message` that `args` asks for. `budget` is the octets
+/// the call has left; every value taken is subtracted from it.
 pub(super) fn body_values(
 	message: &Message<'_>,
 	tree: &Value,
 	text: &[&Value],
 	html: &[&Value],
 	args: &Value,
+	budget: &mut usize,
 ) -> Value {
 	let mut selected = Vec::new();
 	if args["fetchAllBodyValues"] == true {
@@ -41,9 +51,15 @@ pub(super) fn body_values(
 			continue;
 		};
 		let (mut content, encoding_problem) = decoded_text(part);
-		let truncated = max_bytes > 0 && content.len() > max_bytes;
+		// The client's own limit, when it gives one, applies inside the
+		// room the call has left.
+		let limit = match max_bytes {
+			0 => *budget,
+			client => client.min(*budget),
+		};
+		let truncated = content.len() > limit;
 		if truncated {
-			let mut end = max_bytes;
+			let mut end = limit;
 			while !content.is_char_boundary(end) {
 				end -= 1;
 			}
@@ -57,6 +73,7 @@ pub(super) fn body_values(
 			}
 			content.truncate(end);
 		}
+		*budget -= content.len();
 		result.insert(
 			id.to_owned(),
 			json!({"value":content,

@@ -101,6 +101,7 @@ fn check_password(password: &str) -> Result<(), ApiError> {
 
 pub async fn create(
 	State(state): State<ApiState>,
+	Extension(client_ip): Extension<ClientIp>,
 	Extension(auth): Extension<MatchedAuth>,
 	Json(request): Json<CreateAccount>,
 ) -> Result<Json<Created>, ApiError> {
@@ -140,16 +141,17 @@ pub async fn create(
 		.store()
 		.password_policy()
 		.prepare(&request.password)
-		.map_err(|rejection| ApiError::invalid_input(rejection.message()))?;
-	let password_hash =
-		crate::smtp::auth::hash_password(prepared.as_ref()).map_err(|_| ApiError::internal())?;
+		.map_err(|rejection| ApiError::invalid_input(rejection.message()))?
+		.into_owned();
+	let scram = state.store().scram_enabled();
+	let (password_hash, scram) = state.derive_password(prepared, scram).await?;
 	let name = crate::directory_store::account_name(&request.name);
 	let addresses = request.addresses.clone();
 	let account = DynamicAccount {
 		name: name.clone(),
 		addresses: request.addresses,
 		password_hash,
-		scram: derive_scram(prepared.as_ref(), state.store())?,
+		scram,
 		totp_secret: None,
 		disabled: false,
 		quota_bytes: None,
@@ -178,6 +180,10 @@ pub async fn create(
 			},
 		)
 		.map_err(store_error)?;
+	// The password the account is born with is a credential change, so it
+	// leaves the same line a later password change does.
+	audit::log_privilege_change(AuditEvent::AccountCreated, &name, client_ip.0);
+	audit::log_privilege_change(AuditEvent::PasswordReset, &name, client_ip.0);
 	Ok(Json(Created { created: name }))
 }
 
@@ -279,18 +285,18 @@ pub async fn set_password(
 		return Err(ApiError::forbidden(CREDENTIALS_OR_NAME));
 	}
 	check_password(&request.password)?;
-	// The policy's `prepare` runs both the hash and the SCRAM derive on the
-	// same canonical bytes, so the stored argon2id PHC and the verifier
-	// agree at verify-time regardless of which keyboard the candidate
-	// came from.
+	// The policy's `prepare` canonicalises the candidate, and the hash and the
+	// SCRAM derive are both made from those same bytes, so the stored argon2id
+	// PHC and the verifier agree at verify-time regardless of which keyboard
+	// the candidate came from.
 	let prepared = state
 		.store()
 		.password_policy()
 		.prepare(&request.password)
-		.map_err(|rejection| ApiError::invalid_input(rejection.message()))?;
-	let hash =
-		crate::smtp::auth::hash_password(prepared.as_ref()).map_err(|_| ApiError::internal())?;
-	let scram = derive_scram(prepared.as_ref(), state.store())?;
+		.map_err(|rejection| ApiError::invalid_input(rejection.message()))?
+		.into_owned();
+	let scram_enabled = state.store().scram_enabled();
+	let (hash, scram) = state.derive_password(prepared, scram_enabled).await?;
 	// The reach was checked before the key derivations; the key is read again
 	// and asked about the account as it is when the password is written.
 	state
@@ -308,32 +314,6 @@ pub async fn set_password(
 		.map_err(store_error)?;
 	audit::log_privilege_change(AuditEvent::PasswordReset, &name, client_ip.0);
 	Ok(Json(PasswordChanged { updated: name }))
-}
-
-/// Derive SCRAM-SHA-256 credentials from a plaintext password with a fresh
-/// random salt. `None` when SCRAM is disabled via `[auth] scram = false`:
-/// the password mutator passes that `None` to [`AccountStore::set_password_hash`]
-/// so an existing verifier is removed on the next password change. Fails
-/// closed if the CSPRNG cannot produce a salt rather than storing a
-/// predictable one.
-fn derive_scram(
-	password: &str,
-	store: &crate::directory_store::AccountStore,
-) -> Result<Option<crate::smtp::scram::ScramStored>, ApiError> {
-	if !store.scram_enabled() {
-		return Ok(None);
-	}
-	// Apply the runtime password policy (NFKC under
-	// `[auth] unicode_passwords`, no-op under the default) so the SCRAM
-	// verifier is derived from the same bytes a SCRAM-SHA-256 client
-	// computes after its own SASLprep step.
-	let prepared = store
-		.password_policy()
-		.prepare(password)
-		.map_err(|rejection| ApiError::invalid_input(rejection.message()))?;
-	crate::smtp::scram::ScramStored::with_fresh_salt(prepared.as_ref())
-		.map(Some)
-		.ok_or_else(ApiError::internal)
 }
 
 /// The enrolled TOTP secret and its `otpauth://` provisioning URI.

@@ -65,6 +65,7 @@ pub struct SignatureError(pub String);
 
 /// The most tags a signature may carry before it is refused.
 const MAX_TAGS: usize = 64;
+const MAX_DNS_NAME_BYTES: usize = 253;
 
 /// The most names a `h=` tag may list.
 ///
@@ -124,8 +125,8 @@ pub fn parse(value: &str) -> Result<Signature, SignatureError> {
 					}
 				});
 			}
-			"d" => domain = Some(compact.to_ascii_lowercase()),
-			"s" => selector = Some(compact.to_ascii_lowercase()),
+			"d" => domain = Some(host_name(compact.to_ascii_lowercase(), "d")?),
+			"s" => selector = Some(host_name(compact.to_ascii_lowercase(), "s")?),
 			"h" => {
 				// The list is read with a budget: past it the signature is
 				// refused, and the names after the budget are never held
@@ -202,6 +203,45 @@ pub fn parse(value: &str) -> Result<Signature, SignatureError> {
 		expiration,
 		identity,
 	})
+}
+
+/// A `d=` or `s=` value names a DNS name, and it is written into the
+/// results: anything that is not a DNS name makes the signature unusable.
+/// A selector may carry `_` (RFC 6376 section 3.1), as in `mail_2024`.
+fn host_name(value: String, tag: &str) -> Result<String, SignatureError> {
+	if is_dns_name(&value) {
+		Ok(value)
+	} else {
+		Err(SignatureError(format!("{tag}= is not a host name")))
+	}
+}
+
+/// Whether `value` is dot-separated labels of ASCII letters, digits,
+/// hyphens and underscores, each 1 to 63 bytes, 253 bytes in all.
+fn is_dns_name(value: &str) -> bool {
+	!value.is_empty()
+		&& value.len() <= MAX_DNS_NAME_BYTES
+		&& value.split('.').all(|label| {
+			(1..=63).contains(&label.len())
+				&& label
+					.bytes()
+					.all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+		})
+}
+
+/// Remove the value of the `b=` tag from a `DKIM-Signature` value, keeping
+/// the tag: the bytes run up to and including its `=` (RFC 6376 section 3.7).
+/// The tag name is what precedes the first `=` of a tag, white space around
+/// it included, so `b =` and `b\r\n\t=` are stripped as well.
+pub(crate) fn strip_b(value: &str) -> String {
+	value
+		.split(';')
+		.map(|tag| match tag.split_once('=') {
+			Some((name, _)) if name.trim() == "b" => tag[..name.len() + 1].to_string(),
+			_ => tag.to_string(),
+		})
+		.collect::<Vec<_>>()
+		.join(";")
 }
 
 fn parse_canon(text: &str) -> Result<Canon, SignatureError> {

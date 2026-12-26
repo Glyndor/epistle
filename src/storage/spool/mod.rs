@@ -19,7 +19,7 @@ mod durability;
 pub(super) use durability::sync_dir;
 use durability::sync_dir_of;
 mod permissions;
-pub(super) use permissions::write_sync;
+pub(crate) use permissions::write_sync;
 use permissions::{FILE_MODE, audit_permissions, count_loose_permissions, create_spool_dir};
 mod recipients;
 pub use recipients::{RecipientState, RecipientStatus};
@@ -28,6 +28,8 @@ mod envelope_io;
 mod fill;
 mod page;
 pub use page::Listed;
+mod staged;
+pub(crate) use staged::Staging;
 mod store;
 use envelope::LAST_ERROR_MAX;
 pub use envelope::{Envelope, PendingOutcome};
@@ -296,8 +298,13 @@ impl FsSpool {
 		work: impl FnOnce() -> std::io::Result<T>,
 	) -> std::io::Result<T> {
 		let _guard = self.lock()?;
-		for ext in [MessageExt::Json, MessageExt::Eml] {
-			match fs::symlink_metadata(self.entry_file(SpoolDir::New, id, ext)?) {
+		for path in [
+			self.entry_file(SpoolDir::New, id, MessageExt::Json)?,
+			self.entry_file(SpoolDir::New, id, MessageExt::Eml)?,
+			// A held entry that is staged is about to be queued.
+			self.staged_file(Staging::Held, id, MessageExt::Json)?,
+		] {
+			match fs::symlink_metadata(path) {
 				Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
 				Err(error) => return Err(error),
 				Ok(_) => {
@@ -380,14 +387,12 @@ impl FsSpool {
 	}
 }
 
-impl MessageSink for FsSpool {
-	fn deliver(&self, message: AcceptedMessage) -> Result<(), SinkError> {
-		self.submit(message, Uuid::now_v7(), "", &Submission::default())
-	}
-
-	fn submit(
+impl FsSpool {
+	/// Stage the entry of a submission by `account` under `queue_id`.
+	fn stage_submission(
 		&self,
-		message: AcceptedMessage,
+		staging: Staging,
+		message: &AcceptedMessage,
 		queue_id: Uuid,
 		account: &str,
 		submission: &Submission,
@@ -411,14 +416,64 @@ impl MessageSink for FsSpool {
 			evidence: None,
 			retain_days: 0,
 		};
-		self.store_stamped(
-			&message,
+		self.stage(
+			staging,
+			message,
 			queue_id,
 			&options,
 			submission.account_id.of(account),
 		)
-		.map(|_| ())
-		.map_err(|error| SinkError::Unavailable(error.to_string()))
+		.map_err(unavailable)
+	}
+}
+
+fn unavailable(error: std::io::Error) -> SinkError {
+	SinkError::Unavailable(error.to_string())
+}
+
+impl MessageSink for FsSpool {
+	fn deliver(&self, message: AcceptedMessage) -> Result<(), SinkError> {
+		self.submit(message, Uuid::now_v7(), "", &Submission::default())
+	}
+
+	fn submit(
+		&self,
+		message: AcceptedMessage,
+		queue_id: Uuid,
+		account: &str,
+		submission: &Submission,
+	) -> Result<(), SinkError> {
+		self.stage_submission(Staging::Transit, &message, queue_id, account, submission)?;
+		self.publish(Staging::Transit, queue_id)
+			.map_err(unavailable)
+	}
+
+	fn submit_released(
+		&self,
+		message: AcceptedMessage,
+		queue_id: Uuid,
+		account: &str,
+		submission: &Submission,
+		_: &mut Vec<String>,
+	) -> Result<(), SinkError> {
+		self.discard_held(queue_id).map_err(unavailable)?;
+		self.stage_submission(Staging::Held, &message, queue_id, account, submission)
+	}
+
+	fn publish_released(&self, queue_id: Uuid) -> Result<(), SinkError> {
+		self.publish(Staging::Held, queue_id).map_err(unavailable)
+	}
+
+	fn discard_released(&self, queue_id: Uuid) -> Result<(), SinkError> {
+		self.discard_held(queue_id).map_err(unavailable)
+	}
+
+	fn sweep_released(
+		&self,
+		claimed: &[Uuid],
+		before: std::time::SystemTime,
+	) -> Result<usize, SinkError> {
+		self.sweep_held(claimed, before).map_err(unavailable)
 	}
 }
 

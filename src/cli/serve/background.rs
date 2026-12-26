@@ -1,0 +1,69 @@
+//! The tasks that run beside the listeners. `serve` starts them once the
+//! privileges are dropped: they write under the data directory, and a file
+//! root makes there is one the service user cannot open.
+
+use std::sync::Arc;
+
+use super::{ServeRole, evidence, tasks};
+use crate::config::Config;
+
+pub(super) struct Inputs<'a> {
+	pub config: &'a Config,
+	pub role: ServeRole,
+	pub crypto: &'a crate::storage::MessageCrypto,
+	pub sink: &'a Arc<dyn crate::smtp::sink::MessageSink>,
+	pub spf_dns: &'a Arc<dyn crate::spf::DnsLookup>,
+	pub metrics: &'a Arc<crate::metrics::Metrics>,
+	pub webhook: &'a Option<Arc<crate::webhook::Webhook>>,
+	/// The DKIM rotations, made before the drop.
+	pub rotations: Vec<tasks::Rotation>,
+	pub evidence: &'a mut evidence::Evidence,
+	pub reputation_pool: &'a Option<sqlx::PgPool>,
+	pub known_network_window_secs: u64,
+	/// The state of the API listeners, when there is one.
+	pub api_state: &'a Option<crate::api::ApiState>,
+}
+
+pub(super) fn spawn(inputs: Inputs<'_>) -> std::io::Result<()> {
+	let Inputs {
+		config,
+		role,
+		crypto,
+		sink,
+		spf_dns,
+		metrics,
+		webhook,
+		rotations,
+		evidence,
+		reputation_pool,
+		known_network_window_secs,
+		api_state,
+	} = inputs;
+	evidence::spawn(evidence.tasks.take());
+	tasks::spawn_dmarc_flush(config, Arc::clone(spf_dns), Arc::clone(sink))?;
+	tasks::spawn_tlsrpt_reports(config, Arc::clone(spf_dns), Arc::clone(sink))?;
+	for rotation in rotations {
+		tokio::spawn(rotation);
+	}
+	if role.writes_dns() {
+		tasks::dns_reconcile::spawn(config);
+	}
+	tasks::spawn_alert_engine(
+		config,
+		Arc::clone(metrics),
+		webhook.as_ref().map(Arc::clone),
+		Arc::new(crate::storage::FsSpool::open_with_crypto(
+			&config.data_dir,
+			crypto.clone(),
+		)?),
+	);
+	if role != ServeRole::Certs {
+		tasks::spawn_own_ip_blocklist(config, Arc::clone(metrics));
+	}
+	tasks::spawn_storage_maintenance(config, evidence.service.time(), crypto.clone());
+	tasks::spawn_ban_sweep(reputation_pool.clone(), known_network_window_secs);
+	if let Some(state) = api_state {
+		tasks::spawn_remote_blob_upkeep(state.clone());
+	}
+	Ok(())
+}

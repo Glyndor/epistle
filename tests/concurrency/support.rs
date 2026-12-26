@@ -18,6 +18,8 @@ use super::wire;
 
 pub const SEED: u64 = 0x1426_cc01_5eed_0064;
 pub const DEADLINE: Duration = Duration::from_secs(60);
+/// The longest wait for a held run to reach the state the other run needs.
+pub const CASE_BUDGET: Duration = Duration::from_secs(20);
 pub const TASKS: usize = 64;
 pub type TlsStream = tokio_rustls::client::TlsStream<TcpStream>;
 

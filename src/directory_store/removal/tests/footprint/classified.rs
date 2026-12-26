@@ -164,6 +164,14 @@ pub(super) const CLEARED: &[Cleared] = &[
 		),
 	},
 	Cleared {
+		store: "remote-usage.json",
+		modules: &["storage/blob_usage"],
+		proof: (
+			"directory_store/removal/tests/blobs.rs",
+			"the_usage_ledger_of_a_removed_account_goes_and_the_others_stay",
+		),
+	},
+	Cleared {
 		store: "correspondents/",
 		modules: &[],
 		proof: (
@@ -241,6 +249,11 @@ pub(super) const KEPT: &[Kept] = &[
 		file: "clock-accepted.json",
 		modules: &["evidence/clock_accept"],
 		why: "the clock check the operator accepted",
+	},
+	Kept {
+		file: "db-upgrade.json",
+		modules: &["cli/db_upgrade"],
+		why: "the record of a database upgrade in progress: its versions, dump and compose file",
 	},
 	Kept {
 		file: "deliverability-test.json",

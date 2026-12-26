@@ -19,6 +19,7 @@ use super::Principal;
 use super::state::{ApiState, MatchedAuth};
 use crate::api::api_keys::Scope;
 use caller_slots::{CallerSlot, Work};
+use set_lock::{SetLock, TURN_WAIT, turned_accounts};
 use sieve_capability::SIEVE_CAPABILITY;
 
 /// Default media type when none is supplied or recorded (RFC 8620 §6.1).
@@ -37,12 +38,14 @@ pub mod event_source;
 pub use download::download;
 mod email_submission;
 mod email_submission_undo;
+mod remote_usage;
 mod upload_api;
 use scope::{jmap_scope_error, required_scope};
 pub use upload_api::upload;
 mod uploads;
 pub use uploads::Uploads;
 pub(crate) mod limits;
+pub(crate) mod set_lock;
 pub use limits::{
 	MAX_CALLS_IN_REQUEST, MAX_CONCURRENT_REQUESTS, MAX_CONCURRENT_UPLOAD, MAX_OBJECTS_IN_GET,
 	MAX_OBJECTS_IN_SET, MAX_SIZE_REQUEST,
@@ -74,6 +77,7 @@ use dispatcher::{ResolveError, Resolver};
 #[cfg(test)]
 pub(crate) use blobs::LISTED_FAILURES;
 pub use blobs::{account_usage_bytes, backfill_blob_ownership, reclaim_blobs};
+pub(crate) use remote_usage::upkeep as upkeep_remote_blobs;
 
 #[cfg(test)]
 pub(crate) use blobs::read_blob_owner;
@@ -258,6 +262,7 @@ pub async fn api(
 	// Uploaded blobs an `Email/set` create names are read here, where the
 	// blob backend can be awaited; dispatch itself is synchronous.
 	let uploads = Uploads::prefetch(&state, &principal, &request).await;
+	remote_usage::await_listings(&state, &principal, &request).await;
 	if !websocket::credential_still_valid(&state, &auth, &principal) {
 		return crate::api::error::ApiError::credential_no_longer_valid().into_response();
 	}
@@ -357,12 +362,31 @@ pub fn dispatch_request(
 		// and let a client exhaust the service.
 		let on_account = required_scope(&name).is_some();
 		let mut held = wire::Held::none();
+		// The turns of a `/set` call on its account, or of an `Email/copy` on
+		// its accounts, kept until the call is answered (see `set_lock`).
+		let mut _turn: Option<Vec<SetLock>> = None;
 		if on_account {
 			let Some(targets) = wire::accept(state, &mut args) else {
 				let response = json!(["error", { "type": "accountNotFound" }, call_id]);
 				method_responses.push(response);
 				continue;
 			};
+			let turned = turned_accounts(&name, &args, |account| {
+				state.accounts().iter().any(|view| {
+					view.name == account && principal.admits_account(&view.name, &view.addresses)
+				})
+			});
+			if !turned.is_empty() {
+				let taken = crate::util::blocking::may_block(|| {
+					SetLock::take_all(&state.set_locks(), &turned, TURN_WAIT)
+				});
+				// The call gives up after `TURN_WAIT`, before it changes anything.
+				let Some(taken) = taken else {
+					method_responses.push(json!(["error", { "type": "serverFail" }, call_id]));
+					continue;
+				};
+				_turn = Some(taken);
+			}
 			let admitted = if wire::writes(&name) {
 				wire::hold(state, principal, &targets).map(|writer| held = writer)
 			} else {
@@ -378,7 +402,7 @@ pub fn dispatch_request(
 			"Core/echo" => json!([name, args, call_id]),
 			"Mailbox/set" => mailbox_set::mailbox_set(state, principal, &args, &call_id),
 			"Email/set" => email::email_set(state, principal, &args, &call_id, uploads),
-			"Email/copy" => email::email_copy(state, principal, &args, &call_id),
+			"Email/copy" => email::copy::email_copy(state, principal, &args, &call_id),
 			"EmailSubmission/set" => {
 				email_submission::email_submission_set(state, principal, &args, &call_id)
 			}
@@ -395,7 +419,7 @@ pub fn dispatch_request(
 				]),
 			},
 			"Email/get" => methods::email_get(state, principal, &args, &call_id),
-			"Thread/get" => methods::thread_get(state, principal, &args, &call_id),
+			"Thread/get" => state::thread_get(state, principal, &args, &call_id),
 			// `/changes` answers against the per-type change log
 			// (RFC 8620 §5.2). The method name tells the handler which
 			// counter to compare the since-state against.

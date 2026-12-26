@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{Change, Outcome, Stack};
+use super::{Change, Marker, Outcome, Stack};
 
 pub(super) const OLD: &str = "docker.io/library/postgres:18@sha256:aaaa";
 pub(super) const NEW: &str = "docker.io/library/postgres:19@sha256:bbbb";
@@ -19,6 +19,15 @@ pub(super) struct Fake {
 	pub(super) fail: Option<&'static str>,
 	/// Counts after the restore differ from before.
 	pub(super) lossy: bool,
+	/// Whether mail still writes rows: the counts differ until `mail` is stopped.
+	pub(super) writing: bool,
+	/// The upgrade record on disk, which a cut move leaves behind.
+	pub(super) record: Option<Marker>,
+	/// Whether the upgrade record cannot be read.
+	pub(super) unreadable: bool,
+	/// The index in `calls` of the call the process is cut before; the cut
+	/// happens once.
+	pub(super) cut_at: Option<usize>,
 	loaded: bool,
 	/// What `SHOW data_directory` answers on each major.
 	pub(super) old_dir: String,
@@ -36,6 +45,10 @@ impl Fake {
 			calls: Vec::new(),
 			fail: None,
 			lossy: false,
+			writing: false,
+			record: None,
+			unreadable: false,
+			cut_at: None,
 			loaded: false,
 			old_dir: OLD_DIR.to_string(),
 			new_dir: NEW_DIR.to_string(),
@@ -46,6 +59,10 @@ impl Fake {
 
 	fn call(&mut self, name: &'static str, detail: String) -> Result<(), String> {
 		let call = format!("{name}{detail}");
+		if self.cut_at == Some(self.calls.len()) {
+			self.cut_at = None;
+			panic!("the process is cut before the call {call}");
+		}
 		let fails = self.fail == Some(name) || self.fail == Some(call.as_str());
 		self.calls.push(call);
 		if fails {
@@ -80,15 +97,29 @@ impl Stack for Fake {
 		Ok(())
 	}
 	fn podup(&mut self, args: &[&str]) -> Result<(), String> {
-		self.call("podup", format!(" {}", args.join(" ")))
+		let step = args.join(" ");
+		self.call("podup", format!(" {step}"))?;
+		if step == "stop mail" {
+			self.writing = false;
+		}
+		Ok(())
 	}
 	fn wait_healthy(&mut self, service: &str) -> Result<(), String> {
-		self.call("healthy", format!(" {service}"))
+		// `epistle serve` in the mail container refuses to start while the
+		// upgrade record is there, so mail never turns healthy.
+		let refused = service == "mail" && self.record.is_some();
+		self.call("healthy", format!(" {service}"))?;
+		if refused {
+			return Err("mail refuses to start while the upgrade record is there".into());
+		}
+		Ok(())
 	}
 	fn counts(&mut self) -> Result<String, String> {
 		self.call("counts", String::new())?;
 		Ok(if self.loaded && self.lossy {
 			"public.accounts=1".into()
+		} else if self.writing {
+			"public.accounts=3".into()
 		} else {
 			"public.accounts=2".into()
 		})
@@ -115,7 +146,7 @@ impl Stack for Fake {
 		})
 	}
 	fn failing_checks(&mut self) -> Vec<(String, String)> {
-		self.calls.push("checks".to_string());
+		let _ = self.call("checks", String::new());
 		self.failing.clone()
 	}
 	fn remove_in_db(&mut self, path: &str, tree: bool) -> Result<(), String> {
@@ -131,6 +162,23 @@ impl Stack for Fake {
 			removed: change.retired.clone(),
 			kept: Vec::new(),
 		})
+	}
+	fn marker(&mut self) -> Result<Option<Marker>, String> {
+		if self.unreadable {
+			return Err("the upgrade record cannot be read".into());
+		}
+		Ok(self.record.clone())
+	}
+	fn write_marker(&mut self, record: &Marker) -> Result<(), String> {
+		let detail = if record.dump.is_some() { " dump" } else { "" };
+		self.call("mark", detail.into())?;
+		self.record = Some(record.clone());
+		Ok(())
+	}
+	fn end_marker(&mut self) -> Result<(), String> {
+		self.call("unmark", String::new())?;
+		self.record = None;
+		Ok(())
 	}
 	fn log(&mut self, line: &str) {
 		self.logged.push(line.to_string());

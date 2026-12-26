@@ -341,8 +341,8 @@ impl AccountStore {
 				self.check_name_and_addresses(&claimed)?;
 			}
 			for raw in &claimed.addresses {
-				if self.address_taken(&state.accounts, Some(name), raw) {
-					return Err(StoreError::Duplicate(raw.to_string()));
+				if let Some(holder) = self.address_taken(&state.accounts, Some(name), raw) {
+					return Err(StoreError::Duplicate(holder));
 				}
 			}
 			// A replacement that keeps or drops addresses is never refused for

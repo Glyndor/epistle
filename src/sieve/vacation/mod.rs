@@ -4,6 +4,8 @@
 //! bulk/automated mail, reply at most once per sender per `:days`) are applied
 //! by the caller before invoking this.
 
+pub mod entity;
+
 use crate::clock;
 use crate::smtp::session::AcceptedMessage;
 use crate::util::header::sanitize_header_value;
@@ -25,6 +27,9 @@ pub struct Vacation<'a> {
 	/// carries both bodies; the Sieve `vacation` extension does not, so this
 	/// is always `None` from a Sieve script.
 	pub html_body: Option<&'a str>,
+	/// The header fields of a MIME entity reason (`vacation :mime`): when
+	/// given, `reason` is the entity's body and these are written before it.
+	pub entity_headers: Option<&'a [String]>,
 }
 
 /// What the reply threads under: the original message's `Subject`,
@@ -100,16 +105,24 @@ pub fn build_response(
 		headers.extend(structured("In-Reply-To", id).ok());
 		headers.extend(structured("References", &references.join(" ")).ok());
 	}
-	let html = vacation.html_body.map(|html| Leaf::text("html", html));
-	let text = (!vacation.reason.is_empty() || html.is_none())
-		.then(|| Leaf::text("plain", vacation.reason));
-	let root = Bodies {
-		text,
-		html,
-		..Bodies::default()
-	}
-	.assemble();
-	let data = crate::compose::write(&headers, &root).ok()?;
+	let data = match vacation.entity_headers {
+		Some(fields) => {
+			let fields: Vec<String> = fields.iter().map(|field| format!("{field}\r\n")).collect();
+			crate::compose::write_entity(&headers, &fields, vacation.reason)
+		}
+		None => {
+			let html = vacation.html_body.map(|html| Leaf::text("html", html));
+			let text = (!vacation.reason.is_empty() || html.is_none())
+				.then(|| Leaf::text("plain", vacation.reason));
+			let root = Bodies {
+				text,
+				html,
+				..Bodies::default()
+			}
+			.assemble();
+			crate::compose::write(&headers, &root).ok()?
+		}
+	};
 	Some(AcceptedMessage {
 		// Null reverse-path: auto-replies must not generate bounces or loops.
 		reverse_path: String::new(),

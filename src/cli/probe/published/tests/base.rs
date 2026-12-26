@@ -27,6 +27,7 @@ async fn run(json: Result<String, String>, answering: bool) -> (Vec<ProbeLine>, 
 			ok,
 			error: (!ok).then(|| "connect: connection refused".to_string()),
 			warning: None,
+			at_limit: false,
 		})
 	})
 	.await;
@@ -212,6 +213,7 @@ fn answering(listener: Listener, dialed: &mut Vec<SocketAddr>) -> std::future::R
 		ok: true,
 		error: None,
 		warning: None,
+		at_limit: false,
 	})
 }
 

@@ -164,9 +164,9 @@ fn is_temp(path: &Path) -> bool {
 		.is_some_and(|name| name.ends_with(TEMP_SUFFIX))
 }
 
-/// Every regular file under `dir`, depth first. Symbolic links are not
-/// followed: the store never writes one, and following one could rewrite
-/// a file outside the account.
+/// Every regular file under `dir`, depth first, except the staging files of
+/// deliveries. Symbolic links are not followed: the store never writes one,
+/// and following one could rewrite a file outside the account.
 fn collect(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
 	let entries = match std::fs::read_dir(dir) {
 		Ok(entries) => entries,
@@ -179,11 +179,19 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
 		let kind = entry.file_type()?;
 		if kind.is_dir() {
 			collect(&entry.path(), out)?;
-		} else if kind.is_file() {
+		} else if kind.is_file() && !is_staging_dir(dir) {
 			out.push(entry.path());
 		}
 	}
 	Ok(())
+}
+
+/// Whether `dir` is a `tmp` directory of a mailbox. A delivery or an APPEND
+/// writes a message there before it renames it into `new`, so a file in it
+/// can be cut short by a crash, and it is not stored mail to re-encrypt.
+/// Messages are never kept directly in a `tmp` directory.
+fn is_staging_dir(dir: &Path) -> bool {
+	dir.file_name().and_then(|name| name.to_str()) == Some("tmp")
 }
 
 /// Re-encrypt one file under `target`, verifying the new bytes on disk

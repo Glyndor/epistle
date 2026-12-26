@@ -24,6 +24,24 @@ fn a_write_that_failed_and_was_cut_off_says_nothing_was_written() {
 }
 
 #[test]
+fn a_failed_first_write_of_a_day_leaves_no_empty_day_file() {
+	let (_dir, chain) = chain_with_a_record();
+	chain.inject(FAULT_WRITE);
+	chain
+		.append_at(at(DAY + 1, 1), accepted(2))
+		.expect_err("the write fails");
+	assert!(
+		!chain.day_file(Day(DAY + 1)).exists(),
+		"an empty day file would close its day with no record in it"
+	);
+	chain.inject(FAULT_NONE);
+	chain
+		.append_at(at(DAY + 1, 1), accepted(2))
+		.expect("the next write");
+	assert_eq!(tests_lines(&chain, Day(DAY + 1)), 1);
+}
+
+#[test]
 fn a_write_that_failed_and_could_not_be_cut_off_may_be_on_disk() {
 	let (_dir, chain) = chain_with_a_record();
 	chain.inject(FAULT_WRITE_AND_CUT);

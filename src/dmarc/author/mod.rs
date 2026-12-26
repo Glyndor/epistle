@@ -10,6 +10,10 @@
 
 use mail_parser::{HeaderForm, HeaderValue};
 
+/// The most distinct domains one From may name. A From naming more is
+/// unreadable: no sane message names that many authors.
+const MAX_AUTHOR_DOMAINS: usize = 10;
+
 /// What the From field of a message says about its author.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Author {
@@ -24,12 +28,18 @@ pub enum Author {
 /// The DMARC Author Domain of a message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthorDomain {
-	/// No From field, no address, or an address without a usable domain.
+	/// No From field at all.
 	Missing,
-	/// More than one From field, or one field naming more than one domain:
-	/// there is no single domain whose owner can speak for the message.
-	Multiple,
-	/// The single domain, lowercased.
+	/// A From field is there, but no domain can be read from it: no address
+	/// in it, an address whose domain is not a domain name, an address with a
+	/// byte that is not UTF-8, or more than `MAX_AUTHOR_DOMAINS` domains.
+	/// The message is not refused on that account; it takes the path of a
+	/// quarantine policy.
+	Unreadable,
+	/// Several distinct domains, in one field or in several. Each one's policy
+	/// is evaluated and the strictest of those that fail is applied.
+	Multiple(Vec<String>),
+	/// The single domain, as its lowercase A-label.
 	One(String),
 }
 
@@ -43,38 +53,49 @@ pub fn from_fields(raw: &[u8]) -> Option<Vec<String>> {
 /// header block of `raw`, in order, or `None` when the header block is not
 /// UTF-8.
 fn named_fields(raw: &[u8], wanted: &str) -> Option<Vec<String>> {
-	let block = std::str::from_utf8(crate::util::header_block::split_at_blank_line(raw).0).ok()?;
-	let mut fields = Vec::new();
-	let mut current: Option<String> = None;
-	for line in block.split_inclusive('\n') {
-		let (line, had_line_feed) = match line.strip_suffix('\n') {
+	std::str::from_utf8(crate::util::header_block::split_at_blank_line(raw).0).ok()?;
+	field_values(raw, wanted)
+		.into_iter()
+		.map(|value| String::from_utf8(value).ok())
+		.collect()
+}
+
+/// The unfolded value of every field called `wanted` (any case) in the header
+/// block of `raw`, as bytes and in order. Each field stands on its own: a byte
+/// that is not UTF-8 in one field does not change the others.
+fn field_values(raw: &[u8], wanted: &str) -> Vec<Vec<u8>> {
+	let block = crate::util::header_block::split_at_blank_line(raw).0;
+	let mut fields: Vec<Vec<u8>> = Vec::new();
+	let mut current: Option<Vec<u8>> = None;
+	for line in block.split_inclusive(|byte| *byte == b'\n') {
+		let (line, had_line_feed) = match line.strip_suffix(b"\n") {
 			Some(line) => (line, true),
 			None => (line, false),
 		};
 		let line = if had_line_feed {
-			line.strip_suffix('\r').unwrap_or(line)
+			line.strip_suffix(b"\r").unwrap_or(line)
 		} else {
 			line
 		};
-		if line.starts_with([' ', '\t']) {
+		if line.starts_with(b" ") || line.starts_with(b"\t") {
 			if let Some(value) = &mut current {
-				value.push_str(line);
+				value.extend_from_slice(line);
 			}
 			continue;
 		}
 		if let Some(value) = current.take() {
 			fields.push(value);
 		}
-		if let Some((name, value)) = line.split_once(':')
-			&& name
-				.trim_end_matches([' ', '\t'])
-				.eq_ignore_ascii_case(wanted)
+		if let Some(colon) = line.iter().position(|byte| *byte == b':')
+			&& line[..colon]
+				.trim_ascii_end()
+				.eq_ignore_ascii_case(wanted.as_bytes())
 		{
-			current = Some(value.to_string());
+			current = Some(line[colon + 1..].to_vec());
 		}
 	}
 	fields.extend(current);
-	Some(fields)
+	fields
 }
 
 /// Read the author of `raw` from its From field.
@@ -154,25 +175,63 @@ pub fn sole_address(raw: &[u8], fallback: &str) -> String {
 	}
 }
 
-/// The DMARC Author Domain of `raw`.
+/// The DMARC Author Domain of `raw`. Every From field is read on its own, as
+/// bytes: the domain of each address counts, and one field whose domain cannot
+/// be read makes the whole From unreadable.
 pub fn author_domain(raw: &[u8]) -> AuthorDomain {
-	let addresses = match author(raw) {
-		Author::Missing => return AuthorDomain::Missing,
-		Author::MultipleFields => return AuthorDomain::Multiple,
-		Author::Addresses(addresses) => addresses,
-	};
+	let fields = field_values(raw, "from");
+	if fields.is_empty() {
+		return AuthorDomain::Missing;
+	}
 	let mut domains: Vec<String> = Vec::new();
-	for address in &addresses {
-		let Some(domain) = domain_of(address) else {
-			return AuthorDomain::Missing;
-		};
-		if !domains.contains(&domain) {
-			domains.push(domain);
+	let mut count = 0;
+	let mut literal = false;
+	for field in &fields {
+		// A byte that is not UTF-8 becomes U+FFFD. An address holding one is
+		// not read at all: the domain behind it cannot be trusted.
+		let value = String::from_utf8_lossy(field);
+		let addresses = addresses(&value);
+		if addresses.is_empty() {
+			return AuthorDomain::Unreadable;
+		}
+		for address in &addresses {
+			count += 1;
+			if address.contains('\u{FFFD}') {
+				return AuthorDomain::Unreadable;
+			}
+			let Some(domain) = domain_of(address) else {
+				if !is_address_literal(address) {
+					return AuthorDomain::Unreadable;
+				}
+				literal = true;
+				continue;
+			};
+			if !domains.contains(&domain) {
+				// The first domain past the cap makes the From unreadable, so
+				// the addresses after it are not read.
+				if domains.len() == MAX_AUTHOR_DOMAINS {
+					return AuthorDomain::Unreadable;
+				}
+				domains.push(domain);
+			}
 		}
 	}
-	match domains.as_slice() {
-		[one] => AuthorDomain::One(one.clone()),
-		_ => AuthorDomain::Multiple,
+	if literal {
+		// A literal names no DNS domain. Alone in the message it has no author
+		// domain, as the published 0.19.0 read it. Beside another address, or in
+		// a second From field, it is never milder than those other domains: their
+		// policies apply, and the message is unreadable when there are none.
+		if fields.len() == 1 && count == 1 {
+			return AuthorDomain::Missing;
+		}
+		if domains.is_empty() {
+			return AuthorDomain::Unreadable;
+		}
+		return AuthorDomain::Multiple(domains);
+	}
+	match domains.len() {
+		1 => AuthorDomain::One(domains.remove(0)),
+		_ => AuthorDomain::Multiple(domains),
 	}
 }
 
@@ -192,19 +251,41 @@ fn addresses(value: &str) -> Vec<String> {
 	}
 }
 
-/// The lowercased domain of `address`, when it has one a DNS name could be.
-/// The value comes from a header, so it is data and is not held to the domain
-/// rules: a domain of one label (`localhost`) is kept as it came, and the
-/// DMARC lookup that follows finds no record for it.
+/// Whether the domain of `address` is a domain literal (`a@[192.0.2.1]`).
+fn is_address_literal(address: &str) -> bool {
+	address
+		.rsplit_once('@')
+		.is_some_and(|(_, domain)| domain.trim().starts_with('['))
+}
+
+/// The domain of `address` in the form every comparison and lookup uses, or
+/// `None` when it has none. The value comes from a header, so it is data and
+/// is not held to the domain rules: a domain of one label (`localhost`) is kept.
 fn domain_of(address: &str) -> Option<String> {
 	let (local, domain) = address.rsplit_once('@')?;
-	let domain = domain.trim().to_ascii_lowercase();
+	let domain = domain.trim();
 	let usable = !local.is_empty()
-		&& !domain.is_empty()
 		&& !domain
 			.chars()
 			.any(|c| c.is_whitespace() || c.is_control() || "()<>,;:\\\"[]@".contains(c));
-	usable.then_some(domain)
+	if !usable {
+		return None;
+	}
+	a_label(domain)
+}
+
+/// The DNS form of `domain`: one trailing dot dropped, no empty label, and the
+/// lowercase A-label of UTS 46. `None` when there is no such form. Alignment,
+/// the organisational domain and the DMARC lookup all take their domains from
+/// here, so one spelling of a domain is one key everywhere.
+pub(crate) fn a_label(domain: &str) -> Option<String> {
+	let domain = domain.strip_suffix('.').unwrap_or(domain);
+	if domain.is_empty() || domain.split('.').any(str::is_empty) {
+		return None;
+	}
+	idna::domain_to_ascii(domain)
+		.ok()
+		.map(|ascii| ascii.to_ascii_lowercase())
 }
 
 #[cfg(test)]

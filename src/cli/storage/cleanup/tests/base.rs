@@ -72,3 +72,23 @@ fn it_lists_what_is_due_and_removes_nothing() {
 		.len();
 	assert_eq!(held, 2, "a listing removes nothing");
 }
+
+#[test]
+fn a_key_that_cannot_be_loaded_refuses_the_listing_and_prints_no_sizes() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let data = dir.path().join("data");
+	std::fs::create_dir_all(&data).expect("data");
+	mailbox::ensure_defaults(&data, "alice").expect("defaults");
+	let missing_key = dir.path().join("missing.key");
+	let path = config(
+		dir.path(),
+		&format!(
+			"[storage]\nencrypt_at_rest = true\nencryption_key_file = {:?}\n\
+			 [storage.cleanup]\n[[storage.cleanup.rule]]\nscope = 'server'\nfolder = 'trash'\ndays = 1\n",
+			missing_key
+		),
+	);
+	let (code, out, _status) = run_it(&path, false);
+	assert_eq!(code, ExitCode::FAILURE);
+	assert!(out.is_empty(), "no listing is printed: {out}");
+}

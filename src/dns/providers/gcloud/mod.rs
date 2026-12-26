@@ -93,6 +93,8 @@ struct ListZonesResp {
 struct ZoneRef {
 	name: String,
 	dnsName: String,
+	/// `public` or `private`; a zone that does not say is public.
+	visibility: Option<String>,
 }
 
 #[derive(Deserialize, Clone, Serialize)]
@@ -244,10 +246,12 @@ impl GcloudProvider {
 		Ok(self.dns_base.with_segments(segments)?)
 	}
 
-	/// The managed-zone id (`name`) whose `dnsName` matches `zone`, or
-	/// `None` when the project holds no zone with that name. The lookup is
-	/// an exact match, so a name below a zone (`mail.example.org`) is not a
-	/// zone of its own.
+	/// The managed-zone id (`name`) of the public zone whose `dnsName`
+	/// matches `zone`, or `None` when the project holds no public zone with
+	/// that name. The lookup is an exact match, so a name below a zone
+	/// (`mail.example.org`) is not a zone of its own. A private zone of the
+	/// same name does not answer on the internet, and two public zones of
+	/// one name are ambiguous: both are refused, not guessed.
 	async fn find_managed_zone(&self, zone: &str) -> Result<Option<String>, ProviderError> {
 		let token = self.ensure_token().await?;
 		let dns_name = format!("{}.", zone.trim_end_matches('.'));
@@ -265,11 +269,18 @@ impl GcloudProvider {
 		let text = self.read_body(response).await?;
 		let parsed: ListZonesResp =
 			serde_json::from_str(&text).map_err(|e| ProviderError::Remote(e.to_string()))?;
-		Ok(parsed
-			.managedZones
-			.into_iter()
-			.find(|z| z.dnsName.trim_end_matches('.') == zone.trim_end_matches('.'))
-			.map(|z| z.name))
+		let wanted = zone.trim_end_matches('.');
+		let mut public = parsed.managedZones.into_iter().filter(|z| {
+			z.dnsName.trim_end_matches('.') == wanted
+				&& z.visibility.as_deref().unwrap_or("public") == "public"
+		});
+		let found = public.next();
+		if public.next().is_some() {
+			return Err(ProviderError::Remote(format!(
+				"more than one public managed zone named {wanted}"
+			)));
+		}
+		Ok(found.map(|z| z.name))
 	}
 
 	/// The managed-zone id (`name`) whose `dnsName` matches `zone`. A zone

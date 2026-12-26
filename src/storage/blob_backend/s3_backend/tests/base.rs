@@ -17,6 +17,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use super::listing::list_objects;
+use super::upload_faults::put_object;
 use super::*;
 use axum::Router;
 use axum::extract::{Path, State};
@@ -26,59 +28,60 @@ use axum::routing::{get, put};
 /// What the mock keeps in memory for one object.
 #[derive(Clone)]
 pub(super) struct StoredObject {
-	bytes: Vec<u8>,
+	pub(super) bytes: Vec<u8>,
 }
 
 #[derive(Default)]
 pub(super) struct MockState {
 	pub(super) objects: HashMap<String, StoredObject>,
 	/// Captured headers from the most recent request: keys are lower-cased.
-	last_headers: HeaderMap,
+	pub(super) last_headers: HeaderMap,
 	/// Captured method from the most recent request, useful for tests that
 	/// want to confirm the request verb.
-	last_method: String,
+	pub(super) last_method: String,
 	/// Captured query string (`?` excluded) from the most recent request.
 	/// SigV4 signs the canonical query, so the test against the AWS vector
 	/// reads from this rather than from the in-memory state.
-	last_query: String,
+	pub(super) last_query: String,
+	/// The `LastModified` a listing answers for a key; none for the others.
+	pub(super) modified: HashMap<String, String>,
+	/// Most keys in one page of a listing; `0` puts them all in one.
+	pub(super) page_size: usize,
+	/// Listings answered so far, or asked for and not answered.
+	pub(super) listings: usize,
+	/// Every listing answers 500.
+	pub(super) fail_listing: bool,
+	/// No listing is ever answered.
+	pub(super) hang_listing: bool,
 	/// When `true`, `GET /<bucket>/<key>` returns 403 Forbidden rather than
 	/// the usual 404/200 path. Used to assert that an `Auth` error is
 	/// distinguished from "absent".
 	pub(super) forbid_bucket: bool,
+	/// The `PUT` of an object of a blob keeps it and answers 500.
+	pub(super) fail_put: bool,
+	/// Every `DELETE` answers 500 and removes nothing.
+	pub(super) fail_delete: bool,
+	/// When set, the `PUT` of an object of a blob waits for a permit.
+	pub(super) put_gate: Option<Arc<tokio::sync::Semaphore>>,
+	/// The `PUT`s that have come to the gate.
+	pub(super) puts_waiting: usize,
 }
 
 pub(super) type Shared = Arc<Mutex<MockState>>;
 
-async fn put_object(
-	State(state): State<Shared>,
-	Path((_bucket, key)): Path<(String, String)>,
-	headers: HeaderMap,
-	body: axum::body::Bytes,
-) -> StatusCode {
-	let mut s = state.lock().unwrap();
-	s.last_headers = headers.clone();
-	s.last_method = "PUT".to_string();
-	s.objects.insert(
-		key,
-		StoredObject {
-			bytes: body.to_vec(),
-		},
-	);
-	StatusCode::OK
-}
-
 async fn get_object(
 	State(state): State<Shared>,
-	Path((_bucket, key)): Path<(String, String)>,
+	Path((bucket, key)): Path<(String, String)>,
 	headers: HeaderMap,
 ) -> (StatusCode, axum::body::Bytes) {
 	let mut s = state.lock().unwrap();
+	let stored = stored_key(&headers, &bucket, &key);
 	s.last_headers = headers;
 	s.last_method = "GET".to_string();
 	if s.forbid_bucket {
 		return (StatusCode::FORBIDDEN, axum::body::Bytes::new());
 	}
-	match s.objects.get(&key) {
+	match s.objects.get(&stored) {
 		Some(obj) => (StatusCode::OK, axum::body::Bytes::from(obj.bytes.clone())),
 		None => (StatusCode::NOT_FOUND, axum::body::Bytes::new()),
 	}
@@ -86,42 +89,20 @@ async fn get_object(
 
 async fn delete_object(
 	State(state): State<Shared>,
-	Path((_bucket, key)): Path<(String, String)>,
+	Path((bucket, key)): Path<(String, String)>,
 	headers: HeaderMap,
 ) -> StatusCode {
 	let mut s = state.lock().unwrap();
+	let stored = stored_key(&headers, &bucket, &key);
 	s.last_headers = headers;
 	s.last_method = "DELETE".to_string();
-	match s.objects.remove(&key) {
+	if s.fail_delete {
+		return StatusCode::INTERNAL_SERVER_ERROR;
+	}
+	match s.objects.remove(&stored) {
 		Some(_) => StatusCode::NO_CONTENT,
 		None => StatusCode::NOT_FOUND,
 	}
-}
-
-async fn list_objects(
-	State(state): State<Shared>,
-	Path(_bucket): Path<String>,
-	headers: HeaderMap,
-	axum::extract::RawQuery(query): axum::extract::RawQuery,
-) -> (StatusCode, axum::Json<serde_json::Value>) {
-	let mut s = state.lock().unwrap();
-	s.last_headers = headers;
-	s.last_method = "GET".to_string();
-	s.last_query = query.unwrap_or_default();
-	// Empty result for a freshly stood-up server; tests that exercise the
-	// list path pre-populate `state.objects` before calling.
-	let contents: Vec<serde_json::Value> = s
-		.objects
-		.keys()
-		.map(|key| serde_json::json!({"Key": key}))
-		.collect();
-	(
-		StatusCode::OK,
-		axum::Json(serde_json::json!({
-			"Contents": contents,
-			"IsTruncated": false,
-		})),
-	)
 }
 
 pub(super) async fn mock() -> (S3Backend, Shared) {
@@ -579,4 +560,40 @@ async fn a_partition_of_another_account_is_neither_read_nor_cleared() {
 		state.lock().unwrap().objects.is_empty(),
 		"the partition is gone"
 	);
+}
+
+/// The usage of an account whose name needs encoding counts its blobs: the
+/// listing of its prefix is asked with the name encoded.
+#[tokio::test]
+async fn the_usage_of_an_account_whose_name_needs_encoding_counts_its_blobs() {
+	let (backend, _state) = mock().await;
+	let blob_id = id("000c0c0c");
+	let plus = crate::storage::BlobAccount::new("a+b").expect("plain component");
+	backend
+		.put(&plus, blob_id, "", b"12345")
+		.await
+		.expect("put");
+
+	let blobs = backend.account_blobs(&plus).await.expect("listing");
+	assert_eq!(blobs.len(), 1, "{blobs:?}");
+	assert_eq!(blobs[0].id, blob_id);
+	assert_eq!(blobs[0].bytes, 5);
+}
+
+/// A shared blob whose id is written in capitals is purged under the spelling
+/// the bucket holds, with its owner sidecar.
+#[tokio::test]
+async fn a_shared_blob_whose_id_is_in_capitals_is_purged_under_its_own_name() {
+	let (backend, state) = mock().await;
+	let upper = "ABCDEF01-0000-7000-8000-00000000AB01";
+	{
+		let mut s = state.lock().unwrap();
+		s.objects.insert(upper.to_string(), object(b"payload"));
+		s.objects.insert(format!("{upper}.owner"), object(b"alice"));
+	}
+
+	let removed = backend.purge_account(&alice()).await.expect("purge");
+
+	assert_eq!(removed, 1);
+	assert!(state.lock().unwrap().objects.is_empty());
 }

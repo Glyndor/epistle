@@ -26,6 +26,8 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 use toml_edit::DocumentMut;
 
+use crate::domain::state::DomainsFile;
+
 /// The top-level keys and tables copied from the configuration of `mail`:
 /// the ones `serve --role certs` reads. Everything else stays out.
 const KEPT: [&str; 8] = [
@@ -61,9 +63,11 @@ pub(crate) fn file(data_dir: &Path) -> PathBuf {
 }
 
 /// The minimal configuration for `certs`, made from the text of the
-/// configuration `mail` serves. `Err` says what the text lacks, or which
-/// path the container could not mount.
-pub(crate) fn render(source: &str) -> Result<String, String> {
+/// configuration `mail` serves. When the domain state file exists, the names
+/// and aliases it hosts replace the ones the text lists, as the overlay does
+/// in `mail`: the container mounts no state file of its own. `Err` says what
+/// the text lacks, or which path the container could not mount.
+pub(crate) fn render(source: &str, state: Option<&DomainsFile>) -> Result<String, String> {
 	let parsed: DocumentMut = source
 		.parse()
 		.map_err(|error| format!("the configuration is not valid TOML: {error}"))?;
@@ -78,6 +82,16 @@ pub(crate) fn render(source: &str) -> Result<String, String> {
 			minimal.as_table_mut().insert(key, item.clone());
 		}
 	}
+	if let Some(state) = state {
+		minimal
+			.as_table_mut()
+			.insert("domains", toml_edit::value(hosted_names(state)));
+		minimal.as_table_mut().insert(
+			"domain_aliases",
+			toml_edit::Item::Table(hosted_aliases(state)),
+		);
+	}
+	drop_unhosted_acme_names(&mut minimal);
 	for key in REQUIRED {
 		if !minimal.as_table().contains_key(key) {
 			return Err(format!(
@@ -86,6 +100,61 @@ pub(crate) fn render(source: &str) -> Result<String, String> {
 		}
 	}
 	Ok(format!("{HEADER}{minimal}"))
+}
+
+/// Drop the `[acme] domains` names under a domain the container no longer
+/// hosts, as the merge of `init` does. A name stays when it is the host name,
+/// a hosted domain or a public name of one: the test `validate_acme` applies,
+/// so a name left over from a removed domain does not stop the container from
+/// loading its configuration.
+fn drop_unhosted_acme_names(minimal: &mut DocumentMut) {
+	let hostname = minimal
+		.as_table()
+		.get("hostname")
+		.and_then(|item| item.as_str())
+		.unwrap_or_default()
+		.to_string();
+	let domains: Vec<String> = minimal
+		.as_table()
+		.get("domains")
+		.and_then(|item| item.as_array())
+		.into_iter()
+		.flatten()
+		.filter_map(|value| value.as_str())
+		.map(str::to_string)
+		.collect();
+	let Some(names) = minimal
+		.as_table_mut()
+		.get_mut("acme")
+		.and_then(|item| item.as_table_like_mut())
+		.and_then(|acme| acme.get_mut("domains"))
+		.and_then(|item| item.as_array_mut())
+	else {
+		return;
+	};
+	names.retain(|name| {
+		name.as_str().is_none_or(|name| {
+			name.eq_ignore_ascii_case(&hostname)
+				|| domains
+					.iter()
+					.any(|domain| domain.eq_ignore_ascii_case(name))
+				|| crate::dns::names::is_public_name(name, &domains)
+		})
+	});
+}
+
+/// The names the state file hosts, as the `domains` list of the configuration.
+fn hosted_names(state: &DomainsFile) -> toml_edit::Array {
+	state.names().into_iter().collect()
+}
+
+/// The aliases the state file holds, as the `domain_aliases` table.
+fn hosted_aliases(state: &DomainsFile) -> toml_edit::Table {
+	let mut table = toml_edit::Table::new();
+	for (alias, target) in &state.aliases {
+		table.insert(alias, toml_edit::value(target.as_str()));
+	}
+	table
 }
 
 /// What the container cannot mount: a provider file written as a relative
@@ -240,7 +309,10 @@ pub(crate) fn read(data_dir: &Path) -> Result<Option<Vec<u8>>, String> {
 pub(crate) fn write(data_dir: &Path, mail_config: &Path) -> Result<Option<String>, String> {
 	let source = crate::cli::regular::read::read_to_string(mail_config)
 		.map_err(|error| format!("cannot read {}: {error}", mail_config.display()))?;
-	let text = render(&source)?;
+	let state_path = crate::domain::state::path(data_dir);
+	let state = DomainsFile::read(&state_path)
+		.map_err(|error| format!("cannot read {}: {error}", state_path.display()))?;
+	let text = render(&source, state.as_ref())?;
 	let handle = ensure_dir(data_dir)?;
 	handle
 		.set_permissions(fs::Permissions::from_mode(0o700))

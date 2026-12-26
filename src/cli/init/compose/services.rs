@@ -86,6 +86,7 @@ impl ComposeService {
 		database: bool,
 		published_ports: Vec<String>,
 		nofile: Option<u64>,
+		key_envs: &[String],
 	) -> Self {
 		let config_path = &answers.config_path;
 		let data_dir = &answers.data_dir;
@@ -93,6 +94,9 @@ impl ComposeService {
 		let mut volumes = Vec::new();
 		volumes.push(VolumeMount::bind(config_dir, config_dir, true));
 		volumes.push(VolumeMount::bind(data_dir, data_dir, false));
+		// Mounted after the read-write data directory, so they stay read-only
+		// inside it.
+		volumes.extend(read_only_in_every_mail(data_dir));
 		if database {
 			volumes.push(VolumeMount::Named(
 				"epistle-pgsock:/run/postgresql".to_string(),
@@ -116,7 +120,7 @@ impl ComposeService {
 				false,
 			));
 		} else {
-			add_dns_credentials(answers, &mut volumes, &mut environment);
+			add_dns_credentials(answers, &mut volumes, &mut environment, key_envs);
 		}
 		// The host-binary default: bind-mount the system-supplied
 		// `/usr/bin/epistle` read-only into the digest-pinned
@@ -365,14 +369,34 @@ fn serve_command(config_path: &Path, role: Option<&str>) -> Vec<String> {
 	command
 }
 
+/// What `mail` sees read-only in every stack, mounted over its read-write
+/// data directory: the generated compose folder, which the host runs and
+/// `stack update` renders again, and the dumps `stack rollback` restores. A
+/// compromised `mail` that could write either would change what the host
+/// runs next.
+fn read_only_in_every_mail(data_dir: &Path) -> Vec<VolumeMount> {
+	[
+		certs::compose_dir(data_dir),
+		crate::cli::stack::dumps::dir(data_dir),
+	]
+	.iter()
+	.map(|dir| VolumeMount::bind(dir, dir, true))
+	.collect()
+}
+
 /// Hand the DNS credential of every `[dns]` entry to a service: the token
 /// variable passed through as `${NAME}`, the token file bound read-only at
-/// its own path.
+/// its own path, and the variables the secret and consumer keys are read from
+/// passed through the same way.
 fn add_dns_credentials(
 	answers: &Answers,
 	volumes: &mut Vec<VolumeMount>,
 	environment: &mut BTreeMap<String, String>,
+	key_envs: &[String],
 ) {
+	for name in key_envs {
+		environment.insert(name.clone(), format!("${{{name}}}"));
+	}
 	let mut token_files = Vec::new();
 	for (token_env, token_file) in super::dns_credentials::of(answers) {
 		if let Some(name) = &token_env {

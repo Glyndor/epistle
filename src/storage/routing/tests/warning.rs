@@ -45,6 +45,7 @@ fn delivered(root: &std::path::Path, account: &str) -> String {
 		.expect("inbox")
 		.flatten()
 		.map(|entry| entry.path())
+		.filter(|path| path.extension().is_some_and(|ext| ext == "eml"))
 		.collect();
 	assert_eq!(files.len(), 1, "exactly one message in the inbox");
 	String::from_utf8(std::fs::read(files.remove(0)).expect("read")).expect("utf-8")

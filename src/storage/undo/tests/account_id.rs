@@ -16,6 +16,8 @@ fn held_as(account: &str, account_id: Option<AccountId>) -> Held {
 		release_at: u64::MAX / 2,
 		message: message(&["bob@example.org"]),
 		submission: Submission::default(),
+		served: Vec::new(),
+		attempts: 0,
 	}
 }
 

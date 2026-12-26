@@ -2,7 +2,9 @@
 //! for a password, so a typo in either fails at once instead of after
 //! the operator has typed the password twice. Each test offers a
 //! password line on the input and asserts whether the command read it:
-//! a refused name or address must leave it unread.
+//! a refused name or address must leave it unread. An address that an
+//! alias holds is refused only when the account is written, so it is
+//! read first.
 //!
 //! Lives in a sibling so `accounts.rs` stays under the per-file
 //! code-line budget.
@@ -109,6 +111,25 @@ fn an_address_add_accepts_once_normalized_reaches_the_prompt() {
 		dir.path().join("accounts.toml").exists(),
 		"the account must be written"
 	);
+}
+
+/// An address that an alias delivers is refused when the account would be
+/// written, and nothing is written; an address no alias holds is still added.
+#[test]
+fn an_address_an_alias_holds_is_refused_and_no_account_is_written() {
+	let (dir, file) =
+		fixture("[[alias]]\naddress = \"team@example.org\"\nmembers = [\"alice@example.org\"]\n");
+	let config = load(file.path());
+	let (code, _) = add_offering_a_password(&config, "carol", vec!["team@example.org".to_string()]);
+	assert_eq!(code, ExitCode::from(crate::cli::exit::REFUSED));
+	assert!(
+		!dir.path().join("accounts.toml").exists(),
+		"an address the alias holds must not write accounts.toml"
+	);
+	let (code, _) =
+		add_offering_a_password(&config, "carol", vec!["carol@example.org".to_string()]);
+	assert_eq!(code, ExitCode::SUCCESS);
+	assert!(dir.path().join("accounts.toml").exists());
 }
 
 /// The account name is a folder name and the address is RFC 5322: a dot is

@@ -6,6 +6,7 @@ use std::process::Stdio;
 use std::time::{Duration, SystemTime};
 
 use super::flow::Stack;
+use super::marker::{self, Marker};
 use crate::config::{Config, Database};
 
 /// Exact row counts of every table, one `schema.table=count` per table,
@@ -38,9 +39,23 @@ pub(super) struct Podup {
 	database: Database,
 	/// The configuration file the status checks read.
 	config_path: PathBuf,
+	/// The stop signals, held from the record's first read or write until it
+	/// is removed.
+	held: Option<super::super::backup::HeldSignals>,
 }
 
 impl Podup {
+	/// Hold the stop signals unless they are held already.
+	fn hold_signals(&mut self) -> Result<(), String> {
+		if self.held.is_none() {
+			self.held = Some(
+				super::super::backup::HeldSignals::hold()
+					.ok_or("another operation holds the stop signals")?,
+			);
+		}
+		Ok(())
+	}
+
 	pub(super) fn new(config: &Config, config_path: &Path) -> Result<Self, String> {
 		let compose = super::super::stack::compose_path(&config.data_dir);
 		if !compose.exists() {
@@ -58,6 +73,7 @@ impl Podup {
 			data_dir: config.data_dir.clone(),
 			database,
 			config_path: config_path.to_path_buf(),
+			held: None,
 		})
 	}
 
@@ -315,6 +331,30 @@ impl Stack for Podup {
 		change: &crate::cli::stack::images::Change,
 	) -> Result<crate::cli::stack::images::Outcome, String> {
 		crate::cli::stack::images::discard(&mut crate::cli::stack::images::Podman, change)
+	}
+
+	fn marker(&mut self) -> Result<Option<Marker>, String> {
+		let record = marker::read(&self.data_dir)?;
+		// The record of a cut move is put back and removed with the signals held,
+		// as a move that writes one holds them.
+		if record.is_some() {
+			self.hold_signals()?;
+		}
+		Ok(record)
+	}
+
+	fn write_marker(&mut self, record: &Marker) -> Result<(), String> {
+		self.hold_signals()?;
+		marker::write(&self.data_dir, record)
+			.map_err(|error| format!("cannot write the upgrade record: {error}"))
+	}
+
+	fn end_marker(&mut self) -> Result<(), String> {
+		marker::remove(&self.data_dir)
+			.map_err(|error| format!("cannot remove the upgrade record: {error}"))?;
+		// Dropping the guard lets a stop signal that came meanwhile end the process.
+		self.held = None;
+		Ok(())
 	}
 
 	fn log(&mut self, line: &str) {

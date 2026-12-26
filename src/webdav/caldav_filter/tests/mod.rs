@@ -1,6 +1,7 @@
 pub use super::*;
 
 pub(super) mod base;
+pub(super) mod budget;
 
 /// Whether the object matches. The cases here are small enough to stay well
 /// inside the work bound, so a search that ran out of work is a failure of

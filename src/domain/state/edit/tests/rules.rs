@@ -115,6 +115,74 @@ fn removal_is_refused_while_something_uses_the_domain() {
 }
 
 #[test]
+fn removal_is_refused_while_a_dynamic_account_catches_the_domain() {
+	let fixture = Fixture::with_domains("[\"a.test\", \"b.test\", \"c.test\"]", "");
+	std::fs::write(
+		fixture.data_dir.join("accounts.toml"),
+		"[[accounts]]\nname = \"bob\"\naddresses = [\"bob@a.test\"]\ncatch_all = [\"b.test\"]\n\
+		 password_hash = \"$argon2id$v=19$m=65536,t=2,p=1$YWFhYWFhYWFhYWFhYWFhYQ$0000000000000000000000000000000000000000000\"\n",
+	)
+	.unwrap();
+	match refused(
+		&fixture,
+		Change::Remove {
+			name: "b.test".into(),
+		},
+	) {
+		EditError::InUse(message) => assert!(message.contains("bob"), "{message}"),
+		other => panic!("{other:?}"),
+	}
+	let done = commit(
+		&fixture.load(),
+		&Change::Remove {
+			name: "c.test".into(),
+		},
+	)
+	.unwrap();
+	assert_eq!(done.after.names(), ["a.test", "b.test"]);
+}
+
+#[test]
+fn removal_is_refused_while_a_static_account_catches_the_domain() {
+	let fixture = Fixture::with_domains(
+		"[\"a.test\", \"b.test\"]",
+		"[[accounts]]\nname = \"carol\"\naddresses = [\"carol@a.test\"]\ncatch_all = [\"b.test\"]\n\
+		 password_hash = \"$argon2id$v=19$m=65536,t=2,p=1$YWFhYWFhYWFhYWFhYWFhYQ$0000000000000000000000000000000000000000000\"\n",
+	);
+	match refused(
+		&fixture,
+		Change::Remove {
+			name: "b.test".into(),
+		},
+	) {
+		EditError::InUse(message) => assert!(message.contains("carol"), "{message}"),
+		other => panic!("{other:?}"),
+	}
+}
+
+/// A catch-all written with capitals still holds the domain: the removal of
+/// the lowercase name is refused.
+#[test]
+fn removal_is_refused_while_a_static_catch_all_in_capitals_holds_the_domain() {
+	let fixture = Fixture::with_domains(
+		"[\"a.test\", \"b.test\"]",
+		"[[accounts]]\nname = \"carol\"\naddresses = [\"carol@a.test\"]\ncatch_all = [\"B.Test\"]\n\
+		 password_hash = \"$argon2id$v=19$m=65536,t=2,p=1$YWFhYWFhYWFhYWFhYWFhYQ$0000000000000000000000000000000000000000000\"\n",
+	);
+	match refused(
+		&fixture,
+		Change::Remove {
+			name: "b.test".into(),
+		},
+	) {
+		EditError::InUse(message) => {
+			assert!(message.contains("carol catches b.test"), "{message}")
+		}
+		other => panic!("{other:?}"),
+	}
+}
+
+#[test]
 fn removal_is_refused_while_the_configuration_file_names_the_domain() {
 	let fixture = Fixture::new("[[tenant]]\nname = \"acme\"\ndomains = [\"other.example.org\"]\n");
 	let message = refused(

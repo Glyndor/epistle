@@ -185,3 +185,55 @@ fn searchres_uid_expunge_removes_only_saved_messages() {
 		"{response}"
 	);
 }
+
+#[test]
+fn searchres_dollar_as_a_search_criterion_matches_the_saved_messages() {
+	// RFC 5182 §2.1: `$` also names the saved set inside a SEARCH criterion,
+	// plain or with UID. The saved message is the middle one, at sequence
+	// number 2 and UID 2. The control at the end: a set dropped by SELECT
+	// matches nothing.
+	let dir = tempfile::tempdir().expect("tempdir");
+	deliver(dir.path(), b"Subject: aaa\r\n\r\none\r\n");
+	deliver(dir.path(), b"Subject: middle\r\n\r\ntwo\r\n");
+	deliver(dir.path(), b"Subject: ccc\r\n\r\nthree\r\n");
+	let mut session = logged_in(dir.path());
+	session.command_line("a1 SELECT INBOX");
+	let saved = text(&session.command_line("a2 SEARCH SUBJECT middle RETURN (SAVE)"));
+	assert!(saved.contains("a2 OK"), "{saved}");
+
+	let response = text(&session.command_line("a3 SEARCH $"));
+	assert!(response.contains("* SEARCH 2\r\n"), "{response}");
+	let response = text(&session.command_line("a4 SEARCH NOT $"));
+	assert!(response.contains("* SEARCH 1 3\r\n"), "{response}");
+	let response = text(&session.command_line("a5 UID SEARCH UID $"));
+	assert!(response.contains("* SEARCH 2\r\n"), "{response}");
+	let response = text(&session.command_line("a6 UID SEARCH NOT UID $"));
+	assert!(response.contains("* SEARCH 1 3\r\n"), "{response}");
+
+	// A new SELECT drops the saved set, so the criterion matches nothing.
+	session.command_line("a7 SELECT INBOX");
+	let response = text(&session.command_line("a8 SEARCH $"));
+	assert!(response.contains("a8 NO [SEARCHRES]"), "{response}");
+}
+
+#[test]
+fn searchres_dollar_in_sort_and_thread_without_a_save_is_refused() {
+	// The criteria of SORT and THREAD take `$` as SEARCH does: with no saved
+	// set it is refused with NO [SEARCHRES], not answered as no hits.
+	let dir = tempfile::tempdir().expect("tempdir");
+	deliver(dir.path(), b"Subject: one\r\n\r\none\r\n");
+	let mut session = logged_in(dir.path());
+	session.command_line("a1 SELECT INBOX");
+	for line in [
+		"a2 SORT (ARRIVAL) UTF-8 $",
+		"a3 THREAD ORDEREDSUBJECT UTF-8 $",
+		"a4 UID SEARCH UID $",
+	] {
+		let response = text(&session.command_line(line));
+		let tag = &line[..2];
+		assert!(
+			response.contains(&format!("{tag} NO [SEARCHRES]")),
+			"{line}: {response}"
+		);
+	}
+}

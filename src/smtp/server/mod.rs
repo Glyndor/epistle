@@ -7,6 +7,8 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
 
+use crate::net::conn_limit::{Admission, Refusal, refuse};
+
 pub use super::directory::Directory;
 pub use super::diskspace::DiskGuard;
 pub use super::memory_budget::MemoryBudget;
@@ -57,6 +59,15 @@ const MAX_CONNECTIONS: usize = 1000;
 /// bounds the total.
 pub const DEFAULT_MAX_CONNECTIONS_PER_IP: usize = 20;
 const MAX_CONNECTIONS_PER_IP: usize = DEFAULT_MAX_CONNECTIONS_PER_IP;
+
+/// The reply a refused connection gets before it is closed. A 421 tells the
+/// sender to try again later, where a silent close reads as a failure.
+fn refusal_reply(why: Refusal) -> &'static [u8] {
+	match why {
+		Refusal::ListenerFull => b"421 4.7.0 too many connections, try again later\r\n",
+		Refusal::ClientFull => b"421 4.7.0 too many connections from your address\r\n",
+	}
+}
 
 /// Per-read idle timeout. RFC 5321 §4.5.3.2 mandates at least 5 minutes between
 /// command-phase reads; we match that minimum to kill Slowloris connections.
@@ -498,12 +509,9 @@ impl Server {
 		self: Arc<Self>,
 		listener: A,
 	) -> std::io::Result<()> {
-		let semaphore = Arc::new(crate::net::conn_limit::connection_semaphore(
-			self.max_connections,
-		));
-		let per_ip = Arc::new(crate::smtp::per_ip::PerIpCounter::new(
-			self.max_connections_per_ip,
-		));
+		let admission = Admission::new(self.max_connections, self.max_connections_per_ip)
+			.with_loopback_reserve()
+			.with_trusted_networks(self.trusted_networks.clone());
 		let mut accepting = crate::net::accept::Accepting::new(listener);
 		loop {
 			let (stream, peer) = match &self.drain {
@@ -519,54 +527,25 @@ impl Server {
 			// limit and the audit log so a v4-mapped form cannot slip
 			// past an `IpAddr::V4`-typed check anywhere downstream.
 			let peer = crate::net::canonical_peer(peer);
-			let Ok(permit) = Arc::clone(&semaphore).try_acquire_owned() else {
-				tracing::warn!(%peer, "SMTP connection limit reached, dropping");
-				continue;
-			};
-			// Per-IP cap. A peer in a trusted CIDR bypasses the cap;
-			// the global per-listener semaphore still bounds the
-			// total. The accepted branch hands ownership of the
-			// counter slot to the connection task: when the task
-			// ends, the guard drops, the count decrements, and the
-			// next connection from the same IP is admitted.
-			let Some(per_ip_slot) = per_ip.try_acquire(peer.ip(), &self.trusted_networks) else {
-				tracing::warn!(%peer, "SMTP per-IP connection limit reached, refusing");
-				// Best-effort: write the 421 to the wire, then close.
-				// The semaphore permit is dropped immediately because
-				// the refused connection never reached a task. We do
-				// not drain the read side: a peer that does not write
-				// anything (the common case) would block the spawn
-				// forever; the write of the 421 happens unconditionally.
-				drop(permit);
-				let refusal = crate::smtp::reply::Reply::single(
-					421,
-					"4.7.0 too many connections from your address",
-				);
-				let mut stream = stream;
-				tokio::spawn(async move {
-					use tokio::io::AsyncWriteExt;
-					let _ = stream.write_all(refusal.to_string().as_bytes()).await;
-					let _ = stream.flush().await;
-					let _ = stream.shutdown().await;
-				});
-				continue;
+			// A peer in a trusted CIDR is exempt from the per-IP cap; the
+			// listener cap still bounds the total for every peer.
+			let admitted = match admission.admit(peer.ip()) {
+				Ok(admitted) => admitted,
+				Err(why) => {
+					tracing::warn!(%peer, ?why, "SMTP connection limit reached, refusing");
+					refuse(stream, refusal_reply(why));
+					continue;
+				}
 			};
 			let server = Arc::clone(&self);
 			let tracked = self.drain.as_ref().map(crate::shutdown::Drain::track);
-			let slot_for_task = Arc::clone(&per_ip);
 			tokio::spawn(async move {
-				let _permit = permit;
+				let _admitted = admitted;
 				let _tracked = tracked;
-				let _slot = per_ip_slot;
 				tracing::debug!(%peer, "connection accepted");
 				if let Err(error) = server.handle(stream, Some(peer.ip())).await {
 					tracing::debug!(%peer, %error, "connection ended with error");
 				}
-				// Releasing the slot explicitly is redundant (the
-				// guard drops at scope end) but documents the contract
-				// for future readers.
-				drop(_slot);
-				drop(slot_for_task);
 			});
 		}
 	}

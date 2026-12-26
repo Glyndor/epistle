@@ -244,12 +244,16 @@ async fn check_host_inner(ctx: &CheckContext<'_>, domain: &str, budget: &mut Bud
 				budget.voids = nested.voids;
 				include_matched
 			}
-			Mechanism::Exists { domain } => {
+			Mechanism::Exists { domain: spec } => {
 				// RFC 7208 §5.7: pass if the domain has any A/AAAA record.
 				if !consume(&mut budget.remaining) {
 					return SpfOutcome::PermError;
 				}
-				match dns.addresses(domain).await {
+				let name = match expand_macro(spec, ip, domain, sender, helo) {
+					Ok(n) => n,
+					Err(e) => return e,
+				};
+				match dns.addresses(&name).await {
 					Ok(addresses) => {
 						if addresses.is_empty()
 							&& let Some(permerror) = count_void(&mut budget.voids)
@@ -398,7 +402,9 @@ fn v6_in_network(ip: std::net::Ipv6Addr, network: std::net::Ipv6Addr, prefix: u8
 
 /// Expand macro-strings in a domain-spec (RFC 7208 §7).
 /// Returns `PermError` on malformed macro syntax or unknown macro letter.
-/// Fast-paths if `spec` contains no `%`.
+/// The result is a domain name, so it is lowercase: names are compared
+/// without case. An expansion longer than 253 octets loses labels from the
+/// left (RFC 7208 section 4.8).
 pub(crate) fn expand_macro(
 	spec: &str,
 	ip: IpAddr,
@@ -407,12 +413,12 @@ pub(crate) fn expand_macro(
 	helo: &str,
 ) -> Result<String, SpfOutcome> {
 	if !spec.contains('%') {
-		return Ok(spec.to_string());
+		return Ok(spec.to_ascii_lowercase());
 	}
 	let mut result = String::with_capacity(spec.len() * 2);
 	let mut rest = spec;
 	while let Some(offset) = rest.find('%') {
-		result.push_str(&rest[..offset]);
+		result.push_str(&rest[..offset].to_ascii_lowercase());
 		rest = &rest[offset + 1..];
 		let ch = rest.chars().next().ok_or(SpfOutcome::PermError)?;
 		match ch {
@@ -443,8 +449,24 @@ pub(crate) fn expand_macro(
 			_ => return Err(SpfOutcome::PermError),
 		}
 	}
-	result.push_str(rest);
-	Ok(result)
+	result.push_str(&rest.to_ascii_lowercase());
+	Ok(fit_domain(result))
+}
+
+/// The longest domain name in octets (RFC 7208 section 4.8).
+const MAX_DOMAIN_OCTETS: usize = 253;
+
+/// Drop labels from the left of an expanded domain-spec until it fits in
+/// [`MAX_DOMAIN_OCTETS`]. A single label that is too long is left as it is:
+/// the lookup then fails to write it on the wire and finds nothing.
+fn fit_domain(mut name: String) -> String {
+	while name.len() > MAX_DOMAIN_OCTETS {
+		let Some((_, rest)) = name.split_once('.') else {
+			break;
+		};
+		name = rest.to_string();
+	}
+	name
 }
 
 /// Expand the content of `%{...}` (letter + optional transformers).
@@ -456,10 +478,10 @@ fn expand_macro_inner(
 	helo: &str,
 ) -> Result<String, SpfOutcome> {
 	let mut chars = inner.chars();
-	let letter = chars
-		.next()
-		.ok_or(SpfOutcome::PermError)?
-		.to_ascii_lowercase();
+	let first = chars.next().ok_or(SpfOutcome::PermError)?;
+	// An upper case letter asks for the expansion to be URL-escaped.
+	let escaped = first.is_ascii_uppercase();
+	let letter = first.to_ascii_lowercase();
 	let (count, reverse, delimiters) = parse_macro_transformers(chars.as_str())?;
 
 	let raw = match letter {
@@ -479,8 +501,14 @@ fn expand_macro_inner(
 			IpAddr::V6(_) => "ip6".to_string(),
 		},
 		'h' => helo.to_string(),
+		// No reverse-name lookup is made, so no name is ever validated for
+		// `ip`, and the word RFC 7208 section 7.3 gives for that is `unknown`.
+		'p' => "unknown".to_string(),
 		_ => return Err(SpfOutcome::PermError),
 	};
+	// The expansion is lowercased before it is URL-escaped, so the upper case
+	// hex digits of the escapes are not lowercased afterwards.
+	let raw = raw.to_ascii_lowercase();
 
 	let mut parts: Vec<&str> = raw.split(|c: char| delimiters.contains(&c)).collect();
 	if reverse {
@@ -490,7 +518,27 @@ fn expand_macro_inner(
 		let skip = parts.len().saturating_sub(n);
 		parts.drain(..skip);
 	}
-	Ok(parts.join("."))
+	let expansion = parts.join(".");
+	Ok(if escaped {
+		url_escape(&expansion)
+	} else {
+		expansion
+	})
+}
+
+/// Percent-encode every octet of `text` that is not an unreserved character
+/// (RFC 3986 section 2.3), as an upper case macro letter asks (RFC 7208
+/// section 7.3).
+fn url_escape(text: &str) -> String {
+	let mut out = String::with_capacity(text.len());
+	for byte in text.bytes() {
+		if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+			out.push(char::from(byte));
+		} else {
+			out.push_str(&format!("%{byte:02X}"));
+		}
+	}
+	out
 }
 
 /// Parse `[digit][r][delimiter...]` macro transformers (RFC 7208 §7.1).

@@ -172,13 +172,15 @@ pub(super) fn export(
 	selector: &Selector,
 	dir: &Path,
 	(as_json, allow_unsealed): (bool, bool),
+	now: u64,
 	out: &mut impl Write,
 ) -> ExitCode {
-	let done = match bundle::export(root, crypto, selector, dir) {
+	let done = match bundle::export(root, crypto, selector, dir, now) {
 		Ok(done) => done,
 		Err(error) => return failed(&error),
 	};
 	let unsealed: Vec<String> = done.unsealed.iter().map(|day| day.name()).collect();
+	let expired: Vec<String> = done.expired.iter().map(ToString::to_string).collect();
 	let code = match unsealed.is_empty() || allow_unsealed {
 		true => ExitCode::SUCCESS,
 		false => ExitCode::FAILURE,
@@ -195,6 +197,7 @@ pub(super) fn export(
 				"messages": messages,
 				"records": done.records,
 				"unsealed": unsealed,
+				"expired": expired,
 			}),
 		);
 		return match printed == ExitCode::SUCCESS {
@@ -214,6 +217,13 @@ pub(super) fn export(
 			out,
 			"not included, not sealed yet: {}; export again after the day is sealed and stamped (or --allow-unsealed to keep this bundle)",
 			unsealed.join(", ")
+		);
+	}
+	if !expired.is_empty() {
+		let _ = writeln!(
+			out,
+			"left out, their retention has passed (the records are kept): {}",
+			expired.join(", ")
 		);
 	}
 	let _ = writeln!(

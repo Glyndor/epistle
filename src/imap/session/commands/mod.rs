@@ -6,6 +6,7 @@ pub(in crate::imap::session) mod codes;
 pub(in crate::imap::session) mod copy;
 pub(in crate::imap::session) mod idle;
 pub(in crate::imap::session) mod literal;
+pub(in crate::imap::session) mod literal_args;
 pub(in crate::imap::session) mod literal_store;
 pub(in crate::imap::session) mod search;
 pub(in crate::imap::session) mod sort;

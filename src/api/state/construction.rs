@@ -71,6 +71,7 @@ impl ApiState {
 				)),
 				argon2_waiting: std::sync::Mutex::new(auth_queue::QueueSlots::default()),
 				argon2_queue_max: MAX_ARGON2_QUEUE,
+				password_gate: auth::PasswordGate::for_host(),
 				#[cfg(test)]
 				argon2_stats: Default::default(),
 				correspondents: None,
@@ -83,6 +84,7 @@ impl ApiState {
 				api_keys,
 				push_subscriptions: std::sync::Mutex::new(Vec::new()),
 				caller_slots: Arc::default(),
+				set_locks: Arc::default(),
 				crypto: MessageCrypto::disabled(),
 				authz: None,
 				directory: None,
@@ -94,6 +96,7 @@ impl ApiState {
 				outbound: None,
 				scopes: None,
 				delivery_log_days: 0,
+				deleted_retention_days: 0,
 				webhook: None,
 				max_message_size: crate::smtp::session::MAX_MESSAGE_SIZE,
 				max_recipients: crate::smtp::session::DEFAULT_MAX_RECIPIENTS,

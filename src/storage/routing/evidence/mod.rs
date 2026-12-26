@@ -11,7 +11,7 @@
 use std::cell::Cell;
 use std::sync::Arc;
 
-use super::SplitDelivery;
+use super::{MAILBOX_FULL_REPLY, Route, SplitDelivery};
 use crate::evidence::MailClass;
 use crate::evidence::record::{OutcomeKind, Retention};
 use crate::evidence::service::{Delivery, EvidenceService, Submitted};
@@ -20,6 +20,7 @@ use crate::smtp::directory::Resolution;
 use crate::smtp::session::AcceptedMessage;
 use crate::smtp::sink::{SinkError, Submission};
 use crate::storage::StoreOptions;
+use crate::storage::delivery::Refusal;
 
 impl SplitDelivery {
 	/// Record the evidence of submissions through `service`.
@@ -88,6 +89,7 @@ impl SplitDelivery {
 		account: &str,
 		submission: &Submission,
 		retention: Retention,
+		(served, route): (&mut Vec<String>, Route),
 	) -> Result<(), SinkError> {
 		let Some(service) = self.evidence.clone() else {
 			return Err(SinkError::EvidenceUnavailable("no evidence log".into()));
@@ -122,13 +124,14 @@ impl SplitDelivery {
 				(class, Some(retention.days)),
 				Some(signed),
 				&mut local,
-				false,
+				route,
 			);
 			// What was delivered on this server has its ending now, so the
 			// message can be shown whole; and an acceptance that was
 			// delivered here is not "abandoned: nothing was sent".
 			if let Some(done) = &local {
 				record_local(&service, queue_id, (class, account), retention.days, done);
+				served.extend_from_slice(&done.recipients);
 			}
 			if let Err(error) = &routed
 				&& local.is_none()
@@ -169,8 +172,8 @@ impl SplitDelivery {
 			evidence: Some(&record),
 			retain_days: retention.days,
 		};
-		match self.store_attributed(&message, queue_id, &options, submission.account_id) {
-			Ok(_) => Ok(()),
+		match self.queue_entry(&message, queue_id, &options, submission.account_id, route) {
+			Ok(()) => Ok(()),
 			Err(error) if hook_failed.get() => {
 				Err(SinkError::EvidenceUnavailable(error.kind().to_string()))
 			}
@@ -184,8 +187,10 @@ impl SplitDelivery {
 }
 
 /// Record the ending of each recipient delivered on this server: delivered,
-/// or refused by a rule of theirs. Best effort, like the abandonment: the
-/// message is already in the mailbox.
+/// or refused, by a rule of theirs or by a full mailbox. A recipient that
+/// reached an account which refused it is recorded as bounced, even when
+/// another account it reached stored it. Best effort, like the abandonment:
+/// the message is already in the mailbox.
 fn record_local(
 	service: &EvidenceService,
 	id: uuid::Uuid,
@@ -193,11 +198,25 @@ fn record_local(
 	retain_days: u32,
 	done: &super::LocalDone,
 ) {
-	let (result, reply) = match &done.reject {
-		Some(reason) => (OutcomeKind::Bounced, Some(reason.as_str())),
-		None => (OutcomeKind::Delivered, None),
-	};
 	for recipient in &done.recipients {
+		// A refusal with its reason is the one the sender is told of, so it
+		// is the one recorded when another account refused it as full.
+		let reaching = || {
+			done.refused
+				.iter()
+				.filter(|refusal| refusal.recipients.contains(recipient))
+		};
+		let refusal = reaching()
+			.find(|refusal| refusal.reason.is_some())
+			.or_else(|| reaching().next());
+		let (result, reply) = match refusal {
+			Some(Refusal {
+				reason: Some(reason),
+				..
+			}) => (OutcomeKind::Bounced, Some(reason.as_str())),
+			Some(Refusal { reason: None, .. }) => (OutcomeKind::Bounced, Some(MAILBOX_FULL_REPLY)),
+			None => (OutcomeKind::Delivered, None),
+		};
 		let outcome = service.outcome(&Delivery {
 			spool_id: id,
 			class,

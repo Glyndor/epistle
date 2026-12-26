@@ -50,6 +50,55 @@ pub trait MessageSink: Send + Sync {
 		}
 		self.deliver(message)
 	}
+
+	/// [`submit`](Self::submit) for a held submission that is handed on at its
+	/// release, possibly again after a failure. A sink that delivers some
+	/// recipients before it fails appends each recipient it has finished with
+	/// to `served`, so that the next attempt leaves them out. The default
+	/// delivers all or nothing and appends nothing.
+	///
+	/// A sink that queues may leave the queue entry staged, written but not
+	/// yet queued: [`publish_released`](Self::publish_released) queues it once
+	/// the caller has recorded that the hand-on is done. A staged entry of the
+	/// same `queue_id` is replaced.
+	#[allow(clippy::ptr_arg)]
+	fn submit_released(
+		&self,
+		message: AcceptedMessage,
+		queue_id: uuid::Uuid,
+		account: &str,
+		submission: &Submission,
+		served: &mut Vec<String>,
+	) -> Result<(), SinkError> {
+		let _ = served;
+		self.submit(message, queue_id, account, submission)
+	}
+
+	/// Queue the entry [`submit_released`](Self::submit_released) staged
+	/// under `queue_id`. Nothing to do when there is none: it was queued
+	/// before, or the sink stages nothing.
+	fn publish_released(&self, queue_id: uuid::Uuid) -> Result<(), SinkError> {
+		let _ = queue_id;
+		Ok(())
+	}
+
+	/// Drop the entry staged under `queue_id`, if any, because the submission
+	/// is not handed on now.
+	fn discard_released(&self, queue_id: uuid::Uuid) -> Result<(), SinkError> {
+		let _ = queue_id;
+		Ok(())
+	}
+
+	/// Drop the staged entries of held submissions other than `claimed` that
+	/// were written at `before` or earlier, and return how many.
+	fn sweep_released(
+		&self,
+		claimed: &[uuid::Uuid],
+		before: std::time::SystemTime,
+	) -> Result<usize, SinkError> {
+		let _ = (claimed, before);
+		Ok(0)
+	}
 }
 
 /// What the server decided about a submission, besides the message.

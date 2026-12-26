@@ -17,7 +17,7 @@ pub(crate) fn full_recipient(state: &ApiState, recipients: &[String], size: u64)
 		state.quota_limit(),
 	);
 	quota
-		.overflowing(&directory, recipients, size)
+		.overflowing_now(&directory, recipients, size)
 		.into_iter()
 		.next()
 }

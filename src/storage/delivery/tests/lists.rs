@@ -65,6 +65,7 @@ fn copy(root: &std::path::Path, account: &str) -> String {
 	let files: Vec<PathBuf> = fs::read_dir(root.join("accounts").join(account).join("new"))
 		.expect("inbox")
 		.map(|entry| entry.expect("entry").path())
+		.filter(|path| path.extension().is_some_and(|ext| ext == "eml"))
 		.collect();
 	assert_eq!(files.len(), 1, "one copy in the inbox");
 	fs::read_to_string(&files[0]).expect("read the copy")

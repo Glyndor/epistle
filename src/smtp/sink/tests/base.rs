@@ -42,3 +42,31 @@ fn a_sink_that_keeps_no_evidence_refuses_transactional_mail() {
 		.expect("personal mail is taken");
 	assert_eq!(sink.messages().len(), 1);
 }
+
+/// A sink that does not override `submit_released` delegates to `submit`,
+/// and appends nothing to the recipients served by an earlier attempt.
+#[test]
+fn the_default_submit_released_leaves_the_served_list_alone() {
+	let sink = MemorySink::new();
+	let message = AcceptedMessage {
+		reverse_path: "a@example.org".into(),
+		recipients: vec!["b@example.org".into()],
+		data: b"hello\r\n".to_vec(),
+		require_tls: false,
+		mailbox: None,
+		tlsrpt_verified: false,
+		sender_verified: false,
+		no_dsn: Vec::new(),
+	};
+	let mut served = vec!["x@example.org".to_string()];
+	let result = sink.submit_released(
+		message,
+		uuid::Uuid::nil(),
+		"alice",
+		&Submission::default(),
+		&mut served,
+	);
+	assert!(result.is_ok(), "{result:?}");
+	assert_eq!(served, vec!["x@example.org".to_string()]);
+	assert_eq!(sink.messages().len(), 1);
+}

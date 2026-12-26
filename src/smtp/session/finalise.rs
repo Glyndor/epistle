@@ -58,7 +58,14 @@ fn split_over_quota(
 	let Some(quota) = session.policy.quota() else {
 		return Some(message);
 	};
-	let full = quota.overflowing(&session.directory, &message.recipients, size);
+	// The usage read at RCPT TO serves this check too: each account is read
+	// once for the transaction, however many recipients it has.
+	let full = quota.overflowing(
+		&session.directory,
+		&message.recipients,
+		size,
+		&mut session.usage_memo,
+	);
 	exclude_over_quota(session, message, full)
 }
 
@@ -150,6 +157,15 @@ fn inner_finalise(
 	}
 	if let Some(reply) = session.size_refusal(&message.recipients, running_size) {
 		return Action::Continue(reply);
+	}
+	// A first line that starts with white space would read as a continuation
+	// of the header the server writes in front of it, so the message is
+	// refused before any check reads its header block, signed in or not.
+	if matches!(message.data.first(), Some(b' ' | b'\t')) {
+		return Action::Continue(Reply::single(
+			554,
+			"5.6.0 the message begins with a folded header line",
+		));
 	}
 	if let Some(reply) = super::author::check(session, &message.data) {
 		return Action::Continue(reply);

@@ -1,0 +1,83 @@
+//! The caps on the items of a FETCH and the criteria of a SEARCH, and the
+//! rule that an equal item or criterion is kept once.
+
+use super::*;
+
+#[test]
+fn a_fetch_names_an_equal_item_once() {
+	// 2000 copies of one item make a FETCH of one item, not of 2000 renders
+	// of the same message section.
+	let items = vec!["BINARY.SIZE[]"; 2000].join(" ");
+	let line = format!("a1 FETCH 1 ({items})");
+	let Command::Fetch { items, .. } = parse(&line, DEFAULT_APPEND_LIMIT).expect("parses").command
+	else {
+		panic!("not a FETCH");
+	};
+	assert_eq!(items, vec![FetchItem::BinarySize]);
+}
+
+#[test]
+fn a_fetch_refuses_more_than_256_distinct_items() {
+	let sections: Vec<String> = (1..=257).map(|n| format!("BODY[{n}]")).collect();
+	let line = format!("a1 FETCH 1 ({})", sections.join(" "));
+	assert!(parse(&line, DEFAULT_APPEND_LIMIT).is_err());
+	// The 256th distinct item is the last one accepted.
+	let line = format!("a1 FETCH 1 ({})", sections[..256].join(" "));
+	let Command::Fetch { items, .. } = parse(&line, DEFAULT_APPEND_LIMIT).expect("parses").command
+	else {
+		panic!("not a FETCH");
+	};
+	assert_eq!(items.len(), 256);
+}
+
+#[test]
+fn a_search_keeps_one_of_each_repeated_criterion() {
+	// Criteria are ANDed, so a repeat changes nothing and is not evaluated.
+	let keys = vec!["FROM x"; 1000].join(" ");
+	let line = format!("a1 SEARCH {keys}");
+	let Command::Search { criteria, .. } =
+		parse(&line, DEFAULT_APPEND_LIMIT).expect("parses").command
+	else {
+		panic!("not a SEARCH");
+	};
+	assert_eq!(criteria.len(), 1);
+}
+
+#[test]
+fn a_search_refuses_more_than_256_distinct_criteria() {
+	let keys: Vec<String> = (1..=257).map(|n| format!("LARGER {n}")).collect();
+	let line = format!("a1 SEARCH {}", keys.join(" "));
+	assert!(parse(&line, DEFAULT_APPEND_LIMIT).is_err());
+	let line = format!("a1 SEARCH {}", keys[..256].join(" "));
+	let Command::Search { criteria, .. } =
+		parse(&line, DEFAULT_APPEND_LIMIT).expect("parses").command
+	else {
+		panic!("not a SEARCH");
+	};
+	assert_eq!(criteria.len(), 256);
+}
+
+#[test]
+fn a_repeat_after_256_distinct_items_is_not_a_257th_item() {
+	let mut sections: Vec<String> = (1..=256).map(|n| format!("BODY[{n}]")).collect();
+	sections.push("BODY[1]".to_string());
+	let line = format!("a1 FETCH 1 ({})", sections.join(" "));
+	let Command::Fetch { items, .. } = parse(&line, DEFAULT_APPEND_LIMIT).expect("parses").command
+	else {
+		panic!("not a FETCH");
+	};
+	assert_eq!(items.len(), 256);
+}
+
+#[test]
+fn a_repeat_after_256_distinct_criteria_is_not_a_257th_criterion() {
+	let mut keys: Vec<String> = (1..=256).map(|n| format!("LARGER {n}")).collect();
+	keys.push("LARGER 1".to_string());
+	let line = format!("a1 SEARCH {}", keys.join(" "));
+	let Command::Search { criteria, .. } =
+		parse(&line, DEFAULT_APPEND_LIMIT).expect("parses").command
+	else {
+		panic!("not a SEARCH");
+	};
+	assert_eq!(criteria.len(), 256);
+}

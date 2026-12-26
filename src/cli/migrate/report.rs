@@ -43,9 +43,10 @@ impl Live {
 			summary.folders.len(),
 			plural(summary.folders.len() as u64, "folder")
 		);
+		let done = succeeded(summary, error);
 		if self.steps.is_live() {
 			self.steps.clear();
-			self.steps.conclude(error.is_none(), &line);
+			self.steps.conclude(done, &line);
 		} else {
 			eprintln!("{line}");
 		}
@@ -90,11 +91,20 @@ impl Progress for Live {
 	}
 }
 
+/// Whether the run ends as done: no error, and no folder left held.
+fn succeeded(summary: &Summary, error: Option<&MigrateError>) -> bool {
+	error.is_none()
+		&& !summary
+			.folders
+			.iter()
+			.any(|folder| folder.held_uid.is_some())
+}
+
 fn title(report: &FolderReport) -> String {
 	format!(
 		"{} into {}",
 		crate::cli::term::sanitize(&report.remote),
-		report.local
+		crate::cli::term::sanitize(&report.local)
 	)
 }
 
@@ -124,6 +134,11 @@ pub(super) fn facts(report: &FolderReport) -> String {
 	}
 	if report.restarted {
 		text.push_str(" (UIDVALIDITY changed, checked against what was copied)");
+	}
+	if let Some(uid) = report.held_uid {
+		text.push_str(&format!(
+			", held at UID {uid}: the next run asks for it again"
+		));
 	}
 	text
 }
@@ -176,7 +191,7 @@ pub(super) fn plan(summary: &Summary, out: &mut impl Write) {
 			out,
 			"{}\t{}\t{}\t{}",
 			crate::cli::term::sanitize(&folder.remote),
-			folder.local,
+			crate::cli::term::sanitize(&folder.local),
 			folder.messages,
 			bytes(folder.planned_bytes)
 		);
@@ -190,3 +205,6 @@ pub(super) fn plan(summary: &Summary, out: &mut impl Write) {
 		);
 	}
 }
+
+#[cfg(test)]
+mod tests;

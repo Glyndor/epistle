@@ -3,8 +3,7 @@
 Next to the `.deb`, the release builds an rpm package of epistle for x86_64 and
 aarch64 and a pacman package for x86_64 (Arch Linux has no official aarch64
 port). They are packed from the same files: the binary, the completions, the man
-pages and the documents are byte for byte those of the `.deb`. A prerelease
-carries the `.deb` only.
+pages and the documents are byte for byte those of the `.deb`.
 
 ## Installing and upgrading
 

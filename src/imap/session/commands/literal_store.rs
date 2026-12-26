@@ -5,10 +5,27 @@
 use super::super::mailbox;
 use super::super::state::State;
 use super::super::{Output, PendingLiteral, Session};
+use super::codes;
+use crate::util::blocking::may_block;
+use crate::util::mailbox_path;
+
+/// Whether `selected` and `mailbox` name one mailbox. Names are compared
+/// exactly, except that INBOX is the same in any case (RFC 9051 §5.1).
+fn same_mailbox(selected: &str, mailbox: &str) -> bool {
+	let selected = mailbox_path::canonical(selected);
+	let mailbox = mailbox_path::canonical(mailbox);
+	if selected.eq_ignore_ascii_case("INBOX") {
+		return mailbox.eq_ignore_ascii_case("INBOX");
+	}
+	selected == mailbox
+}
 
 impl Session {
 	/// Called by the network layer with the complete APPEND/REPLACE literal.
 	pub fn literal_done(&mut self, data: &[u8]) -> Output {
+		if let Some(command) = self.pending_command.take() {
+			return self.literal_argument(command, data);
+		}
 		let Some(pending) = self.pending_append.take() else {
 			return Output::text("* BAD [CLIENTBUG] unexpected literal\r\n".to_string());
 		};
@@ -61,8 +78,9 @@ impl Session {
 		// APPENDs of one account at the same moment cannot both pass the
 		// check and leave the account over its quota. The lock is the one
 		// the delivery path takes, and it is not held while the literal
-		// travels: only around this check and this write.
-		let id = {
+		// travels: only around this check and this write. The wait for it and
+		// the work under it hand the runtime worker over.
+		let stored = may_block(|| -> Result<uuid::Uuid, String> {
 			let lock = crate::smtp::quota::delivery_lock_for(&self.data_dir, &account);
 			let _admission = lock.lock().unwrap_or_else(|e| e.into_inner());
 			let size = data.len() as u64;
@@ -75,9 +93,9 @@ impl Session {
 					.saturating_add(size)
 					> limit
 			}) {
-				return Output::text(format!("{tag} NO [OVERQUOTA] storage quota exceeded\r\n"));
+				return Err(format!("{tag} NO [OVERQUOTA] storage quota exceeded\r\n"));
 			}
-			match mailbox::append_dated(
+			mailbox::append_dated(
 				&self.data_dir,
 				&account,
 				&mailbox,
@@ -85,13 +103,15 @@ impl Session {
 				date,
 				data,
 				&self.crypto,
-			) {
-				Ok(id) => id,
-				Err(_) => return Output::text(format!("{tag} NO [SERVERBUG] {verb} failed\r\n")),
-			}
+			)
+			.map_err(|_| format!("{tag} NO [SERVERBUG] {verb} failed\r\n"))
+		});
+		let id = match stored {
+			Ok(id) => id,
+			Err(reply) => return Output::text(reply),
 		};
 		// UIDPLUS: report the UIDVALIDITY and UID assigned (RFC 4315).
-		let code = match mailbox::appenduid(&self.data_dir, &account, &mailbox, id) {
+		let code = match mailbox::appenduid(&self.data_dir, &account, &mailbox, id, &self.crypto) {
 			Some((validity, uid)) => format!("[APPENDUID {validity} {uid}] "),
 			None => String::new(),
 		};
@@ -107,7 +127,7 @@ impl Session {
 		match replace {
 			None => Output::text(format!("{prelude}{tag} OK {code}APPEND completed\r\n")),
 			Some((selected, seq)) => {
-				let expunge = self.replace_expunge_response(&tag, &account, &selected, seq);
+				let expunge = self.replace_expunge_response(&tag, &selected, &mailbox, seq);
 				Output::text(format!(
 					"{prelude}{expunge}{tag} OK {code}REPLACE completed\r\n"
 				))
@@ -140,8 +160,13 @@ impl Session {
 			})
 			.ok()?;
 		guard.is_recent(message_id).ok()?.as_ref()?;
-		let (validity, uid) =
-			mailbox::appenduid_for_message_id(&self.data_dir, account, mailbox, message_id)?;
+		let (validity, uid) = mailbox::appenduid_for_message_id(
+			&self.data_dir,
+			account,
+			mailbox,
+			message_id,
+			&self.crypto,
+		)?;
 		let code = format!("[APPENDUID {validity} {uid}] ");
 		let prelude = self.append_update_selected(mailbox);
 		Some(Output::text(format!(
@@ -163,27 +188,29 @@ impl Session {
 		}
 	}
 
-	/// Finish REPLACE: expunge the source message from the selected mailbox and
-	/// refresh the live snapshot. The new message is already appended.
+	/// Finish REPLACE: bring the client up to date with the selected mailbox,
+	/// then expunge the source message from it. The new message is already
+	/// appended.
 	fn replace_expunge_response(
 		&mut self,
 		tag: &str,
-		account: &str,
 		selected: &str,
+		mailbox: &str,
 		uid: u32,
 	) -> String {
-		let mut snapshot = match self.open_snapshot(account, selected) {
-			Ok(snapshot) => snapshot,
-			Err(_) => return format!("{tag} NO [SERVERBUG] REPLACE failed\r\n"),
+		// The client counts every message of the selected mailbox, so the
+		// expunges and arrivals other sessions made there are reported before
+		// the one this REPLACE makes. An APPEND into the selected mailbox has
+		// reported them already.
+		let mut response = if same_mailbox(selected, mailbox) {
+			String::new()
+		} else {
+			self.sync_selected(true)
 		};
-		// Compute the sequence number the target occupies in the current
-		// snapshot before we remove it. When the target is no longer
-		// there (a concurrent session already expunged it) the result
-		// is `None` and we skip the EXPUNGE line.
-		let removed_seq = snapshot
-			.messages()
-			.position(|m| m.uid == uid)
-			.map(|p| u32::try_from(p + 1).unwrap_or(u32::MAX));
+		let uidonly = self.uidonly;
+		let State::Selected { snapshot, .. } = &mut self.state else {
+			return format!("{tag} NO [SERVERBUG] REPLACE failed\r\n");
+		};
 		// Remove by UID, not by sequence: a concurrent expunge in
 		// another session could have removed the message that was at
 		// this UID's slot, but no other UID ever takes the same value.
@@ -192,27 +219,22 @@ impl Session {
 		// the client to have set \Deleted on the target, so the
 		// generic expunge path (which only removes \Deleted messages)
 		// would not work.
-		if snapshot.remove_uids(&[uid]).is_err() {
-			return format!("{tag} NO [SERVERBUG] REPLACE failed\r\n");
+		// The target is removed from the synced snapshot, so the sequence number
+		// reported is the slot it occupies at that moment. With the original
+		// message already gone (reordered by a concurrent expunge) nothing is
+		// removed here, and the sync above has reported that expunge already.
+		let removed = match snapshot.remove_uids_unarchived(&[uid]) {
+			Ok(removed) => removed,
+			Err(_) => return format!("{tag} NO [SERVERBUG] REPLACE failed\r\n"),
+		};
+		if uidonly && !removed.is_empty() {
+			response.push_str(&format!("* VANISHED {}\r\n", codes::uid_set(&[uid])));
+		} else {
+			for sequence in removed {
+				response.push_str(&format!("* {sequence} EXPUNGE\r\n"));
+			}
 		}
-		// Keep the live selected snapshot consistent with the expunge.
-		if let State::Selected {
-			mailbox: live,
-			snapshot: live_snapshot,
-			..
-		} = &mut self.state
-			&& live == selected
-		{
-			*live_snapshot = snapshot;
-		}
-		// Report the expunged sequence number: the slot the target
-		// occupied before the removal. With the original message
-		// already gone (reordered by a concurrent expunge) this is
-		// `None` and we skip the EXPUNGE line; the UID-based
-		// deletion above keeps the target correct regardless.
-		removed_seq
-			.map(|s| format!("* {s} EXPUNGE\r\n"))
-			.unwrap_or_default()
+		response
 	}
 
 	/// Reject an APPEND/REPLACE whose literal was not followed by CRLF

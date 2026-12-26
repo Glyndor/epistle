@@ -49,3 +49,19 @@ fn old_mtime_does_not_renew_a_certificate_outside_its_window() {
 		"certificate outside its renewal window must ignore old mtime"
 	);
 }
+
+/// The kept pair is presented only while its certificate has not expired: one
+/// that expired before now is not, one that runs on is.
+#[test]
+fn a_kept_pair_is_presented_only_until_its_expiry() {
+	let dir = tempfile::tempdir().expect("directory");
+	fs::create_dir_all(previous_dir(dir.path())).expect("kept pair directory");
+	let kept = |year: i32| {
+		let (cert, key) = issued_certificate(year, 1, 1);
+		fs::write(previous_cert_path(dir.path()), cert.pem()).expect("kept certificate");
+		fs::write(previous_key_path(dir.path()), key.serialize_pem()).expect("kept key");
+		previous_pair_is_issued(dir.path())
+	};
+	assert!(!kept(2001), "a certificate that expired is not presented");
+	assert!(kept(2099), "a certificate that runs on is presented");
+}

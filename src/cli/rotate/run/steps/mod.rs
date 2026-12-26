@@ -99,6 +99,17 @@ pub(in crate::cli::rotate) fn landed(
 	}
 }
 
+/// Whether what the step rotates no longer exists: an API key revoked, an app
+/// password revoked, renamed or removed with its account, or an SRS domain
+/// removed, after the run planned it.
+pub(in crate::cli::rotate) fn gone(context: &Context, step: &Step) -> Result<bool, String> {
+	match step.kind {
+		Kind::ApiKey | Kind::AppPassword => credentials::gone(context.config, step),
+		Kind::SrsSecret => Ok(context.config.srs_domain(&step.item).is_none()),
+		_ => Ok(false),
+	}
+}
+
 /// Put the decided value in place. The restart is the caller's.
 pub(in crate::cli::rotate) fn apply(
 	context: &Context,

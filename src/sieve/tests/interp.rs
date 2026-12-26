@@ -117,6 +117,33 @@ fn imap4flags_set_add_and_remove() {
 }
 
 #[test]
+fn a_string_test_that_does_not_match_does_not_discard() {
+	let outcome = run(
+		"require [\"variables\"];\nset \"a\" \"x\";\nif string :is \"${a}\" \"y\" { discard; }\n",
+		MSG,
+	);
+	assert!(!outcome.discarded);
+}
+
+#[test]
+fn hasflag_on_an_unflagged_message_does_not_discard() {
+	let outcome = run(
+		"require [\"imap4flags\"];\nif hasflag \"\\\\Flagged\" { discard; }\n",
+		MSG,
+	);
+	assert!(!outcome.discarded);
+}
+
+#[test]
+fn a_flag_argument_is_expanded_before_it_is_added() {
+	let outcome = run(
+		"require [\"variables\", \"imap4flags\"];\nset \"f\" \"\\\\Flagged\";\naddflag \"${f}\";\nif hasflag \"\\\\Flagged\" { discard; }\n",
+		MSG,
+	);
+	assert!(outcome.discarded);
+}
+
+#[test]
 fn header_contains_files_into_junk() {
 	let script = "if header :contains \"Subject\" \"sale\" { fileinto \"Junk\"; }";
 	let outcome = run(script, MSG);

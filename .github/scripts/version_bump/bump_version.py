@@ -10,9 +10,10 @@ What carries the version of the package, found by reading what the previous rele
   Cargo.lock          the one `name = "epistle"` package
   fuzz/Cargo.lock     the same
   debian/changelog    a new entry in front of the old ones; `dpkg-buildpackage` takes the `.deb` version from it
-  docs/**/*.md        the image tags of this release (`ghcr.io/glyndor/epistle:X.Y.Z`, `...:X.Y.Z-amd64`,
-                      `...:X.Y.Z-arm64`, and the short `...:X.Y.Z-arm64` form that begins with an ellipsis);
-                      the floating tags (`:0.13`, `:0`) are not this release's and stay
+  docs/**/*.md        the image tags of this release (`ghcr.io/glyndor/epistle:X.Y.Z`, and the short `...:X.Y.Z`
+                      form that begins with an ellipsis); the floating tags (`:0.13`, `:0`) are not this release's
+                      and stay, and so do the per-architecture tags of earlier releases (`:X.Y.Z-amd64`,
+                      `:X.Y.Z-arm64`), which keep the name they were pushed under
 
 The change it makes has to be the one `is_version_bump.py` calls a pure version bump, and `--cargo-check` asks cargo
 (`metadata --locked --offline`, which compiles nothing) whether both lockfiles are what the manifests need. The
@@ -92,8 +93,8 @@ def bump_changelog(text, new, old, bullets, date):
 
 
 def image_tags(old):
-    """The references to this release's image in a docs page: with the registry or with the ellipsis, with an architecture or without."""
-    return re.compile(rf"((?:ghcr\.io/glyndor/epistle|…):){re.escape(old)}(?=(?:-amd64|-arm64)?(?![0-9A-Za-z.-]))")
+    """The references to this release's image in a docs page, with the registry or with the ellipsis. A per-architecture tag is not one of them: it names the release it was pushed for."""
+    return re.compile(rf"((?:ghcr\.io/glyndor/epistle|…):){re.escape(old)}(?![0-9A-Za-z.-])")
 
 
 def bump_doc(text, old, new):

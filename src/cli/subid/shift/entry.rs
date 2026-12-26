@@ -25,6 +25,9 @@ fn c_path(path: &Path) -> io::Result<std::ffi::CString> {
 }
 
 /// Open `root` itself, a link as the link, or `None` when it is missing.
+/// Only the last component is refused when it is a link: the directories
+/// above `root` are refused by `trees::check` before any walk, and the walk
+/// that changes owners runs with the account stopped.
 pub(super) fn open_root(root: &Path) -> io::Result<Option<OwnedFd>> {
 	let path = c_path(root)?;
 	// SAFETY: `path` is NUL-terminated and outlives the call.

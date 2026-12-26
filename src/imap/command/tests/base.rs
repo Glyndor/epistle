@@ -98,6 +98,17 @@ fn rejects_malformed_lines() {
 }
 
 #[test]
+fn a_line_over_the_folded_command_line_cap_is_refused() {
+	// The connection applies MAX_COMMAND_LINE to the physical line; the parser
+	// applies the bound of a line with its literals folded in.
+	let line = format!("a1 CREATE \"{}\"", "x".repeat(MAX_LITERAL_COMMAND_LINE));
+	assert_eq!(
+		parse(&line, DEFAULT_APPEND_LIMIT),
+		Err(ParseError::Malformed)
+	);
+}
+
+#[test]
 fn unknown_commands_keep_the_tag() {
 	assert_eq!(
 		parse("a1 XFROBNICATE", DEFAULT_APPEND_LIMIT),

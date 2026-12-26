@@ -3,8 +3,8 @@
 //! The other container is not trusted. A request is a file another process
 //! wrote, and it is checked before anything is written to DNS: it has to be
 //! a DKIM key record of a domain this installation serves, in a zone the
-//! `[dns]` configuration publishes, under a selector this installation uses
-//! (one a rotation makes, or one the operator configured), with a value that
+//! `[dns]` configuration publishes, under a selector a rotation makes or one
+//! of the selectors it is given, with a value that
 //! is a DKIM record and nothing else. Everything else is refused, with the
 //! reason in the answer, so the asking side can report it and the operator
 //! can read it.

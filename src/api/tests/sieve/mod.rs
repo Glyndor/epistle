@@ -2,6 +2,7 @@ pub use super::*;
 
 pub(super) mod jmap_sieve_activate;
 pub(super) mod jmap_sieve_atomic;
+pub(super) mod jmap_sieve_audit;
 pub(super) mod jmap_sieve_authz;
 pub(super) mod jmap_sieve_capability;
 pub(super) mod jmap_sieve_cost;

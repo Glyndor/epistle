@@ -60,6 +60,19 @@ pub enum BlobError {
 	Remote(String),
 }
 
+/// One blob a remote store holds for an account, as its listing shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteBlob {
+	/// The id of the blob.
+	pub id: Uuid,
+	/// Bytes of the payload and of its `.type` and `.owner` sidecars.
+	pub bytes: u64,
+	/// When the payload was last written, or a sidecar when the payload is
+	/// gone, in seconds since the Unix epoch; `None` when the store does not
+	/// say.
+	pub modified: Option<u64>,
+}
+
 /// The longest marker read: an identifier, a newline, and room to spare.
 pub(crate) const MAX_MARKER: u64 = 128;
 
@@ -108,7 +121,8 @@ impl BlobAccount {
 	}
 }
 
-/// What callers can do with a blob store. All four methods are `async`.
+/// What callers can do with a blob store. The methods that reach the store are
+/// `async`.
 ///
 /// Every blob belongs to one account. New blobs are written into that
 /// account's partition; reads look there first and then in the shared pool
@@ -157,6 +171,21 @@ pub trait BlobBackend: Send + Sync {
 		Box::pin(async {
 			Err(BlobError::Remote(
 				"this blob backend cannot purge an account".to_string(),
+			))
+		})
+	}
+	/// Whether the blobs live outside the data directory, so that their size
+	/// cannot be read from the local folders and is kept in a ledger.
+	fn keeps_remotely(&self) -> bool {
+		false
+	}
+	/// The blobs of the partition of `account`, with their sizes and dates.
+	/// Only a backend that [`BlobBackend::keeps_remotely`] answers this; a
+	/// listing that fails is an error, never a shorter list.
+	fn account_blobs(&self, _account: &BlobAccount) -> BoxFuture<'_, Vec<RemoteBlob>> {
+		Box::pin(async {
+			Err(BlobError::Remote(
+				"this blob backend cannot list an account".to_string(),
 			))
 		})
 	}

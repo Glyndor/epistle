@@ -15,9 +15,9 @@ use crate::directory_store::{DynamicAccount, NewPassword};
 
 use super::audit::Changes;
 use super::{
-	answer_in_scope, check_password, derive_scram, hash_password, is_the_same_account,
-	lookup_in_scope, path_target, render_user, require_addresses_in_scope, resolve_addresses,
-	scim_resource, store_to_scim,
+	answer_in_scope, check_password, derive_credentials, is_the_same_account, lookup_in_scope,
+	path_target, render_user, require_addresses_in_scope, resolve_addresses, scim_resource,
+	store_to_scim,
 };
 
 /// `PUT /Users/{id}` — replace the account. We refuse to change `userName`
@@ -74,10 +74,8 @@ pub async fn put_user(
 	let new_password = match body.password.as_deref() {
 		Some(plain) => {
 			check_password(plain)?;
-			Some(NewPassword {
-				hash: hash_password(plain, state.store())?,
-				scram: derive_scram(plain, state.store())?,
-			})
+			let (hash, scram) = derive_credentials(&state, plain).await?;
+			Some(NewPassword { hash, scram })
 		}
 		None => None,
 	};

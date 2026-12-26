@@ -153,6 +153,9 @@ pub struct Session {
 	/// Commands without progress and refusals sent so far, and how many
 	/// are allowed; see the `junk` module.
 	junk: junk::JunkCount,
+	/// The mailbox usage read for the transaction under way, so each account
+	/// is read at most once in it; cleared when a transaction starts.
+	usage_memo: crate::smtp::quota::UsageMemo,
 }
 
 impl Session {
@@ -194,6 +197,7 @@ impl Session {
 			chunk_reservation: Reservation::none(),
 			delivery_reservation: Reservation::none(),
 			junk: junk::JunkCount::default(),
+			usage_memo: Default::default(),
 		}
 	}
 

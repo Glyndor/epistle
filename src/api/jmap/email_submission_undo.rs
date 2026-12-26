@@ -4,7 +4,9 @@
 
 use serde_json::{Map, Value, json};
 
+use super::super::Principal;
 use super::super::state::ApiState;
+use crate::api::audit;
 use crate::storage::undo::{CancelError, Canceller};
 
 /// The server-set fields of a created submission `id`: `pending` with the
@@ -29,13 +31,14 @@ pub(super) fn created(state: &ApiState, account: &str, id: &str) -> Value {
 /// `account`. Returns the `updated` and `notUpdated` maps.
 pub(super) fn updates(
 	state: &ApiState,
+	principal: &Principal,
 	account: &str,
 	update: &Map<String, Value>,
 ) -> (Map<String, Value>, Map<String, Value>) {
 	let mut updated = Map::new();
 	let mut not_updated = Map::new();
 	for (id, patch) in update {
-		match cancel(state, account, id, patch) {
+		match cancel(state, principal, account, id, patch) {
 			Ok(()) => {
 				updated.insert(id.clone(), Value::Null);
 			}
@@ -47,7 +50,13 @@ pub(super) fn updates(
 	(updated, not_updated)
 }
 
-fn cancel(state: &ApiState, account: &str, id: &str, patch: &Value) -> Result<(), Value> {
+fn cancel(
+	state: &ApiState,
+	principal: &Principal,
+	account: &str,
+	id: &str,
+	patch: &Value,
+) -> Result<(), Value> {
 	let only_cancel = patch.as_object().is_some_and(|fields| {
 		fields.len() == 1 && fields.get("undoStatus").and_then(Value::as_str) == Some("canceled")
 	});
@@ -65,7 +74,12 @@ fn cancel(state: &ApiState, account: &str, id: &str, patch: &Value) -> Result<()
 		.undo_store()
 		.map_err(|_| json!({ "type": "serverFail" }))?;
 	match store.cancel_now(id, Canceller::Account(account)) {
-		Ok(()) => Ok(()),
+		Ok(()) => {
+			// The line is written once the entry is taken back, as the REST cancel
+			// writes it, so both routes leave the same line.
+			audit::log_send_cancelled(id, account, principal.key_label(), principal.client_ip());
+			Ok(())
+		}
 		Err(CancelError::AlreadySent) => Err(json!({
 			"type": "cannotUnsend",
 			"description": "the message was already handed on and cannot be cancelled",

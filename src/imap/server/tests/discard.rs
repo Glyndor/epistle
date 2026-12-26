@@ -106,6 +106,28 @@ async fn malformed_append_payload_is_not_read_as_commands() {
 	task.await.expect("server task").expect("server result");
 }
 
+#[tokio::test(start_paused = true)]
+async fn above_cap_literal_of_any_command_closes_without_reading_payload() {
+	let (mut client, task, _dir) = start_server(Duration::from_secs(1800));
+	greeting(&mut client).await;
+	// A SEARCH announcing a non-synchronizing literal above APPENDLIMIT closes
+	// the connection as an APPEND does, without waiting for the payload.
+	client
+		.write_all(b"a2 SEARCH SUBJECT {1000000000000+}\r\nx")
+		.await
+		.expect("announcement");
+	let (closed, reply) = read_closed(&mut client).await;
+	assert!(
+		closed,
+		"oversized IMAP literal must close without waiting for payload"
+	);
+	assert_eq!(
+		reply, "* BYE literal too large\r\n",
+		"oversized IMAP literal must receive the exact BYE"
+	);
+	task.await.expect("server task").expect("server result");
+}
+
 #[tokio::test]
 async fn discarded_literal_storage_stays_below_one_mib() {
 	let size = 8 * 1024 * 1024;

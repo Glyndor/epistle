@@ -28,6 +28,8 @@ pub(super) const TENANT_B: &str = "tenant-b-events-secret";
 pub(super) const WRITE_ONLY: &str = "write-events-secret";
 /// Reads, bound to the account `alice`.
 pub(super) const BOUND: &str = "bound-events-secret";
+/// Holds exactly `manage:read`, the scope the stream is opened with.
+pub(super) const MANAGE_READ: &str = "manage-read-events-secret";
 
 /// Limits that make the stream fast enough to test: the heartbeat, the
 /// sampling window and the look all in tens of milliseconds.
@@ -71,7 +73,7 @@ fn account(name: &str, address: &str) -> crate::config::Account {
 	}
 }
 
-/// Two domains with an account each, and the five credentials.
+/// Two domains with an account each, and the six credentials.
 pub(super) fn state(dir: &Path, limits: EventLimits) -> ApiState {
 	let store = Arc::new(
 		AccountStore::open(
@@ -95,6 +97,11 @@ pub(super) fn state(dir: &Path, limits: EventLimits) -> ApiState {
 	] {
 		keys.add(key).expect("add key");
 	}
+	// The legacy name stays in `scopes` because a key with grants needs one,
+	// and `grants` decides the reach, so this key holds only `manage:read`.
+	let mut manage_read = key("manage-read", MANAGE_READ, "read", &[], None);
+	manage_read.grants = vec!["manage:read".to_string()];
+	keys.add(manage_read).expect("add key");
 	drop(keys);
 	let spool = FsSpool::open(dir).expect("spool");
 	ApiState::new(

@@ -418,10 +418,9 @@ fn rotate(
 	json: bool,
 	out: &mut impl std::io::Write,
 ) -> ExitCode {
-	let mut store = match open_known(config, account, label) {
-		Ok(store) => store,
-		Err(code) => return code,
-	};
+	if let Err(code) = open_known(config, account, label) {
+		return code;
+	}
 	let mut report = crate::cli::json_out::Report::new(out, json);
 	let fields = serde_json::json!({ "account": account, "label": label });
 	if dry_run {
@@ -452,10 +451,50 @@ fn rotate(
 			return ExitCode::FAILURE;
 		}
 	};
+	// The store is read again: a sign-in may have rehashed the credential while
+	// the question was open, and the class must follow the hash on disk now.
+	let mut store = match open_known(config, account, label) {
+		Ok(store) => store,
+		Err(code) => return code,
+	};
+	// The class follows the credential to its new hash: bound to the new one
+	// before the store changes, the old binding dropped after it.
+	let old = store
+		.for_account(account)
+		.iter()
+		.find(|app| app.label == label)
+		.map(|app| crate::evidence::bindings::app_password_key(&app.hash));
+	let new = crate::evidence::bindings::app_password_key(&hash);
+	if let Some(old) = &old
+		&& let Err(error) = crate::evidence::bindings::update(&config.data_dir, |bindings| {
+			if let Some(class) = bindings.credentials.get(old).copied() {
+				bindings.credentials.insert(new.clone(), class);
+			}
+		}) {
+		crate::cli::style::error(format_args!("carrying the class over: {error}"));
+		return ExitCode::FAILURE;
+	}
 	if let Err(error) = store.rotate(account, label, hash) {
+		// The new binding was written before the store changed. The store did
+		// not change, so the binding is taken back: it must not name a hash that
+		// was never stored. The old binding stays.
+		if let Some(old) = &old
+			&& let Err(undo) = crate::evidence::bindings::update(&config.data_dir, |bindings| {
+				if bindings.credentials.contains_key(old) {
+					bindings.credentials.remove(&new);
+				}
+			}) {
+			crate::cli::style::error(format_args!("taking back the class binding: {undo}"));
+		}
 		let code = crate::cli::exit::for_store_error(&error);
 		crate::cli::style::error(error);
 		return code;
+	}
+	if let Some(old) = &old
+		&& let Err(error) = crate::evidence::bindings::update(&config.data_dir, |bindings| {
+			bindings.credentials.remove(old);
+		}) {
+		crate::cli::style::error(format_args!("dropping the old class binding: {error}"));
 	}
 	let waited = crate::cli::account::reload::wait(
 		&config.data_dir.join("app_passwords.toml"),

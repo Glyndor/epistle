@@ -1,6 +1,8 @@
 use super::super::command::SequenceSet;
 use super::mailbox::Snapshot;
-use super::{Command, SearchKey, mailbox, search_content, search_fields, search_header};
+use super::{
+	Command, SavedSearch, SearchKey, mailbox, search_content, search_fields, search_header,
+};
 pub(super) use crate::util::header::header_value as header_value_raw;
 
 /// The command verb when it relies on message sequence numbers (and so is
@@ -33,6 +35,34 @@ pub(super) fn dollar_command(command: &Command) -> Option<(&'static str, bool, &
 		}
 		Command::UidExpunge { sequence } => Some(("UID EXPUNGE", true, sequence)),
 		_ => None,
+	}
+}
+
+/// The command verb, its UID kind and its criteria, for the commands whose
+/// criteria may name the SEARCHRES `$` set: SEARCH, SORT and THREAD.
+pub(super) fn criteria_command(command: &Command) -> Option<(&'static str, bool, &[SearchKey])> {
+	match command {
+		Command::Search { criteria, uid, .. } => {
+			Some((if *uid { "UID SEARCH" } else { "SEARCH" }, *uid, criteria))
+		}
+		Command::Sort { criteria, uid, .. } => {
+			Some((if *uid { "UID SORT" } else { "SORT" }, *uid, criteria))
+		}
+		Command::Thread { criteria, uid, .. } => {
+			Some((if *uid { "UID THREAD" } else { "THREAD" }, *uid, criteria))
+		}
+		_ => None,
+	}
+}
+
+/// Whether a criterion names the SEARCHRES `$` set, at any depth.
+pub(super) fn names_saved_set(key: &SearchKey) -> bool {
+	match key {
+		SearchKey::Sequence(set) | SearchKey::UidSet(set) => set.saved,
+		SearchKey::Or(a, b) => names_saved_set(a) || names_saved_set(b),
+		SearchKey::Not(inner) => names_saved_set(inner),
+		SearchKey::And(keys) => keys.iter().any(names_saved_set),
+		_ => false,
 	}
 }
 
@@ -73,13 +103,50 @@ fn epoch_to_ymd(days: u64) -> (u64, u64, u64) {
 	(y, m, d)
 }
 
+/// The UIDs of the SEARCHRES `$` set, ascending, for the search criteria of
+/// one command. Any SAVE supplies them, whichever kind of SEARCH made it, so
+/// the result is resolved once per command. It borrows the saved set, and is
+/// empty when nothing was saved.
+pub(super) fn saved_search_uids(saved: Option<&SavedSearch>) -> &[u32] {
+	match saved {
+		Some(saved) => saved.uids.as_slice(),
+		None => &[],
+	}
+}
+
+/// What the criteria of one command have read from one message. The raw
+/// bytes and the searchable text are each loaded on first use, so every
+/// criterion of the command shares one read and one decryption.
+#[derive(Default)]
+pub(super) struct MessageCache {
+	raw: Option<Vec<u8>>,
+	text: Option<String>,
+}
+
+impl MessageCache {
+	/// The stored bytes of `message`; empty when they cannot be read.
+	pub(super) fn raw(&mut self, snapshot: &Snapshot, message: &mailbox::MessageRef) -> &[u8] {
+		self.raw
+			.get_or_insert_with(|| snapshot.read(message).unwrap_or_default())
+	}
+
+	/// The searchable, lowercased text of `message` (see `search_content`).
+	pub(super) fn text(&mut self, snapshot: &Snapshot, message: &mailbox::MessageRef) -> &str {
+		if self.text.is_none() {
+			let text = search_content::searchable(self.raw(snapshot, message));
+			self.text = Some(text);
+		}
+		self.text.as_deref().unwrap_or_default()
+	}
+}
+
 pub(super) fn search_matches(
 	key: &SearchKey,
 	message: &mailbox::MessageRef,
 	seqno: u32,
 	maxima: (u32, u32),
 	snapshot: &Snapshot,
-	content: &mut Option<String>,
+	cache: &mut MessageCache,
 	saved: &[u32],
 ) -> bool {
 	match key {
@@ -94,32 +161,38 @@ pub(super) fn search_matches(
 			has == *wanted
 		}
 		// UID criteria use the highest UID even in a non-UID search command.
+		// `$` names the saved messages by UID, so it is tested against the UID
+		// of each message whatever number the key was written with.
+		SearchKey::Sequence(set) if set.saved => saved.binary_search(&message.uid).is_ok(),
 		SearchKey::Sequence(set) => set.contains(seqno, maxima.0, saved),
 		SearchKey::UidSet(set) => set.contains(message.uid, maxima.1, saved),
 		SearchKey::Header(name, needle) => {
-			search_header::header_matches(name, needle, snapshot, message)
+			search_header::header_matches(name, needle, cache.raw(snapshot, message))
 		}
-		SearchKey::Text(needle) => {
-			let text = content.get_or_insert_with(|| load_content(snapshot, message));
-			text.contains(needle.as_str())
+		SearchKey::Text(needle) => cache.text(snapshot, message).contains(needle.as_str()),
+		SearchKey::Body(needle) => {
+			search_fields::body_matches(needle, cache.text(snapshot, message))
 		}
-		SearchKey::Body(needle) => search_fields::body_matches(needle, snapshot, message, content),
 		SearchKey::Or(a, b) => {
-			search_matches(a, message, seqno, maxima, snapshot, content, saved)
-				|| search_matches(b, message, seqno, maxima, snapshot, content, saved)
+			search_matches(a, message, seqno, maxima, snapshot, cache, saved)
+				|| search_matches(b, message, seqno, maxima, snapshot, cache, saved)
 		}
-		SearchKey::Not(k) => !search_matches(k, message, seqno, maxima, snapshot, content, saved),
+		SearchKey::Not(k) => !search_matches(k, message, seqno, maxima, snapshot, cache, saved),
 		SearchKey::And(keys) => keys
 			.iter()
-			.all(|k| search_matches(k, message, seqno, maxima, snapshot, content, saved)),
+			.all(|k| search_matches(k, message, seqno, maxima, snapshot, cache, saved)),
 		SearchKey::Before(y, m, d) => internal_day(message) < date_to_epoch_day(*y, *m, *d),
 		SearchKey::Since(y, m, d) => internal_day(message) >= date_to_epoch_day(*y, *m, *d),
 		SearchKey::On(y, m, d) => internal_day(message) == date_to_epoch_day(*y, *m, *d),
-		SearchKey::SentBefore(y, m, d) => search_fields::sent_epoch_day(snapshot, message)
-			.is_some_and(|day| day < date_to_epoch_day(*y, *m, *d)),
-		SearchKey::SentSince(y, m, d) => search_fields::sent_epoch_day(snapshot, message)
-			.is_some_and(|day| day >= date_to_epoch_day(*y, *m, *d)),
-		SearchKey::SentOn(y, m, d) => search_fields::sent_epoch_day(snapshot, message)
+		SearchKey::SentBefore(y, m, d) => {
+			search_fields::sent_epoch_day(cache.raw(snapshot, message))
+				.is_some_and(|day| day < date_to_epoch_day(*y, *m, *d))
+		}
+		SearchKey::SentSince(y, m, d) => {
+			search_fields::sent_epoch_day(cache.raw(snapshot, message))
+				.is_some_and(|day| day >= date_to_epoch_day(*y, *m, *d))
+		}
+		SearchKey::SentOn(y, m, d) => search_fields::sent_epoch_day(cache.raw(snapshot, message))
 			.is_some_and(|day| day == date_to_epoch_day(*y, *m, *d)),
 		SearchKey::Larger(n) => message.size > u64::from(*n),
 		SearchKey::Smaller(n) => message.size < u64::from(*n),
@@ -135,13 +208,6 @@ fn age_seconds(t: std::time::SystemTime) -> i64 {
 		Ok(d) => d.as_secs() as i64,
 		Err(e) => -((e.duration().as_secs().saturating_add(1)) as i64),
 	}
-}
-
-pub(super) fn load_content(snapshot: &Snapshot, message: &mailbox::MessageRef) -> String {
-	snapshot
-		.read(message)
-		.map(|data| search_content::searchable(&data))
-		.unwrap_or_default()
 }
 
 /// Convert (year, month, day) UTC to days-since-Unix-epoch.

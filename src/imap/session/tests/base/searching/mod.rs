@@ -16,6 +16,9 @@ mod keyword_search;
 mod search;
 
 #[cfg(test)]
+mod thread_framing;
+
+#[cfg(test)]
 mod search_headers;
 
 #[cfg(test)]

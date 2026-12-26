@@ -141,6 +141,11 @@ pub(crate) struct FolderReport {
 	/// The remote UIDVALIDITY changed, so the folder was copied again with
 	/// duplicate checks.
 	pub(crate) restarted: bool,
+	/// The lowest UID the server listed and then returned without its body,
+	/// or that vanished before its fetch. The folder stays held below it: the
+	/// next run replays the folder from its first UID and asks again.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub(crate) held_uid: Option<u32>,
 	/// Seconds spent on the folder.
 	pub(crate) seconds: f64,
 }

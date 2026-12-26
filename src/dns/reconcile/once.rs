@@ -17,6 +17,9 @@ pub struct Outcome {
 	/// The records left as they are because somebody else's record is in
 	/// the way.
 	pub conflicts: Vec<(String, super::Entry)>,
+	/// The removals the provider cannot make by value, with their zone: the
+	/// record stays in the zone until somebody removes it by hand.
+	pub manual: Vec<(String, super::Entry)>,
 	/// How many needed records no `[dns]` entry writes.
 	pub by_hand: usize,
 	/// Inputs that could not be read; the records they would produce are
@@ -84,6 +87,7 @@ pub async fn run(
 	};
 	let report = apply::apply(&target, zones).await;
 	outcome.applied = report.applied;
+	outcome.manual = report.manual;
 	outcome.failure = report.failure;
 	Ok(outcome)
 }

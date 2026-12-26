@@ -347,16 +347,40 @@ fn each_refused_entry_warns_once() {
 }
 
 #[test]
-fn a_directory_swapped_for_another_after_the_check_is_refused_before_listing() {
+fn a_directory_swapped_for_a_link_out_of_the_root_before_listing_is_refused() {
 	let l = layout();
 	let dir = l.root.join("box");
 	std::fs::create_dir(&dir).expect("mkdir");
-	let root = l.root.clone();
+	let (root, outside) = (l.root.clone(), l.outside.clone());
 	crate::util::fs_walk::rooted::hook::set(move || {
 		std::fs::rename(root.join("box"), root.join("box-moved")).expect("rename");
-		std::fs::create_dir(root.join("box")).expect("mkdir");
+		symlink(&outside, root.join("box")).expect("symlink");
 	});
 	assert_eq!(kind(read_dir(&l.root, &dir)), ErrorKind::InvalidInput);
+	assert_eq!(
+		std::fs::read(l.outside.join("note")).expect("read"),
+		b"reached"
+	);
+}
+
+#[test]
+fn a_directory_swapped_again_after_its_descriptor_is_open_is_listed_as_first_opened() {
+	let l = layout();
+	let dir = l.root.join("box");
+	std::fs::create_dir(&dir).expect("mkdir");
+	std::fs::write(dir.join("first"), "x").expect("write");
+	let root = l.root.clone();
+	crate::util::fs_walk::rooted::hook::set_after_walk(move || {
+		std::fs::rename(root.join("box"), root.join("box-moved")).expect("rename");
+		std::fs::create_dir(root.join("box")).expect("mkdir");
+		std::fs::write(root.join("box").join("second"), "y").expect("write");
+	});
+	let names: Vec<_> = read_dir(&l.root, &dir)
+		.expect("list")
+		.flatten()
+		.map(|entry| entry.file_name())
+		.collect();
+	assert_eq!(names, vec![std::ffi::OsString::from("first")]);
 }
 
 #[test]
@@ -396,13 +420,94 @@ fn a_link_that_loops_back_on_itself_is_skipped_with_one_warning() {
 }
 
 #[test]
-fn a_component_swapped_for_an_inner_link_after_the_walk_is_refused() {
+fn a_component_swapped_for_an_inner_link_before_the_walk_is_refused() {
 	let l = layout();
 	std::fs::create_dir_all(l.root.join("a").join("b")).expect("mkdir");
 	let (dir, root) = (l.root.join("a").join("b"), l.root.clone());
-	crate::util::fs_walk::rooted::hook::set_after_walk(move || {
+	crate::util::fs_walk::rooted::hook::set(move || {
 		std::fs::rename(root.join("a"), root.join("a-moved")).expect("rename");
 		symlink(root.join("a-moved"), root.join("a")).expect("symlink");
 	});
-	assert_eq!(kind(read_dir(&l.root, &dir)), ErrorKind::InvalidInput);
+	assert_eq!(kind(read_dir(&l.root, &dir)), ErrorKind::NotFound);
+}
+
+#[test]
+fn a_chain_of_inner_links_that_loops_is_skipped_once_without_hanging() {
+	let l = layout();
+	symlink(l.root.join("b"), l.root.join("a")).expect("symlink");
+	symlink(l.root.join("a"), l.root.join("b")).expect("symlink");
+	let target = l.root.join("a").join("x");
+	let events = crate::cli::trace::capture::run_with_capture(|| {
+		let _scope = crate::util::fs_walk::warning_scope();
+		assert_eq!(kind(read(&l.root, &target)), ErrorKind::NotFound);
+		assert_eq!(
+			kind(read_dir(&l.root, l.root.join("b"))),
+			ErrorKind::NotFound
+		);
+	});
+	assert_eq!(events.len(), 2, "one warning per refused link");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_listing_leaves_out_a_backslash_name_and_a_name_that_is_not_utf8() {
+	use std::os::unix::ffi::OsStrExt;
+	let l = layout();
+	std::fs::write(l.root.join("kept"), "x").expect("write");
+	std::fs::write(l.root.join("a\\b"), "y").expect("write");
+	std::fs::write(l.root.join(std::ffi::OsStr::from_bytes(b"caf\xe9")), "z").expect("write");
+	let names: Vec<std::ffi::OsString> = read_dir(&l.root, &l.root)
+		.expect("list")
+		.flatten()
+		.map(|entry| entry.file_name())
+		.collect();
+	assert_eq!(names, vec![std::ffi::OsString::from("kept")]);
+}
+
+#[test]
+fn every_call_on_a_name_with_a_backslash_is_refused_and_leaves_the_file_and_its_bytes() {
+	use crate::util::fs_walk::rooted_write::{
+		create_dir, create_dir_all, create_if_absent, metadata, open_append, open_lock, open_read,
+		remove_file, rename, write_atomic, write_secret,
+	};
+	let l = layout();
+	let odd = l.root.join("a\\b");
+	let other = l.root.join("other");
+	std::fs::write(&odd, b"keep").expect("write");
+	std::fs::write(&other, b"moved").expect("write");
+	assert_eq!(kind(read(&l.root, &odd)), ErrorKind::InvalidInput);
+	assert_eq!(kind(open_read(&l.root, &odd)), ErrorKind::InvalidInput);
+	assert_eq!(kind(open_lock(&l.root, &odd)), ErrorKind::InvalidInput);
+	assert_eq!(kind(open_append(&l.root, &odd)), ErrorKind::InvalidInput);
+	assert_eq!(
+		kind(write_atomic(&l.root, &odd, b"new")),
+		ErrorKind::InvalidInput
+	);
+	assert_eq!(
+		kind(write_secret(&l.root, &odd, b"new")),
+		ErrorKind::InvalidInput
+	);
+	assert_eq!(
+		kind(create_if_absent(&l.root, &odd, b"new")),
+		ErrorKind::InvalidInput
+	);
+	assert_eq!(kind(rename(&l.root, &odd, &other)), ErrorKind::InvalidInput);
+	assert_eq!(kind(rename(&l.root, &other, &odd)), ErrorKind::InvalidInput);
+	assert_eq!(kind(remove_file(&l.root, &odd)), ErrorKind::InvalidInput);
+	assert_eq!(kind(metadata(&l.root, &odd)), ErrorKind::InvalidInput);
+	assert_eq!(kind(create_dir(&l.root, &odd)), ErrorKind::InvalidInput);
+	assert_eq!(
+		kind(create_dir_all(&l.root, &odd.join("x"))),
+		ErrorKind::InvalidInput
+	);
+	assert_eq!(
+		std::fs::read(&odd).expect("the file is still there"),
+		b"keep"
+	);
+	assert_eq!(std::fs::read(&other).expect("the other file"), b"moved");
+	assert_eq!(
+		std::fs::read_dir(&l.root).expect("root").count(),
+		2,
+		"a refused call left a name behind"
+	);
 }

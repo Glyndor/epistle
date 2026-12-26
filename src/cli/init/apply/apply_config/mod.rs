@@ -271,7 +271,9 @@ fn srs_domains(domains: &[String]) -> Result<Vec<DesiredSrsDomain>, ApplyError> 
 ///
 /// `[database]` is merged per key when enabled. When disabled, only
 /// the section identifying the generated stack socket is removed;
-/// an operator's different database URL remains untouched.
+/// an operator's different database URL remains untouched. `[tls]` and
+/// `[dkim]` are merged per key as well: the operator's values stay
+/// (see `apply_config_merge::reconcile`).
 pub(super) const INIT_MANAGED_KEYS: &[&str] = &[
 	"hostname",
 	"public_ipv4",

@@ -12,10 +12,10 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use ring::signature::Ed25519KeyPair;
 
+use crate::dkim::signature::strip_b;
 use crate::dkim::{Algorithm, Canon, DkimOutcome, canon};
 use crate::spf::{DnsFailure, DnsLookup};
 
-use super::ams::strip_b;
 use super::chain::{ChainValidation, Instance};
 use super::key::KeyRecord;
 use super::signature::Seal;

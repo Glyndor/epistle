@@ -1,10 +1,15 @@
 //! Tiny I/O helpers for `src/storage/delivery/mod.rs`: persist the IMAP
 //! `.flags` sidecar a Sieve `addflag`/`setflag` produces, the mailbox-name
-//! safety check, and the stored spelling of a Sieve `fileinto` target.
+//! safety check, the stored spelling of a Sieve `fileinto` target, and the
+//! answer to a message none of whose copies could be kept.
 //! Pulled out so the parent stays focused on the delivery decision tree.
 
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
+use crate::smtp::sink::SinkError;
+
+use super::Delivered;
 use crate::storage::spool::{sync_dir, write_sync};
 use crate::util::path_component::AccountName;
 
@@ -38,7 +43,7 @@ pub(super) fn write_flag_sidecar(
 /// The whole chain is synced on every delivery, not only what this one
 /// created: a directory made by another writer, or by an earlier attempt
 /// that failed before its sync, may not be durable yet.
-pub(super) fn sync_up_to(
+pub(crate) fn sync_up_to(
 	leaf: &std::path::Path,
 	data_dir: &std::path::Path,
 ) -> std::io::Result<()> {
@@ -167,4 +172,43 @@ pub(super) fn mailbox_exists(data_dir: &std::path::Path, account: &str, mailbox:
 /// falls back from, never a delivery failure that loses mail.
 pub(super) fn ensure_mailbox(data_dir: &std::path::Path, account: &str, mailbox: &str) {
 	let _ = crate::imap::mailbox::create(data_dir, account, mailbox);
+}
+
+/// The flags of the copy filed into `folder` (`None` is the inbox): the
+/// `:flags` its `fileinto` gave (RFC 5232 section 5), else the run's own.
+pub(super) fn copy_flags<'a>(
+	names: &[String],
+	by_name: &'a BTreeMap<String, Vec<String>>,
+	run: &'a [String],
+	folder: Option<&str>,
+) -> &'a [String] {
+	names
+		.iter()
+		.find(|name| sieve_mailbox(name).as_deref() == folder)
+		.and_then(|name| by_name.get(name))
+		.map_or(run, Vec::as_slice)
+}
+
+/// The temporary failure for a message with a copy that was neither stored
+/// nor reported: one warning for each account it did not reach, with no
+/// message content. The sender tries again.
+pub(super) fn not_kept(accounts: &[&str]) -> SinkError {
+	for account in accounts {
+		tracing::warn!(
+			account = %crate::log_id::account(account),
+			"a copy was neither stored nor reported; the message is answered with a temporary failure so the sender tries again"
+		);
+	}
+	SinkError::Unavailable("a message could not be kept: a mailbox is full".into())
+}
+
+/// The failure of a message none of whose copies was stored. A copy that was
+/// neither stored nor reported is a temporary failure, so the sender tries again:
+/// a full-mailbox answer would have it bounce a message no rule's report may
+/// follow.
+pub(super) fn refused_all(delivered: &Delivered, unanswered: &[&str]) -> SinkError {
+	if unanswered.is_empty() {
+		return SinkError::MailboxFull(delivered.over_quota[0].clone());
+	}
+	not_kept(unanswered)
 }

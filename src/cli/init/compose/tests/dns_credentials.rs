@@ -1,4 +1,5 @@
-use super::{minimal_answers, render};
+use super::super::dns_credentials::key_envs;
+use super::{minimal_answers, render, render_for};
 use crate::cli::init::answers::DnsAnswers;
 use serde_json::json;
 
@@ -31,6 +32,48 @@ fn external_dns_token_file_is_visible_at_same_read_only_path() {
 	let value = render(&answers, false);
 	let mounts = value["services"]["mail"]["volumes"].as_array().unwrap();
 	assert!(mounts.contains(&json!({"type": "bind", "source": "/secure/dns:prod/token", "target": "/secure/dns:prod/token", "read_only": true, "bind": {"selinux": "Z"}})), "DNS token file must be mounted read-only at its configured path");
+}
+
+/// A route 53 secret or an OVH consumer key read from a variable reaches the
+/// container that writes the zone, as the token variable does, and the
+/// container that does not write it gets nothing.
+#[test]
+fn the_secret_and_consumer_key_variables_of_a_dns_entry_reach_the_holder() {
+	let dir = tempfile::tempdir().unwrap();
+	let mut answers = minimal_answers();
+	answers.config_path = dir.path().join("mail.toml");
+	std::fs::write(
+		&answers.config_path,
+		"hostname = 'mail.example.org'\n\
+		 [[dns]]\nprovider = 'route53'\nzone = 'example.org'\naccess_key = 'AKIAEXAMPLE'\n\
+		 secret_key_env = 'EPI_AWS_SECRET'\nhosted_zone_id = 'Z1'\n\
+		 [[dns]]\nprovider = 'ovh'\nzone = 'client.net'\nendpoint = 'ovh-eu'\n\
+		 consumer_key_env = 'EPI_OVH_CONSUMER'\n\
+		 [[dns]]\nprovider = 'porkbun'\nzone = 'shop.net'\nsecret_key = 'inline-secret'\n",
+	)
+	.unwrap();
+	let value = render(&answers, false);
+	let mail = &value["services"]["mail"]["environment"];
+	assert_eq!(mail["EPI_AWS_SECRET"], "${EPI_AWS_SECRET}");
+	assert_eq!(mail["EPI_OVH_CONSUMER"], "${EPI_OVH_CONSUMER}");
+	assert_eq!(mail["TZ"], "UTC");
+	assert!(
+		!value.to_string().contains("inline-secret"),
+		"an inline secret is never written into the compose file"
+	);
+
+	answers.services.certs = true;
+	let split = render(&answers, false);
+	assert_eq!(
+		split["services"]["certs"]["environment"]["EPI_AWS_SECRET"],
+		"${EPI_AWS_SECRET}"
+	);
+	assert!(
+		split["services"]["mail"]["environment"]
+			.get("EPI_AWS_SECRET")
+			.is_none(),
+		"mail does not hold the credential once certs does"
+	);
 }
 
 #[test]
@@ -117,5 +160,70 @@ fn the_credentials_file_of_a_provider_is_mounted_read_only_where_the_zone_is_wri
 	assert!(
 		!mail.contains(&mount("/etc/epistle/gcloud-sa.json")),
 		"mail must not keep the credentials file once certs holds it: {mail:?}"
+	);
+}
+
+#[test]
+fn a_configuration_that_cannot_be_parsed_is_an_error_not_an_empty_list() {
+	let dir = tempfile::tempdir().unwrap();
+	let path = dir.path().join("mail.toml");
+	std::fs::write(&path, "hostname = [\n").unwrap();
+	assert!(
+		key_envs(&path).is_err(),
+		"no key variable is forwarded from a configuration that cannot be parsed"
+	);
+	assert!(
+		key_envs(&dir.path().join("absent.toml"))
+			.unwrap()
+			.is_empty(),
+		"an absent configuration names no key variable"
+	);
+}
+
+#[test]
+fn a_render_refuses_a_configuration_it_cannot_parse() {
+	let dir = tempfile::tempdir().unwrap();
+	let mut answers = minimal_answers();
+	answers.config_path = dir.path().join("mail.toml");
+	std::fs::write(&answers.config_path, "hostname = [\n").unwrap();
+	assert!(
+		render_for(&answers, false).is_err(),
+		"the compose file is not rendered without the key variables it has to forward"
+	);
+}
+
+/// A key variable named by two entries is forwarded once, and an entry that
+/// names an empty one is refused, both by the reader and by a render, so no
+/// empty variable name reaches the compose file.
+#[test]
+fn a_key_variable_is_listed_once_and_an_empty_one_is_refused() {
+	let dir = tempfile::tempdir().unwrap();
+	let path = dir.path().join("mail.toml");
+	std::fs::write(
+		&path,
+		"hostname = 'mail.example.org'\n\
+		 [[dns]]\nprovider = 'route53'\nzone = 'a.example'\nsecret_key_env = 'DNS_KEY'\n\
+		 [[dns]]\nprovider = 'route53'\nzone = 'b.example'\nsecret_key_env = 'DNS_KEY'\n",
+	)
+	.unwrap();
+	assert_eq!(key_envs(&path).unwrap(), ["DNS_KEY"]);
+
+	std::fs::write(
+		&path,
+		"hostname = 'mail.example.org'\n\
+		 [[dns]]\nprovider = 'route53'\nzone = 'a.example'\nsecret_key_env = ''\n",
+	)
+	.unwrap();
+	let error = key_envs(&path).expect_err("an empty variable name");
+	assert!(
+		error.to_string().contains("empty secret_key_env"),
+		"{error}"
+	);
+
+	let mut answers = minimal_answers();
+	answers.config_path = path;
+	assert!(
+		render_for(&answers, false).is_err(),
+		"the compose file is not rendered with an empty variable name"
 	);
 }

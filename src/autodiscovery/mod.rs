@@ -180,11 +180,7 @@ pub fn router_for(config: &crate::config::Config) -> Router {
 	build(
 		config.hostname.clone(),
 		config.enabled_domains(),
-		config
-			.mta_sts
-			.policy_dir
-			.as_ref()
-			.map(|dir| dir.join(crate::mtasts::publish::POLICY_FILE)),
+		config.mta_sts.policy_dir.clone(),
 	)
 	.0
 }
@@ -213,13 +209,18 @@ pub fn router(hostname: String, domains: Vec<String>) -> Router {
 type DomainSet = Arc<std::sync::RwLock<Arc<[String]>>>;
 
 /// The router of the public endpoint, and the domain set it follows: the
-/// client setup documents and, when `policy` names one, the MTA-STS policy.
-fn build(hostname: String, domains: Vec<String>, policy: Option<PathBuf>) -> (Router, DomainSet) {
+/// client setup documents and, when `policy_dir` names one, the MTA-STS
+/// policy file inside it.
+fn build(
+	hostname: String,
+	domains: Vec<String>,
+	policy_dir: Option<PathBuf>,
+) -> (Router, DomainSet) {
 	let domains: DomainSet = Arc::new(std::sync::RwLock::new(lowercase(&domains)));
 	let state = Discovery {
 		hostname,
 		domains: Arc::clone(&domains),
-		policy,
+		policy: policy_dir.map(|dir| dir.join(crate::mtasts::publish::POLICY_FILE)),
 	};
 	let router = Router::new()
 		.route("/mail/config-v1.1.xml", get(autoconfig_handler))

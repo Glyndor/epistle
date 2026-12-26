@@ -20,5 +20,6 @@ pub mod secret;
 pub mod validation;
 pub mod warn_limited;
 
+pub(crate) mod dir_fd;
 pub(crate) mod fs_walk;
 pub mod mail_parser;

@@ -76,7 +76,12 @@ fn deliver_in(
 	};
 	let delivered = delivery.deliver_routed(&message, None).expect("deliver");
 	let inbox = fs::read_dir(account.join("new"))
-		.map(|entries| entries.count())
+		.map(|entries| {
+			entries
+				.flatten()
+				.filter(|entry| entry.path().extension().is_some_and(|ext| ext == "eml"))
+				.count()
+		})
 		.unwrap_or(0);
 	(delivered, inbox)
 }
@@ -105,7 +110,7 @@ fn a_sieve_reject_does_not_bounce_and_the_message_is_kept() {
 		Some("require \"reject\";\nreject \"no\";"),
 		false,
 	);
-	assert!(delivered.reject.is_none());
+	assert!(delivered.refused.is_empty());
 	assert_eq!(inbox, 1);
 }
 
@@ -142,7 +147,7 @@ fn the_same_account_with_sending_on_does_all_of_it() {
 		Some("require \"reject\";\nreject \"no\";"),
 		false,
 	);
-	assert!(rejected.reject.is_some());
+	assert!(!rejected.refused.is_empty());
 	let (replied, _) = deliver(false, None, None, true);
 	assert_eq!(replied.replies.len(), 1);
 	let script = "require \"vacation\";\nvacation :days 1 \"away\";";
@@ -170,7 +175,7 @@ fn nothing_leaves_for_an_address_of_a_receive_only_domain() {
 		Some("require \"reject\";\nreject \"no\";"),
 		false,
 	);
-	assert!(rejected.reject.is_none());
+	assert!(rejected.refused.is_empty());
 	assert_eq!(inbox, 1);
 	let (replied, _) = deliver_in(true, false, None, None, true);
 	assert!(replied.replies.is_empty());

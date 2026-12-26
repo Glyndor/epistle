@@ -105,6 +105,19 @@ version and are not imported.
 
 - **Nothing is overwritten.** An existing domain, account or alias stops the
   import. `--merge` keeps those as they are and adds the rest.
+- **Anything planned and not done is named.** A domain the server refuses (for
+  example a name that is invalid, or one that is already a domain alias or
+  target) stops the import before anything is written, and the command exits
+  non-zero. An account the server refuses, or an alias that fails after the
+  domains were added, is listed as `not done`: the rest of the import is still
+  written, and the command exits non-zero. When `domains.toml` or
+  `address-aliases.toml` exists in the data directory (the server creates them
+  when it starts), the import adds its domains and aliases to those files,
+  which the running server reads, rather than to the configuration file.
+- **Only local members.** An alias member that is not an account of this server
+  (an external address, say, or an account the import skipped) is left out and
+  noted, so nothing is delivered to a member that cannot receive it. An alias
+  with no such member is not created.
 - **Passwords cannot be carried over**: the old server keeps its own hashes.
   Every imported account is created disabled for login. With
   `--passwords-out FILE` each gets a random temporary password, written to that
@@ -163,8 +176,15 @@ The local account must exist. The remote password comes from `--password-file`
   mailbox protects them. If the old server renumbers a folder (its UIDVALIDITY
   changes), the ledger is discarded and the folder is read again, with each
   message checked against the mailbox by Message-ID and size, so nothing is
-  stored twice. Keep `--host` and `--user` the same between runs: they name the
-  progress files and the ledgers.
+  stored twice. A listed message that the server returns without its body, or
+  that is expunged between the listing and its fetch, holds its folder at that
+  UID: the run exits non-zero and the summary names the folder and the UID. The
+  folder's progress stays below that UID, so each later run replays the folder
+  from its first UID. The replay skips the confirmed messages without
+  downloading them, but it reads the local mailbox again, which costs a full
+  pass over the folder on every run until the server returns the message. Keep
+  `--host` and `--user` the same between runs: they name the progress files and
+  the ledgers.
 - **One run at a time.** The lock is held per local account, not per source, so
   two different old servers cannot be migrated into the same account at once:
   the second run waits 30 seconds and then stops. One lock covers the whole run

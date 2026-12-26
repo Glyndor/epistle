@@ -17,10 +17,14 @@ pub(super) trait UpdateHost {
 	/// A plain SQL dump of the stack's database.
 	fn dump(&mut self) -> Result<Vec<u8>, String>;
 	/// Keep the dump as `pre-<version>-<timestamp>.sql.gz` under
-	/// `data_dir/backups`, pruning older ones.
+	/// `data_dir/backups`, after removing the update dumps an earlier attempt
+	/// left, and mark the attempt as pending.
 	fn keep_dump(&mut self, sql: &[u8]) -> Result<PathBuf, String>;
-	/// Delete the `pre-<version>-*` dumps once the update is verified;
-	/// returns how many went.
+	/// The dump an earlier attempt at this version kept, while that attempt is
+	/// pending: it has neither come back healthy nor been rolled back.
+	fn earlier_dump(&self) -> Option<PathBuf>;
+	/// Delete the `pre-<version>-*` dumps once the update is verified, and end
+	/// the attempt that kept them; returns how many went.
 	fn discard_dumps(&mut self) -> Result<usize, String>;
 	/// Remove the images the update stopped naming that no container uses.
 	fn discard_images(&mut self, change: &Change) -> Result<Outcome, String>;
@@ -75,14 +79,24 @@ pub(super) fn execute(host: &mut impl UpdateHost, plan: &UpdatePlan) -> Result<(
 	}
 	// The new server migrates the schema when it starts, and an older
 	// binary cannot read a migrated schema. Without a dump taken before
-	// that, `stack rollback` would have nothing to put back.
+	// that, `stack rollback` would have nothing to put back. A pending earlier
+	// attempt at this version has already taken it, before the migration
+	// that attempt ran, so that dump is used and no later one is taken: a
+	// dump of the migrated schema is one the old binary cannot read. Once
+	// that attempt has come back healthy or been rolled back, its dump is
+	// not the database's state any more, so a new one is taken.
 	if host.has_database() {
-		let saved = host
-			.dump()
-			.and_then(|sql| host.keep_dump(&sql))
-			.map_err(|error| {
-				format!("cannot take the dump before the restart ({error}); nothing was changed")
-			})?;
+		let saved = match host.earlier_dump() {
+			Some(earlier) => earlier,
+			None => host
+				.dump()
+				.and_then(|sql| host.keep_dump(&sql))
+				.map_err(|error| {
+					format!(
+						"cannot take the dump before the restart ({error}); nothing was changed"
+					)
+				})?,
+		};
 		host.log(&format!(
 			"database dumped to {} before the restart",
 			saved.display()

@@ -8,8 +8,6 @@
 //! way it was: [`Directory::admit_login`] is the single place that states
 //! them, and every path ends by asking it.
 
-use ring::hmac;
-
 use super::bans::BanOutcome;
 use super::*;
 use crate::smtp::scram::{ScramCredentials, iterations};
@@ -158,27 +156,21 @@ impl Directory {
 
 	/// Credentials that exist only to build a server-first message and never
 	/// verify: both keys are zero, so no client proof matches. The salt is a
-	/// keyed hash of the login under a per-process random key, so it is stable
-	/// for one login (a second attempt sees the same salt, as it would for a
-	/// real account) and cannot be recomputed from the login by a client. The
-	/// iteration count is the one a real verifier carries.
+	/// keyed hash of the login under the key of the data directory (see
+	/// [`crate::smtp::scram::decoy`]), so it is stable for one login across
+	/// attempts and restarts, and it cannot be recomputed from the login by a
+	/// client. The iteration count is the one new verifiers get; an account
+	/// whose verifier is older shows its own count until the verifier is
+	/// replaced.
 	///
-	/// If the CSPRNG cannot produce the key it is all zeros. That is harmless
-	/// here: the same failure stops the session from drawing a server nonce,
-	/// and it closes the exchange before any decoy is sent.
+	/// If the CSPRNG cannot produce the process key, the key is all zeros. That
+	/// is harmless here: the same failure stops the session from drawing a
+	/// server nonce, and it closes the exchange before any decoy is sent.
 	fn decoy_scram_credentials(&self, username: &str) -> ScramCredentials {
 		#[cfg(test)]
 		self.count_scram_decoy();
-		static KEY: std::sync::OnceLock<hmac::Key> = std::sync::OnceLock::new();
-		let key = KEY.get_or_init(|| {
-			let bytes: [u8; 32] = ring::rand::generate(&ring::rand::SystemRandom::new())
-				.map(|random| random.expose())
-				.unwrap_or([0u8; 32]);
-			hmac::Key::new(hmac::HMAC_SHA256, &bytes)
-		});
-		let tag = hmac::sign(key, username.to_ascii_lowercase().as_bytes());
 		ScramCredentials {
-			salt: tag.as_ref()[..16].to_vec(),
+			salt: crate::smtp::scram::decoy::salt(username),
 			// The decoy of an unknown name costs what a real verifier costs.
 			iterations: iterations::current(),
 			stored_key: [0u8; 32],

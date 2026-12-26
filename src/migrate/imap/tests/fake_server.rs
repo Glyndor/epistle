@@ -76,6 +76,12 @@ pub(in super::super) enum Fault {
 	/// In body fetches, send the first message asked for in place of
 	/// every other one.
 	RepeatFirst,
+	/// In the body fetch that reaches message `uid`, answer `BODY[] NIL`
+	/// for it instead of its body.
+	NilBody { uid: u32 },
+	/// After the next listing, store a message with UID `uid` in the folder,
+	/// as if it arrived while the listing was being copied.
+	ArriveAfterListing { uid: u32 },
 }
 
 /// How the fake server protects its port.
@@ -299,6 +305,18 @@ async fn serve(
 								)
 								.bytes(),
 							);
+							// Mail that arrives during a copy is told apart by
+							// UIDNEXT, so that scenario announces it.
+							if matches!(state.fault, Fault::ArriveAfterListing { .. }) {
+								let highest = folder.messages.iter().map(|m| m.uid).max();
+								out.extend(
+									format!(
+										"* OK [UIDNEXT {}] next\r\n",
+										highest.unwrap_or(0).saturating_add(1)
+									)
+									.bytes(),
+								);
+							}
 							out.extend(format!("{tag} OK [READ-ONLY] done\r\n").bytes());
 						}
 						None => out.extend(format!("{tag} NO no such mailbox\r\n").bytes()),
@@ -401,6 +419,18 @@ async fn fetch(
 				let noise = "* 1 FETCH (FLAGS (\\Seen))\r\n".repeat(count);
 				conn.get_mut().write_all(noise.as_bytes()).await?;
 			}
+			Fault::NilBody { uid } if uid == message.uid => {
+				shared.lock().expect("lock").fault = Fault::None;
+				let line = format!(
+					"* {} FETCH (UID {} FLAGS ({}) INTERNALDATE \"{}\" RFC822.SIZE {size} BODY[] NIL)\r\n",
+					sequence + 1,
+					message.uid,
+					message.flags,
+					message.internal_date
+				);
+				conn.get_mut().write_all(line.as_bytes()).await?;
+				continue;
+			}
 			Fault::LongLine { size } => {
 				shared.lock().expect("lock").fault = Fault::None;
 				let mut line =
@@ -423,6 +453,20 @@ async fn fetch(
 		conn.get_mut().write_all(&message.body).await?;
 		conn.get_mut().write_all(b")\r\n").await?;
 		sent_bodies += 1;
+	}
+	if !with_body {
+		let mut state = shared.lock().expect("lock");
+		let fault = state.fault;
+		if let Fault::ArriveAfterListing { uid } = fault {
+			state.fault = Fault::None;
+			let body = format!("Message-ID: <late{uid}@old.example>\r\n\r\nlate\r\n");
+			state.folders[index].messages.push(Message::new(
+				uid,
+				"",
+				"17-Jul-2024 02:44:25 -0700",
+				body.as_bytes(),
+			));
+		}
 	}
 	Ok(true)
 }

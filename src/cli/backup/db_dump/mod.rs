@@ -37,6 +37,7 @@ mod spec;
 
 #[cfg(test)]
 use crate::config::Database;
+#[cfg(test)]
 use db_dump_container::load_dump_container_with;
 #[cfg(test)]
 use db_dump_container::{confirmed_commit, transaction};
@@ -46,14 +47,17 @@ pub(crate) use db_dump_container::{
 pub(in crate::cli::backup) use db_dump_marker::output_ends_with_pg_dump_complete;
 use db_dump_target::ensure_stack_database;
 pub(crate) use dispatch::{
-	collect_dump, collect_dump_with, load_dump, load_dump_with, pg_dump_spec, psql_load_spec,
+	DUMP_ROOM, collect_dump, collect_dump_file_with, file_ends_with_pg_dump_complete, load_dump,
+	load_dump_file_with, pg_dump_spec, psql_load_spec,
 };
+#[cfg(test)]
+pub(crate) use dispatch::{collect_dump_with, load_dump_with};
 pub use error::BackupError;
 #[cfg(test)]
 pub use host::split_url_password;
 pub(crate) use host::{host_pg_dump_spec, host_psql_load_spec};
-use run::run_command_capturing_stdout_with;
 pub(crate) use run::{CapturedOutput, default_program_resolver, run_command_capturing_stdout};
+use run::{run_command_capturing_stdout_with, run_command_with_stdout};
 pub use spec::CommandSpec;
 
 #[cfg(test)]

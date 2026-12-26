@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use crate::util::fs_walk::rooted_write;
+use crate::util::fs_walk::rooted_write::{self, Durability};
 use crate::util::path_component::{MessageExt, StateFile, message_file, state_file};
 use uuid::Uuid;
 
@@ -21,15 +21,17 @@ pub(super) fn read_message(root: &Path, account_dir: &Path, id: Uuid) -> u64 {
 		.unwrap_or(1)
 }
 
-/// Stamp a message with `modseq`, crash-safely.
+/// Stamp a message with `modseq`, crash-safely, with the sync chosen by
+/// `durability`.
 pub(super) fn write_message(
 	root: &Path,
 	account_dir: &Path,
 	id: Uuid,
 	modseq: u64,
+	durability: Durability,
 ) -> std::io::Result<()> {
 	let path = message_file(account_dir, id, MessageExt::Modseq)?;
-	rooted_write::write_atomic(root, &path, modseq.to_string().as_bytes())
+	rooted_write::write_atomic_with(root, &path, modseq.to_string().as_bytes(), durability)
 }
 
 /// The mailbox mod-sequence counter (`.modseqctr`), 1 when absent.
@@ -59,23 +61,59 @@ pub(super) fn next_counter(root: &Path, account_dir: &Path) -> std::io::Result<u
 	// The guard is held until the end of the function: the counter must not
 	// advance between the read and the write.
 	let _guard = lock(root, account_dir)?;
-	next_counter_locked(root, account_dir)
+	next_counter_locked(root, account_dir, Durability::Each)
 }
 
-/// [`next_counter`] for a caller that already holds [`lock`] on this mailbox.
+/// [`next_counter`] for a caller that already holds [`lock`] on this mailbox,
+/// with the sync of the counter chosen by `durability`.
 ///
 /// The lock is not re-taken (a second handle on the same file would wait for
 /// the first one forever), so calling this without the lock reopens the race
 /// [`next_counter`] closes.
-pub(super) fn next_counter_locked(root: &Path, account_dir: &Path) -> std::io::Result<u64> {
+pub(super) fn next_counter_locked(
+	root: &Path,
+	account_dir: &Path,
+	durability: Durability,
+) -> std::io::Result<u64> {
 	// An exhausted counter is an error: wrapping would hand out a value a
 	// client already holds, and zero is not a valid mod-sequence.
 	let next = read_counter(root, account_dir)
 		.checked_add(1)
 		.ok_or_else(|| std::io::Error::other("the mod-sequence counter is exhausted"))?;
 	let path = state_file(account_dir, StateFile::ModseqCounter)?;
-	rooted_write::write_atomic(root, &path, next.to_string().as_bytes())?;
+	rooted_write::write_atomic_with(root, &path, next.to_string().as_bytes(), durability)?;
 	Ok(next)
+}
+
+/// Make the new message `id` of `account_dir` visible under the next
+/// mod-sequence of that mailbox. Under the mailbox's mod-sequence lock the
+/// counter advances, the message is stamped with the value, and `publish` runs
+/// to rename the message into place. The lock is held through the rename, so
+/// two new messages of one mailbox become visible in the order of their
+/// mod-sequences, and a client that asks CHANGEDSINCE never misses one that
+/// was numbered first.
+///
+/// The stamp is written without a sync of its own: the caller makes it durable
+/// with [`rooted_write::sync_deferred`] before it reports the message stored.
+/// When `publish` fails the stamp is removed.
+///
+/// The caller must not hold the lock, and `publish` must not take it.
+pub(crate) fn publish_new(
+	root: &Path,
+	account_dir: &Path,
+	id: Uuid,
+	publish: impl FnOnce() -> std::io::Result<()>,
+) -> std::io::Result<()> {
+	let _guard = lock(root, account_dir)?;
+	let modseq = next_counter_locked(root, account_dir, Durability::Deferred)?;
+	write_message(root, account_dir, id, modseq, Durability::Deferred)?;
+	let published = publish();
+	if published.is_err()
+		&& let Ok(path) = message_file(account_dir, id, MessageExt::Modseq)
+	{
+		let _ = rooted_write::remove_file(root, &path);
+	}
+	published
 }
 
 /// Take the mailbox's mod-sequence lock: an exclusive advisory lock on

@@ -115,20 +115,24 @@ pub(crate) async fn read_blob_owner(
 /// fail-closed choice that never under-counts usage when enforcing the quota
 /// on upload.
 ///
-/// Sizes on the blob side are read directly off the filesystem rather than
-/// through the backend: the FS backend's `list()` only returns ids, and the
-/// S3 backend operator is expected to manage quota via bucket metrics (S3
-/// does not let us efficiently size the whole bucket through the LIST API).
+/// Sizes of the blobs on the local disk are read directly off the filesystem.
+/// Those of a remote backend come from the ledger of the account (see
+/// [`crate::storage::blob_usage`]), which is empty with the local backend, so
+/// this never reaches the network.
 pub fn account_usage_bytes(
 	data_dir: &std::path::Path,
 	account: &str,
 	crypto: &MessageCrypto,
 ) -> u64 {
 	let mut blobs = blob_path::walk_shared(data_dir);
+	let mut remote = 0;
 	if let Some(account) = partition_of(account) {
 		blobs.extend(blob_path::walk_account(data_dir, &account));
+		remote = crate::storage::blob_usage::known_bytes(data_dir, &account);
 	}
-	mailbox::account_usage(data_dir, account, crypto).saturating_add(blobs_usage_bytes(&blobs))
+	mailbox::account_usage(data_dir, account, crypto)
+		.saturating_add(blobs_usage_bytes(&blobs))
+		.saturating_add(remote)
 }
 
 /// Total size in bytes of `blobs`, counting each payload and the `.type` and

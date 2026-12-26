@@ -265,3 +265,61 @@ async fn a_disabled_rule_is_not_started() {
 	let handle = run(vec![off, on], metrics, ctx).expect("the enabled rule starts");
 	handle.stop();
 }
+
+/// A rule that emails on any sample above zero, with a one-second window.
+fn startup_rule(metric: &str) -> Alert {
+	Alert {
+		name: format!("startup-{metric}"),
+		metric: metric.into(),
+		op: AlertOp::Ge,
+		threshold: 1,
+		window_secs: 1,
+		cooldown_secs: 60,
+		enabled: true,
+		webhook: false,
+		email: vec!["ops@example.org".into()],
+	}
+}
+
+/// Start an engine with one email rule on `metric` and return how many alert
+/// emails are spooled shortly after. The first tick runs at once, so this does
+/// not wait for a window to pass.
+async fn spooled_alerts(metrics: Arc<Metrics>, metric: &str) -> usize {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let spool = Arc::new(FsSpool::open(dir.path()).expect("spool"));
+	let ctx = context(
+		None,
+		Arc::clone(&spool),
+		"mail.example.org".into(),
+		true,
+		true,
+	);
+	let handle = run(vec![startup_rule(metric)], metrics, ctx).expect("engine");
+	tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+	handle.stop();
+	spool.list().expect("list").len()
+}
+
+/// `database_unavailable` and `clock_drift_exceeded` are counted by `serve`
+/// before the engine starts. Their rules fire on the first tick instead of
+/// taking the event into the warm-up baseline.
+#[tokio::test]
+async fn a_startup_counter_fires_its_rule_on_the_first_tick() {
+	let metrics = Arc::new(Metrics::new());
+	metrics.database_unavailable();
+	metrics.clock_drift_exceeded();
+	assert_eq!(
+		spooled_alerts(Arc::clone(&metrics), "database_unavailable").await,
+		1
+	);
+	assert_eq!(spooled_alerts(metrics, "clock_drift_exceeded").await, 1);
+}
+
+/// An ordinary counter that is above the threshold at start is still
+/// baselined on the first tick, so only growth after that fires it.
+#[tokio::test]
+async fn an_ordinary_counter_is_baselined_on_the_first_tick() {
+	let metrics = Arc::new(Metrics::new());
+	metrics.bounced();
+	assert_eq!(spooled_alerts(metrics, "bounced").await, 0);
+}

@@ -199,10 +199,9 @@ impl Oauth {
 fn read_private_file(path: &std::path::Path) -> std::io::Result<String> {
 	use std::io::Read;
 	use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-	let mut file = std::fs::OpenOptions::new()
-		.read(true)
-		.custom_flags(libc::O_NONBLOCK)
-		.open(path)?;
+	let mut options = std::fs::OpenOptions::new();
+	options.read(true).custom_flags(libc::O_NONBLOCK);
+	let mut file = crate::privdrop::identity::open_with(&options, path)?;
 	let metadata = file.metadata()?;
 	if !metadata.is_file() {
 		return Err(std::io::Error::other("it is not a regular file"));

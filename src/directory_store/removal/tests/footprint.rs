@@ -124,7 +124,9 @@ fn every_store_file_the_scan_sees_is_cleared_by_the_removal_or_kept_with_a_reaso
 	);
 	let mut unclassified: Vec<String> = found
 		.into_iter()
-		.filter(|(module, literal)| !named(module, literal))
+		// `storage/owner` lists the server's file names to give them to the
+		// service user; it stores nothing.
+		.filter(|(module, literal)| !module.starts_with("storage/owner") && !named(module, literal))
 		.map(|(module, literal)| format!("{literal} in src/{module}"))
 		.collect();
 	unclassified.sort();
@@ -137,6 +139,16 @@ fn every_store_file_the_scan_sees_is_cleared_by_the_removal_or_kept_with_a_reaso
 		 to CLEARED with the test; if it does not, add it to KEPT with the reason: \
 		 {unclassified:#?}"
 	);
+}
+
+/// A constant declared below the test module of its file would be cut off
+/// with it, and its entry would be checked against nothing.
+#[test]
+fn the_scan_sees_the_usage_ledger_of_a_remote_store() {
+	let mut found = Vec::new();
+	walk(&src(), &mut found);
+	let ledger = ("storage/blob_usage".to_string(), "remote-usage.json".into());
+	assert!(found.contains(&ledger));
 }
 
 #[test]

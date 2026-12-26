@@ -93,12 +93,9 @@ fn parse_block(xml: &str, lower: &str, abs: usize, end: usize) -> Option<Rrset> 
 /// The first record set of `xml` whose `<Name>` is `target` and whose
 /// `<Type>` is `wanted`.
 pub(super) fn parse_rrset(xml: &str, target: &str, wanted: &str) -> Option<Rrset> {
+	let target = canonical_name(target);
 	parse_rrsets(xml).into_iter().find(|rrset| {
-		rrset.kind.eq_ignore_ascii_case(wanted)
-			&& rrset
-				.name
-				.trim_end_matches('.')
-				.eq_ignore_ascii_case(target.trim_end_matches('.'))
+		rrset.kind.eq_ignore_ascii_case(wanted) && canonical_name(&read_name(&rrset.name)) == target
 	})
 }
 

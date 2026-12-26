@@ -64,8 +64,13 @@ impl Server {
 		// so we do not produce a duplicate copy. The IMAP APPEND
 		// fast path uses the same guard and skips its own copy when
 		// the guard says the server already saved.
+		let crypto = self
+			.crypto
+			.as_deref()
+			.cloned()
+			.unwrap_or_else(crate::storage::MessageCrypto::disabled);
 		if let Ok(Some(_existing)) =
-			crate::storage::save_sent::lookup_sent_uid(data_dir, account, &message_id)
+			crate::storage::save_sent::lookup_sent_uid(data_dir, account, &message_id, &crypto)
 		{
 			tracing::debug!(
 				account = %crate::log_id::account(account),
@@ -73,11 +78,6 @@ impl Server {
 			);
 			return;
 		}
-		let crypto = self
-			.crypto
-			.as_deref()
-			.cloned()
-			.unwrap_or_else(crate::storage::MessageCrypto::disabled);
 		let quota = self
 			.quota
 			.as_ref()

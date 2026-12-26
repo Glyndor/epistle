@@ -101,7 +101,7 @@ fn many_properties_against_many_prop_filters_are_refused() {
 		|| {
 			let card = card_with_properties(200_000);
 			let f =
-				carddav_filter::parse(&query_with("allof", &negated_prop_filters(600, "X-P", "z")))
+				carddav_filter::parse(&query_with("allof", &negated_prop_filters(64, "X-P", "z")))
 					.expect("filter");
 			assert_eq!(measured(|| matches(&f, &card)), Err(TooMuchWork::Object));
 		},
@@ -115,11 +115,9 @@ fn one_two_mebibyte_value_against_many_prop_filters_is_refused() {
 		|| {
 			let value = "x".repeat(2 * 1024 * 1024);
 			let card = format!("BEGIN:VCARD\r\nFN:Ana\r\nNOTE:{value}\r\nEND:VCARD\r\n");
-			let f = carddav_filter::parse(&query_with(
-				"allof",
-				&negated_prop_filters(600, "NOTE", "z"),
-			))
-			.expect("filter");
+			let f =
+				carddav_filter::parse(&query_with("allof", &negated_prop_filters(64, "NOTE", "z")))
+					.expect("filter");
 			assert_eq!(measured(|| matches(&f, &card)), Err(TooMuchWork::Budget));
 		},
 	);

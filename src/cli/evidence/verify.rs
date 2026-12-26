@@ -52,6 +52,12 @@ pub(super) fn verify(
 		.map(|at| sanitize(&at.to_string()))
 		.collect();
 	let open: Vec<String> = report.open.iter().map(|day| day.name()).collect();
+	let pending: Vec<String> = report
+		.pending
+		.iter()
+		.map(|at| sanitize(&at.to_string()))
+		.collect();
+	let empty: Vec<String> = report.empty.iter().map(|day| day.name()).collect();
 	let first = report
 		.first_break
 		.as_ref()
@@ -62,14 +68,17 @@ pub(super) fn verify(
 			&json!({
 				// A break somebody accepted is still a break: "verified" is
 				// true only when there is none, accepted or not, and
-				// "no_open_break" is what lets transactional mail through.
-				"verified": first.is_none() && breaks.is_empty(),
+				// "no_open_break" is what lets transactional mail through. A
+				// token still being requested is not verified yet.
+				"verified": first.is_none() && breaks.is_empty() && pending.is_empty(),
 				"no_open_break": first.is_none(),
 				"days": report.days,
 				"records": report.records,
 				"sealed": report.sealed,
 				"stamped": report.stamped,
 				"open": open,
+				"pending": pending,
+				"empty": empty,
 				"acknowledged": breaks,
 				"break": first,
 			}),
@@ -96,12 +105,31 @@ pub(super) fn verify(
 	for at in &breaks {
 		let _ = writeln!(out, "acknowledged: {at}");
 	}
+	for at in &pending {
+		let _ = writeln!(out, "pending: {at}");
+	}
+	for day in &empty {
+		let _ = writeln!(out, "empty day file, tolerated: {day}");
+	}
 	let _ = match &first {
-		None if breaks.is_empty() => writeln!(out, "the evidence verifies"),
-		None => writeln!(
+		None if breaks.is_empty() && pending.is_empty() => {
+			writeln!(out, "the evidence verifies")
+		}
+		None if pending.is_empty() => writeln!(
 			out,
 			"the evidence verifies except for {} acknowledged break(s), listed above",
 			breaks.len()
+		),
+		None if breaks.is_empty() => writeln!(
+			out,
+			"the evidence verifies except for {} timestamp token(s) still being requested, listed above",
+			pending.len()
+		),
+		None => writeln!(
+			out,
+			"the evidence verifies except for {} acknowledged break(s) and {} timestamp token(s) still being requested, listed above",
+			breaks.len(),
+			pending.len()
 		),
 		Some(at) => writeln!(
 			out,

@@ -4212,7 +4212,7 @@ components:
         `rate_limited`: this client address already made 20 requests with
         credentials that did not hold in the last 60 seconds, so every
         request from it, valid or not, is refused until the window passes;
-        or too many credential checks are already waiting. Window-based refusals
+        or too many credential checks or password derivations are already waiting. Window-based refusals
         include `Retry-After` with the remaining seconds rounded up. Queue
         saturation has no fixed window and answers `Retry-After: 1`.
       headers:

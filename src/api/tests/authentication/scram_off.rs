@@ -139,3 +139,36 @@ async fn scim_password_patch_drops_the_verifier() {
 		"SCIM password change with scram = false must drop the verifier"
 	);
 }
+
+/// A SCIM replace with a new password, under `scram = false`, drops the
+/// verifier the account had and replaces its argon2 hash.
+#[tokio::test]
+async fn scim_put_with_a_password_drops_the_verifier_and_replaces_the_hash() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let state = scram_off_state(dir.path());
+	assert!(has_verifier(&state, "carol"), "precondition");
+	let before = state.store().dynamic("carol").expect("carol").password_hash;
+	let (status, body) = request_with_body(
+		&router(state.clone()),
+		"PUT",
+		"/scim/v2/Users/carol",
+		Some(TOKEN.as_str()),
+		Some(serde_json::json!({
+			"userName": "carol",
+			"active": true,
+			"emails": [{"value": "carol@example.org"}],
+			"password": fixtures::second_password()
+		})),
+	)
+	.await;
+	assert_eq!(status, StatusCode::OK, "{body}");
+	assert!(
+		!has_verifier(&state, "carol"),
+		"SCIM PUT with scram = false must drop the verifier"
+	);
+	assert_ne!(
+		state.store().dynamic("carol").expect("carol").password_hash,
+		before,
+		"the argon2 hash is replaced"
+	);
+}

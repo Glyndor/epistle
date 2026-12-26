@@ -218,13 +218,18 @@ fn blob(blob_id: &str, sources: &Sources<'_>) -> Result<(Option<String>, Vec<u8>
 		Some((message, part)) => (message, Some(part)),
 		None => (blob_id, None),
 	};
-	let stored = super::super::objects::find_email_raw(
+	let raw = super::super::objects::find_email_raw(
 		sources.data_dir,
 		sources.account,
 		message_id,
 		sources.crypto,
-	)
-	.and_then(|raw| match part_id {
+	);
+	if raw.is_none()
+		&& super::super::objects::may_exist(sources.data_dir, sources.account, [message_id])
+	{
+		return Err(json!({"type": "serverFail"}));
+	}
+	let stored = raw.and_then(|raw| match part_id {
 		Some(part_id) => super::super::objects::mime::part_blob(&raw, part_id),
 		None => Some(("message/rfc822".to_string(), raw)),
 	});

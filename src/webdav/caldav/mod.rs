@@ -27,11 +27,12 @@
 //! - The supported `RRULE` subset is documented on [`super::rrule`].
 
 use std::path::Path;
+use std::sync::Arc;
 
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 
-use super::caldav_filter::{MAX_QUERY_WORK, MAX_REQUEST_WORK, TooMuchWork};
+use super::caldav_filter::{MAX_QUERY_WORK, MAX_REQUEST_READ_BYTES, MAX_REQUEST_WORK, TooMuchWork};
 use super::caldav_hrefs::hrefs;
 #[cfg(test)]
 use super::caldav_hrefs::{SCAN_STEPS, find_open};
@@ -125,6 +126,11 @@ pub fn is_caldav_report(body: &str) -> bool {
 /// `target`, expands recurrences over the requested range, and returns a
 /// `text/calendar` `VFREEBUSY`. A body naming no report is `400`.
 pub async fn report(root: &Path, target: &Path, body: &[u8]) -> Response {
+	report_within(root, target, body, MAX_REQUEST_READ_BYTES).await
+}
+
+/// [`report`] with `read_allowance` bytes for the objects a query reads.
+async fn report_within(root: &Path, target: &Path, body: &[u8], read_allowance: usize) -> Response {
 	let text = String::from_utf8_lossy(body);
 	let Some(kind) = report_kind(&text) else {
 		return StatusCode::BAD_REQUEST.into_response();
@@ -152,12 +158,21 @@ pub async fn report(root: &Path, target: &Path, body: &[u8]) -> Response {
 				return Refusal::BodyTooLarge.response();
 			}
 			let filter = match super::caldav_filter::parse(&text) {
-				Ok(filter) => filter,
+				Ok(filter) => Arc::new(filter),
 				Err(_) => return super::caldav_filter::unsupported_filter_response(),
 			};
 			let mut reply = Reply::new(HEAD, MAX_REPORT_BYTES);
 			let request = super::href::resource(root, target).unwrap_or_default();
-			collect_events_filtered(root, target, &filter, &request, &mut reply, data).await;
+			collect_events_filtered(
+				root,
+				target,
+				&filter,
+				&request,
+				&mut reply,
+				data,
+				read_allowance,
+			)
+			.await;
 			reply.finish("")
 		}
 		ReportKind::FreeBusy => {
@@ -327,10 +342,11 @@ async fn push_event(reply: &mut Reply, href: &str, disk: &Path, data: bool) {
 async fn collect_events_filtered(
 	root: &Path,
 	collection: &Path,
-	filter: &super::caldav_filter::CalendarQueryFilter,
+	filter: &Arc<super::caldav_filter::CalendarQueryFilter>,
 	request: &str,
 	reply: &mut Reply,
 	data: bool,
+	read_allowance: usize,
 ) {
 	let Ok(mut dir) = tokio::fs::read_dir(collection).await else {
 		return;
@@ -338,6 +354,7 @@ async fn collect_events_filtered(
 	// One budget for the whole request: every object draws from it, so the
 	// per-object bound cannot be multiplied by the size of the collection.
 	let mut request_left = MAX_REQUEST_WORK;
+	let mut read_left = read_allowance;
 	while let Ok(Some(child)) = dir.next_entry().await {
 		let Ok(kind) = child.file_type().await else {
 			continue;
@@ -374,15 +391,30 @@ async fn collect_events_filtered(
 			reply.too_large(&href);
 			continue;
 		};
-		// Apply the filter. An empty filter (no `comp-filter`
-		// children) is a no-op, so the call is cheap.
-		let text = String::from_utf8_lossy(&bytes);
-		// An object gets the smaller of its own bound and what the request
-		// has left, and pays for what it spends.
-		let mut left = request_left.min(MAX_QUERY_WORK);
-		let granted = left;
-		let verdict = super::caldav_filter::matches_within(filter, &text, &mut left);
-		request_left -= granted - left;
+		// The bytes read have their own allowance: an object that does not
+		// fit it ends the listing, which says so.
+		if bytes.len() > read_left {
+			reply.truncated(request);
+			return;
+		}
+		read_left -= bytes.len();
+		// Apply the filter, on the blocking pool. An empty filter (no
+		// `comp-filter` children) is a no-op, so the call is cheap. An object
+		// gets the smaller of its own bound and what the request has left,
+		// and pays for what it spends.
+		if request_left == 0 {
+			reply.truncated(request);
+			return;
+		}
+		let granted = request_left.min(MAX_QUERY_WORK);
+		let (verdict, spent, bytes) = super::caldav_filter::search_off_workers(
+			Arc::clone(filter),
+			bytes,
+			granted,
+			super::caldav_filter::matches_within,
+		)
+		.await;
+		request_left -= spent;
 		match verdict {
 			Ok(true) => {}
 			Ok(false) => continue,

@@ -8,6 +8,17 @@
 use super::mover::{Pair, Plan};
 use super::table::Block;
 
+/// The directory the journal lives in. Only root can enter it, so the service
+/// account can neither read the journal nor put a link where it is written.
+pub(crate) const DIR: &str = "/var/lib/epistle-subid";
+
+/// The name of the journal inside [`DIR`].
+pub(crate) const FILE: &str = "journal";
+
+/// Where earlier versions kept the journal, in the account's home. It is not
+/// read; `check subid` and the move report it.
+pub(crate) const LEGACY: &str = "/var/lib/glyndor/epistle/.subid-move";
+
 /// Render `plan` as journal text.
 pub(crate) fn render(plan: &Plan) -> String {
 	let mut text = String::new();
@@ -71,6 +82,8 @@ pub(crate) fn parse(text: &str) -> Result<Plan, String> {
 	}
 	Ok(plan)
 }
+
+pub(crate) mod store;
 
 #[cfg(test)]
 mod tests;

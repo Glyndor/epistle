@@ -192,6 +192,7 @@ impl Session {
 					require_tls,
 				};
 				self.smtputf8 = smtputf8;
+				self.usage_memo.clear();
 				Action::Continue(Reply::ok())
 			}
 			_ => Action::Continue(Reply::bad_sequence()),
@@ -203,6 +204,7 @@ impl Session {
 		forward_path: String,
 		notify: Option<crate::smtp::command::Notify>,
 	) -> Action {
+		use crate::smtp::command::Notify;
 		// The order is checked before the address is even looked at (RFC
 		// 5321 §4.1.4), so a RCPT out of sequence learns nothing about
 		// whether a mailbox exists or is full.
@@ -217,6 +219,34 @@ impl Session {
 		let Ok(address) = Address::parse(&forward_path) else {
 			return Action::Continue(Reply::single(553, "5.1.3 invalid recipient address"));
 		};
+		// Suppress failure DSNs for NOTIFY=NEVER or a NOTIFY without FAILURE (RFC 3461).
+		let suppresses_dsn = matches!(
+			notify,
+			Some(Notify::Never | Notify::On { failure: false, .. })
+		);
+		let forward_path = address.to_string();
+		// The same address named again is accepted and kept once: two entries
+		// would be delivered, reported and recorded twice, and a report would
+		// carry two blocks for one recipient. It is answered before any other
+		// work, and it counts as a junk step, so a client that repeats one
+		// recipient is closed.
+		if let State::ReceivingData {
+			recipients, no_dsn, ..
+		} = &mut self.state
+			&& recipients
+				.iter()
+				.any(|known| known.eq_ignore_ascii_case(&forward_path))
+		{
+			// A stricter notice request is not lost on the way.
+			if suppresses_dsn
+				&& !no_dsn
+					.iter()
+					.any(|known| known.eq_ignore_ascii_case(&forward_path))
+			{
+				no_dsn.push(forward_path);
+			}
+			return self.count_junk(true, Action::Continue(Reply::ok()));
+		}
 		let resolution = self.directory.resolve(&address);
 		if let Some(refusal) = self.scope_refusal(&address, &resolution) {
 			return Action::Continue(refusal);
@@ -234,31 +264,26 @@ impl Session {
 			Resolution::UnknownUser => {
 				return Action::Continue(Reply::single(550, "5.1.1 no such user"));
 			}
-			// A full mailbox refuses this recipient only, temporarily: the
-			// owner may make room (RFC 3463 X.2.2).
-			Resolution::Account(account)
-				if self
-					.policy
-					.quota()
-					.is_some_and(|quota| quota.is_full(&self.directory, account)) =>
-			{
-				return Action::Continue(self.policy.mailbox_full_reply());
-			}
 			// A local account or a multi-target alias is an acceptable recipient.
 			Resolution::Account(_) | Resolution::Alias(_) => {}
+		}
+		// The limit on recipients comes before the mailbox quota.
+		if self.recipient_limit_reached() {
+			return Action::Continue(Reply::single(452, "4.5.3 too many recipients"));
+		}
+		// A full mailbox refuses this recipient only, temporarily: the owner
+		// may make room (RFC 3463 X.2.2).
+		if let Resolution::Account(account) = &resolution
+			&& let Some(quota) = self.policy.quota()
+			&& quota.is_full(&self.directory, account, &mut self.usage_memo)
+		{
+			return Action::Continue(self.policy.mailbox_full_reply());
 		}
 		// A declared SIZE past the cap of an account this recipient delivers
 		// to refuses this recipient only.
 		if let Some(reply) = self.recipient_size_refusal(&resolution) {
 			return Action::Continue(reply);
 		}
-		let forward_path = address.to_string();
-		// Suppress failure DSNs for NOTIFY=NEVER or a NOTIFY without FAILURE (RFC 3461).
-		use crate::smtp::command::Notify;
-		let suppresses_dsn = matches!(
-			notify,
-			Some(Notify::Never | Notify::On { failure: false, .. })
-		);
 		match &mut self.state {
 			State::ReceivingRecipients {
 				reverse_path,
@@ -294,26 +319,6 @@ impl Session {
 				chunking,
 				..
 			} if body.is_empty() && !*chunking => {
-				// The same address named again is accepted and kept once: two
-				// entries would be delivered, reported and recorded twice,
-				// and a report would carry two blocks for one recipient.
-				if recipients
-					.iter()
-					.any(|known| known.eq_ignore_ascii_case(&forward_path))
-				{
-					// A stricter notice request is not lost on the way.
-					if suppresses_dsn
-						&& !no_dsn
-							.iter()
-							.any(|known| known.eq_ignore_ascii_case(&forward_path))
-					{
-						no_dsn.push(forward_path);
-					}
-					return Action::Continue(Reply::ok());
-				}
-				if recipients.len() >= self.max_recipients {
-					return Action::Continue(Reply::single(452, "4.5.3 too many recipients"));
-				}
 				if suppresses_dsn {
 					no_dsn.push(forward_path.clone());
 				}
@@ -324,11 +329,21 @@ impl Session {
 		}
 	}
 
+	/// Whether the transaction already names as many recipients as the
+	/// server accepts. Before the first recipient there are none to count.
+	fn recipient_limit_reached(&self) -> bool {
+		matches!(
+			&self.state,
+			State::ReceivingData { recipients, .. } if recipients.len() >= self.max_recipients
+		)
+	}
+
 	/// Drop any in-progress transaction, keeping the greeting. The body
 	/// and any announced chunk are dropped with it, and so is their claim
 	/// on the memory budget.
 	pub(super) fn reset(&mut self) {
 		self.chunk_reservation = Reservation::none();
+		self.usage_memo.clear();
 		if self.state != State::Connected {
 			self.state = State::Greeted;
 		}

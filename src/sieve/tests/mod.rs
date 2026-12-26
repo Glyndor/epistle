@@ -13,3 +13,6 @@ pub(super) mod interp_window;
 pub(super) mod memory;
 pub(super) mod parser;
 pub(super) mod random_run;
+pub(super) mod real_scripts;
+pub(super) mod scope;
+pub(super) mod unsupported;

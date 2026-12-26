@@ -7,8 +7,12 @@
 //! of the message to a chat-completions endpoint and parses its reply into
 //! the same [`HookVerdict`] the scanner hook uses.
 //!
-//! Fails open: any transport, timeout, parse or shape failure is logged at
-//! WARN and yields [`HookVerdict::Accept`], so an LLM outage never blocks mail.
+//! A transport error or a timeout is logged at WARN and reported as
+//! [`ConsultOutcome::Failed`]: the message is left to what the server does
+//! without the model, so an LLM outage never blocks mail. A reply of another
+//! shape is a failure too, never an acceptance. With SubjectPass on, a message
+//! of the uncertain band whose consultation failed is challenged, as it is
+//! without the model.
 //! An LLM cannot reject a message — its strongest action is `Quarantine`, so a
 //! hallucination never silently drops legitimate mail.
 
@@ -42,31 +46,58 @@ const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 /// accepted — a hallucination never costs legitimate mail.
 const QUARANTINE_CONFIDENCE: f64 = 0.8;
 
-/// The fields the prompt asks the model to populate.
+/// The fields the prompt asks the model to populate; any other field makes
+/// the reply a failure.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct LlmReply {
 	spam: bool,
 	confidence: f64,
 }
 
-/// Parse a strict-JSON LLM reply into a verdict. Anything that does not shape
-/// exactly into `{spam, confidence}` falls back to `Accept` (fail open).
-fn parse_reply(body: &[u8]) -> HookVerdict {
-	let reply: LlmReply = match serde_json::from_slice(body) {
-		Ok(reply) => reply,
-		Err(_) => return HookVerdict::Accept,
+/// The chat-completions envelope the endpoint answers with.
+#[derive(Debug, Deserialize)]
+struct Completion {
+	choices: Vec<Choice>,
+}
+
+/// One choice of a chat-completions reply.
+#[derive(Debug, Deserialize)]
+struct Choice {
+	message: ChoiceMessage,
+}
+
+/// The message of a choice; its `content` carries the verdict as JSON text.
+#[derive(Debug, Deserialize)]
+struct ChoiceMessage {
+	content: String,
+}
+
+/// Read the verdict from a chat-completions reply: the content of the first
+/// choice must be the strict JSON `{spam, confidence}`. A reply of any other
+/// shape is a failure, which the caller counts; it is never an acceptance.
+fn parse_reply(body: &[u8]) -> ConsultOutcome {
+	let Ok(completion) = serde_json::from_slice::<Completion>(body) else {
+		return ConsultOutcome::Failed;
 	};
-	if reply.spam && reply.confidence >= QUARANTINE_CONFIDENCE {
+	let Some(choice) = completion.choices.first() else {
+		return ConsultOutcome::Failed;
+	};
+	let Ok(reply) = serde_json::from_str::<LlmReply>(&choice.message.content) else {
+		return ConsultOutcome::Failed;
+	};
+	ConsultOutcome::Verdict(if reply.spam && reply.confidence >= QUARANTINE_CONFIDENCE {
 		HookVerdict::Quarantine
 	} else {
 		HookVerdict::Accept
-	}
+	})
 }
 
 /// Build the prompt body. Kept small: only the headers we trust to share
-/// (`From`, `Subject`, `Reply-To`) and the first `max_body_bytes` of the
-/// message body. Authentication-result headers, `Authorization`, `Received`,
-/// DKIM/ARC seals and attachments never reach the model.
+/// (`From`, `Subject`, `Reply-To`) and the first `max_body_bytes` of the text
+/// the message shows a reader. Authentication-result headers, `Authorization`,
+/// `Received`, DKIM/ARC seals, attachments, their file names and the messages
+/// a message encloses never reach the model.
 fn build_request_body(max_body_bytes: usize, raw: &[u8]) -> Vec<u8> {
 	let mut out = String::with_capacity(raw.len().min(max_body_bytes * 2));
 	for header in extract_safe_headers(raw) {
@@ -74,11 +105,29 @@ fn build_request_body(max_body_bytes: usize, raw: &[u8]) -> Vec<u8> {
 		out.push('\n');
 	}
 	out.push_str("\n--- BODY (truncated) ---\n");
-	let body = body_bytes(raw, max_body_bytes);
-	// Replace non-UTF8 fragments so the JSON body is always valid.
-	let text = String::from_utf8_lossy(body);
-	out.push_str(&text);
+	out.push_str(&body_text(raw, max_body_bytes));
 	out.into_bytes()
+}
+
+/// The text parts of the top-level message as a reader sees them: decoded,
+/// converted to UTF-8, HTML shown as text, one part after another, cut to at
+/// most `max_body_bytes`. Attachments and the messages nested in the message
+/// are not part of the text.
+fn body_text(raw: &[u8], max_body_bytes: usize) -> String {
+	let parsed = mail_parser::MessageParser::default()
+		.max_depth(super::attachments::MAX_DEPTH)
+		.max_parts(crate::util::mail_parser::MAX_PARTS)
+		.parse(raw);
+	let Some(message) = parsed else {
+		return String::new();
+	};
+	let mut text = String::new();
+	for part in message.text_bodies() {
+		text.push_str(&part);
+		text.push('\n');
+	}
+	cut_at_boundary(&mut text, max_body_bytes);
+	text
 }
 
 /// Extract only the headers the operator asked us to send (`From`, `Subject`,
@@ -174,42 +223,6 @@ fn matches_header_name(name: &str, want: &str) -> bool {
 	name.eq_ignore_ascii_case(want)
 }
 
-/// Body bytes following the blank line that separates headers from payload,
-/// capped at `max_body_bytes`. If no blank line is found, the whole message
-/// is treated as body (a malformed message — fail safe by over-truncating),
-/// so the leading bytes are also pushed to the LLM under the cap.
-fn body_bytes(raw: &[u8], max_body_bytes: usize) -> &[u8] {
-	let body_start = find_body_start(raw).unwrap_or_default();
-	let body = &raw[body_start..];
-	if body.len() <= max_body_bytes {
-		body
-	} else {
-		&body[..max_body_bytes]
-	}
-}
-
-fn find_body_start(raw: &[u8]) -> Option<usize> {
-	// RFC 5322 line endings are CRLF, so the header/body separator is the
-	// CRLFCRLF sequence. A bare LFLF pair is tolerated too, because test
-	// fixtures and some tolerant senders use it.
-	if let Some(index) = find_subslice(raw, b"\r\n\r\n") {
-		return Some(index + 4);
-	}
-	if let Some(index) = find_subslice(raw, b"\n\n") {
-		return Some(index + 2);
-	}
-	None
-}
-
-fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-	if needle.is_empty() || haystack.len() < needle.len() {
-		return None;
-	}
-	haystack
-		.windows(needle.len())
-		.position(|window| window == needle)
-}
-
 /// Read a response body, refusing any payload past [`MAX_RESPONSE_BYTES`].
 /// Enforced chunk-by-chunk — `content_length` may be absent or wrong.
 async fn read_capped_body(response: reqwest::Response) -> Result<Vec<u8>, reqwest::Error> {
@@ -221,7 +234,7 @@ async fn read_capped_body(response: reqwest::Response) -> Result<Vec<u8>, reqwes
 			// Truncate the over-cap chunk to land exactly on the limit, so the
 			// parser still sees a complete reply when the limit is hit on a
 			// single oversized chunk. This is fail-open: a truncated body will
-			// not parse as our strict JSON shape and falls back to Accept.
+			// not parse as our strict JSON shape and is counted as a failure.
 			let allowed = MAX_RESPONSE_BYTES - buf.len();
 			buf.extend_from_slice(&chunk[..allowed]);
 			break;
@@ -323,8 +336,11 @@ impl LlmClassifier {
 		timeout_secs: u64,
 		max_body_bytes: usize,
 	) -> Result<Self, reqwest::Error> {
+		// No redirects: the key and the excerpt go to the configured endpoint
+		// only, and a 3xx is a failed answer.
 		let client = reqwest::Client::builder()
 			.timeout(Duration::from_secs(timeout_secs))
+			.redirect(reqwest::redirect::Policy::none())
 			.build()?;
 		Ok(LlmClassifier {
 			client,
@@ -348,7 +364,20 @@ impl LlmClassifier {
 	/// outcome distinguishing a clean verdict from a failure (which the caller
 	/// counts as `llm_failed`).
 	pub async fn consult(&self, raw: &[u8]) -> ConsultOutcome {
-		let excerpt = build_request_body(self.max_body_bytes, raw);
+		// Parsing the whole message takes time in proportion to its size, so the
+		// excerpt is built off the runtime and the request waits for it.
+		let max_body_bytes = self.max_body_bytes;
+		let raw = raw.to_vec();
+		let excerpt =
+			match tokio::task::spawn_blocking(move || build_request_body(max_body_bytes, &raw))
+				.await
+			{
+				Ok(excerpt) => excerpt,
+				Err(error) => {
+					tracing::warn!(%error, "llm excerpt failed; accepting");
+					return ConsultOutcome::Failed;
+				}
+			};
 		let body = openai_request_json(&self.model, &excerpt);
 		let response = match self
 			.client
@@ -371,7 +400,13 @@ impl LlmClassifier {
 			return ConsultOutcome::Failed;
 		}
 		match read_capped_body(response).await {
-			Ok(bytes) => ConsultOutcome::Verdict(parse_reply(&bytes)),
+			Ok(bytes) => {
+				let outcome = parse_reply(&bytes);
+				if outcome == ConsultOutcome::Failed {
+					tracing::warn!("llm reply has no usable verdict; accepting");
+				}
+				outcome
+			}
 			Err(error) => {
 				tracing::warn!(%error, "llm body read failed; accepting");
 				ConsultOutcome::Failed

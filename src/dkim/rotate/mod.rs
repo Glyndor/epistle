@@ -420,7 +420,7 @@ impl Rotator {
 
 	/// Build the provider again from `source` at the start of every cycle, so
 	/// a credential that changed in the configuration is picked up without a
-	/// restart. A cycle whose build fails writes nothing.
+	/// restart. A cycle whose build fails writes with the provider it had.
 	pub fn with_provider_source(mut self, source: ProviderSource) -> Self {
 		self.provider.with_source(source);
 		self

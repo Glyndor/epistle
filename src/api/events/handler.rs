@@ -7,6 +7,7 @@ use axum::response::{IntoResponse, Response};
 
 use super::stream::{Events, ServerSlot};
 use crate::api::Principal;
+use crate::api::api_keys::Scope;
 use crate::api::error::ApiError;
 use crate::api::jmap::caller_slots::{CallerSlot, Work};
 use crate::api::state::{ApiState, MatchedAuth};
@@ -14,15 +15,21 @@ use crate::api::state::{ApiState, MatchedAuth};
 /// Seconds a refused client is told to wait before it tries to open a stream.
 const RETRY_AFTER: u64 = 5;
 
-/// Open the event stream. The bearer middleware already required the `read`
-/// scope for this `GET`, and refuses a key bound to one account.
+/// Open the event stream. The bearer middleware already required the
+/// `manage:read` scope for this `GET`, and refuses a key bound to one account.
 pub async fn get(
 	State(state): State<ApiState>,
 	Extension(auth): Extension<MatchedAuth>,
 	headers: HeaderMap,
 ) -> Result<Response, ApiError> {
 	let principal = Principal::for_token(&state, &auth);
-	let Some(owner) = crate::api::jmap::push_subscription::owner_of(&state, &principal) else {
+	// The key is admitted by the scope this route declares, so one that holds
+	// only `manage:read` has a caller identity here as well.
+	let Some(owner) = crate::api::jmap::push_subscription::owner_of_with_scopes(
+		&state,
+		&principal,
+		&[Scope::ManageRead],
+	) else {
 		return Err(ApiError::forbidden(
 			"This credential has no caller identity.",
 		));

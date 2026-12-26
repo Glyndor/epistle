@@ -28,8 +28,14 @@ fn an_append_of_a_message_id_the_server_just_saved_returns_the_existing_uid() {
 		&crate::storage::MessageCrypto::disabled(),
 	)
 	.expect("server-side save");
-	let (_validity, expected_uid) =
-		crate::imap::mailbox::appenduid(dir.path(), "alice", "Sent", saved_uid).expect("lookup");
+	let (_validity, expected_uid) = crate::imap::mailbox::appenduid(
+		dir.path(),
+		"alice",
+		"Sent",
+		saved_uid,
+		&crate::storage::MessageCrypto::disabled(),
+	)
+	.expect("lookup");
 	// Record the Message-ID in the guard so the IMAP dedup fast
 	// path is satisfied.
 	crate::storage::save_sent::Guard::open(dir.path(), "alice")

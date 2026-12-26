@@ -67,6 +67,9 @@ pub(in crate::cli::domain) fn commit_state(
 		return Ok((ExitCode::SUCCESS, committed));
 	}
 	writeln!(status, "{subject} {verb}.").map_err(io)?;
+	if hosted_moved(&committed) && runs_certs(config) {
+		writeln!(status, "{CERTS_LEARNS_LATER}").map_err(io)?;
+	}
 	if let Some(domain) = records_for {
 		if mode.json {
 			fields["records"] = record_lines(&committed.config, domain).map_err(io)?.into();
@@ -80,4 +83,25 @@ pub(in crate::cli::domain) fn commit_state(
 		writeln!(out, "{object}").map_err(io)?;
 	}
 	Ok((ExitCode::SUCCESS, committed))
+}
+
+/// The line a change of the hosted names or aliases prints when the stack
+/// runs the certificates container: that container reads its copy of them
+/// from the file `stack update` writes.
+const CERTS_LEARNS_LATER: &str =
+	"the certificates container learns this at the next `epistle stack update`";
+
+/// Whether the change moved the hosted names or the aliases. A change of a
+/// role or a switch leaves both as they were.
+fn hosted_moved(committed: &Committed) -> bool {
+	committed.before.names() != committed.after.names()
+		|| committed.before.aliases != committed.after.aliases
+}
+
+/// Whether the stack of `config` runs the certificates container. A compose
+/// file that cannot be read answers no: the change is already written, and
+/// the line is only a hint about when the container follows it.
+fn runs_certs(config: &Config) -> bool {
+	let compose = crate::cli::init::compose_file_path(&config.data_dir);
+	matches!(crate::cli::stack::certs::runs_certs(&compose), Ok(true))
 }

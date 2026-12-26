@@ -110,6 +110,22 @@ impl FsSpool {
 		options: &StoreOptions<'_>,
 		account_id: Option<crate::directory_store::AccountId>,
 	) -> std::io::Result<Uuid> {
+		self.stage(Staging::Transit, message, id, options, account_id)?;
+		self.publish(Staging::Transit, id)?;
+		Ok(id)
+	}
+
+	/// The first step of [`FsSpool::store_stamped`]: write the whole entry
+	/// under its `staging` name, synced, and record its evidence. Nothing is
+	/// queued until [`FsSpool::publish`].
+	pub(crate) fn stage(
+		&self,
+		staging: Staging,
+		message: &AcceptedMessage,
+		id: Uuid,
+		options: &StoreOptions<'_>,
+		account_id: Option<crate::directory_store::AccountId>,
+	) -> std::io::Result<()> {
 		let account = options
 			.account
 			.filter(|value| !value.is_empty())
@@ -152,10 +168,8 @@ impl FsSpool {
 			held_for_removal: false,
 		};
 
-		let tmp_message = self.entry_file(SpoolDir::Tmp, id, MessageExt::Eml)?;
-		let tmp_envelope = self.entry_file(SpoolDir::Tmp, id, MessageExt::Json)?;
-		let final_message = self.entry_file(SpoolDir::New, id, MessageExt::Eml)?;
-		let final_envelope = self.entry_file(SpoolDir::New, id, MessageExt::Json)?;
+		let tmp_message = self.staged_file(staging, id, MessageExt::Eml)?;
+		let tmp_envelope = self.staged_file(staging, id, MessageExt::Json)?;
 
 		// Whatever path queued it, a message leaves with CRLF line ends, so
 		// the bytes the evidence hook records are the ones sent. A NUL or a
@@ -185,10 +199,11 @@ impl FsSpool {
 			// The crash test: die between the evidence record and the queue.
 			std::process::abort();
 		}
-		fs::rename(&tmp_message, &final_message)?;
-		sync_dir_of(&final_message)?;
-		fs::rename(&tmp_envelope, &final_envelope)?;
-		sync_dir_of(&final_envelope)?;
-		Ok(id)
+		// A held entry outlives a crash: its names are durable before the
+		// claim says it is there.
+		if staging == Staging::Held {
+			sync_dir_of(&tmp_envelope)?;
+		}
+		Ok(())
 	}
 }

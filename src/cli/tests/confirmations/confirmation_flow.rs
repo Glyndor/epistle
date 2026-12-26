@@ -423,6 +423,7 @@ fn restore_refuses_a_piped_run_or_a_no_before_reading_the_archive() {
 		crate::cli::dispatch::dispatch_restore(
 			cfg.path().to_path_buf(),
 			(false, false, false),
+			None,
 			false,
 		)
 	};
@@ -452,6 +453,7 @@ fn restore_yes_or_a_y_answer_never_stands_in_for_force() {
 		crate::cli::dispatch::dispatch_restore(
 			cfg.path().to_path_buf(),
 			(false, false, true),
+			None,
 			false,
 		)
 	};
@@ -468,6 +470,7 @@ fn restore_yes_or_a_y_answer_never_stands_in_for_force() {
 		crate::cli::dispatch::dispatch_restore(
 			cfg.path().to_path_buf(),
 			(false, false, false),
+			None,
 			false,
 		)
 	};

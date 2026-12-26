@@ -26,9 +26,10 @@ pub(crate) struct Block {
 }
 
 impl Block {
-	/// The last id of the block, inclusive.
+	/// The last id of the block, inclusive. A block that would end past
+	/// `u64::MAX` ends there, so that it is refused as outside every range.
 	pub(crate) fn last(self) -> u64 {
-		self.start + self.count - 1
+		self.start.saturating_add(self.count.saturating_sub(1))
 	}
 
 	/// Whether the block shares at least one id with `range`.

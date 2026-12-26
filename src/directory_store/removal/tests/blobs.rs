@@ -131,6 +131,28 @@ async fn every_blob_of_the_account_goes_and_the_others_stay() {
 	);
 }
 
+/// The usage ledger of a remote store goes with the account, and the ledger
+/// of another account stays.
+#[tokio::test]
+async fn the_usage_ledger_of_a_removed_account_goes_and_the_others_stay() {
+	use crate::storage::blob_usage::{known_bytes, record};
+
+	let dir = tempfile::tempdir().expect("tempdir");
+	let (store, spool) = store_and_spool(dir.path());
+	seed(dir.path(), &store, &spool, "dora");
+	let partition = |name: &str| BlobAccount::new(name).expect("account");
+	for name in ["dora", "erin"] {
+		record(dir.path(), &partition(name), Uuid::now_v7(), 40).expect("record");
+	}
+
+	remove_account(&store, &spool, dir.path(), "dora", QueuePolicy::Drain, None)
+		.await
+		.expect("remove");
+
+	assert_eq!(known_bytes(dir.path(), &partition("dora")), 0);
+	assert_eq!(known_bytes(dir.path(), &partition("erin")), 40);
+}
+
 /// A blob store that cannot delete.
 struct Refusing;
 

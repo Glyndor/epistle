@@ -60,8 +60,11 @@ impl AccountStore {
 				.addresses
 				.iter()
 				.any(|existing| normalize(existing) == raw);
-			if existing_on_self || self.address_taken(&state.accounts, Some(name), raw) {
+			if existing_on_self {
 				return Err(StoreError::Duplicate(raw.to_string()));
+			}
+			if let Some(holder) = self.address_taken(&state.accounts, Some(name), raw) {
+				return Err(StoreError::Duplicate(holder));
 			}
 			let mut proposed = target.addresses.clone();
 			proposed.push(raw.to_string());

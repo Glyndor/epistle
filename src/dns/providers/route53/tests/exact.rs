@@ -123,3 +123,31 @@ async fn delete_exact_refuses_an_empty_value() {
 	assert!(matches!(outcome, Err(ProviderError::Unsupported)));
 	assert!(state.lock().unwrap().bodies.is_empty());
 }
+
+/// Route 53 lists a wildcard with its `*` escaped as `\052`. The delete finds
+/// the set under its own name and sends the batch that removes it.
+#[tokio::test]
+async fn delete_exact_finds_a_wildcard_set_listed_with_an_escaped_star() {
+	let (provider, state) = mock().await;
+	state.lock().unwrap().list_response =
+		Some(listing("\\052.example.org.", "TXT", &["\"v=spf1 -all\""]));
+	provider
+		.delete_exact(
+			"example.org",
+			DnsRecord::new("*.example.org", RecordKind::Txt, "v=spf1 -all", 300),
+		)
+		.await
+		.expect("exact deletion is supported");
+	let s = state.lock().unwrap();
+	assert_eq!(
+		s.bodies.len(),
+		1,
+		"one batch for the wildcard: {:?}",
+		s.bodies
+	);
+	assert!(
+		s.bodies[0].contains("<Action>DELETE</Action>"),
+		"{}",
+		s.bodies[0]
+	);
+}

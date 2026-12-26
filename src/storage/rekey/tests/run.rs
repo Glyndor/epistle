@@ -162,3 +162,25 @@ fn an_account_in_no_keyed_tenant_targets_the_server_key() {
 		KeyOwner::Server
 	);
 }
+
+#[test]
+fn a_staging_file_cut_short_does_not_stop_the_run_or_hold_back_the_mail() {
+	let fx = fixture();
+	let crypto = fx.crypto();
+	fx.store("alice", "new/0001.eml", b"alice one");
+	fx.store("bob", "new/0002.eml", b"bob's mail");
+	let sealed = fx.server_only().encode(b"cut short").expect("seal");
+	let staged = fx.write_raw("alice", "tmp/0003.eml", &sealed[..30]);
+
+	let totals = run_all(&fx, &crypto, Direction::Forward);
+	assert_eq!(
+		(totals.rewritten, totals.already, totals.plaintext),
+		(1, 1, 0),
+		"alice's mail is moved and bob's is reached"
+	);
+	assert_eq!(
+		std::fs::read(&staged).expect("read"),
+		sealed[..30].to_vec(),
+		"the staging file is left as it is"
+	);
+}

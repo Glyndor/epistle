@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Barrier};
 
-use super::super::refresh::{FirstToken, SessionCap, Started, live_records, start_family};
+use super::super::refresh::{FirstToken, Issued, SessionCap, Started, live_records, start_family};
 use crate::limits::Cap;
 
 fn cap(value: u64, refuse: bool) -> SessionCap {
@@ -18,6 +18,7 @@ fn cap(value: u64, refuse: bool) -> SessionCap {
 
 fn start(dir: &std::path::Path, n: u64, session: &SessionCap) -> Started {
 	let (token, family) = (format!("token-{n}"), format!("family-{n}"));
+	let access = Issued::new(&format!("jti-{n}"), 10_000 + n);
 	let first = FirstToken {
 		token: &token,
 		family: &family,
@@ -25,6 +26,7 @@ fn start(dir: &std::path::Path, n: u64, session: &SessionCap) -> Started {
 		account_id: None,
 		scope: "read",
 		credential: "",
+		access: &access,
 	};
 	start_family(dir, &first, 10_000 + n, 1, session).expect("start")
 }

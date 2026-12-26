@@ -10,6 +10,7 @@ use crate::config::Config;
 
 mod flow;
 mod host;
+pub(in crate::cli) mod marker;
 
 #[cfg(test)]
 mod tests;

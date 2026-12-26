@@ -9,12 +9,13 @@ use crate::cli::{backup, style};
 use crate::config::Config;
 
 /// Run the `restore` subcommand: read the archive from stdin, load the
-/// config, hand the bytes to [`backup::run_restore`]. Lives here rather
+/// config, hand the stream to [`backup::run_restore_from`]. Lives here rather
 /// than in the match arm so the dispatch table stays compact and the
 /// per-file line budget keeps `src/cli/dispatch/mod.rs` under 500 code lines.
 pub(in crate::cli) fn dispatch_restore(
 	config: PathBuf,
 	(force, dry_run, yes): (bool, bool, bool),
+	max_size: Option<u64>,
 	json: bool,
 ) -> ExitCode {
 	let config = match Config::load(&config) {
@@ -37,26 +38,26 @@ pub(in crate::cli) fn dispatch_restore(
 	{
 		return code;
 	}
-	let mut input = Vec::new();
-	if let Err(error) = std::io::Read::read_to_end(&mut crate::cli::prompt::stdin(), &mut input) {
-		style::error(format_args!("reading archive from stdin: {error}"));
-		return ExitCode::FAILURE;
-	}
+	// The archive is read from stdin as the restore needs it; the restore copies
+	// it aside first, since it reads it twice.
+	let mut input = crate::cli::prompt::stdin();
 	if !json {
-		return backup::run_restore(
+		return backup::run_restore_from(
 			&config,
-			&input,
+			&mut input,
 			force,
 			dry_run,
+			max_size,
 			&mut std::io::stdout().lock(),
 			&mut style::stderr(),
 		);
 	}
-	let (code, summary) = backup::run_restore_reporting(
+	let (code, summary) = backup::run_restore_reporting_from(
 		&config,
-		&input,
+		&mut input,
 		force,
 		dry_run,
+		max_size,
 		&mut std::io::sink(),
 		&mut style::stderr(),
 	);

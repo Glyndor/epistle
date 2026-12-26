@@ -12,9 +12,11 @@ use crate::webdav::caldav_filter_ical;
 use crate::webdav::test_support::{MKCOL_ADDRESSBOOK, MKCOL_CALENDAR, send_as_alice, test_app};
 use axum::http::StatusCode;
 
-/// One series that walks sixty thousand periods before the window.
+/// One series that walks twelve thousand daily periods before the window. A
+/// daily period with seven `BYDAY` entries costs eight steps, so the series
+/// costs about 96,000 of the 100,000 of one object.
 fn series() -> String {
-	"BEGIN:VEVENT\r\nDTSTART:20260101T000000Z\r\nRRULE:FREQ=DAILY;COUNT=60000;BYDAY=MO,TU,WE,TH,FR,SA,SU\r\nSUMMARY:decoy\r\nEND:VEVENT\r\n".to_string()
+	"BEGIN:VEVENT\r\nDTSTART:20260101T000000Z\r\nRRULE:FREQ=DAILY;COUNT=12000;BYDAY=MO,TU,WE,TH,FR,SA,SU\r\nSUMMARY:decoy\r\nEND:VEVENT\r\n".to_string()
 }
 
 const QUERY: &str = "<C:calendar-query xmlns:C=\"urn:ietf:params:xml:ns:caldav\" xmlns:D=\"DAV:\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:time-range start=\"90000101T000000Z\" end=\"90010101T000000Z\"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>";
@@ -72,8 +74,8 @@ async fn a_query_over_many_costly_objects_stops_at_the_request_budget() {
 	);
 }
 
-/// The work one object of the series costs: the sixty thousand periods its
-/// series walks and the component that holds them.
+/// The work one object of the series costs: the twelve thousand periods its
+/// series walks, eight steps each, and the component that holds them.
 fn series_work() -> usize {
 	let filter = caldav_filter::parse(QUERY).expect("supported filter");
 	let mut left = MAX_QUERY_WORK;
@@ -157,13 +159,14 @@ async fn an_object_over_its_bound_gets_its_own_507_with_the_request_almost_spent
 	assert!(small.contains("HTTP/1.1 200 OK"), "{small}");
 }
 
-/// Lines of `X-P:v` in a card that costs `CARD_WORK` comparisons: the card has
-/// 19,999 values plus `FN`, so it holds exactly the most one card may hold.
-pub(super) const CARD_LINES: usize = 19_999;
+/// Lines of `X-P:v` in a card that costs `CARD_WORK` units: with `FN` the card
+/// holds 10,000 properties, and each of the four negated prop-filters reads all
+/// of them and compares the 9,999 values.
+pub(super) const CARD_LINES: usize = 9_999;
 
-/// The comparisons one such card costs: four negated prop-filters over its
-/// values, each reading every value once.
-pub(super) const CARD_WORK: usize = 4 * CARD_LINES;
+/// The units one such card costs: four negated prop-filters, each reading the
+/// card's properties and comparing its values once, which is 19,999 each.
+pub(super) const CARD_WORK: usize = 4 * (2 * CARD_LINES + 1);
 
 /// A card of `lines` `X-P:v` lines and `FN:Ana`.
 pub(super) fn card(lines: usize) -> String {

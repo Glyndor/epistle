@@ -235,14 +235,18 @@ impl Server {
 			}
 		};
 
-		// The band is bounded by the LLM hook when one is configured;
-		// without an LLM the entire `[0, 1]` range is the band, so the
-		// SubjectPass challenge path always runs.
-		let in_band = self
-			.llm
-			.as_ref()
-			.map(|llm| llm.is_uncertain(score))
-			.unwrap_or(true);
+		// The band is bounded by the LLM hook when one is configured. Without
+		// an LLM, SubjectPass challenges its own band, and only when the corpus
+		// that scored the message has been trained: an untrained one scores
+		// every message alike, so it decides nothing.
+		let in_band = match (&self.llm, &self.subjectpass) {
+			(Some(llm), _) => llm.is_uncertain(score),
+			(None, Some(pass)) => {
+				pass.is_uncertain(score)
+					&& scoring_corpus_trained(bayes.as_ref(), account.as_deref()).await
+			}
+			(None, None) => true,
+		};
 		if !in_band {
 			return Ok(BandOutcome::Continue);
 		}
@@ -253,12 +257,15 @@ impl Server {
 		};
 
 		let subject = crate::antispam::subjectpass::header_value(&message.data, "subject");
+		// The Subject is decoded once for the message, not once per recipient.
+		let scan = crate::antispam::subjectpass::scan_text(subject.as_deref());
 		let day = unix_day_now();
 		// Every envelope recipient needs its own authorization. Challenge
 		// the first uncovered recipient so a retry can add the missing token.
-		let recipient = message.recipients.iter().find(|recipient| {
-			!pass.accepts(subject.as_deref(), &message.reverse_path, recipient, day)
-		});
+		let recipient = message
+			.recipients
+			.iter()
+			.find(|recipient| !pass.accepts(&scan, &message.reverse_path, recipient, day));
 		if !message.recipients.is_empty() && recipient.is_none() {
 			self.metrics.subjectpass_passed();
 			return Ok(BandOutcome::Continue);
@@ -340,6 +347,19 @@ impl Server {
 			}
 		}
 		Ok(BandOutcome::Continue)
+	}
+}
+
+/// Whether the corpus that scores mail for `account` holds enough training to
+/// be trusted: the account's own corpus when it does, the shared corpus
+/// otherwise, which is the fallback `score_for_account` scores with.
+async fn scoring_corpus_trained(
+	bayes: &dyn crate::antispam::corpus::BayesScorer,
+	account: Option<&str>,
+) -> bool {
+	match account {
+		Some(name) if bayes.is_trusted(name).await => true,
+		_ => bayes.is_trusted(crate::antispam::corpus::SHARED).await,
 	}
 }
 

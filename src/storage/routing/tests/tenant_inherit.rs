@@ -44,13 +44,10 @@ fn a_refusal_for_another_tenants_recipient_holds_nothing_of_the_senders() {
 	let marker = fresh_secret();
 	let mut submission = Submission::default();
 	submission.extra.insert("app".into(), marker.clone());
-	sink.submit(
-		mail_for("bob@b.example"),
-		uuid::Uuid::now_v7(),
-		"alice",
-		&submission,
-	)
-	.expect("accepted");
+	let mut message = mail_for("bob@b.example");
+	message.sender_verified = true;
+	sink.submit(message, uuid::Uuid::now_v7(), "alice", &submission)
+		.expect("accepted");
 	let spool = FsSpool::open(dir.path()).expect("spool");
 	let ids = spool.list().expect("list");
 	assert_eq!(ids.len(), 1);
@@ -76,13 +73,10 @@ fn a_refusal_for_the_senders_own_domain_keeps_her_attribution() {
 	let marker = fresh_secret();
 	let mut submission = Submission::default();
 	submission.extra.insert("app".into(), marker.clone());
-	sink.submit(
-		mail_for("alice@a.example"),
-		uuid::Uuid::now_v7(),
-		"alice",
-		&submission,
-	)
-	.expect("accepted");
+	let mut message = mail_for("alice@a.example");
+	message.sender_verified = true;
+	sink.submit(message, uuid::Uuid::now_v7(), "alice", &submission)
+		.expect("accepted");
 	let spool = FsSpool::open(dir.path()).expect("spool");
 	let envelope = spool
 		.load(spool.list().expect("list")[0])

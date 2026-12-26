@@ -163,7 +163,7 @@ impl S3BlobConfig {
 	pub(crate) fn resolve_secret(&self) -> std::io::Result<String> {
 		if let Some(path) = &self.secret_access_key_file {
 			use std::os::unix::fs::PermissionsExt;
-			let meta = std::fs::metadata(path)?;
+			let meta = crate::privdrop::identity::metadata(path)?;
 			if meta.permissions().mode() & 0o077 != 0 {
 				return Err(std::io::Error::other(format!(
 					"secret_access_key_file {} is group/world-accessible (mode {:#o}); restrict it to 0600",
@@ -171,7 +171,7 @@ impl S3BlobConfig {
 					meta.permissions().mode() & 0o777,
 				)));
 			}
-			let value = std::fs::read_to_string(path)?;
+			let value = crate::privdrop::identity::read_to_string(path)?;
 			let trimmed = value.trim();
 			if trimmed.is_empty() {
 				return Err(std::io::Error::other(format!(

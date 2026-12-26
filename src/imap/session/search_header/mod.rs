@@ -1,7 +1,6 @@
 //! Header-name SEARCH keys (`FROM`, `TO`, `CC`, `BCC`, `SUBJECT` and
 //! `HEADER <name> <value>`), matched against every field with that name.
 
-use super::mailbox::{self, Snapshot};
 use crate::util::encoded_word;
 use mail_parser::{HeaderForm, HeaderValue, Mailbox};
 
@@ -14,14 +13,8 @@ use mail_parser::{HeaderForm, HeaderValue, Mailbox};
 /// in their parsed form, `Name <local@domain>` per address and
 /// `group: members;` per group, so comments and odd spacing inside an address
 /// do not hide it from a search for the plain address.
-pub(super) fn header_matches(
-	name: &str,
-	needle: &str,
-	snapshot: &Snapshot,
-	message: &mailbox::MessageRef,
-) -> bool {
-	let raw = snapshot.read(message).unwrap_or_default();
-	let text = String::from_utf8_lossy(&raw);
+pub(super) fn header_matches(name: &str, needle: &str, raw: &[u8]) -> bool {
+	let text = String::from_utf8_lossy(raw);
 	header_values(&text, name).iter().any(|value| {
 		if needle.is_empty() {
 			return true;

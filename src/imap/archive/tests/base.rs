@@ -196,3 +196,37 @@ fn restore_falls_back_to_inbox_when_original_mailbox_was_deleted() {
 mod rooted;
 mod session;
 mod sweep;
+
+#[test]
+fn purge_removes_the_modseq_sidecar_of_an_archived_message() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let id = delivered(dir.path(), "alice", "INBOX", b"Subject: hi\r\n\r\nbody\r\n");
+	let mut snapshot = Snapshot::open_at(
+		dir.path(),
+		"alice",
+		"INBOX",
+		&MessageCrypto::disabled(),
+		30,
+		1_000,
+	)
+	.expect("snapshot");
+	snapshot
+		.store_flags(1, vec![Flag::Seen, Flag::Deleted])
+		.expect("flag");
+	snapshot.expunge().expect("expunge");
+	archive::purge(&root(dir.path(), "alice"), 86_400, 1_000_000).expect("purge");
+
+	let account = dir.path().join("accounts/alice");
+	for folder in [account.join("new"), account.join(".archive")] {
+		let leftover: Vec<String> = std::fs::read_dir(&folder)
+			.map(|entries| {
+				entries
+					.flatten()
+					.map(|entry| entry.file_name().to_string_lossy().into_owned())
+					.filter(|name| name.starts_with(&id.to_string()))
+					.collect()
+			})
+			.unwrap_or_default();
+		assert!(leftover.is_empty(), "{}: {leftover:?}", folder.display());
+	}
+}

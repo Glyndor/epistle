@@ -34,7 +34,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use super::chain::{CHAIN_DIR, Chain, create_private_dir};
+use super::chain::{CHAIN_DIR, Chain, create_private_dir, is_empty_unsealed};
 use super::checkpoint::{self, Checkpoint, files};
 use super::day::Day;
 use super::key::EvidenceKey;
@@ -101,21 +101,33 @@ pub struct Sweep {
 	pub refused: Option<String>,
 }
 
-/// A day whose retention passed, with its checkpoint and its bytes.
-type Expired = (Day, Checkpoint, Vec<u8>);
+/// A day of the purge run: a day whose retention passed, with its checkpoint
+/// and its bytes, or an empty day with no checkpoint (`None`), which holds no
+/// evidence and is removed with the run.
+type Expired = (Day, Option<(Checkpoint, Vec<u8>)>);
 
-/// The oldest contiguous days whose retention passed, up to the cap.
+/// The oldest contiguous days whose retention passed, up to the cap. An empty
+/// day with no checkpoint is part of the run when a day whose retention passed
+/// follows it; an empty day after the last such day is left alone.
 fn expired_days(evidence_root: &Path, chain: &Chain, today: Day) -> std::io::Result<Vec<Expired>> {
-	let mut expired = Vec::new();
+	let mut expired: Vec<Expired> = Vec::new();
+	let mut empty: Vec<Day> = Vec::new();
 	for day in chain.days()? {
-		if day.0 + 1 >= today.0 || expired.len() >= MAX_DAYS_PER_SWEEP {
+		if day.0 + 1 >= today.0 || expired.len() + empty.len() >= MAX_DAYS_PER_SWEEP {
 			break;
+		}
+		if is_empty_unsealed(evidence_root, day) {
+			empty.push(day);
+			continue;
 		}
 		let Some((checkpoint, bytes)) = checkpoint::load(evidence_root, day)? else {
 			break;
 		};
 		match Day::parse(&checkpoint.retain_until) {
-			Some(until) if until < today => expired.push((day, checkpoint, bytes)),
+			Some(until) if until < today => {
+				expired.extend(empty.drain(..).map(|day| (day, None)));
+				expired.push((day, Some((checkpoint, bytes))));
+			}
 			_ => break,
 		}
 	}
@@ -159,6 +171,8 @@ fn unpurgeable(
 /// The steps of a purge, for tests that cut it short.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Step {
+	/// The whole evidence verified, and nothing is purged yet.
+	Verified,
 	/// The statement is signed and written.
 	Statement,
 	/// The `purge` record is in the chain.
@@ -221,23 +235,34 @@ pub(crate) fn sweep_steps(
 		));
 		return Ok(done);
 	}
+	cut(Step::Verified)?;
 	let acknowledged = report.acknowledged.iter().map(|at| at.day).min();
 	let mut purgeable: Vec<Expired> = Vec::new();
-	for (day, sealed, bytes) in expired {
+	for (day, sealed) in expired {
 		if acknowledged.is_some_and(|first| day >= first) {
 			done.refused = Some(format!(
 				"purge stopped at {day}: an acknowledged break is kept"
 			));
 			break;
 		}
-		if let Some(why) = unpurgeable(evidence_root, day, &sealed, &bytes, anchors, now) {
+		if let Some((sealed, bytes)) = &sealed
+			&& let Some(why) = unpurgeable(evidence_root, day, sealed, bytes, anchors, now)
+		{
 			done.refused = Some(format!("purge stopped at {why}"));
 			break;
 		}
-		purgeable.push((day, sealed, bytes));
+		purgeable.push((day, sealed));
 	}
-	let (Some((first, _, _)), Some((through, last, last_bytes))) =
-		(purgeable.first(), purgeable.last())
+	// The run ends at a sealed day: an empty day after the last one stays.
+	while matches!(purgeable.last(), Some((_, None))) {
+		purgeable.pop();
+	}
+	let Some(first) = purgeable.first().map(|(day, _)| *day) else {
+		return Ok(done);
+	};
+	let Some((through, last, last_bytes)) = purgeable
+		.last()
+		.and_then(|(day, sealed)| sealed.as_ref().map(|(sealed, bytes)| (*day, sealed, bytes)))
 	else {
 		return Ok(done);
 	};
@@ -254,19 +279,22 @@ pub(crate) fn sweep_steps(
 	};
 	let days: Vec<PurgedDay> = purgeable
 		.iter()
-		.map(|(day, sealed, bytes)| PurgedDay {
-			day: day.name(),
-			records: sealed.records,
-			merkle_root: sealed.merkle_root.clone(),
-			checkpoint: to_hex(&sha256(bytes)),
+		.filter_map(|(day, sealed)| {
+			sealed.as_ref().map(|(sealed, bytes)| PurgedDay {
+				day: day.name(),
+				records: sealed.records,
+				merkle_root: sealed.merkle_root.clone(),
+				checkpoint: to_hex(&sha256(bytes)),
+			})
 		})
 		.collect();
 	let records = days.iter().map(|day| day.records).sum();
 	let retain_until = purgeable
 		.iter()
-		.filter_map(|(_, sealed, _)| Day::parse(&sealed.retain_until))
+		.filter_map(|(_, sealed)| sealed.as_ref())
+		.filter_map(|(sealed, _)| Day::parse(&sealed.retain_until))
 		.max()
-		.unwrap_or(*through);
+		.unwrap_or(through);
 	let statement = Statement {
 		v: 1,
 		from: first.name(),
@@ -285,21 +313,40 @@ pub(crate) fn sweep_steps(
 	let dir = evidence_root.join(PURGES_DIR);
 	create_private_dir(&dir)?;
 	let base = dir.join(through.name());
-	crate::storage::write_secret(&base.with_extension("sig"), &key.sign(&statement_bytes))?;
-	crate::storage::write_secret(&base.with_extension("json"), &statement_bytes)?;
-	cut(Step::Statement)?;
-	chain.append_at(
-		now,
-		Entry::Purge(Purge {
-			from: first.name(),
-			through: through.name(),
-			records,
-			last_hash: last.last_hash.clone(),
-			checkpoint: to_hex(&checkpoint_hash),
-			statement: to_hex(&sha256(&statement_bytes)),
-		}),
-	)?;
-	cut(Step::Recorded)?;
+	// Under the chain lock, the statement is signed and recorded only while the
+	// key on disk is still the one it names. A rotation takes its record and its
+	// new key together under that lock, so this purge never lands between them.
+	let recorded = chain.locked(|| -> std::io::Result<bool> {
+		// Checked without creating a key: a key file removed meanwhile is not made again here.
+		if !super::key::key_file_present(evidence_root)
+			|| EvidenceKey::load_or_create(evidence_root)?.id() != key.id()
+		{
+			return Ok(false);
+		}
+		crate::storage::write_secret(&base.with_extension("sig"), &key.sign(&statement_bytes))?;
+		crate::storage::write_secret(&base.with_extension("json"), &statement_bytes)?;
+		cut(Step::Statement)?;
+		chain.append_at_held(
+			now,
+			Entry::Purge(Purge {
+				from: first.name(),
+				through: through.name(),
+				records,
+				last_hash: last.last_hash.clone(),
+				checkpoint: to_hex(&checkpoint_hash),
+				statement: to_hex(&sha256(&statement_bytes)),
+			}),
+		)?;
+		cut(Step::Recorded)?;
+		Ok(true)
+	})??;
+	if !recorded {
+		done.refused = Some(
+			"the evidence key was rotated during the purge: the purge is made at the next check"
+				.into(),
+		);
+		return Ok(done);
+	}
 	super::anchor::write(
 		&evidence_root.join(CHAIN_DIR),
 		&through.name(),
@@ -308,7 +355,10 @@ pub(crate) fn sweep_steps(
 	)?;
 	cut(Step::Anchored)?;
 	finish_deleting(evidence_root, &chain, (anchors, now))?;
-	done.days = purgeable.len();
+	done.days = purgeable
+		.iter()
+		.filter(|(_, sealed)| sealed.is_some())
+		.count();
 	Ok(done)
 }
 

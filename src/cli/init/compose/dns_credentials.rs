@@ -46,13 +46,8 @@ fn credential_files(path: &Path) -> Vec<PathBuf> {
 	let Ok(value) = toml::from_str::<toml::Value>(&text) else {
 		return Vec::new();
 	};
-	let entries: Vec<&toml::Value> = match value.get("dns") {
-		Some(list) if list.is_array() => list.as_array().into_iter().flatten().collect(),
-		Some(table) => vec![table],
-		None => Vec::new(),
-	};
 	let mut files = Vec::new();
-	for entry in entries {
+	for entry in dns_entries(&value) {
 		if let Some(file) = entry.get("credentials_file").and_then(toml::Value::as_str) {
 			let file = PathBuf::from(file);
 			if !files.contains(&file) {
@@ -61,6 +56,57 @@ fn credential_files(path: &Path) -> Vec<PathBuf> {
 		}
 	}
 	files
+}
+
+/// The variables the `[dns]` table, or every `[[dns]]` table, of the
+/// configuration at `path` reads a secret access key or a consumer key from.
+/// The container that writes the zone needs them as much as the token
+/// variable, so they are forwarded the same way. Empty when the file is absent.
+/// A file that is there but cannot be read or parsed is an error: an empty
+/// list would drop the variables from the container without a word.
+pub(in crate::cli::init) fn key_envs(path: &Path) -> std::io::Result<Vec<String>> {
+	let text = match crate::cli::regular::read::read_to_string(path) {
+		Ok(text) => text,
+		Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+		Err(error) => return Err(error),
+	};
+	let value: toml::Value = toml::from_str(&text).map_err(|error| {
+		std::io::Error::new(
+			std::io::ErrorKind::InvalidData,
+			format!("{} is not a configuration: {error}", path.display()),
+		)
+	})?;
+	let mut names: Vec<String> = Vec::new();
+	for entry in dns_entries(&value) {
+		for key in ["secret_key_env", "consumer_key_env"] {
+			let Some(name) = entry.get(key).and_then(toml::Value::as_str) else {
+				continue;
+			};
+			if name.is_empty() {
+				return Err(std::io::Error::new(
+					std::io::ErrorKind::InvalidData,
+					format!(
+						"{} has a [dns] entry with an empty {key}: name the variable, or remove the key",
+						path.display()
+					),
+				));
+			}
+			if !names.iter().any(|known| known == name) {
+				names.push(name.to_string());
+			}
+		}
+	}
+	Ok(names)
+}
+
+/// The `[dns]` table, or each element of the `[[dns]]` list, of a parsed
+/// configuration. Empty when there is none.
+fn dns_entries(value: &toml::Value) -> Vec<&toml::Value> {
+	match value.get("dns") {
+		Some(list) if list.is_array() => list.as_array().into_iter().flatten().collect(),
+		Some(table) => vec![table],
+		None => Vec::new(),
+	}
 }
 
 /// The credentials of the `[[dns]]` list in the configuration at `path`, or

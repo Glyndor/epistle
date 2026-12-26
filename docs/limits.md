@@ -130,6 +130,11 @@ the log.
 | `pop3-messages-per-session` | 100000 | count | own | no standard mandate (messages a session lists; the newest when the inbox holds more) |
 | `pop3-message-octets` | 67108864 | octets | own | no standard mandate (largest message a session lists and retrieves) |
 | `imap-command-line` | 32768 | octets | own | no standard mandate |
+| `imap-command-literal` | 8192 | octets | own | no standard mandate (largest literal a command other than APPEND or REPLACE may carry) |
+| `imap-command-literals` | 64 | count | own | no standard mandate (literals one command other than APPEND or REPLACE may carry) |
+| `imap-fetch-items` | 256 | count | own | no standard mandate (distinct data items one FETCH may name) |
+| `imap-search-keys` | 256 | count | own | no standard mandate (distinct top-level criteria one SEARCH, SORT, THREAD or ESEARCH may carry) |
+| `imap-preauth-literal-octets` | 4096 | octets | own | no standard mandate (literal octets a connection may send before it signs in) |
 | `imap-idle-timeout` | 1800 | seconds | must | RFC 3501 §5.4 (an autologout timer of at least 30 minutes; before sign-in preauth-timeout bounds the session) |
 | `imap-error-streak` | 20 | count | own | no standard mandate (consecutive BAD replies before the connection is dropped) |
 | `imap-keywords-per-message` | 32 | count | own | no standard mandate |
@@ -159,6 +164,9 @@ the log.
 | `sieve-variables` | 128 | count | own | no standard mandate |
 | `caldav-query-work` | 100000 | count | own | no standard mandate |
 | `caldav-query-request-work` | 2000000 | count | own | no standard mandate |
+| `caldav-query-read-bytes` | 268435456 | octets | own | no standard mandate |
+| `caldav-filter-components` | 32 | count | own | no standard mandate |
+| `caldav-filter-properties` | 64 | count | own | no standard mandate |
 | `caldav-freebusy-window` | 34560000 | seconds | own | no standard mandate |
 | `caldav-freebusy-items` | 50000 | count | own | no standard mandate |
 | `caldav-freebusy-file-size` | 8388608 | octets | own | no standard mandate |
@@ -171,6 +179,7 @@ the log.
 | `sieve-work` | 268435456 | octets | own | no standard mandate |
 | `sieve-headers` | 10000 | count | own | no standard mandate |
 | `sieve-header-name-length` | 998 | octets | own | RFC 5322 §2.1.1 (lines of 998 octets) |
+| `sieve-vacation-mime-line-length` | 998 | octets | own | RFC 5322 §2.1.1 (lines of 998 octets) |
 | `sieve-body-window` | 1048576 | octets | own | no standard mandate |
 | `sieve-header-name-values` | 1000 | count | own | no standard mandate |
 | `sieve-header-name-window` | 65536 | octets | own | no standard mandate |
@@ -198,6 +207,22 @@ An `AUTH` command and the lines of its exchange may be 998 octets, because a
 credential does not fit in 512; every other command line keeps the 512 of
 `smtp-command-line`.
 
+## Saved threads bounds
+
+These bounds of the [saved threads](configuration.md#threads) are fixed in the
+server and are not in the catalog above:
+
+- The records and index entries of the threads kept in memory number at most
+  350,000 for all the accounts together, which holds that cache under about
+  64 MB. The accounts used the longest ago leave it first, and one that alone
+  passes the bound is read again from its files each time it is used.
+- One call gives a thread to at most 500 stored messages that lack one; the
+  rest get theirs from later calls or from the pass made when the server
+  starts.
+- A call waits at most 5 seconds for the lock of the threads of an account,
+  and a delivery or an IMAP append at most 250 milliseconds. A copy waits at
+  most 250 milliseconds to note its source.
+
 ## WebDAV, CalDAV and CardDAV bounds
 
 These bounds are fixed in the server and are not in the catalog above,
@@ -214,21 +239,58 @@ more than a fixed amount of work or memory:
   collection or for the resources it needs by name.
 - A `calendar-multiget` or `addressbook-multiget` may name 1000 distinct
   resources. Two spellings of one resource count once. More is `413`.
-- A `calendar-query` object may cost 100000 component visits and recurrence
-  steps, which every component of the object shares; an object that exhausts
-  that budget is answered with its own `507` inside the `207` reply, and the
-  request goes on with the other objects. The objects of one request share a
-  further budget of 2000000, so a large collection cannot multiply the bound;
-  a request that exhausts it ends with a `507` on the collection carrying
+- A `calendar-query` object may cost 100000 steps, which every component of the
+  object shares. A step is a component visited, a property that a prop-filter
+  reads, an occurrence produced, or a step of recurrence work. A recurrence
+  period costs what it visits: a daily period one step and one for each entry of
+  its `BYDAY`, `BYMONTHDAY` and `BYMONTH` lists; a weekly period one step and one
+  for each `BYDAY` weekday, counted against each `BYMONTH` entry; a monthly
+  period 32 steps for the month and for each `BYDAY` and `BYMONTHDAY` entry, and
+  a yearly period that for each month it selects, so a yearly rule with `BYDAY`
+  and no `BYMONTH` pays for all twelve months. A repeated entry of a list counts
+  once. A list longer than the standard allows (12 `BYMONTH`, 62 `BYMONTHDAY` or
+  749 `BYDAY` entries, repeats included) makes the rule unsupported, and a
+  calendar query still expands it. An object that exhausts that
+  budget is answered with its own `507` inside the `207` reply, and the request
+  goes on with the other objects. The objects of one request share a further
+  budget of 2000000, so a large collection cannot multiply the bound; a request
+  that exhausts it ends with a `507` on the collection carrying
   `DAV:number-of-matches-within-limits` and keeps the results found so far.
-  Its property comparisons are part of that budget too: each costs one step plus
+  Property comparisons are part of that budget too: each costs one step plus
   one per 256 bytes of the value and the needle, so a long value is paid for in
   full. An object of more than 100000 property lines is not searched at all and
-  gets the same `507`, because part of it would be unseen.
+  gets the same `507`, because part of it would be unseen. A filter names at
+  most 32 comp-filters and 64 prop-filters; more is `403` with
+  `CALDAV:supported-filter`.
 - An `addressbook-query` has the same step bounds as a `calendar-query` and a
-  lower property bound: a card may cost 100000 steps, the cards of one request
-  share 2000000, a card of more than 20000 property lines gets its own `507`,
-  and a request that runs out ends with a `507` on the collection.
+  lower property bound: a card may cost 100000 steps, a prop-filter reads every
+  property of the card, the cards of one request share 2000000, a card of more
+  than 20000 property lines gets its own `507`, and a request that runs out ends
+  with a `507` on the collection. A filter names at most 64 prop-filters and 64
+  text-matches; more is `403` with `CARDDAV:supported-filter`.
+- `DELETE`, `MOVE` and `COPY` honour `If-Match` and `If-None-Match` on their
+  source, judged under the account's lock once the resource is found: a stale
+  tag answers `412` and nothing is removed or copied. A missing resource still
+  answers `404`.
+- An `ETag` is quoted and made of the size, the inode number and the
+  modification time in nanoseconds of the file. A write stores a new file and
+  renames it onto the name while the file it replaces still exists, so the new
+  file has an inode of its own: a `PUT` with `If-Match` answers `412` when the
+  file was written after the tag was read, even by a write of the same size
+  within one clock tick. This holds while the inode number of the file read is
+  not given to another file. Once a file is removed or replaced, the filesystem
+  can give its inode number to a later file; a write of the same size in the
+  same clock tick can then carry the tag of an earlier version, and an
+  `If-Match` with that tag is accepted. On a platform without inode numbers the
+  inode is reported as `0`, so the tag is the size and the modification time
+  alone, and two writes of the same size in one tick share it. The form of the
+  tag changes at the upgrade: a tag read before it matches nothing afterwards,
+  so a conditional request that sends one gets `412` once for each resource and
+  the client fetches the resource again.
+- A file being written is held under a name ending in `.dav-staging`. It is not
+  counted against the quota or against the entries of its collection. A write
+  that is dropped removes its own file, and the server removes the ones older
+  than an hour when it starts.
 - A `calendar-query`, `addressbook-query` or `free-busy-query` body is read up
   to 64 KiB; more is `413`.
 - The body of a report reply is at most 24 MiB and 64 KiB, counted after escaping.
@@ -254,6 +316,53 @@ more than a fixed amount of work or memory:
 
 The `413` and `507` answers of a report carry
 `DAV:number-of-matches-within-limits` in a `DAV:error` body.
+
+## Answers on the plain-HTTP listeners
+
+The API and JMAP, WebDAV, autoconfig, ACME and metrics listeners end a
+connection whose client does not take the answer. These bounds are fixed:
+
+- A write that the client does not accept a single octet of for 30 seconds
+  is cut, so a client that stopped reading loses its connection and its
+  place in the listener's cap.
+- Once an answer has sent 1 MiB, the client has to keep up with 10 KiB a
+  second over each 30 seconds in which a write waits; a client below that is
+  cut. Only the time in which a write waits counts, so time in which the
+  server sends nothing does not. Each answer that a route or a fallback
+  produces on a keep-alive connection is counted from zero. A `404` for a
+  path that no route serves, and the answers the HTTP server writes itself
+  (such as `400` and `431`), are counted with the answer before them. A
+  WebSocket connection is one answer for this count.
+
+A file `GET` is sent in 64 KiB frames as the client takes them, not read
+whole before the first octet goes out. A read error, or a file that gets
+shorter after its head was read, ends the connection before the body is
+complete, so the client gets fewer octets than its `Content-Length` says;
+a read error used to answer `404`. The JMAP download and the attachments
+are still built whole in memory: a stored message is decrypted as one piece,
+so a download needs memory for its size while the connection is served. The
+REPORT replies are built whole too, within the reply budget above, and so is
+the MTA-STS policy file, which is parsed before it is answered.
+
+## JMAP bounds
+
+These bounds are fixed in the server and are not in the catalog above, because
+`limits set` cannot change them:
+
+- One `Email/get` call returns at most 8 MiB of decoded body text (before JSON
+  escaping, so the reply can be up to six times larger when the text holds
+  control characters), counted over all the messages and parts it names. The
+  budget is spent in mailbox order, not in the order of the ids: a message in a
+  mailbox listed earlier is answered whole first, and a later one is cut where
+  the budget ends. A value that does not fit carries `isTruncated: true`; a
+  `maxBodyValueBytes` below the room left applies as well. The budget bounds the
+  reply, not the work: a call names at most 500 ids, reads each of their
+  messages whole and parses it, and every selected value is decoded before the
+  budget cut.
+- A stored PushSubscription holds at most 4 KiB, counted on the object as the
+  server keeps it, with its `id` and `verificationCode`. A `create` or `update`
+  that would make it larger is refused with `tooLarge`, and the answer names the
+  limit. `keys`, when given, is an object of strings.
 
 ## Failing a MUST or a SHOULD
 

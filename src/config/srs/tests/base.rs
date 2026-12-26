@@ -120,6 +120,22 @@ fn a_placeholder_secret_is_refused() {
 }
 
 #[test]
+fn an_empty_or_short_server_wide_secret_is_refused() {
+	for secret in ["".to_string(), "a".to_string(), "x".repeat(15)] {
+		let body = format!("domains = [\"a.example\"]\nsrs_secret = \"{secret}\"\n");
+		let error = load(&body).expect_err("a short server-wide secret is refused");
+		assert!(matches!(error, ConfigError::Invalid(_)), "{error:?}");
+		assert!(error.to_string().contains("srs_secret"), "{error}");
+	}
+	// The minimum length of a domain's secret is the minimum here too.
+	load(&format!(
+		"domains = [\"a.example\"]\nsrs_secret = \"{}\"\n",
+		"x".repeat(16)
+	))
+	.expect("a secret of the minimum length loads");
+}
+
+#[test]
 fn forwarding_is_covered_by_the_domains_own_secret_without_a_global_one() {
 	let body = |covered: bool| {
 		let own = if covered {

@@ -20,12 +20,11 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use super::audit::{Options, Report, TOKEN_GRACE_SECS, verify};
+use super::audit::{Options, Report, verify};
 use super::day::Day;
 use super::key::EvidenceKey;
 use super::service::EvidenceService;
 use super::tsa::settings::{self, DEFAULT_TSA_ANCHOR, Settings};
-use super::verify::Problem;
 
 const STATUS_FILE: &str = "status.json";
 /// How often the server runs a tick.
@@ -293,7 +292,14 @@ impl Tasks {
 				});
 			}
 		};
-		let (mut held, pending) = gate(&report, self.service.root(), now);
+		let (mut held, pending) = gate(&report);
+		if !report.empty.is_empty() {
+			let days: Vec<String> = report.empty.iter().map(|day| day.name()).collect();
+			errors.push(format!(
+				"empty day files tolerated, no record confirmed in them: {}",
+				days.join(", ")
+			));
+		}
 		if !reading.sound {
 			// The cause comes first: whatever else the check found may only
 			// be that nothing could be sealed on a clock nobody believes.
@@ -409,21 +415,15 @@ fn seal_and_sweep(root: &Path, anchors: &[[u8; 32]], now: u64) -> Result<Option<
 	Ok(swept.refused)
 }
 
-/// Whether the report holds transactional mail, and a pending token. A
-/// token missing from a checkpoint made less than [`TOKEN_GRACE_SECS`] ago
-/// is still being requested: reported, not held. Every other break holds.
-fn gate(report: &Report, root: &Path, now: u64) -> (Option<String>, Option<String>) {
-	let Some(at) = &report.first_break else {
-		return (None, None);
-	};
-	if let Problem::Checkpoint(why) = &at.problem
-		&& why.starts_with("not timestamped")
-		&& let Ok(Some((checkpoint, _))) = super::checkpoint::load(root, at.day)
-		&& now < checkpoint.created.saturating_add(TOKEN_GRACE_SECS)
-	{
-		return (None, Some(at.to_string()));
-	}
-	(Some(at.to_string()), None)
+/// Whether the report holds transactional mail, and the first token still
+/// being requested. The audit reports a token missing from a checkpoint made
+/// less than three days ago as pending and walks on past it, so only a break
+/// the walk found holds mail.
+fn gate(report: &Report) -> (Option<String>, Option<String>) {
+	(
+		report.first_break.as_ref().map(ToString::to_string),
+		report.pending.first().map(ToString::to_string),
+	)
 }
 
 /// The status the last tick wrote, when there is one.

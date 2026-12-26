@@ -12,3 +12,4 @@ pub(super) mod framing;
 pub(super) mod page;
 pub(super) mod perms;
 pub(super) mod rewrites;
+pub(super) mod staged;

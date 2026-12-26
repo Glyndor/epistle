@@ -152,9 +152,10 @@ impl SuppressionList {
 		self.path(address).exists()
 	}
 
-	/// Remove an address from the global suppression list (idempotent).
-	pub fn remove(&self, address: &str) -> std::io::Result<()> {
-		remove_marker(&self.path(address))
+	/// Remove an address from the global suppression list (idempotent). Returns
+	/// whether the address was listed.
+	pub fn remove(&self, address: &str) -> std::io::Result<bool> {
+		remove_marker_reporting(&self.path(address))
 	}
 
 	/// Every globally suppressed address, sorted.
@@ -242,18 +243,19 @@ impl SuppressionList {
 	}
 
 	/// Remove an address from an account's suppression list (idempotent).
-	pub fn remove_for(&self, account: &str, address: &str) -> std::io::Result<()> {
+	/// Returns whether the address was listed for the account.
+	pub fn remove_for(&self, account: &str, address: &str) -> std::io::Result<bool> {
 		let dir = self.account_dir(account);
 		if !dir.is_dir() {
-			return Ok(());
+			return Ok(false);
 		}
 		let _lock = self.lock_folder(&dir)?;
 		// A folder a previous owner left is read as empty: there is nothing
 		// of the account's to remove from it.
 		if !account_folder::owns(&self.data_dir, &dir, account)? {
-			return Ok(());
+			return Ok(false);
 		}
-		remove_marker(&dir.join(digest_name(address)))
+		remove_marker_reporting(&dir.join(digest_name(address)))
 	}
 
 	/// Drop every per-account suppression entry for `account`
@@ -406,9 +408,14 @@ fn valid_marker(path: &Path) -> bool {
 
 /// Remove a marker file, treating "not found" as success.
 fn remove_marker(path: &Path) -> std::io::Result<()> {
+	remove_marker_reporting(path).map(|_| ())
+}
+
+/// Remove the marker at `path`, reporting whether there was one to remove.
+fn remove_marker_reporting(path: &Path) -> std::io::Result<bool> {
 	match fs::remove_file(path) {
-		Ok(()) => Ok(()),
-		Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+		Ok(()) => Ok(true),
+		Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
 		Err(error) => Err(error),
 	}
 }

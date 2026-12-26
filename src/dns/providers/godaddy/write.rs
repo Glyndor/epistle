@@ -12,29 +12,24 @@ impl GodaddyProvider {
 		let rel = fqdn_to_relative(&record.name, &self.zone);
 		let new_element = self.record_element(&record)?;
 		// GoDaddy's PUT replaces the whole record set at (type, name).
-		// An upsert is "publish this one record" without affecting
-		// unrelated values at the same (type, name); the implementation
-		// fetches the current set, swaps every matching element in
-		// place (or appends the new one when nothing matches), and
-		// PUTs the whole set back. A naive singleton PUT would erase
-		// every other value at the owner, which is the bug a DKIM
-		// publish on top of an existing SPF would otherwise trigger.
-		// Two records of the same purpose at the same name are a
-		// configuration mistake (SPF returns permerror, DMARC is
-		// ignored): the upsert collapses them by dropping the
-		// duplicates before the PUT.
+		// A TXT upsert is "publish this one record" without affecting
+		// the other TXT values at the same owner: the implementation
+		// fetches the current set, drops the elements of the same
+		// purpose, and PUTs the set back with the new value. A naive
+		// singleton PUT would erase every other TXT value at the owner,
+		// which a DKIM publish on top of an existing SPF would otherwise
+		// trigger. Two TXT records of the same purpose at the same name
+		// are a configuration mistake (SPF returns permerror, DMARC is
+		// ignored): the upsert collapses them by dropping the duplicates
+		// before the PUT. The other kinds hold one value per name, so
+		// the new value replaces the set.
 		let mut set = self.fetch_set(kind, &rel).await?;
-		let initial_len = set.len();
-		set.retain(|element| !elements_match_kind(kind, element, &new_element));
-		if set.len() < initial_len {
-			// A matching element (or elements) was dropped. The new
-			// value goes back as the one record of that purpose.
-			set.push(new_element);
+		if record.kind == RecordKind::Txt {
+			set.retain(|element| !elements_match_kind(kind, element, &new_element));
 		} else {
-			// No match by value: the new value is the first record
-			// of this purpose at the owner.
-			set.push(new_element);
+			set.clear();
 		}
+		set.push(new_element);
 		let body = serde_json::Value::Array(set).to_string();
 		self.put_records(kind, &rel, body).await
 	}

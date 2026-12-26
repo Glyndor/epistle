@@ -373,3 +373,117 @@ async fn the_same_day_reported_again_gets_another_report_id() {
 		message_id_of(&messages[1].data)
 	);
 }
+
+#[tokio::test]
+async fn a_record_with_many_report_uris_gets_reports_at_five_of_them() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	journal(dir.path(), "remote.example", &[TlsOutcome::Success]);
+	let uris: Vec<String> = (0..50)
+		.map(|n| format!("mailto:r{n}@evil.example"))
+		.collect();
+	let value = format!("v=TLSRPTv1; rua={}", uris.join(","));
+	let dns = dns(&[("remote.example", value.as_str())]);
+	let sink = MemorySink::new();
+	pass(dir.path(), &dns, &sink, &Poster::default()).await;
+	assert_eq!(sink.messages().len(), 5);
+}
+
+/// The journal files of the day the sessions of [`NOW`] fall on.
+fn journal_files(data_dir: &Path) -> Vec<std::path::PathBuf> {
+	let day = crate::tlsrpt::sessions::root(data_dir).join("20240101");
+	std::fs::read_dir(day)
+		.expect("day directory")
+		.map(|entry| entry.expect("entry").path())
+		.collect()
+}
+
+/// The name the journal of `domain` had before long names were hashed:
+/// its first 64 characters.
+fn legacy_path(data_dir: &Path, domain: &str) -> std::path::PathBuf {
+	let name = format!("{}.jsonl", &domain[..64]);
+	crate::tlsrpt::sessions::root(data_dir)
+		.join("20240101")
+		.join(name)
+}
+
+#[tokio::test]
+async fn domains_that_share_a_long_prefix_each_get_their_own_report() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let shared = "a".repeat(63);
+	let first = format!("{shared}.one.example");
+	let second = format!("{shared}.two.example");
+	journal(dir.path(), &first, &[TlsOutcome::Success]);
+	journal(dir.path(), &second, &[FAILED]);
+	let dns = dns(&[
+		(first.as_str(), "v=TLSRPTv1; rua=mailto:first@one.example"),
+		(second.as_str(), "v=TLSRPTv1; rua=mailto:second@two.example"),
+	]);
+	let sink = MemorySink::new();
+	pass(dir.path(), &dns, &sink, &Poster::default()).await;
+	let mut reported: Vec<(String, String)> = sink
+		.messages()
+		.iter()
+		.map(|message| {
+			let report = attached_report(&message.data);
+			let domain = report["policies"][0]["policy"]["policy-domain"]
+				.as_str()
+				.expect("policy domain")
+				.to_string();
+			(message.recipients[0].clone(), domain)
+		})
+		.collect();
+	reported.sort();
+	assert_eq!(
+		reported,
+		vec![
+			("first@one.example".to_string(), first.clone()),
+			("second@two.example".to_string(), second.clone()),
+		]
+	);
+}
+
+#[tokio::test]
+async fn a_journal_under_the_old_name_is_sent_to_the_domain_it_holds() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let domain = format!("{}.one.example", "a".repeat(63));
+	journal(dir.path(), &domain, &[TlsOutcome::Success]);
+	let file = journal_files(dir.path()).pop().expect("journal");
+	std::fs::rename(&file, legacy_path(dir.path(), &domain)).expect("rename");
+	let dns = dns(&[(domain.as_str(), "v=TLSRPTv1; rua=mailto:first@one.example")]);
+	let sink = MemorySink::new();
+	pass(dir.path(), &dns, &sink, &Poster::default()).await;
+	let messages = sink.messages();
+	assert_eq!(messages.len(), 1);
+	assert_eq!(
+		messages[0].recipients,
+		vec!["first@one.example".to_string()]
+	);
+}
+
+#[tokio::test]
+async fn a_journal_under_the_old_name_that_holds_two_domains_is_dropped() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let shared = "a".repeat(63);
+	let first = format!("{shared}.one.example");
+	let second = format!("{shared}.two.example");
+	journal(dir.path(), &first, &[TlsOutcome::Success]);
+	journal(dir.path(), &second, &[FAILED]);
+	let mut joined = Vec::new();
+	for file in journal_files(dir.path()) {
+		joined.extend(std::fs::read(&file).expect("read"));
+		std::fs::remove_file(&file).expect("remove");
+	}
+	let legacy = legacy_path(dir.path(), &first);
+	std::fs::write(&legacy, joined).expect("write");
+	let dns = dns(&[
+		(first.as_str(), "v=TLSRPTv1; rua=mailto:first@one.example"),
+		(second.as_str(), "v=TLSRPTv1; rua=mailto:second@two.example"),
+	]);
+	let sink = MemorySink::new();
+	pass(dir.path(), &dns, &sink, &Poster::default()).await;
+	assert!(
+		sink.messages().is_empty(),
+		"no domain gets the other's sessions"
+	);
+	assert!(!legacy.exists(), "the mixed journal is removed");
+}

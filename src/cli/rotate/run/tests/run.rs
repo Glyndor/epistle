@@ -4,8 +4,10 @@ use std::process::ExitCode;
 
 use crate::api::ApiKeyStore;
 
+use super::super::journal::{Kind, State};
 use super::checks::rotated_once;
 use super::fixture::{KEYS, rotate_dir, run, server};
+use super::resume::{planned, save_journal, step_of};
 
 const NOW: u64 = 1_900_000_000;
 
@@ -131,4 +133,25 @@ fn a_run_while_another_holds_the_lock_is_refused() {
 		.unwrap();
 	assert_eq!(stored, server.key_hashes[0], "a key was rotated anyway");
 	assert!(!dir.join("journal.json").exists());
+}
+
+#[test]
+fn a_prepared_api_key_without_an_intent_or_a_secret_is_made_again_and_printed_once() {
+	let server = server();
+	let (mut steps, notes) = planned(&server);
+	let step = step_of(&mut steps, Kind::ApiKey, KEYS[0]);
+	step.state = State::Prepared;
+	step.intent = None;
+	save_journal(&server, steps, notes);
+	let ran = run(&server.config, NOW);
+	assert_eq!(ran.code, ExitCode::SUCCESS, "{}", ran.status);
+	rotated_once(&server, &ran.out);
+	let result: serde_json::Value = serde_json::from_str(&ran.out).unwrap();
+	let printed = result["secrets"]
+		.as_array()
+		.unwrap()
+		.iter()
+		.filter(|row| row["kind"] == "api-key" && row["item"] == KEYS[0])
+		.count();
+	assert_eq!(printed, 1, "the new secret was not printed once: {result}");
 }

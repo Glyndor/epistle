@@ -3,9 +3,11 @@
 mod io;
 mod lists;
 mod policy;
+mod released;
 mod reports;
 mod trace;
 
+pub(crate) use io::sync_up_to;
 pub use trace::Redirect;
 pub(super) use trace::forwarded_copy;
 mod vacation;
@@ -19,8 +21,9 @@ use crate::directory_store::DirectoryHandle;
 use crate::imap::changelog::{Change, Op};
 use crate::smtp::session::AcceptedMessage;
 use crate::smtp::sink::{MessageSink, SinkError};
+use crate::util::blocking::may_block;
 
-use crate::util::path_component::{AccountName, FixedDir, MailboxName, MessageExt, message_file};
+use crate::util::path_component::{AccountName, FixedDir, MessageExt, message_file};
 use crate::util::path_containment::{contained, contained_child};
 
 use super::crypto::MessageCrypto;
@@ -46,21 +49,38 @@ pub(super) fn received_hops(data: &[u8]) -> usize {
 		.count()
 }
 
-/// What local delivery produced: redirects for the caller to queue, a
-/// Sieve reject reason to bounce (if any), and the addresses whose delivery
-/// was refused as a forwarding loop.
+/// What local delivery produced: redirects for the caller to queue, the
+/// envelope recipients that were not stored and why, and the addresses whose
+/// delivery was refused as a forwarding loop.
 #[derive(Debug, Default)]
 pub struct Delivered {
 	/// Expanded final addresses whose local copy did not fit.
 	pub over_quota: Vec<String>,
+	/// Those of `over_quota` whose sender is sent no report: the copy a
+	/// Sieve `reject` of an unverified sender keeps in Junk did not fit.
+	pub unanswered: Vec<String>,
 	pub redirects: Vec<Redirect>,
-	pub reject: Option<String>,
+	/// The envelope recipients that were not stored, each with what refused
+	/// them. A recipient that reached no refused account is stored.
+	pub refused: Vec<Refusal>,
 	/// Autoresponses (e.g. Sieve vacation) to queue to the outbound spool.
 	pub replies: Vec<AcceptedMessage>,
 	/// Final addresses the message had already been delivered to and would
 	/// have been forwarded from again: nothing was stored or forwarded for
 	/// them, and the caller bounces them with 5.4.6.
 	pub looped: Vec<String>,
+}
+
+/// The envelope recipients that reached one account and were not stored
+/// there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+	/// The envelope recipients that reached the account, spelled as the
+	/// envelope spelled them.
+	pub recipients: Vec<String>,
+	/// The reason the account's Sieve `reject` gave, which a failure report
+	/// carries when one is sent; `None` when the mailbox was full.
+	pub reason: Option<String>,
 }
 
 /// Delivers messages into `data_dir/accounts/<account>/new/`, one crash-safe
@@ -168,26 +188,50 @@ impl LocalDelivery {
 		mailbox: Option<&str>,
 		data: &[u8],
 		flags: &[String],
+		released: Option<Uuid>,
 	) -> Result<Uuid, SinkError> {
-		let lock = self.quota.delivery_lock(account);
-		let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
-		// The recipient was resolved before this lock: the account may have
-		// been removed since, and its mailbox must not be written again.
-		if self.directory.current().addresses_for(account).is_empty() {
-			return Err(SinkError::Unavailable(format!(
-				"account {account} no longer exists"
-			)));
-		}
-		// Each final copy includes its trace and list headers. Published bytes
-		// remain visible to the next admission even when a later step fails.
-		if self
-			.quota
-			.would_overflow(&self.directory.current(), account, data.len() as u64)
-		{
-			return Err(SinkError::MailboxFull(account.to_string()));
-		}
-		self.deliver_to_account(account, mailbox, data, flags)
-			.map_err(|error| SinkError::Unavailable(error.to_string()))
+		// The wait for the admission lock and the write under it hand the
+		// runtime worker over.
+		may_block(|| -> Result<Uuid, SinkError> {
+			let lock = self.quota.delivery_lock(account);
+			let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+			// The recipient was resolved before this lock: the account may have
+			// been removed since, and its mailbox must not be written again.
+			if self.directory.current().addresses_for(account).is_empty() {
+				return Err(SinkError::Unavailable(format!(
+					"account {account} no longer exists"
+				)));
+			}
+			// A held submission released again finds the copy it stored before,
+			// which takes no room a second time and is left as it is.
+			let id = match released {
+				Some(held) => {
+					let (id, stored) = self
+						.released_copy(held, account, mailbox)
+						.map_err(|error| SinkError::Unavailable(error.to_string()))?;
+					if stored {
+						return Ok(id);
+					}
+					id
+				}
+				None => Uuid::now_v7(),
+			};
+			// Each final copy includes its trace and list headers. Published bytes
+			// remain visible to the next admission even when a later step fails.
+			if self
+				.quota
+				.would_overflow(&self.directory.current(), account, data.len() as u64)
+			{
+				return Err(SinkError::MailboxFull(account.to_string()));
+			}
+			let stored = self
+				.deliver_to_account(account, mailbox, data, flags, id)
+				.map_err(|error| SinkError::Unavailable(error.to_string()))?;
+			// The SMTP admission checks read the usage of the store for a few
+			// seconds: they count what this process has just stored.
+			self.quota.note_stored(account, data.len() as u64);
+			Ok(stored)
+		})
 	}
 
 	fn deliver_to_account(
@@ -196,8 +240,8 @@ impl LocalDelivery {
 		mailbox: Option<&str>,
 		data: &[u8],
 		flags: &[String],
+		id: Uuid,
 	) -> std::io::Result<Uuid> {
-		let id = Uuid::now_v7();
 		let account = AccountName::new(account)?;
 		let account_dir = account.root(&self.data_dir)?;
 		if !account_dir.child(FixedDir::New)?.is_dir() {
@@ -207,18 +251,8 @@ impl LocalDelivery {
 				&self.folders,
 			)?;
 		}
-		let target = mailbox.map(|name| {
-			self.folders
-				.delivery_target(&self.data_dir, account.as_str(), name)
-		});
+		let (target, base) = self.mailbox_base(&account, mailbox)?;
 		let mailbox = target.as_deref();
-		// INBOX is the account root; named mailboxes live under folders/.
-		let base = match mailbox {
-			Some(name) => MailboxName::new(name)?
-				.folder_dir(&account, &self.data_dir)?
-				.unwrap_or_else(|| account_dir.as_path().to_path_buf()),
-			None => account_dir.as_path().to_path_buf(),
-		};
 		let tmp_dir = contained_child(&base, "tmp")?;
 		let new_dir = contained_child(&base, "new")?;
 		// A Sieve `fileinto` may name a folder that does not exist yet; it is
@@ -242,7 +276,21 @@ impl LocalDelivery {
 		// imap4flags: persist the Sieve-assigned flags as the IMAP sidecar
 		// before the rename that makes the message visible.
 		let sidecar = io::write_flag_sidecar(&new_dir, id, flags);
-		if let Err(error) = fs::rename(&tmp_path, message_file(&new_dir, id, MessageExt::Eml)?) {
+		// Before the rename too, so no reader finds the message without it.
+		crate::imap::threads::stored(
+			&self.data_dir,
+			account.as_str(),
+			mailbox.unwrap_or("INBOX"),
+			id,
+			data,
+			&self.crypto,
+		);
+		// The mod-sequence is stamped under the mailbox lock that the rename runs
+		// under, so a client that asks CHANGEDSINCE sees the message as changed.
+		let moved = crate::imap::modseq::publish_new(&self.data_dir, &new_dir, id, || {
+			fs::rename(&tmp_path, message_file(&new_dir, id, MessageExt::Eml)?)
+		});
+		if let Err(error) = moved {
 			if let Some(path) = sidecar {
 				let _ = fs::remove_file(path);
 			}
@@ -255,7 +303,9 @@ impl LocalDelivery {
 		];
 		crate::imap::changelog::note(account_dir.as_path(), &changes);
 		// After the journal: the message is visible from the rename, whether
-		// or not the sync that makes it durable succeeds.
+		// or not the sync that makes it durable succeeds. The stamp and the
+		// counter are made durable with the directory.
+		crate::util::fs_walk::rooted_write::sync_deferred(&self.data_dir, &new_dir)?;
 		io::sync_up_to(&new_dir, &self.data_dir)?;
 		Ok(id)
 	}
@@ -268,6 +318,18 @@ impl LocalDelivery {
 		&self,
 		message: &AcceptedMessage,
 		mailbox: Option<&str>,
+	) -> Result<Delivered, SinkError> {
+		self.deliver_routed_as(message, mailbox, None)
+	}
+
+	/// [`deliver_routed`](Self::deliver_routed) for the release of the held
+	/// submission `released`, if it is one: each copy is named after it, and
+	/// one that is already there is not stored again.
+	pub(super) fn deliver_routed_as(
+		&self,
+		message: &AcceptedMessage,
+		mailbox: Option<&str>,
+		released: Option<Uuid>,
 	) -> Result<Delivered, SinkError> {
 		crate::smtp::trace::refuse_padded_headers(&message.data, self.metrics.as_deref())?;
 		if let Some(name) = mailbox
@@ -285,35 +347,52 @@ impl LocalDelivery {
 		let mut listed = lists::ListedCopies::new(message);
 		let mut refused = 0;
 		let mut stored = 0;
-		for (account, (delivered_to, list, aliases)) in &accounts {
+		let mut unanswered_in: Vec<&str> = Vec::new();
+		for (account, reach) in &accounts {
 			// Mailing list: the copies of the accounts the list reaches
 			// carry that list's `List-*` headers; every other copy is the
 			// message as it came.
 			let one = match self.deliver_for_account(
 				account,
-				delivered_to,
-				aliases,
-				listed.for_list(list.as_ref()),
-				mailbox,
+				reach,
+				listed.for_list(reach.list.as_ref()),
+				(mailbox, released),
 				&mut stored,
 			) {
 				Ok(one) => one,
 				Err(SinkError::MailboxFull(_)) => {
 					// A full alias member is skipped; other members still receive
 					// their copies, and the routing sink reports the full address.
-					delivered.over_quota.push(delivered_to.clone());
+					delivered.over_quota.push(reach.delivered_to.clone());
+					delivered.refused.push(Refusal {
+						recipients: reach.envelope.clone(),
+						reason: None,
+					});
 					refused += 1;
 					continue;
 				}
 				Err(error) => return Err(error),
 			};
+			// An account whose own copy did not fit counts as refused.
+			refused += usize::from(!one.unanswered.is_empty());
+			unanswered_in.extend((!one.unanswered.is_empty()).then_some(account.as_str()));
+			delivered.over_quota.extend(one.over_quota);
+			delivered.unanswered.extend(one.unanswered);
 			delivered.redirects.extend(one.redirects);
-			delivered.reject = delivered.reject.or(one.reject);
+			delivered.refused.extend(one.refused);
 			delivered.replies.extend(one.replies);
 			delivered.looped.extend(one.looped);
 		}
 		if refused == accounts.len() && stored == 0 {
-			return Err(SinkError::MailboxFull(delivered.over_quota[0].clone()));
+			return Err(io::refused_all(&delivered, &unanswered_in));
+		}
+		// A copy that is neither stored nor reported (a full Junk folder for an
+		// unverified sender) must not end in success: the answer is a temporary
+		// failure for the whole message, so that the sender tries again. The
+		// copies stored beside it are then stored again on that try: a duplicate
+		// is preferred to a copy that is lost.
+		if !unanswered_in.is_empty() {
+			return Err(io::not_kept(&unanswered_in));
 		}
 		// Report-ingest hook: fires after normal delivery, never affects
 		// outcome, and reads the message once however many recipients are report
@@ -337,16 +416,21 @@ impl LocalDelivery {
 	fn deliver_for_account(
 		&self,
 		account: &str,
-		delivered_to: &str,
-		aliases: &[String],
+		reach: &lists::Reach,
 		message: &AcceptedMessage,
-		hint: Option<&str>,
+		(hint, released): (Option<&str>, Option<Uuid>),
 		stored_copies: &mut usize,
 	) -> Result<Delivered, SinkError> {
+		let lists::Reach {
+			delivered_to,
+			aliases,
+			envelope,
+			..
+		} = reach;
 		let stored = trace::final_copy(&message.reverse_path, delivered_to, aliases, &message.data);
 		let data = &stored;
 		let mut store = |mailbox: Option<&str>, flags: &[String]| {
-			self.store_copy(account, mailbox, data, flags)?;
+			self.store_copy(account, mailbox, data, flags, released)?;
 			*stored_copies += 1;
 			Ok::<(), SinkError>(())
 		};
@@ -368,7 +452,7 @@ impl LocalDelivery {
 			(Vec::new(), true)
 		};
 		let (forwards, mut held_back) = self.permitted_forwards(account, delivered_to, forwards);
-		let Some(mut outcome) = self.sieve_outcome(account, message) else {
+		let Some(mut outcome) = self.sieve_outcome(account, message, envelope) else {
 			if let Some(looped) = trace::forwarding_loop(message, delivered_to, &forwards) {
 				return Ok(looped);
 			}
@@ -400,14 +484,53 @@ impl LocalDelivery {
 			outcome.redirects.clear();
 			outcome.reject = None;
 		}
-		// reject/ereject: refuse without delivering; the caller bounces the
-		// reason to a non-null sender.
+		// reject/ereject: refuse without delivering. The reason goes back to the
+		// sender only when that sender may be answered (`reject_reportable`);
+		// otherwise nothing is sent and the message is kept in Junk. A bounce
+		// (null sender) is refused the same way, but never answered.
 		if let Some(reason) = outcome.reject {
-			let reject = (!message.reverse_path.is_empty()).then_some(reason);
-			return Ok(Delivered {
-				reject,
-				..Delivered::default()
-			});
+			if message.reverse_path.is_empty()
+				|| self.reject_reportable(account, delivered_to, message)
+			{
+				return Ok(Delivered {
+					refused: vec![Refusal {
+						recipients: envelope.clone(),
+						reason: Some(reason),
+					}],
+					..Delivered::default()
+				});
+			}
+			// A full Junk folder refuses the copy as a full mailbox does: the
+			// other recipients keep their copies, and a verified sender is told
+			// of this one, so that the message is not sent again to them.
+			// Nothing is ever sent to one that is not verified.
+			match store(Some("Junk"), &outcome.flags) {
+				Err(SinkError::MailboxFull(_)) if !message.sender_verified => {
+					if self.may_say("sieve-reject-junk-full", account) {
+						tracing::warn!(
+							account = %crate::log_id::account(account),
+							"a Sieve reject was not reported and its copy did not fit in Junk: the copy was refused for a full mailbox, and nothing is sent to its sender"
+						);
+					}
+					return Ok(Delivered {
+						over_quota: vec![delivered_to.clone()],
+						unanswered: vec![delivered_to.clone()],
+						refused: vec![Refusal {
+							recipients: envelope.clone(),
+							reason: None,
+						}],
+						..Delivered::default()
+					});
+				}
+				stored => stored?,
+			}
+			if self.may_say("sieve-reject-unreported", account) {
+				tracing::warn!(
+					account = %crate::log_id::account(account),
+					"a Sieve reject was not reported: its sender is not verified or the forwarding limit is spent; the message was kept in Junk"
+				);
+			}
+			return Ok(Delivered::default());
 		}
 		// Never redirect a bounce (null sender): that risks mail loops.
 		// Account-level forwards are additive to the user's filter; local
@@ -467,7 +590,10 @@ impl LocalDelivery {
 		// both cases the same.
 		let mut kept = keep || folders.iter().any(Option::is_none);
 		if kept {
-			store(None, &outcome.flags)?;
+			store(
+				None,
+				outcome.keep_flags.as_deref().unwrap_or(&outcome.flags),
+			)?;
 		}
 		for folder in folders.iter().flatten() {
 			if !io::mailbox_exists(&self.data_dir, account, folder) {
@@ -482,13 +608,24 @@ impl LocalDelivery {
 						);
 					}
 					if !kept {
-						store(None, &outcome.flags)?;
+						store(
+							None,
+							outcome.keep_flags.as_deref().unwrap_or(&outcome.flags),
+						)?;
 						kept = true;
 					}
 					continue;
 				}
 			}
-			store(Some(folder), &outcome.flags)?;
+			store(
+				Some(folder),
+				io::copy_flags(
+					&outcome.fileinto,
+					&outcome.fileinto_flags,
+					&outcome.flags,
+					Some(folder),
+				),
+			)?;
 		}
 		// vacation (RFC 5230, RFC 8621 section 8): an autoresponse alongside
 		// normal delivery, from the JMAP setting or the Sieve action.
@@ -502,10 +639,11 @@ impl LocalDelivery {
 			.collect();
 		Ok(Delivered {
 			redirects: trace::redirects(redirects, delivered_to),
-			reject: None,
+			refused: Vec::new(),
 			replies,
 			looped: Vec::new(),
 			over_quota: Vec::new(),
+			unanswered: Vec::new(),
 		})
 	}
 }

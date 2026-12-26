@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use tokio::sync::Barrier;
 
-const KEY: &str = "race-key-0123456789abcdef";
+const KEYS: [&str; 2] = ["race-key-0123456789abcdef", "race-key-fedcba9876543210"];
 const REQUESTS: usize = 8;
 const ROUNDS: usize = 12;
 const FITS: usize = 3;
@@ -36,31 +36,34 @@ async fn draft_size() -> u64 {
 	response["created"]["e"]["size"].as_u64().expect("size")
 }
 
-/// The state of one test, with an API key of its own: a key is looked up by
+/// The state of one test, with API keys of its own: a key is looked up by
 /// hash, so requests at the same moment do not queue behind the password
-/// hash of the configured token.
+/// hash of the configured token. There are two, as one caller may have only
+/// `maxConcurrentRequests` requests in flight.
 fn state(dir: &std::path::Path, limit: u64) -> Router {
 	let mut keys = crate::api::ApiKeyStore::open(dir).expect("open key store");
-	keys.add(crate::api::api_keys::ApiKey {
-		grants: Vec::new(),
-		label: "race".to_string(),
-		hash: crate::api::api_keys::sha256_hash(KEY),
-		expires_at: None,
-		ip_cidr: None,
-		scopes: vec!["read".to_string(), "write".to_string()],
-		domains: Vec::new(),
-		account: None,
-		auto_submitted: false,
-		account_id: None,
-	})
-	.expect("add key");
+	for (index, key) in KEYS.iter().enumerate() {
+		keys.add(crate::api::api_keys::ApiKey {
+			grants: Vec::new(),
+			label: format!("race-{index}"),
+			hash: crate::api::api_keys::sha256_hash(key),
+			expires_at: None,
+			ip_cidr: None,
+			scopes: vec!["read".to_string(), "write".to_string()],
+			domains: Vec::new(),
+			account: None,
+			auto_submitted: false,
+			account_id: None,
+		})
+		.expect("add key");
+	}
 	drop(keys);
 	router(test_state(dir, 0).with_quota(limit))
 }
 
-async fn call(app: &Router, call: Value) -> Value {
+async fn call(app: &Router, key: &str, call: Value) -> Value {
 	let req = json!({"using": ["urn:ietf:params:jmap:mail"], "methodCalls": [call]});
-	let (status, body) = request_with_body(app, "POST", "/jmap/api", Some(KEY), Some(req)).await;
+	let (status, body) = request_with_body(app, "POST", "/jmap/api", Some(key), Some(req)).await;
 	assert_eq!(status, StatusCode::OK, "{body}");
 	body["methodResponses"][0][1].clone()
 }
@@ -69,11 +72,11 @@ async fn call(app: &Router, call: Value) -> Value {
 async fn burst(app: &Router, request: Value, key: &'static str) -> usize {
 	let start = Arc::new(Barrier::new(REQUESTS));
 	let mut set = tokio::task::JoinSet::new();
-	for _ in 0..REQUESTS {
+	for caller in KEYS.into_iter().cycle().take(REQUESTS) {
 		let (app, request, start) = (app.clone(), request.clone(), start.clone());
 		set.spawn(async move {
 			start.wait().await;
-			call(&app, request).await
+			call(&app, caller, request).await
 		});
 	}
 	let mut admitted = 0;

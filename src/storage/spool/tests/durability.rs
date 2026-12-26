@@ -46,8 +46,9 @@ fn every_rename_of_the_spool_is_followed_by_a_directory_sync() {
 			);
 		}
 	}
+	// Both files of an entry are published by one rename, in a loop.
 	assert!(
-		checked >= 4,
-		"the scan found {checked} renames, not the four"
+		checked >= 3,
+		"the scan found {checked} renames, not the three"
 	);
 }

@@ -73,15 +73,15 @@ pub(in crate::cli::init) fn handoff_dir(data_dir: &Path) -> PathBuf {
 /// - the pair and the renewal request files (`<data_dir>/acme`), so `mail`
 ///   can neither replace the certificate nor ask for an order;
 /// - the TLSA retry state, which `certs` publishes and withdraws from;
-/// - the generated compose file, which says which container holds the DNS
-///   credential and the account key and which `stack update` renders again;
 /// - the configuration `certs` is started with, which says which zone it
 ///   writes and which provider holds the credential.
+///
+/// The generated compose folder is read-only in every stack, see
+/// `services::read_only_in_every_mail`.
 pub(super) fn read_only_in_mail(data_dir: &Path) -> Vec<VolumeMount> {
 	[
 		pair_dir(data_dir),
 		tlsa_state_dir(data_dir),
-		compose_dir(data_dir),
 		certs_config::dir(data_dir),
 	]
 	.iter()
@@ -101,7 +101,11 @@ impl ComposeService {
 	/// reads them; [`CERTS_NETWORK_MODE`] for the CA and the provider API and
 	/// no route to the host, with no port published; the root file system
 	/// read-only and every capability dropped.
-	pub(in crate::cli::init::compose) fn new_certs(image: &str, answers: &Answers) -> Self {
+	pub(in crate::cli::init::compose) fn new_certs(
+		image: &str,
+		answers: &Answers,
+		key_envs: &[String],
+	) -> Self {
 		let data_dir = &answers.data_dir;
 		// Its own configuration, read-only: not the directory `mail` reads
 		// its own from, which holds the password and token hashes.
@@ -118,7 +122,7 @@ impl ComposeService {
 		];
 		let mut environment = BTreeMap::new();
 		environment.insert("TZ".to_string(), "UTC".to_string());
-		add_dns_credentials(answers, &mut volumes, &mut environment);
+		add_dns_credentials(answers, &mut volumes, &mut environment, key_envs);
 		if answers.image.is_none() {
 			volumes.push(VolumeMount::bind_system_binary(
 				Path::new(HOST_EPISTLE_PATH),

@@ -33,11 +33,11 @@ impl Config {
 	/// [`Self::parse_unvalidated`], laying the domain state file over the
 	/// configuration file only when `overlay` is set.
 	fn parse_unvalidated_with(raw: &str, path: &Path, overlay: bool) -> Result<Self, ConfigError> {
-		let expanded = expand_env(raw)?;
+		let (expanded, substituted) = expand_env(raw)?;
 		let mut config: Config =
 			toml::from_str(&expanded).map_err(|source| ConfigError::Parse {
 				path: path.to_path_buf(),
-				source: Box::new(source),
+				source: Box::new(redacted(&source, &expanded, &substituted)),
 			})?;
 		config.mixed_case = config.normalize_identifiers();
 		config.adjusted = config.raise_to_floors();
@@ -88,4 +88,73 @@ impl Config {
 		}
 		Ok(config)
 	}
+}
+
+/// The shortest substituted value that is also replaced where it is not
+/// quoted in the message.
+const MIN_BARE_VALUE_BYTES: usize = 8;
+
+/// The parse error without the text it cannot be shown with: its line and
+/// column, its message and the key it is about, with every substituted value
+/// replaced by the reference that produced it. The source line is left out, since it holds
+/// the values. The message can show a value escaped, as `Debug` writes a
+/// string, so each value is replaced in that form too. The line and the
+/// column are counted in the substituted text, and the message says so.
+fn redacted(
+	source: &toml::de::Error,
+	text: &str,
+	substituted: &[(String, String)],
+) -> toml::de::Error {
+	let mut forms: Vec<(String, String)> = Vec::new();
+	for (name, value) in substituted.iter().filter(|(_, value)| !value.is_empty()) {
+		let reference = format!("${{{name}}}");
+		let debug = format!("{value:?}");
+		// The value as the message quotes it is always replaced. The bare value
+		// is replaced only when it is long enough not to match inside other
+		// words, such as the `u` of `u64`.
+		forms.push((debug.clone(), format!("\"{reference}\"")));
+		if value.len() >= MIN_BARE_VALUE_BYTES {
+			if let Some(escaped) = debug
+				.strip_prefix('"')
+				.and_then(|rest| rest.strip_suffix('"'))
+			{
+				forms.push((escaped.to_string(), reference.clone()));
+			}
+			forms.push((value.clone(), reference));
+		}
+	}
+	// The longest form first, so that a form inside a longer one is replaced whole.
+	forms.sort_by_key(|(form, _)| std::cmp::Reverse(form.len()));
+	// Without the input the error shows its message and the key it is about.
+	let mut bare = source.clone();
+	bare.set_input(None);
+	let mut message = bare.to_string().trim_end().to_string();
+	for (form, reference) in &forms {
+		message = message.replace(form.as_str(), reference);
+	}
+	let message = match source.span() {
+		Some(span) => {
+			let (line, column) = line_and_column(text, span.start);
+			let counted = if substituted.is_empty() {
+				""
+			} else {
+				" in the text with the ${VAR} values substituted"
+			};
+			format!("line {line}, column {column}{counted}: {message}")
+		}
+		None => message,
+	};
+	<toml::de::Error as serde::de::Error>::custom(message)
+}
+
+/// The line and the column, both counted from 1, of a byte offset in `text`.
+fn line_and_column(text: &str, offset: usize) -> (usize, usize) {
+	let head = &text.as_bytes()[..offset.min(text.len())];
+	let start = head
+		.iter()
+		.rposition(|byte| *byte == b'\n')
+		.map_or(0, |at| at + 1);
+	let line = 1 + head.iter().filter(|byte| **byte == b'\n').count();
+	let column = 1 + String::from_utf8_lossy(&head[start..]).chars().count();
+	(line, column)
 }

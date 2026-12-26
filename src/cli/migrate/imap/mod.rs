@@ -209,7 +209,7 @@ pub(super) fn password(file: Option<&Path>) -> Result<Zeroizing<String>, ExitCod
 }
 
 /// Print the outcome and pick the exit code: 0 when everything was copied,
-/// 1 when the run stopped early.
+/// 1 when the run stopped early or left a folder held.
 fn report(summary: &Summary, error: Option<&MigrateError>, json: bool) -> ExitCode {
 	if json {
 		let mut value = serde_json::to_value(summary).unwrap_or_default();
@@ -228,8 +228,34 @@ fn report(summary: &Summary, error: Option<&MigrateError>, json: bool) -> ExitCo
 			style::error(error);
 			ExitCode::FAILURE
 		}
-		None => ExitCode::SUCCESS,
+		None => match held_message(summary) {
+			Some(message) => {
+				style::error(message);
+				ExitCode::FAILURE
+			}
+			None => ExitCode::SUCCESS,
+		},
 	}
+}
+
+/// The message for a run that left a folder held: the server listed a
+/// message and did not return it, so the copy of that folder is incomplete.
+fn held_message(summary: &Summary) -> Option<String> {
+	let held: Vec<String> = summary
+		.folders
+		.iter()
+		.filter_map(|folder| {
+			folder
+				.held_uid
+				.map(|uid| format!("{} (UID {uid})", crate::cli::term::sanitize(&folder.remote)))
+		})
+		.collect();
+	(!held.is_empty()).then(|| {
+		format!(
+			"not complete: {} held; run again to ask the server for the messages it did not return",
+			held.join(", ")
+		)
+	})
 }
 
 /// `path` as the operator named it, when a root run staged a copy.

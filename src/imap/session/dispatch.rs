@@ -35,6 +35,14 @@ impl Session {
 		{
 			return Output::text(format!("{tag} NO [SEARCHRES] $ invalid for {verb}\r\n"));
 		}
+		// The criteria of SEARCH, SORT and THREAD may name `$` too: with no
+		// saved set it is refused, not run as no hits.
+		if let Some((verb, _, criteria)) = super::helpers::criteria_command(&tagged.command)
+			&& criteria.iter().any(super::helpers::names_saved_set)
+			&& self.saved_search.is_none()
+		{
+			return Output::text(format!("{tag} NO [SEARCHRES] $ invalid for {verb}\r\n"));
+		}
 		match tagged.command {
 			Command::Capability => Output::text(format!(
 				"* CAPABILITY {}\r\n{tag} OK CAPABILITY completed\r\n",

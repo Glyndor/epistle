@@ -2,6 +2,7 @@
 //! written through: the counter, the stamps and the lock stay inside.
 
 use super::super::{lock, next_counter, write_message};
+use crate::util::fs_walk::rooted_write::Durability;
 use std::io::ErrorKind;
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
@@ -24,7 +25,8 @@ fn the_counter_a_stamp_and_the_lock_are_refused_through_a_link_out_of_the_root()
 	let (_guard, root, mailbox, outside) = linked();
 	let error = next_counter(&root, &mailbox).expect_err("counter");
 	assert_eq!(error.kind(), ErrorKind::InvalidInput);
-	let error = write_message(&root, &mailbox, Uuid::now_v7(), 5).expect_err("stamp");
+	let error =
+		write_message(&root, &mailbox, Uuid::now_v7(), 5, Durability::Each).expect_err("stamp");
 	assert_eq!(error.kind(), ErrorKind::InvalidInput);
 	let error = lock(&root, &mailbox).expect_err("lock");
 	assert_eq!(error.kind(), ErrorKind::InvalidInput);

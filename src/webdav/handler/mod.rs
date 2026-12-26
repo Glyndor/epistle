@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use axum::body::Body;
 use axum::extract::{Request, State};
-use axum::http::{Method, StatusCode, header};
+use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 
 use super::WebDavState;
@@ -24,9 +24,11 @@ use super::propfind;
 use super::quota::{Change, LOG_RESERVE, MIN_ENTRY_BYTES, Quota};
 use super::report_bounds::{self, MAX_RESOURCE_BYTES};
 
+mod file_body;
 mod propfind_handler;
 mod publish;
 use propfind_handler::propfind;
+pub use publish::sweep_staging;
 mod copy_handler;
 mod sync_handler;
 use copy_handler::copy_move;
@@ -125,7 +127,7 @@ pub async fn dispatch(State(state): State<WebDavState>, request: Request) -> Res
 		Method::HEAD => get(&target, false).await,
 		Method::POST => post(&root, &uri_path, request).await,
 		Method::PUT => put(&target, &quota, request).await,
-		Method::DELETE => delete(&target, &quota).await,
+		Method::DELETE => delete(&target, &quota, request.headers()).await,
 		method => {
 			dispatch_extension(method.as_str(), &root, &target, &uri_path, &quota, request).await
 		}
@@ -314,15 +316,14 @@ async fn get(target: &Path, with_body: bool) -> Response {
 	if !with_body {
 		return builder.body(Body::empty()).expect("head response");
 	}
-	// The same cap a `PUT` is held to, so a reply never holds more than the
+	// The same cap a `PUT` is held to, so a reply never serves more than the
 	// server accepts to store.
 	if length > PUT_BODY_LIMIT as u64 {
 		return StatusCode::PAYLOAD_TOO_LARGE.into_response();
 	}
-	match report_bounds::read_open_capped(file, PUT_BODY_LIMIT as u64).await {
-		Some(bytes) => builder.body(Body::from(bytes)).expect("get response"),
-		None => StatusCode::NOT_FOUND.into_response(),
-	}
+	builder
+		.body(file_body::body(file, length))
+		.expect("get response")
 }
 
 /// The `Content-Type` for a resource by extension: `text/vcard` for a vCard
@@ -440,13 +441,17 @@ async fn put_success(target: &Path, existed: bool) -> Response {
 }
 
 /// `DELETE`: remove a file or a collection (recursively). Missing is `404`,
-/// success is `204`.
-async fn delete(target: &Path, quota: &Quota) -> Response {
+/// success is `204`. An `If-Match` or `If-None-Match` is judged on the resource
+/// under the account's lock, after the `404` for a missing one.
+async fn delete(target: &Path, quota: &Quota, headers: &HeaderMap) -> Response {
 	let _reservation = quota.exclusive().await;
 	let metadata = match tokio::fs::symlink_metadata(target).await {
 		Ok(metadata) => metadata,
 		Err(_) => return StatusCode::NOT_FOUND.into_response(),
 	};
+	if let Some(refusal) = super::if_match::refusal(headers, target, true) {
+		return refusal;
+	}
 	let result = if metadata.is_dir() {
 		tokio::fs::remove_dir_all(target).await
 	} else {

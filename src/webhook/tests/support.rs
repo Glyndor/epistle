@@ -29,7 +29,8 @@ pub(crate) async fn signed_receiver() -> (String, Received) {
 	(format!("http://{addr}/hook"), captured)
 }
 
-/// Wait until `predicate` holds, or about a second has passed.
+/// Wait until `predicate` holds. Panics when it has not held after about a
+/// second, so a test that waits for an outcome fails at the wait.
 pub(crate) async fn settle(predicate: impl Fn() -> bool) {
 	for _ in 0..100 {
 		if predicate() {
@@ -37,6 +38,10 @@ pub(crate) async fn settle(predicate: impl Fn() -> bool) {
 		}
 		tokio::time::sleep(std::time::Duration::from_millis(10)).await;
 	}
+	assert!(
+		predicate(),
+		"the awaited outcome did not happen within a second"
+	);
 }
 
 /// Give a delivery that must not happen the time it would need, so an

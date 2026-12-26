@@ -77,7 +77,7 @@ fn several_body_rules_still_run_on_a_big_message() {
 #[test]
 fn a_run_that_runs_out_keeps_where_the_message_goes_and_drops_what_would_send() {
 	let message = b"Subject: hi\r\n\r\nx\r\n";
-	let filler = "noop;\n".repeat(25_000);
+	let filler = "if false {}\n".repeat(25_000);
 	// A `discard` decided before stays decided when nothing outward was lost.
 	let outcome = run(&format!("discard;\n{filler}fileinto \"Z\";\n"), message);
 	assert!(
@@ -124,7 +124,7 @@ fn a_run_cannot_both_lose_the_forward_and_suppress_the_delivery() {
 	// would have forwarded and dropped the local copy. Stopped, it does
 	// neither, and the message stays in INBOX.
 	let message = b"Subject: hi\r\n\r\nx\r\n";
-	let filler = "noop;\n".repeat(25_000);
+	let filler = "if false {}\n".repeat(25_000);
 	for script in [
 		format!("redirect \"a@target.example\";\n{filler}discard;\n"),
 		format!("redirect \"a@target.example\";\ndiscard;\n{filler}"),

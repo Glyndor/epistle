@@ -2,7 +2,7 @@
 //! asks for.
 
 use super::limits::read_capped;
-use super::wire::{current_epoch, parse_list, urlencode};
+use super::wire::{ListEntry, current_epoch, parse_list, urlencode};
 use super::{BlobError, Inner, S3Backend, sigv4};
 
 impl S3Backend {
@@ -14,22 +14,34 @@ impl S3Backend {
 		inner: &Inner,
 		keep: impl Fn(&str) -> bool,
 	) -> Result<Vec<String>, BlobError> {
-		Self::walk(inner, keep, false).await
+		let entries = Self::walk(inner, None, keep, false).await?;
+		Ok(entries.into_iter().map(|entry| entry.key).collect())
+	}
+
+	/// The entries under `prefix` (a key as the store holds it, decoded),
+	/// within the same limits as [`S3Backend::list_keys`]. The prefix is
+	/// asked of the store, and checked again on what it answers.
+	pub(super) async fn list_prefix(
+		inner: &Inner,
+		prefix: &str,
+	) -> Result<Vec<ListEntry>, BlobError> {
+		Self::walk(inner, Some(prefix), |key| key.starts_with(prefix), false).await
 	}
 
 	/// Ask the bucket for one key: whether it can be listed at all, without
 	/// walking it. An error is the answer `list_keys` would have given.
 	pub(super) async fn probe(inner: &Inner) -> Result<(), BlobError> {
-		Self::walk(inner, |_| false, true).await.map(|_| ())
+		Self::walk(inner, None, |_| false, true).await.map(|_| ())
 	}
 
-	/// The walk behind `list_keys` and `probe`. A probe asks for a page of one
-	/// key and stops after it.
+	/// The walk behind `list_keys`, `list_prefix` and `probe`. A probe asks
+	/// for a page of one key and stops after it.
 	async fn walk(
 		inner: &Inner,
+		prefix: Option<&str>,
 		keep: impl Fn(&str) -> bool,
 		probe: bool,
-	) -> Result<Vec<String>, BlobError> {
+	) -> Result<Vec<ListEntry>, BlobError> {
 		let mut next_continuation: Option<String> = None;
 		let mut out = Vec::new();
 		let mut pages = 0usize;
@@ -42,33 +54,24 @@ impl S3Backend {
 				)));
 			}
 			let host_header = Self::host_header(inner);
-			let (url_with_query, canonical_query) = match &next_continuation {
-				Some(token) => (
-					format!(
-						"{}/{}/?continuation-token={}&list-type=2",
-						inner.endpoint.trim_end_matches('/'),
-						inner.bucket,
-						urlencode(token),
-					),
-					format!("continuation-token={}&list-type=2", urlencode(token)),
-				),
-				None if probe => (
-					format!(
-						"{}/{}/?list-type=2&max-keys=1",
-						inner.endpoint.trim_end_matches('/'),
-						inner.bucket,
-					),
-					"list-type=2&max-keys=1".to_string(),
-				),
-				None => (
-					format!(
-						"{}/{}/?list-type=2",
-						inner.endpoint.trim_end_matches('/'),
-						inner.bucket,
-					),
-					"list-type=2".to_string(),
-				),
-			};
+			// SigV4 signs the query with its names in order.
+			let mut query = Vec::new();
+			if let Some(token) = &next_continuation {
+				query.push(format!("continuation-token={}", urlencode(token)));
+			}
+			query.push("list-type=2".to_string());
+			if probe {
+				query.push("max-keys=1".to_string());
+			}
+			if let Some(prefix) = prefix {
+				query.push(format!("prefix={}", urlencode(prefix)));
+			}
+			let canonical_query = query.join("&");
+			let url_with_query = format!(
+				"{}/{}/?{canonical_query}",
+				inner.endpoint.trim_end_matches('/'),
+				inner.bucket,
+			);
 			let epoch = current_epoch();
 			let (amz_date, date_stamp) = sigv4::timestamps(epoch);
 			let payload_hash = sigv4::sha256_hex(&[]);
@@ -126,7 +129,7 @@ impl S3Backend {
 						inner.limits.keys
 					)));
 				}
-				out.push(entry.key);
+				out.push(entry);
 			}
 			match body.next_continuation_token {
 				// A token the peer hands back unchanged is a page that

@@ -9,10 +9,10 @@ use crate::config::Config;
 use crate::smtp::address::Address;
 
 /// Walk every account (static `[accounts]` plus `<data_dir>/accounts.toml`),
-/// every `[alias]` and its members and senders, every `domain_aliases`
-/// entry and every masked address on disk. If any of those still uses
-/// the domain, returns the user-facing message listing each offender
-/// by category.
+/// their catch-all domains, every `[alias]` and its members and senders,
+/// every `domain_aliases` entry and every masked address on disk. If any of
+/// those still uses the domain, returns the user-facing message listing each
+/// offender by category.
 pub fn removal_blockers(config: &Config, domain: &str) -> Result<(), String> {
 	let mut offenders: Vec<String> = Vec::new();
 	// Static accounts.
@@ -21,6 +21,13 @@ pub fn removal_blockers(config: &Config, domain: &str) -> Result<(), String> {
 			if address_domain_matches(address, domain) {
 				offenders.push(format!("account {} uses {address}", account.name));
 			}
+		}
+		if account
+			.catch_all
+			.iter()
+			.any(|name| name.eq_ignore_ascii_case(domain))
+		{
+			offenders.push(format!("account {} catches {domain}", account.name));
 		}
 	}
 	// Aliases (their address, members and senders), as the alias state file
@@ -87,11 +94,17 @@ pub fn removal_blockers(config: &Config, domain: &str) -> Result<(), String> {
 	// domain, and "no accounts" is not what an unreadable file says.
 	match crate::directory_store::dynamic_addresses_on_disk(&config.data_dir) {
 		Ok(dynamic) => {
-			for (name, addresses) in dynamic {
+			for (name, addresses, catch_all) in dynamic {
 				for address in addresses {
 					if address_domain_matches(&address, domain) {
 						offenders.push(format!("dynamic account {name} uses {address}"));
 					}
+				}
+				if catch_all
+					.iter()
+					.any(|catching| catching.eq_ignore_ascii_case(domain))
+				{
+					offenders.push(format!("dynamic account {name} catches {domain}"));
 				}
 			}
 		}

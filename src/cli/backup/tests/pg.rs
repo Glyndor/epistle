@@ -198,7 +198,12 @@ fn psql_load_carries_sql_on_stdin() {
 	let db = database_with_url("postgres://epistle@%2Frun%2Fpostgresql/epistle");
 	let sql = b"create table x (id int);\ninsert into x values (1);\n";
 	let spec = host_psql_load_spec(&db, sql).expect("spec");
-	assert_eq!(spec.stdin_payload(), Some(sql.as_slice()));
+	assert_eq!(
+		spec.stdin_payload(),
+		Some(
+			b"BEGIN;\ncreate table x (id int);\ninsert into x values (1);\n\nCOMMIT;\n".as_slice()
+		)
+	);
 }
 
 #[test]

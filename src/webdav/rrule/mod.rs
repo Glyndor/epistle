@@ -19,11 +19,13 @@
 //! - A series that starts on the 29th to the 31st recurs only in the months
 //!   that have the day.
 //!
-//! Not evaluated: `BYSETPOS`, `BYWEEKNO`, `BYYEARDAY`, time parts of a rule,
-//! `YEARLY` with `BYDAY` and no `BYMONTH`, and frequencies finer than a day.
-//! [`parse_rule`] flags such a rule ([`Rule::unsupported`]) so a caller that
-//! must not read busy time as free can refuse it; an unflagged-unaware caller
-//! gets the rule without those parts. `EXDATE` is ignored (an excluded
+//! Not evaluated: `BYSETPOS`, `BYWEEKNO`, `BYYEARDAY`, time parts of a rule, and
+//! frequencies finer than a day. [`parse_rule`] flags such a rule
+//! ([`Rule::unsupported`]) so a caller that must not read busy time as free can
+//! refuse it; an unflagged-unaware caller gets the rule without those parts. A
+//! `YEARLY` rule with `BYDAY` and no `BYMONTH` is flagged too, but its `BYDAY` is
+//! evaluated across all twelve months. A list longer than the standard allows is
+//! flagged and kept as a set. `EXDATE` is ignored (an excluded
 //! occurrence still counts as busy, the safe side); `RDATE` is read by the
 //! free-busy scan, not here. Local and floating times are read as UTC.
 //! A non-recurring event yields its single `DTSTART` when it lands in the
@@ -66,12 +68,16 @@ pub struct Rule {
 	pub wkst: u32,
 	/// The rule has a part, a value or a combination that [`expand_bounded`]
 	/// does not evaluate (`BYSETPOS`, `BYWEEKNO`, `BYYEARDAY`, a time part,
-	/// an ordinal without a month, and so on).
+	/// an ordinal without a month, and so on), or a list longer than the
+	/// standard allows. The flag only marks the rule: a calendar query does not
+	/// refuse it, and expands it with the part left out where that part is not
+	/// evaluated. A `YEARLY` rule with `BYDAY` and no `BYMONTH` is flagged and
+	/// evaluated: its `BYDAY` applies to all twelve months.
 	pub unsupported: bool,
 }
 
 /// One `BYDAY` entry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ByDay {
 	/// `2` for `2TU`, `-1` for `-1FR`; `None` for every such weekday.
 	pub ordinal: Option<i32>,
@@ -170,12 +176,16 @@ pub fn parse_rule(value: &str) -> Option<Rule> {
 			"COUNT" => rule.count = val.parse().ok(),
 			"UNTIL" => rule.until = parse_datetime(val),
 			"BYDAY" => match val.split(',').map(parse_by_day).collect::<Option<Vec<_>>>() {
-				Some(days) => rule.by_day = days,
+				Some(days) => {
+					rule.unsupported |= days.len() > MAX_BY_DAY;
+					rule.by_day = to_set(days);
+				}
 				None => rule.unsupported = true,
 			},
 			"BYMONTHDAY" => match val.split(',').map(parse_signed).collect::<Option<Vec<_>>>() {
 				Some(days) if days.iter().all(|d| (1..=31).contains(&d.unsigned_abs())) => {
-					rule.by_month_day = days;
+					rule.unsupported |= days.len() > MAX_BY_MONTH_DAY;
+					rule.by_month_day = to_set(days);
 				}
 				_ => rule.unsupported = true,
 			},
@@ -185,7 +195,8 @@ pub fn parse_rule(value: &str) -> Option<Rule> {
 				.collect::<Option<Vec<_>>>()
 			{
 				Some(months) if months.iter().all(|m| (1..=12).contains(m)) => {
-					rule.by_month = months
+					rule.unsupported |= months.len() > MAX_BY_MONTH;
+					rule.by_month = to_set(months)
 				}
 				_ => rule.unsupported = true,
 			},
@@ -208,6 +219,27 @@ pub fn parse_rule(value: &str) -> Option<Rule> {
 		}
 	};
 	Some(rule)
+}
+
+/// The most entries a `BYMONTH` list may name, repeats included: the months.
+const MAX_BY_MONTH: usize = 12;
+
+/// The most entries a `BYMONTHDAY` list may name, repeats included: each of the
+/// 31 days counted from the start of the month and from its end.
+const MAX_BY_MONTH_DAY: usize = 62;
+
+/// The most entries a `BYDAY` list may name, repeats included: each weekday with
+/// no ordinal, and with each ordinal from 1 to 53 and from -1 to -53.
+const MAX_BY_DAY: usize = 749;
+
+/// A list of a rule as a set: sorted, each entry once. A repeated entry
+/// selects nothing new, and the value ranges bound what a set can hold: 12
+/// months, 62 month days and 749 weekday entries. A list longer than those
+/// counts before its repeats are removed makes the rule unsupported.
+fn to_set<T: Ord>(mut list: Vec<T>) -> Vec<T> {
+	list.sort_unstable();
+	list.dedup();
+	list
 }
 
 fn weekday_of(code: &str) -> Option<u32> {

@@ -134,20 +134,20 @@ impl Stage {
 		(!self.shown.is_empty()).then(|| shown::encode(&self.shown))
 	}
 
-	/// After the delegated run: on success move each output to the path the
-	/// operator asked for; on failure leave nothing there. The staging
-	/// directory goes either way, when `self` drops.
+	/// After the delegated run: move each output to the path the operator
+	/// asked for. A password list is moved even when the run failed, because
+	/// the run writes it before it creates the accounts it names, and a run
+	/// that fails after that point has already created some of them. A
+	/// directory export is moved only on success. The staging directory goes
+	/// either way, when `self` drops.
 	pub(crate) fn finish(self, success: bool) -> io::Result<()> {
-		if !success {
-			return Ok(());
-		}
 		let Some(dir) = &self.dir else {
 			return Ok(());
 		};
 		for output in &self.outputs {
 			match output.kind {
 				Kind::WriteFile => output::move_file(&dir.handle, output, self.account)?,
-				Kind::WriteDir => output::move_dir(
+				Kind::WriteDir if success => output::move_dir(
 					&dir.handle,
 					output,
 					self.account,

@@ -67,15 +67,15 @@ jobs:
         # and the pattern is spelled out here.
         run: |
           set -euo pipefail
-          # The glob refuses the obvious; the pattern after it is the shape, anchored,
-          # with no leading zeros and an optional prerelease of plain characters.
+          # The glob refuses what does not start with a digit; the pattern after it is the
+          # shape, anchored, no leading zeros, no suffix. A suffixed shape is a named prerelease.
           case "$TAG" in
             v[0-9]*) ;;
             *) echo "::error::$TAG is not a release tag of the form vMAJOR.MINOR.PATCH"; exit 1 ;;
           esac
-          pattern='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$'
+          pattern='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
           if ! [[ "$TAG" =~ $pattern ]]; then
-            echo "::error::$TAG is not a release tag of the form vMAJOR.MINOR.PATCH"
+            [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)- ]] && echo "::error::$TAG is a prerelease: this project does not publish prereleases, cut a final version" || echo "::error::$TAG is not a release tag of the form vMAJOR.MINOR.PATCH"
             exit 1
           fi
 
@@ -387,7 +387,7 @@ jobs:
           name: epistle-deb-${{ matrix.deb_arch }}
           path: ${{ runner.temp }}/deb
 
-      # The rpm channel serves tags of three numbers, so a prerelease carries the .deb only.
+      # The rpm channel serves tags of three numbers, and verify refuses any other tag.
       - name: Pack the rpm and check it
         if: ${{ !contains(env.TAG, '-') }}
         env:
@@ -446,7 +446,7 @@ jobs:
           name: epistle-deb-amd64
           path: ${{ runner.temp }}/deb
 
-      # The pacman channel serves tags of three numbers, so a prerelease carries the .deb only.
+      # The pacman channel serves tags of three numbers, and verify refuses any other tag.
       - name: Pack the pacman package and check it
         if: ${{ !contains(env.TAG, '-') }}
         run: |
@@ -951,8 +951,8 @@ jobs:
 
   # The rpm channel verifies a provenance attestation of every file it downloads, the
   # signatures included, and the pacman contract asks for the same. They exist only after
-  # signing and are attested once they verify under the pinned key. A prerelease has
-  # neither package, so there is nothing to attest.
+  # signing and are attested once they verify under the pinned key. Every release has
+  # both packages, since verify refuses a prerelease tag.
   attest-signatures:
     name: Attest the package signatures
     needs: [verify, attest, sign, verify-signatures]
@@ -1146,10 +1146,9 @@ jobs:
   #
   # Images are handled by digest and never by tag, because a tag is a name that
   # somebody with write access to the registry can move:
-  #   image-build    builds one architecture, pushes it under its own tag and hands
-  #                  its digest to the next job. A tag that already exists is never
-  #                  replaced; with images-only an existing one is reused only if it
-  #                  was built from the verified commit.
+  #   image-build    builds one architecture, pushes it under a tag that names its run
+  #                  and attempt, and hands its digest to the next job. A tag that
+  #                  already exists is refused, never replaced, and no image is reused.
   #   image-manifest assembles the two digests into a manifest list, checks that it
   #                  holds exactly them, attests it and checks the attestation, all
   #                  under a tag nobody consumes.
@@ -1171,9 +1170,10 @@ jobs:
     env:
       VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
       REGISTRY_IMAGE: ghcr.io/glyndor/epistle
-      COMMIT: ${{ needs.verify.outputs.commit }}
-      IMAGES_ONLY: ${{ inputs.images-only && 'true' || 'false' }}
       ARCH: ${{ matrix.arch }}
+      # The image of each architecture is tagged with the run and the attempt that built it,
+      # so a run, or a rerun, never writes over a tag that another one holds.
+      RUN_IDENTITY: ${{ github.run_id }}-${{ github.run_attempt }}
     strategy:
       fail-fast: false
       matrix:
@@ -1207,15 +1207,12 @@ jobs:
           # command line or in the runner log. skopeo reads the same credentials.
           echo "${GH_TOKEN}" | podman login ghcr.io -u "${ACTOR}" --password-stdin
 
-      - name: Decide whether this architecture is built
-        id: decide
-        # An image tag that already exists is never replaced. With images-only, one
-        # that exists is reused, by digest, only if its revision label is the verified
-        # commit; any other is refused.
-        run: python3 -I .github/scripts/release/images.py decide "$REGISTRY_IMAGE" "${VERSION#v}-${ARCH}" "$COMMIT" "$IMAGES_ONLY" >> "$GITHUB_OUTPUT"
+      - name: Refuse an image tag of this run that already exists
+        # The tag names this run and attempt, so one that exists is not a tag this run may
+        # overwrite. The architecture is built in every run, whatever tags older runs hold.
+        run: python3 -I .github/scripts/release/images.py decide "$REGISTRY_IMAGE" "${VERSION#v}-${ARCH}-${RUN_IDENTITY}"
 
       - name: Build the image
-        if: ${{ steps.decide.outputs.action == 'build' }}
         run: |
           set -euo pipefail
           crate_version="${VERSION#v}"
@@ -1226,28 +1223,17 @@ jobs:
             --platform "linux/${ARCH}" \
             --build-arg "VERSION=${crate_version}" \
             --build-arg "REVISION=${revision}" \
-            -t "${REGISTRY_IMAGE}:${crate_version}-${ARCH}" \
+            -t "${REGISTRY_IMAGE}:${crate_version}-${ARCH}-${RUN_IDENTITY}" \
             .
 
       - name: Push the image and take its digest
-        if: ${{ steps.decide.outputs.action == 'build' }}
         run: |
           set -euo pipefail
           crate_version="${VERSION#v}"
-          podman push --digestfile "$RUNNER_TEMP/digest" "${REGISTRY_IMAGE}:${crate_version}-${ARCH}"
+          podman push --digestfile "$RUNNER_TEMP/digest" "${REGISTRY_IMAGE}:${crate_version}-${ARCH}-${RUN_IDENTITY}"
           python3 -I .github/scripts/release/images.py digest "$(cat "$RUNNER_TEMP/digest")" > /dev/null
           mkdir -p "$RUNNER_TEMP/image-digest"
           cp "$RUNNER_TEMP/digest" "$RUNNER_TEMP/image-digest/${ARCH}"
-
-      - name: Take the digest of the image that is already published
-        if: ${{ steps.decide.outputs.action == 'reuse' }}
-        env:
-          DIGEST: ${{ steps.decide.outputs.digest }}
-        run: |
-          set -euo pipefail
-          python3 -I .github/scripts/release/images.py digest "$DIGEST" > /dev/null
-          mkdir -p "$RUNNER_TEMP/image-digest"
-          printf '%s' "$DIGEST" > "$RUNNER_TEMP/image-digest/${ARCH}"
 
       - name: Hand the digest to the next job
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

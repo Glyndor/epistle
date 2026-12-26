@@ -238,11 +238,11 @@ pub use end_point::{EndPoint, end_point_of};
 pub mod watch;
 
 fn load_certs(path: &Path) -> Result<Vec<CertificateDer<'static>>, TlsError> {
-	let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(path)
-		.map_err(|source| TlsError::Read {
-			path: path.display().to_string(),
-			source: std::io::Error::other(source),
-		})?
+	let pem = crate::privdrop::identity::read(path).map_err(|source| TlsError::Read {
+		path: path.display().to_string(),
+		source,
+	})?;
+	let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(&pem)
 		.collect::<Result<_, _>>()
 		.map_err(|error| TlsError::Invalid(error.to_string()))?;
 	if certs.is_empty() {
@@ -252,14 +252,16 @@ fn load_certs(path: &Path) -> Result<Vec<CertificateDer<'static>>, TlsError> {
 }
 
 fn load_key(path: &Path) -> Result<PrivateKeyDer<'static>, TlsError> {
-	PrivateKeyDer::from_pem_file(path).map_err(|error| match error {
+	let pem = zeroize::Zeroizing::new(crate::privdrop::identity::read(path).map_err(|source| {
+		TlsError::Read {
+			path: path.display().to_string(),
+			source,
+		}
+	})?);
+	PrivateKeyDer::from_pem_slice(&pem).map_err(|error| match error {
 		rustls_pki_types::pem::Error::NoItemsFound => {
 			TlsError::NoPrivateKey(path.display().to_string())
 		}
-		rustls_pki_types::pem::Error::Io(source) => TlsError::Read {
-			path: path.display().to_string(),
-			source,
-		},
 		other => TlsError::Invalid(other.to_string()),
 	})
 }

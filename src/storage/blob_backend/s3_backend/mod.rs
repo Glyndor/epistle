@@ -21,10 +21,11 @@ use uuid::Uuid;
 use super::BlobError;
 use super::MAX_MARKER;
 use super::sigv4;
-use super::{BlobAccount, BlobBackend};
+use super::{BlobAccount, BlobBackend, RemoteBlob};
 use crate::directory_store::AccountId;
 use limits::Limits;
 
+mod inventory;
 pub(crate) mod limits;
 mod listing;
 mod object;
@@ -147,7 +148,8 @@ impl S3Backend {
 		if account.id().is_none() {
 			return Ok(None);
 		}
-		let Some(bytes) = Self::get_key(Arc::clone(inner), Self::marker_key(account)).await? else {
+		let Some(bytes) = Self::get_or_legacy(Arc::clone(inner), Self::marker_key(account)).await?
+		else {
 			return Ok(None);
 		};
 		// A marker is an identifier and a newline: an object longer than
@@ -218,23 +220,38 @@ impl S3Backend {
 		format!("{id}{suffix}")
 	}
 
-	/// The bucket-scoped host header (`<bucket>.<endpoint-host>`). When S3
-	/// serves the request through virtual-hosted addressing the `Host:`
-	/// header is what tells it which bucket; the mock tests assert against
-	/// the same value.
+	/// The `Host:` header of every request: the authority of the endpoint.
+	/// The bucket travels in the path only. A host that named the bucket
+	/// would make S3 read the whole path as the key.
 	fn host_header(inner: &Inner) -> String {
-		let host = inner
+		let rest = inner
 			.endpoint
 			.trim_start_matches("https://")
-			.trim_start_matches("http://")
-			.trim_end_matches('/');
-		format!("{}.{}", inner.bucket, host)
+			.trim_start_matches("http://");
+		rest.split('/').next().unwrap_or_default().to_string()
 	}
 
 	/// Path-style URL for an object key.
 	fn object_url(inner: &Inner, key: &str) -> String {
 		let endpoint = inner.endpoint.trim_end_matches('/');
 		format!("{endpoint}/{}/{}", inner.bucket, key)
+	}
+
+	/// The key an older release stored the object `key` under. That release
+	/// named the bucket in the host as well as in the path, and S3 took the
+	/// whole path as the key, so the bucket name leads it.
+	fn legacy_key(inner: &Inner, key: &str) -> String {
+		format!("{}/{key}", inner.bucket)
+	}
+
+	/// `GetObject` for `key`, and for the key an older release stored it
+	/// under when `key` holds nothing.
+	async fn get_or_legacy(inner: Arc<Inner>, key: String) -> Result<Option<Vec<u8>>, BlobError> {
+		let legacy = Self::legacy_key(&inner, &key);
+		match Self::get_key(Arc::clone(&inner), key).await? {
+			Some(bytes) => Ok(Some(bytes)),
+			None => Self::get_key(inner, legacy).await,
+		}
 	}
 
 	/// Compute the four SigV4-signed values for an object-level verb whose
@@ -318,9 +335,9 @@ impl BlobBackend for S3Backend {
 			}
 			// The account's partition first, then the shared keys an older
 			// version wrote. Another account's partition is never asked for.
-			match Self::get_key(inner.clone(), partitioned).await? {
+			match Self::get_or_legacy(inner.clone(), partitioned).await? {
 				Some(bytes) => Ok(Some(bytes)),
-				None => Self::get_key(inner, shared).await,
+				None => Self::get_or_legacy(inner, shared).await,
 			}
 		})
 	}
@@ -367,8 +384,13 @@ impl BlobBackend for S3Backend {
 			if !Self::partition_is_ours(&inner, &account).await? {
 				return Ok(());
 			}
-			Self::delete_key(inner.clone(), partitioned).await?;
-			Self::delete_key(inner, shared).await
+			// Both names are removed, so no copy an older release stored is
+			// read back once the blob is deleted.
+			for key in [partitioned, shared] {
+				Self::delete_key(inner.clone(), Self::legacy_key(&inner, &key)).await?;
+				Self::delete_key(inner.clone(), key).await?;
+			}
+			Ok(())
 		})
 	}
 
@@ -415,6 +437,14 @@ impl BlobBackend for S3Backend {
 			removed += Self::purge_shared(inner, account).await?;
 			Ok(removed)
 		})
+	}
+
+	fn keeps_remotely(&self) -> bool {
+		true
+	}
+
+	fn account_blobs(&self, account: &BlobAccount) -> BoxFuture<'static, Vec<RemoteBlob>> {
+		Box::pin(Self::inventory(self.inner.clone(), account.clone()))
 	}
 }
 #[cfg(test)]

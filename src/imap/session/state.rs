@@ -84,6 +84,20 @@ pub struct PendingLiteral {
 	pub binary: bool,
 }
 
+/// A command, other than APPEND or REPLACE, whose arguments carry literals.
+/// Its literals are collected one at a time and written into `text` as
+/// quoted strings until the line that ends the command arrives.
+pub struct PendingCommand {
+	/// Tag of the command, for its tagged completion.
+	pub tag: String,
+	/// The command so far, with each literal as a quoted string.
+	pub text: String,
+	/// Literals collected so far in this command.
+	pub literals: usize,
+	/// The first reason the command is refused, reported once it is complete.
+	pub refused: Option<&'static str>,
+}
+
 /// State of one IMAP connection.
 pub enum State {
 	/// Pre-auth, tracking failed login attempts.
@@ -103,7 +117,7 @@ pub enum State {
 		/// The selected mailbox name.
 		mailbox: String,
 		/// Cached snapshot of the selected mailbox.
-		snapshot: Snapshot,
+		snapshot: Box<Snapshot>,
 		/// Whether the selection is read-only (from EXAMINE).
 		read_only: bool,
 	},
@@ -118,6 +132,10 @@ pub struct Session {
 	/// The identifier the account held when it signed in.
 	pub(super) auth_account_id: Option<crate::directory_store::AccountId>,
 	pub(super) pending_append: Option<PendingLiteral>,
+	/// A command whose arguments carry literals, while they are collected.
+	pub(super) pending_command: Option<PendingCommand>,
+	/// Literal octets this connection has collected before it signed in.
+	pub(super) pre_auth_literal_octets: usize,
 	/// UIDONLY (RFC 9586) enabled: sequence-number commands are refused and
 	/// responses use UID forms (UIDFETCH, VANISHED).
 	pub(super) uidonly: bool,
@@ -272,6 +290,8 @@ impl Session {
 			auth_account_id: None,
 			state: State::NotAuthenticated { login_failures: 0 },
 			pending_append: None,
+			pending_command: None,
+			pre_auth_literal_octets: 0,
 			uidonly: false,
 			imap4rev2: false,
 			condstore: false,

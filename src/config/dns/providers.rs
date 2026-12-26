@@ -194,13 +194,15 @@ impl<'de> Deserialize<'de> for DnsProviders {
 			}
 
 			fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
-				let dns = Dns::deserialize(de::value::MapAccessDeserializer::new(map))?;
+				let mut dns = Dns::deserialize(de::value::MapAccessDeserializer::new(map))?;
+				dns.zone = normalize(&dns.zone);
 				Ok(DnsProviders::from(dns))
 			}
 
 			fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
 				let mut entries = Vec::new();
-				while let Some(dns) = seq.next_element::<Dns>()? {
+				while let Some(mut dns) = seq.next_element::<Dns>()? {
+					dns.zone = normalize(&dns.zone);
 					entries.push(dns);
 				}
 				Ok(DnsProviders::new(entries))

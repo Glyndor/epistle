@@ -6,8 +6,11 @@
 
 use super::changelog::{Change, Op};
 use super::mailbox::Snapshot;
+use crate::util::fs_walk::rooted_write::Durability;
 use crate::util::path_component::{AccountName, AccountRoot, MessageExt, message_file};
 use std::collections::HashSet;
+
+mod removal;
 
 #[cfg(test)]
 thread_local! {
@@ -24,6 +27,48 @@ fn run_after_stamp() {
 	if let Some(run) = hook {
 		run();
 	}
+}
+
+/// What [`Snapshot::update_flags`] did to a message.
+pub enum FlagUpdate {
+	/// The message holds the set `next` returned. `changed` tells whether that
+	/// set differs from the one the disk held before.
+	Stored { changed: bool },
+	/// The message changed after the `unchanged_since` mod-sequence, so its
+	/// flags were left as they are.
+	Modified,
+}
+
+impl FlagUpdate {
+	/// Whether the update replaced the flags the disk held.
+	pub fn changed(&self) -> bool {
+		matches!(self, Self::Stored { changed: true })
+	}
+}
+
+/// The most messages a command may name with each flag sidecar synced on its
+/// own. A command that names more stages every sidecar and syncs the mailbox
+/// once, see [`Snapshot::begin_flag_batch`].
+pub const FLAG_SYNC_EACH_MAX: usize = 16;
+
+/// The flag sidecars of a command over many messages: staged, and renamed into
+/// place by [`Snapshot::end_flag_batch`]. The mailbox lock is held from
+/// [`Snapshot::begin_flag_batch`] until then, so no other writer changes the
+/// flags of the mailbox meanwhile.
+#[derive(Debug)]
+pub(super) struct FlagBatch {
+	_lock: std::fs::File,
+	staged: Vec<super::flags::StagedFlags>,
+	/// The messages the batch has staged a change for: their flags on disk are
+	/// the ones the batch holds, until it is closed.
+	touched: HashSet<uuid::Uuid>,
+}
+
+#[cfg(test)]
+thread_local! {
+	/// Test hook: the mailbox name of every snapshot this thread has opened, in order.
+	pub(crate) static OPENED: std::cell::RefCell<Vec<String>> =
+		const { std::cell::RefCell::new(Vec::new()) };
 }
 
 impl Snapshot {
@@ -57,6 +102,8 @@ impl Snapshot {
 		retention_days: u64,
 		now: u64,
 	) -> std::io::Result<Snapshot> {
+		#[cfg(test)]
+		OPENED.with(|opened| opened.borrow_mut().push(mailbox.to_string()));
 		let _warnings = crate::util::fs_walk::warning_scope();
 		let account_name = AccountName::new(account)?;
 		let account_dir = super::mailbox::mailbox_dir(data_dir, account_name.as_str(), mailbox)
@@ -92,6 +139,7 @@ impl Snapshot {
 				crypto: crypto.clone(),
 				retention_days,
 				now,
+				flag_batch: None,
 				#[cfg(test)]
 				loaded_from_index: true,
 			});
@@ -108,7 +156,11 @@ impl Snapshot {
 		// open — the snapshot already succeeded from the scan, which is
 		// canonical.
 		if guard.is_some() {
-			let _ = super::index::write(data_dir, &account_dir, generation, &scanned);
+			// The index write ends in two syncs, so it hands the runtime
+			// worker over.
+			let _ = crate::util::blocking::may_block(|| {
+				super::index::write(data_dir, &account_dir, generation, &scanned)
+			});
 		}
 		drop(guard);
 		Ok(Snapshot {
@@ -122,6 +174,7 @@ impl Snapshot {
 			crypto: crypto.clone(),
 			retention_days,
 			now,
+			flag_batch: None,
 			#[cfg(test)]
 			loaded_from_index: false,
 		})
@@ -181,6 +234,7 @@ impl Snapshot {
 			crypto: crate::storage::MessageCrypto::disabled(),
 			retention_days: 0,
 			now: 0,
+			flag_batch: None,
 			#[cfg(test)]
 			loaded_from_index: false,
 		}
@@ -247,6 +301,15 @@ impl Snapshot {
 		message_file(&self.account_dir, message.id(), MessageExt::Eml)
 	}
 
+	/// Index into `messages` of the message at the 1-based `sequence`.
+	fn index_of(&self, sequence: u32) -> std::io::Result<usize> {
+		usize::try_from(sequence)
+			.ok()
+			.and_then(|s| s.checked_sub(1))
+			.filter(|index| *index < self.messages.len())
+			.ok_or_else(|| std::io::Error::other("no such message"))
+	}
+
 	/// Replace the flags of the message at `sequence` (1-based), persisting
 	/// crash-safely. Returns the new flag set.
 	pub fn store_flags(
@@ -254,19 +317,31 @@ impl Snapshot {
 		sequence: u32,
 		flags: Vec<super::mailbox::Flag>,
 	) -> std::io::Result<&[super::mailbox::Flag]> {
-		let index = usize::try_from(sequence)
-			.ok()
-			.and_then(|s| s.checked_sub(1))
-			.filter(|index| *index < self.messages.len())
-			.ok_or_else(|| std::io::Error::other("no such message"))?;
-		// A STORE that does not change the flag set must not touch the disk or
-		// advance the mod-sequence (RFC 7162: only an actual change bumps MODSEQ).
-		// Skipping the sidecar rewrite + two counter writes removes the
-		// write-amplification of the common "re-mark \Seen" pattern.
-		if super::flags::flags_equal(&self.messages[index].flags, &flags) {
-			return Ok(&self.messages[index].flags);
-		}
+		let index = self.index_of(sequence)?;
+		// The change is judged against the flags on disk, which another session
+		// may have set since this snapshot was read. `update_flags` writes
+		// nothing and advances no mod-sequence when they already equal `flags`
+		// (RFC 7162: only an actual change bumps MODSEQ).
+		self.update_flags(sequence, None, |_| flags)?;
+		Ok(&self.messages[index].flags)
+	}
+
+	/// Change the flags of the message at `sequence` (1-based) from the flags
+	/// on disk. `next` receives the set the sidecar holds while the mailbox
+	/// lock is taken, and its result replaces that set, so a flag another
+	/// session set or cleared since this snapshot was read is kept unless
+	/// `next` decides otherwise. With `unchanged_since`, the change is refused
+	/// when the message's mod-sequence on disk is past it, judged under the
+	/// same lock.
+	pub fn update_flags(
+		&mut self,
+		sequence: u32,
+		unchanged_since: Option<u64>,
+		next: impl FnOnce(&[super::mailbox::Flag]) -> Vec<super::mailbox::Flag>,
+	) -> std::io::Result<FlagUpdate> {
+		let index = self.index_of(sequence)?;
 		let id = self.messages[index].id;
+		let data_dir = self.account_root.data_dir();
 		// The mod-sequence is reserved and stamped before the flags change, so a
 		// failure to take the lock or to write the stamp leaves the flags as they
 		// were. A failure of the flag write after that leaves a stamp one step
@@ -277,27 +352,110 @@ impl Snapshot {
 		// generation that `open` stamps its index with is the counter, and the
 		// flags are not part of it: an `open` that read the new counter before
 		// the new flags would publish an index no later STORE can invalidate.
-		let modseq = {
-			let data_dir = self.account_root.data_dir();
-			let _guard = super::modseq::lock(data_dir, &self.account_dir)?;
-			let modseq = super::modseq::next_counter_locked(data_dir, &self.account_dir)?;
-			super::modseq::write_message(data_dir, &self.account_dir, id, modseq)?;
-			#[cfg(test)]
-			run_after_stamp();
-			super::flags::write_flags(&self.account_dir, id, &flags)?;
-			modseq
+		let (before, flags, modseq) = {
+			// A batch of flag changes holds the lock already, from `begin_flag_batch`.
+			let _guard = if self.flag_batch.is_none() {
+				// The wait for the lock hands the runtime worker over.
+				Some(crate::util::blocking::may_block(|| {
+					super::modseq::lock(data_dir, &self.account_dir)
+				})?)
+			} else {
+				None
+			};
+			// A message the open batch already changed holds the flags the batch
+			// staged for it, which are not on disk yet.
+			let before = if self
+				.flag_batch
+				.as_ref()
+				.is_some_and(|batch| batch.touched.contains(&id))
+			{
+				self.messages[index].flags.clone()
+			} else {
+				super::flags::read_flags_checked(data_dir, &self.account_dir, id)?
+			};
+			let current = super::modseq::read_message(data_dir, &self.account_dir, id);
+			if unchanged_since.is_some_and(|since| current > since) {
+				return Ok(FlagUpdate::Modified);
+			}
+			let flags = next(before.as_slice());
+			if super::flags::flags_equal(&before, &flags) {
+				(before, flags, current)
+			} else {
+				// A batch syncs its stamps with its sidecars, in end_flag_batch.
+				let durability = if self.flag_batch.is_some() {
+					Durability::Deferred
+				} else {
+					Durability::Each
+				};
+				let modseq =
+					super::modseq::next_counter_locked(data_dir, &self.account_dir, durability)?;
+				super::modseq::write_message(data_dir, &self.account_dir, id, modseq, durability)?;
+				#[cfg(test)]
+				run_after_stamp();
+				match self.flag_batch.as_mut() {
+					Some(batch) => {
+						batch.staged.push(super::flags::stage_flags(
+							&self.account_dir,
+							id,
+							&flags,
+						)?);
+						batch.touched.insert(id);
+					}
+					None => super::flags::write_flags(&self.account_dir, id, &flags)?,
+				}
+				(before, flags, modseq)
+			}
 		};
+		let changed = !super::flags::flags_equal(&before, &flags);
 		self.highest_modseq = self.highest_modseq.max(modseq);
-		let seen = super::mailbox::Flag::Seen;
-		let unread_changed = self.messages[index].flags.contains(&seen) != flags.contains(&seen);
 		self.messages[index].flags = flags;
 		self.messages[index].modseq = modseq;
+		if !changed {
+			return Ok(FlagUpdate::Stored { changed });
+		}
+		let seen = super::mailbox::Flag::Seen;
+		let unread_changed = before.contains(&seen) != self.messages[index].flags.contains(&seen);
 		let mut changes = vec![Change::email(Op::Updated, id)];
 		if unread_changed {
 			changes.push(Change::mailbox(Op::Updated, &self.mailbox));
 		}
 		super::changelog::note(self.account_root.as_path(), &changes);
-		Ok(&self.messages[index].flags)
+		Ok(FlagUpdate::Stored { changed })
+	}
+
+	/// Open a batch of flag changes for a command over many messages. The
+	/// mailbox lock is taken here and held until [`Self::end_flag_batch`]; the
+	/// flag sidecars the changes stage are synced and renamed into place there,
+	/// with one sync of the mailbox.
+	pub fn begin_flag_batch(&mut self) -> std::io::Result<()> {
+		// A second batch would replace the first and drop its staged sidecars.
+		if self.flag_batch.is_some() {
+			return Err(std::io::Error::other("a flag batch is already open"));
+		}
+		let lock = crate::util::blocking::may_block(|| {
+			super::modseq::lock(self.account_root.data_dir(), &self.account_dir)
+		})?;
+		super::flags::remove_stale_staged(self.account_root.data_dir(), &self.account_dir);
+		self.flag_batch = Some(Box::new(FlagBatch {
+			_lock: lock,
+			staged: Vec::new(),
+			touched: HashSet::new(),
+		}));
+		Ok(())
+	}
+
+	/// Close the batch [`Self::begin_flag_batch`] opened: the staged sidecars are
+	/// made durable and renamed into place, and the mailbox lock is released.
+	/// Without an open batch this does nothing.
+	pub fn end_flag_batch(&mut self) -> std::io::Result<()> {
+		let Some(batch) = self.flag_batch.take() else {
+			return Ok(());
+		};
+		super::flags::commit_staged(
+			self.account_root.data_dir(),
+			&self.account_dir,
+			&batch.staged,
+		)
 	}
 
 	/// Re-read the flags and mod-sequence of the message at `sequence` from
@@ -336,143 +494,6 @@ impl Snapshot {
 			if let Some(old) = told.get(&message.uid) {
 				message.flags.clone_from(&old.flags);
 				message.modseq = old.modseq;
-			}
-		}
-	}
-
-	/// Remove one message (file + sidecar) by sequence number.
-	pub fn remove_at(&mut self, sequence: u32) -> std::io::Result<()> {
-		let index = usize::try_from(sequence)
-			.ok()
-			.and_then(|s| s.checked_sub(1))
-			.filter(|index| *index < self.messages.len())
-			.ok_or_else(|| std::io::Error::other("no such message"))?;
-		let uid = self.messages[index].uid;
-		self.take_where(|message| message.uid == uid);
-		super::vanished::record_advancing(self.account_root.data_dir(), &self.account_dir, &[uid]);
-		Ok(())
-	}
-
-	/// Remove every `\Deleted` message. Returns the expunged sequence numbers
-	/// in emission order (each valid at the moment it is sent).
-	pub fn expunge(&mut self) -> std::io::Result<Vec<u32>> {
-		self.expunge_where(|_| true)
-	}
-
-	/// Expunge only `\Deleted` messages whose UID is in `uids` (UID EXPUNGE,
-	/// RFC 4315).
-	pub fn expunge_uids(&mut self, uids: &[u32]) -> std::io::Result<Vec<u32>> {
-		let uids: HashSet<u32> = uids.iter().copied().collect();
-		self.expunge_where(|uid| uids.contains(&uid))
-	}
-
-	/// Remove the messages whose UID is in `uids`, regardless of the
-	/// `\Deleted` flag. Used by REPLACE (RFC 8508), which must take
-	/// ownership of a specific message by UID; the client has not had
-	/// a chance to set `\Deleted` on the replacement target. Returns
-	/// the sequence numbers that were removed, in increasing order.
-	pub fn remove_uids(&mut self, uids: &[u32]) -> std::io::Result<Vec<u32>> {
-		let wanted: HashSet<u32> = uids.iter().copied().collect();
-		let removed = self.take_where(|message| wanted.contains(&message.uid));
-		if !removed.is_empty() {
-			super::vanished::record_advancing(
-				self.account_root.data_dir(),
-				&self.account_dir,
-				uids,
-			);
-		}
-		Ok(removed.into_iter().map(|(sequence, _)| sequence).collect())
-	}
-
-	/// Expunge every `\Deleted` message whose UID passes `keep`, logging the
-	/// vanished UIDs for QRESYNC.
-	fn expunge_where(&mut self, keep: impl Fn(u32) -> bool) -> std::io::Result<Vec<u32>> {
-		let removed = self.take_where(|message| {
-			message.flags.contains(&super::mailbox::Flag::Deleted) && keep(message.uid)
-		});
-		let vanished: Vec<u32> = removed.iter().map(|(_, uid)| *uid).collect();
-		super::vanished::record_advancing(
-			self.account_root.data_dir(),
-			&self.account_dir,
-			&vanished,
-		);
-		Ok(removed.into_iter().map(|(sequence, _)| sequence).collect())
-	}
-
-	/// Take every message `doomed` selects out of the snapshot in a single
-	/// pass, removing its files, and return `(sequence, uid)` for each. The
-	/// sequence is the one valid when that removal is announced: removing an
-	/// earlier message has already renumbered the ones after it.
-	fn take_where(
-		&mut self,
-		mut doomed: impl FnMut(&super::mailbox::MessageRef) -> bool,
-	) -> Vec<(u32, u32)> {
-		let mut messages = std::mem::take(&mut self.messages);
-		let mut taken = Vec::new();
-		let mut changes = Vec::new();
-		let mut position = 0usize;
-		messages.retain(|message| {
-			let hit = doomed(message);
-			if hit {
-				self.remove_files(message.id);
-				let sequence = u32::try_from(position + 1 - taken.len()).unwrap_or(u32::MAX);
-				taken.push((sequence, message.uid));
-				changes.push(Change::email(Op::Destroyed, message.id));
-			}
-			position += 1;
-			!hit
-		});
-		self.messages = messages;
-		if !changes.is_empty() {
-			changes.push(Change::mailbox(Op::Updated, &self.mailbox));
-			super::changelog::note(self.account_root.as_path(), &changes);
-		}
-		taken
-	}
-
-	/// Remove a message's `.eml` and its `.flags`/`.uid` sidecars.
-	///
-	/// When retention is configured, the files are **moved** into the
-	/// account's archive directory instead of deleted, and a `<id>.deleted`
-	/// sidecar records when and from which mailbox they came. The original
-	/// `flags` and `uid` sidecars move with the message so a restore can
-	/// rebuild the same on-disk state without round-tripping through the
-	/// mailstore. When archiving fails the files are **left where they are**
-	/// and the error is logged: retention is a promise that the mail can be
-	/// recovered for that long, and deleting it because the archive was
-	/// briefly unwritable breaks exactly the promise the setting makes.
-	fn remove_files(&self, id: uuid::Uuid) {
-		if self.retention_days > 0 {
-			match super::archive::archive_message(
-				&self.account_root,
-				&self.account_dir,
-				&self.mailbox,
-				id,
-				self.now,
-			) {
-				Ok(()) => return,
-				Err(error) => {
-					tracing::error!(
-						%error,
-						account_root = %crate::log_id::path(self.account_root.as_path()),
-						mailbox = %self.mailbox,
-						"could not archive an expunged message; leaving it on disk",
-					);
-					return;
-				}
-			}
-		}
-		for ext in [
-			MessageExt::Eml,
-			MessageExt::Flags,
-			MessageExt::Uid,
-			MessageExt::Zone,
-		] {
-			if let Ok(path) = message_file(&self.account_dir, id, ext) {
-				let _ = crate::util::fs_walk::rooted_write::remove_file(
-					self.account_root.data_dir(),
-					&path,
-				);
 			}
 		}
 	}

@@ -29,12 +29,12 @@ pub(super) fn parse(raw: &[u8]) -> ParsedMessage<'_> {
 	// message root and a multipart edge, which are two levels of the
 	// reader's, hence twice the budget plus the root. Without the bound a message nested
 	// a hundred thousand `message/rfc822` deep takes about a minute to parse
-	// (the cost grows with the square of the depth). The part count stays
-	// unbounded as in 0.11: cutting it would hide attachments from the scan,
-	// and a flat message with 200 000 parts parses in under a second.
+	// (the cost grows with the square of the depth). Past `MAX_PARTS` the
+	// parser stops, which bounds the structure; the rest of a multipart cut
+	// after some of its parts is not listed (see docs/api.md).
 	let parsed = MessageParser::default()
 		.max_depth(2 * MAX_DEPTH + 2)
-		.max_parts(usize::MAX)
+		.max_parts(crate::util::mail_parser::MAX_PARTS)
 		.parse(raw);
 	let fallback = parsed.is_none();
 	ParsedMessage {
@@ -122,6 +122,48 @@ mod tests {
 	use super::*;
 	use crate::imap::command::{FetchSection, SectionKind};
 	use base64::Engine;
+
+	/// A flat message of a hundred thousand empty parts is parsed into at most
+	/// the part cap, so BODYSTRUCTURE and ENVELOPE hold a bounded tree.
+	#[test]
+	fn parse_materialises_at_most_the_part_cap() {
+		let mut raw = String::from("Content-Type: multipart/mixed; boundary=b\r\n\r\n");
+		for _ in 0..100_000 {
+			raw.push_str("--b\r\n\r\n\r\n");
+		}
+		raw.push_str("--b--\r\n");
+		let parsed = parse(raw.as_bytes());
+		assert!(
+			parsed.message.parts().len() <= crate::util::mail_parser::MAX_PARTS,
+			"parsed {} parts",
+			parsed.message.parts().len()
+		);
+	}
+
+	/// The part that holds the rest of a message past the part cap is raw
+	/// MIME for BINARY too, so its quoted-printable tail is not decoded.
+	#[test]
+	fn a_binary_holder_past_the_part_cap_is_not_transfer_decoded() {
+		use mail_parser::PartFlags;
+		let mut raw = String::from("Content-Type: multipart/mixed; boundary=b\r\n\r\n");
+		for _ in 0..9_998 {
+			raw.push_str("--b\r\n\r\n\r\n");
+		}
+		raw.push_str(
+			"--b\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nqp=\r\nbody  \r\nend\r\n",
+		);
+		// A part past the cap, so that the parser stops at the one before.
+		raw.push_str("--b\r\n\r\nafter\r\n--b--\r\n");
+		let parsed = parse(raw.as_bytes());
+		let part = parsed.part(9_999).expect("the holder");
+		assert!(part.flags().contains(PartFlags::LIMIT_REACHED));
+		let octets = section::decoded(&parsed, &part).expect("the holder decodes");
+		let start = raw.find("qp=").expect("the holder body");
+		assert!(
+			octets == raw.as_bytes()[start..],
+			"BINARY of the holder is its raw octets to the end of the message"
+		);
+	}
 
 	/// A message that nests `message/rfc822` a hundred thousand levels deep
 	/// is parsed, rendered and dropped on a stack far smaller than a

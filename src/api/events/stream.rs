@@ -96,7 +96,7 @@ impl Events {
 	}
 
 	/// Whether the credential that opened the stream still holds: the key is
-	/// still there, unchanged, unexpired and with the `read` scope.
+	/// still there, unchanged, unexpired and with the `manage:read` scope.
 	fn still_allowed(&self) -> bool {
 		crate::api::jmap::websocket::credential_still_valid(
 			&self.state,
