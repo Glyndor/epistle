@@ -9,6 +9,7 @@ pub(super) mod interp_limits;
 pub(super) mod interp_mailbox;
 pub(super) mod interp_redirects;
 pub(super) mod interp_sender;
+pub(super) mod interp_vacation;
 pub(super) mod interp_window;
 pub(super) mod memory;
 pub(super) mod parser;

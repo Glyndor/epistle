@@ -26,6 +26,19 @@ fn only_the_five_kept_fields_are_copied_and_the_body_follows() {
 }
 
 #[test]
+fn a_kept_field_given_twice_is_not_an_entity() {
+	assert!(parse("Content-Type: text/plain\r\ncontent-type: text/html\r\n\r\nbody").is_none());
+}
+
+#[test]
+fn a_field_not_kept_may_repeat() {
+	let entity = parse("X-Other: a\r\nX-Other: b\r\nContent-Type: text/html\r\n\r\n<p>Away</p>")
+		.expect("an entity");
+	assert_eq!(entity.headers, vec!["Content-Type: text/html".to_string()]);
+	assert_eq!(entity.body, "<p>Away</p>");
+}
+
+#[test]
 fn a_folded_field_is_one_line() {
 	let entity = parse("Content-Type: multipart/alternative;\r\n boundary=\"x\"\r\n\r\nbody")
 		.expect("an entity");
@@ -104,4 +117,26 @@ fn a_body_line_over_998_octets_is_plain_text_and_the_reply_folds_it() {
 		.expect("the reason's header block");
 	let body = body.replace("=\r\n", "");
 	assert_eq!(body.matches('a').count(), 2000, "{text}");
+}
+
+#[test]
+fn a_from_address_with_a_line_break_cannot_add_a_header() {
+	let vacation = Vacation {
+		reason: "I am away.",
+		subject: None,
+		from: Some("bob@example.net\r\nBcc: x@example.org"),
+		from_name: None,
+		user_address: "alice@example.org",
+		html_body: None,
+		entity_headers: None,
+	};
+	let reply = build_response(
+		&vacation,
+		"carol@example.net",
+		&Original::default(),
+		UNIX_EPOCH,
+	)
+	.expect("a reply");
+	let text = String::from_utf8(reply.data).expect("utf-8");
+	assert!(!text.lines().any(|line| line.starts_with("Bcc:")), "{text}");
 }

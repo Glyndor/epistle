@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::ast::{Argument, Command};
 use super::compare::takes_argument;
+use super::vacation::entity::Expanded;
 use super::vars::modifiers;
 
 /// The most forwards one run of a script may ask for (`maxNumberRedirects`).
@@ -188,10 +189,11 @@ fn run(
 		}
 		match command {
 			Command::Action { name, args } => {
-				// `set` expands its own value. Other actions expand per argument
-				// (see `expand_action_args`).
-				let expanded =
-					(name.as_str() != "set").then(|| expand_action_args(name, args, vars));
+				// `set` expands its own value. `vacation` expands its parts after
+				// the `:mime` parse (see `parse_vacation`). Other actions expand per
+				// argument (see `expand_action_args`).
+				let expanded = (name.as_str() != "set" && name.as_str() != "vacation")
+					.then(|| expand_action_args(name, args, vars));
 				let args: &[Argument] = expanded.as_deref().unwrap_or(args.as_slice());
 				if vars.exhausted() {
 					return true;
@@ -253,7 +255,11 @@ fn run(
 						if vars.pattern_over_caps() {
 							outcome.keep = true;
 						} else {
-							outcome.vacation = parse_vacation(args);
+							let request = parse_vacation(args, vars);
+							if vars.exhausted() {
+								return true;
+							}
+							outcome.vacation = request;
 						}
 					}
 					"fileinto" => {
@@ -366,8 +372,10 @@ fn run(
 }
 
 /// `:subject`, `:from`, `:mime` (others ignored) and the positional reason
-/// string.
-fn parse_vacation(args: &[Argument]) -> Option<VacationRequest> {
+/// string. The `:mime` reason is parsed as written, before any expansion: a
+/// reason that is an entity only after expansion stays plain text. Each text
+/// is expanded once, and only in a script that uses variables.
+fn parse_vacation(args: &[Argument], vars: &mut Env) -> Option<VacationRequest> {
 	let mut request = VacationRequest {
 		days: 7,
 		..VacationRequest::default()
@@ -405,15 +413,30 @@ fn parse_vacation(args: &[Argument]) -> Option<VacationRequest> {
 		}
 	}
 	let reason = reason?;
-	let entity = mime
+	let expanding = vars.uses_variables();
+	request.subject = request.subject.map(|text| expand_if(text, expanding, vars));
+	request.from = request.from.map(|text| expand_if(text, expanding, vars));
+	let parsed = mime
 		.then(|| super::vacation::entity::parse(&reason))
 		.flatten();
-	let reason = entity.as_ref().map_or(reason, |entity| entity.body.clone());
+	let (reason, entity) = match parsed {
+		Some(entity) if expanding => match super::vacation::entity::expand(&entity, vars) {
+			Expanded::Entity(entity) => (entity.body.clone(), Some(entity)),
+			Expanded::Plain(text) => (text, None),
+		},
+		Some(entity) => (entity.body.clone(), Some(entity)),
+		None => (expand_if(reason, expanding, vars), None),
+	};
 	Some(VacationRequest {
 		reason,
 		entity,
 		..request
 	})
+}
+
+/// `text` expanded when the script uses variables, else as written.
+fn expand_if(text: String, expanding: bool, vars: &mut Env) -> String {
+	if expanding { vars.expand(&text) } else { text }
 }
 
 /// The most different IMAP flags a run puts on a message.
