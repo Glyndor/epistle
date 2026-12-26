@@ -36,7 +36,8 @@ pub(super) fn pop3s(
 		.with_max_connections(max_conn)
 		.with_max_connections_per_ip(limits.per_ip)
 		.with_preauth_timeout(limits.preauth_timeout)
-		.with_per_account_counter(Arc::clone(&limits.per_account_counter));
+		.with_per_account_counter(Arc::clone(&limits.per_account_counter))
+		.with_retention_days(limits.retention_days);
 	let server = Arc::new(server);
 	Ok(Box::pin(server.serve(listener)))
 }

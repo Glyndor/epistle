@@ -2,6 +2,7 @@
 
 use super::ast::{Argument, Branch, Command, Conditional, Test};
 use super::lexer::Token;
+use super::support;
 
 /// Maximum nesting depth of blocks / test lists the parser will accept.
 /// RFC 5228 does not set a limit but a malicious or buggy script can
@@ -36,10 +37,20 @@ pub fn parse(tokens: &[Token]) -> Result<Vec<Command>, ParseError> {
 /// [`parse`], and on failure the index of the token the parser stopped at,
 /// so the caller can say where the script went wrong.
 pub fn parse_located(tokens: &[Token]) -> Result<Vec<Command>, (ParseError, usize)> {
+	parse_checked(tokens).map(|(commands, _)| commands)
+}
+
+/// [`parse_located`], and also the index of the first command, test or tag
+/// the interpreter does not run (see `support`). Such a script still parses:
+/// it is refused when it is stored, and a stored one keeps its messages.
+pub fn parse_checked(
+	tokens: &[Token],
+) -> Result<(Vec<Command>, Option<usize>), (ParseError, usize)> {
 	let mut parser = Parser {
 		tokens,
 		pos: 0,
 		depth: 0,
+		unsupported: None,
 	};
 	let last = tokens.len().saturating_sub(1);
 	let commands = parser.commands(false).map_err(|error| {
@@ -57,7 +68,7 @@ pub fn parse_located(tokens: &[Token]) -> Result<Vec<Command>, (ParseError, usiz
 			parser.pos,
 		));
 	}
-	Ok(commands)
+	Ok((commands, parser.unsupported))
 }
 
 struct Parser<'a> {
@@ -67,11 +78,39 @@ struct Parser<'a> {
 	/// (`commands(in_block=true)`) or a test list, decremented when
 	/// leaving it.
 	depth: usize,
+	/// The index of the first token that names or tags something the
+	/// interpreter does not run.
+	unsupported: Option<usize>,
 }
 
 impl Parser<'_> {
 	fn peek(&self) -> Option<&Token> {
 		self.tokens.get(self.pos)
+	}
+
+	/// Note the token at `at` as unsupported, unless an earlier one was.
+	fn note_unsupported(&mut self, at: usize) {
+		if self.unsupported.is_none() {
+			self.unsupported = Some(at);
+		}
+	}
+
+	/// Note the `:comparator` tag at `tag_at` as unsupported when its name is
+	/// missing, and the name as unsupported when it is not one the interpreter
+	/// runs.
+	fn check_comparator(&mut self, tag_at: usize) {
+		let name_at = tag_at + 1;
+		let named = match self.tokens.get(name_at) {
+			Some(Token::QuotedString(name) | Token::MultiLine(name)) => {
+				Some(support::comparator_supported(name))
+			}
+			_ => None,
+		};
+		match named {
+			Some(true) => {}
+			Some(false) => self.note_unsupported(name_at),
+			None => self.note_unsupported(tag_at),
+		}
 	}
 
 	fn next(&mut self) -> Result<&Token, ParseError> {
@@ -126,12 +165,16 @@ impl Parser<'_> {
 	}
 
 	fn command(&mut self) -> Result<Command, ParseError> {
+		let at = self.pos;
 		let name = self.identifier()?;
 		if name == "if" {
 			return Ok(Command::If(self.conditional()?));
 		}
+		if !support::known_action(&name) {
+			self.note_unsupported(at);
+		}
 		// An action: arguments terminated by a semicolon.
-		let args = self.arguments()?;
+		let args = self.arguments(&name)?;
 		self.eat(&Token::Semicolon, "';' after action")?;
 		Ok(Command::Action { name, args })
 	}
@@ -169,7 +212,11 @@ impl Parser<'_> {
 	}
 
 	fn test(&mut self) -> Result<Test, ParseError> {
+		let at = self.pos;
 		let name = self.identifier()?;
+		if !support::known_test(&name) {
+			self.note_unsupported(at);
+		}
 		match name.as_str() {
 			"allof" | "anyof" => {
 				self.eat(&Token::ParenOpen, "'(' after test list")?;
@@ -194,7 +241,7 @@ impl Parser<'_> {
 				})
 			}
 			_ => {
-				let args = self.arguments()?;
+				let args = self.arguments(&name)?;
 				Ok(Test {
 					name,
 					args,
@@ -215,13 +262,21 @@ impl Parser<'_> {
 		Ok(tests)
 	}
 
-	/// Collect arguments while the next token can begin one.
-	fn arguments(&mut self) -> Result<Vec<Argument>, ParseError> {
+	/// Collect the arguments of the action or test `owner` while the next
+	/// token can begin one.
+	fn arguments(&mut self, owner: &str) -> Result<Vec<Argument>, ParseError> {
 		let mut args = Vec::new();
 		loop {
 			match self.peek() {
 				Some(Token::Tag(name)) => {
-					args.push(Argument::Tag(name.clone()));
+					let tag = name.clone();
+					if !support::tag_supported(owner, &tag) {
+						self.note_unsupported(self.pos);
+					}
+					if tag == "comparator" {
+						self.check_comparator(self.pos);
+					}
+					args.push(Argument::Tag(tag));
 					self.pos += 1;
 				}
 				Some(Token::Number(value)) => {

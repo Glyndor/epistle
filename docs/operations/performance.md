@@ -47,11 +47,17 @@ mailbox mod-sequence counter and writes the per-message mod-sequence sidecar:
 three disk operations, which a change that changes nothing does not need.
 `store_flags` compares the requested flag set against the current one
 (order- and duplicate-independent) and, when they match, returns the existing
-flags immediately — no disk I/O, no counter advance.
+flags immediately — no disk I/O, no counter advance. The STORE command does not
+take that shortcut: it applies `+FLAGS`, `-FLAGS` and `FLAGS` through
+`Snapshot::update_flags`, which takes the mailbox lock and reads the sidecar
+under it, so that a flag another session set in the meantime is kept. Each
+selected message is therefore locked and read again, even when the result is
+unchanged; only the write and the counter advance are skipped for an unchanged
+result.
 
-This is not only cheaper but **more correct**: RFC 7162 says a STORE that does
-not change the flags must not advance the mod-sequence. A STORE that
-genuinely changes flags still writes and advances the mod-sequence.
+The shortcut in `store_flags` is cheaper and **more correct**: RFC 7162 says a
+STORE that does not change the flags must not advance the mod-sequence. A STORE
+that genuinely changes flags still writes and advances the mod-sequence.
 
 **Durability is preserved** because the skipped writes only ever applied to a
 state that already equals the requested one — there is nothing to make durable.

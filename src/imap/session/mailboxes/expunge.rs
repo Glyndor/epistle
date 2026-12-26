@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use super::super::super::command::SequenceSet;
 use super::super::commands::codes::uid_set;
-use super::super::mailbox::Flag;
+use super::super::mailbox::{Flag, Snapshot};
 use super::super::state::State;
 use super::super::{Output, Session};
 
@@ -30,7 +30,8 @@ impl Session {
 			.collect();
 		match snapshot.expunge() {
 			Ok(expunged) => {
-				let response = expunge_response(uidonly, &expunged, &deleted_uids);
+				let vanished = removed_among(snapshot, &deleted_uids);
+				let response = expunge_response(uidonly, &expunged, &vanished);
 				Output::text(format!("{response}{tag} OK EXPUNGE completed\r\n"))
 			}
 			Err(_) => Output::text(format!("{tag} NO [SERVERBUG] EXPUNGE failed\r\n")),
@@ -79,7 +80,8 @@ impl Session {
 			.collect();
 		match snapshot.expunge_uids(&uids) {
 			Ok(expunged) => {
-				let response = expunge_response(uidonly, &expunged, &deleted_uids);
+				let vanished = removed_among(snapshot, &deleted_uids);
+				let response = expunge_response(uidonly, &expunged, &vanished);
 				Output::text(format!("{response}{tag} OK EXPUNGE completed\r\n"))
 			}
 			Err(_) => Output::text(format!("{tag} NO [SERVERBUG] EXPUNGE failed\r\n")),
@@ -87,14 +89,26 @@ impl Session {
 	}
 }
 
+/// The UIDs of `candidates` that `snapshot` no longer holds: the messages an
+/// expunge removed. A candidate another session undeleted stays and is not
+/// among them.
+fn removed_among(snapshot: &Snapshot, candidates: &[u32]) -> Vec<u32> {
+	let kept: HashSet<u32> = snapshot.messages().map(|message| message.uid).collect();
+	candidates
+		.iter()
+		.copied()
+		.filter(|uid| !kept.contains(uid))
+		.collect()
+}
+
 /// Build the untagged expunge output: per-message `EXPUNGE` lines normally, or
 /// a single `VANISHED` with the removed UIDs under UIDONLY (RFC 9586).
-fn expunge_response(uidonly: bool, expunged: &[u32], deleted_uids: &[u32]) -> String {
+fn expunge_response(uidonly: bool, expunged: &[u32], vanished: &[u32]) -> String {
 	if uidonly {
-		if deleted_uids.is_empty() {
+		if vanished.is_empty() {
 			return String::new();
 		}
-		return format!("* VANISHED {}\r\n", uid_set(deleted_uids));
+		return format!("* VANISHED {}\r\n", uid_set(vanished));
 	}
 	expunged
 		.iter()

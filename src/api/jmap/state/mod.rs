@@ -19,13 +19,21 @@ use super::super::state::ApiState;
 use super::fold::{Outcome, fold};
 use crate::imap::changelog::{self, Entry, Object, Position, SinceError};
 
+mod threads;
+
+pub(super) use threads::thread_get;
+
 /// The type a state string belongs to; a state of one type is refused by
 /// another type's `/changes`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
-	Email = 1,
+	// 1 was the state of the emails whose `threadId` was their own id: it is
+	// refused, so a client fetches them again.
+	Email = 5,
 	Mailbox = 2,
-	Thread = 3,
+	// 3 was the state of the threads that were one per email: it is refused,
+	// so a client fetches them again.
+	Thread = 4,
 }
 
 /// A decoded state string.
@@ -41,7 +49,7 @@ const PAYLOAD_LEN: usize = 1 + 16 + 8;
 
 /// The bytes of a state minted while the epoch was a 64-bit number: the type,
 /// the number, the position. Still read, as the epoch `changelog::legacy_epoch`
-/// names, so a client's state survives the upgrade.
+/// names, so a client's state of a kind that is still in use survives.
 const LEGACY_PAYLOAD_LEN: usize = 1 + 8 + 8;
 
 impl State {
@@ -140,6 +148,28 @@ pub(super) fn admitted_account(
 	Ok(view.name)
 }
 
+/// The `ifInState` argument of a `/set` call (RFC 8620 section 5.3): `None`
+/// when it is absent or null, the state it names otherwise. Any other value is
+/// `invalidArguments`.
+pub(super) fn if_in_state<'a>(args: &'a Value, call_id: &str) -> Result<Option<&'a str>, Value> {
+	state_argument(args, "ifInState", call_id)
+}
+
+/// A state argument of a method, such as `ifFromInState` or `ifInState`, by its
+/// name: `None` when it is absent or null, the state it names otherwise. Any
+/// other value is `invalidArguments`.
+pub(super) fn state_argument<'a>(
+	args: &'a Value,
+	name: &str,
+	call_id: &str,
+) -> Result<Option<&'a str>, Value> {
+	match args.get(name) {
+		None | Some(Value::Null) => Ok(None),
+		Some(Value::String(state)) => Ok(Some(state.as_str())),
+		Some(_) => Err(error("invalidArguments", call_id)),
+	}
+}
+
 /// `maxChanges`: absent or null means no limit; anything but a positive
 /// integer is `invalidArguments` (RFC 8620 section 5.2).
 pub(super) fn max_changes(args: &Value, call_id: &str) -> Result<Option<usize>, Value> {
@@ -208,13 +238,13 @@ fn changes_reply(
 	// A missing state is one the server cannot answer from either.
 	let since_value = args.get("sinceState").and_then(Value::as_str).unwrap_or("");
 	let (since, position, entries) = entries_since(state, &account, since_value, kind, call_id)?;
-	let folded = fold(
-		&entries,
-		object,
-		max,
-		kind == Kind::Thread,
-		position.current,
-	);
+	// The journal records emails; a thread changes as its emails come and go.
+	let entries = if kind == Kind::Thread {
+		threads::entries(state, &account, &entries).map_err(|reason| error(reason, call_id))?
+	} else {
+		entries
+	};
+	let folded = fold(&entries, object, max, false, position.current);
 	let new_state = State {
 		position: folded.through,
 		..since

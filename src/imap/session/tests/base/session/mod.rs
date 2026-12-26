@@ -65,3 +65,5 @@ mod unicode;
 
 #[cfg(test)]
 mod misc_mailbox_status;
+
+mod move_removal;

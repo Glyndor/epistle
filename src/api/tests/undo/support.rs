@@ -206,6 +206,8 @@ pub(super) fn released(
 			no_dsn: Vec::new(),
 		},
 		submission: crate::smtp::sink::Submission::default(),
+		served: Vec::new(),
+		attempts: 0,
 	};
 	store.hold(&held).expect("hold");
 	let pending = store.due(10).expect("due").remove(0);

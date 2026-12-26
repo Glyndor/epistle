@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use super::super::DIR_MODE;
 use super::super::{Suppressed, SuppressionList, digest_name, make_dir, read_entries};
-use super::super::{remove_marker, write_marker};
+use super::super::{remove_marker_reporting, write_marker};
 use super::folders::merge_markers;
 use super::{ORPHANS, RuleTenant, Rules};
 use crate::tenant_ids::{TenantId, TenantIds};
@@ -223,9 +223,10 @@ impl SuppressionList {
 			.collect()
 	}
 
-	/// Remove an address from a tenant's list (idempotent).
-	pub fn remove_for_tenant(&self, tenant: &str, address: &str) -> io::Result<()> {
+	/// Remove an address from a tenant's list (idempotent). Returns whether the
+	/// address was listed for the tenant.
+	pub fn remove_for_tenant(&self, tenant: &str, address: &str) -> io::Result<bool> {
 		let id = self.tenant_named(tenant)?;
-		remove_marker(&self.tenant_dir(id).join(digest_name(address)))
+		remove_marker_reporting(&self.tenant_dir(id).join(digest_name(address)))
 	}
 }

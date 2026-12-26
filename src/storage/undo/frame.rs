@@ -34,6 +34,13 @@ struct Meta {
 	no_dsn: Vec<String>,
 	extra: BTreeMap<String, String>,
 	class: crate::evidence::MailClass,
+	/// The recipients an earlier attempt handed on. Absent in a file an
+	/// older release wrote, which reads as none served.
+	#[serde(default)]
+	served: Vec<String>,
+	/// The attempts that failed so far. Absent reads as none.
+	#[serde(default)]
+	attempts: u32,
 }
 
 /// One submission held back from delivery.
@@ -57,6 +64,12 @@ pub struct Held {
 	pub message: AcceptedMessage,
 	/// What the server decided about it.
 	pub submission: Submission,
+	/// The recipients an earlier attempt to hand it on already handed on. A
+	/// retry leaves them out, so none of them gets a second copy.
+	pub served: Vec<String>,
+	/// How many attempts to hand it on have failed. The wait before the next
+	/// one grows with it.
+	pub attempts: u32,
 }
 
 impl Held {
@@ -77,6 +90,8 @@ impl Held {
 			no_dsn: self.message.no_dsn.clone(),
 			extra: self.submission.extra.clone(),
 			class: self.submission.class,
+			served: self.served.clone(),
+			attempts: self.attempts,
 		};
 		let meta = serde_json::to_vec(&meta).map_err(std::io::Error::other)?;
 		let length = u32::try_from(meta.len()).map_err(std::io::Error::other)?;
@@ -120,6 +135,8 @@ impl Held {
 				class: meta.class,
 				account_id: SubmitterId::Current,
 			},
+			served: meta.served,
+			attempts: meta.attempts,
 		})
 	}
 }

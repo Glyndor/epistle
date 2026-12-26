@@ -30,7 +30,7 @@ impl MessageSink for SplitDelivery {
 			(crate::evidence::MailClass::Personal, None),
 			None,
 			&mut done,
-			true,
+			Route::Report,
 		);
 		match (routed, done) {
 			(Err(error), Some(_)) => {
@@ -46,27 +46,101 @@ impl MessageSink for SplitDelivery {
 	/// there is dropped before any copy is stored, queued or signed.
 	fn submit(
 		&self,
+		message: AcceptedMessage,
+		queue_id: uuid::Uuid,
+		account: &str,
+		submission: &crate::smtp::sink::Submission,
+	) -> Result<(), SinkError> {
+		self.submit_routed(
+			message,
+			queue_id,
+			account,
+			submission,
+			(&mut Vec::new(), Route::Submitted),
+		)
+	}
+
+	/// [`submit`](MessageSink::submit) with the remote copy staged and not
+	/// queued, and each local copy named after `queue_id` so that doing it
+	/// again stores no second one. Appends to `served` the local recipients
+	/// delivered before a failure.
+	fn submit_released(
+		&self,
+		message: AcceptedMessage,
+		queue_id: uuid::Uuid,
+		account: &str,
+		submission: &crate::smtp::sink::Submission,
+		served: &mut Vec<String>,
+	) -> Result<(), SinkError> {
+		self.outbound.discard_released(queue_id)?;
+		self.submit_routed(
+			message,
+			queue_id,
+			account,
+			submission,
+			(served, Route::Released),
+		)
+	}
+
+	fn publish_released(&self, queue_id: uuid::Uuid) -> Result<(), SinkError> {
+		self.outbound.publish_released(queue_id)
+	}
+
+	fn discard_released(&self, queue_id: uuid::Uuid) -> Result<(), SinkError> {
+		self.outbound.discard_released(queue_id)
+	}
+
+	fn sweep_released(
+		&self,
+		claimed: &[uuid::Uuid],
+		before: std::time::SystemTime,
+	) -> Result<usize, SinkError> {
+		self.outbound.sweep_released(claimed, before)
+	}
+}
+
+impl SplitDelivery {
+	/// Route a message one of our accounts sends.
+	fn submit_routed(
+		&self,
 		mut message: AcceptedMessage,
 		queue_id: uuid::Uuid,
 		account: &str,
 		submission: &crate::smtp::sink::Submission,
+		(served, route): (&mut Vec<String>, Route),
 	) -> Result<(), SinkError> {
 		crate::smtp::trace::strip_headers_in_place(
 			&mut message.data,
 			&[crate::antispam::attachments::policy::WARNING_HEADER],
 		);
 		match self.evidence_for(account, &message, submission.class)? {
-			Some(retention) => {
-				self.route_with_evidence(message, queue_id, account, submission, retention)
-			}
-			None => self.route_classed(
+			Some(retention) => self.route_with_evidence(
 				message,
 				queue_id,
-				Some((account, submission.account_id)),
-				&submission.extra,
-				(submission.class, None),
-				None,
+				account,
+				submission,
+				retention,
+				(served, route),
 			),
+			None => {
+				let mut done = None;
+				let routed = self.route_reporting(
+					message,
+					(
+						queue_id,
+						Some((account, submission.account_id)),
+						&submission.extra,
+					),
+					(submission.class, None),
+					None,
+					&mut done,
+					route,
+				);
+				if let Some(done) = &done {
+					served.extend_from_slice(&done.recipients);
+				}
+				routed
+			}
 		}
 	}
 }

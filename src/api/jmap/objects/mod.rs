@@ -1,12 +1,17 @@
 //! JMAP object builders: turn stored messages and mailboxes into JMAP
 //! Mailbox and Email JSON objects (RFC 8621).
 
+use std::collections::HashMap;
+
 use serde_json::{Value, json};
 
 use super::address_tokenizer::{find_angle_addr, split_top_level};
+use crate::imap::threads::Threads;
 use crate::util::encoded_word;
+use crate::util::fs_walk::rooted_write;
 pub(super) use crate::util::header::header_value;
 use crate::util::header::sanitize_header_value;
+use crate::util::path_component::{MessageExt, message_file};
 use message_ids::message_ids;
 
 pub(super) mod message_ids;
@@ -37,6 +42,42 @@ pub(super) fn render_address(addr: &Value) -> Option<String> {
 	))
 }
 
+/// Whether a message that was not read from any mailbox may exist all the
+/// same: a mailbox holds its file, or cannot be looked into to tell, or the
+/// mailboxes cannot all be listed. The client is then told of a failure, never
+/// that the message is not there.
+pub(super) fn may_exist<'a>(
+	data_dir: &std::path::Path,
+	account: &str,
+	ids: impl IntoIterator<Item = &'a str>,
+) -> bool {
+	let ids: Vec<uuid::Uuid> = ids
+		.into_iter()
+		.filter_map(|id| uuid::Uuid::parse_str(id).ok())
+		.collect();
+	if ids.is_empty() {
+		return false;
+	}
+	let listing = crate::imap::mailbox::list_checked(data_dir, account);
+	if listing.error.is_some() {
+		return true;
+	}
+	listing
+		.names
+		.iter()
+		.filter_map(|mailbox| crate::imap::mailbox::mailbox_dir(data_dir, account, mailbox))
+		.any(|dir| {
+			ids.iter().any(|&id| {
+				message_file(&dir, id, MessageExt::Eml)
+					.and_then(|path| rooted_write::metadata(data_dir, &path))
+					.map_or_else(
+						|error| error.kind() != std::io::ErrorKind::NotFound,
+						|_| true,
+					)
+			})
+		})
+}
+
 /// Raw (plaintext) bytes of a stored message by id, searching the account's
 /// mailboxes and decoding the at-rest envelope through `crypto`.
 pub(super) fn find_email_raw(
@@ -59,41 +100,102 @@ pub(super) fn find_email_raw(
 	None
 }
 
-/// Locate a message by id across the account's mailboxes and build its Email,
-/// decoding the body through `crypto`.
-pub(super) fn find_email(
+/// The Email objects of `requested`, in the same order: `None` for an id no
+/// mailbox of the account holds. Each mailbox is opened once for the whole
+/// list, and an id that several mailboxes hold is answered from the first one
+/// listed. The body octets of all the objects share one budget, that of this
+/// call. A repeated id is built once and its answer copied into each place
+/// that asks for it, so it is charged once and every copy is the same.
+pub(super) fn find_emails(
 	data_dir: &std::path::Path,
 	account: &str,
-	id: &str,
+	requested: &[String],
 	crypto: &crate::storage::MessageCrypto,
 	args: &Value,
-) -> Option<Value> {
-	let uuid = uuid::Uuid::parse_str(id).ok()?;
-	for mailbox in crate::imap::mailbox::list(data_dir, account) {
-		let snapshot =
-			match crate::imap::mailbox::Snapshot::open(data_dir, account, &mailbox, crypto) {
-				Ok(snapshot) => snapshot,
-				Err(_) => continue,
-			};
-		if let Some(message) = snapshot.messages().find(|m| m.id() == uuid) {
-			let raw = snapshot.read(message).unwrap_or_default();
-			return Some(email_object(id, &mailbox, message, &raw, args));
+) -> Vec<Option<Value>> {
+	let mut answers: Vec<Option<Value>> = vec![None; requested.len()];
+	// Per message id, the distinct id texts asked for it, each with its places.
+	let mut places: HashMap<uuid::Uuid, Vec<(&str, Vec<usize>)>> = HashMap::new();
+	for (place, id) in requested.iter().enumerate() {
+		let Ok(uuid) = uuid::Uuid::parse_str(id) else {
+			continue;
+		};
+		let texts = places.entry(uuid).or_default();
+		match texts.iter_mut().find(|(text, _)| *text == id.as_str()) {
+			Some((_, list)) => list.push(place),
+			None => texts.push((id.as_str(), vec![place])),
 		}
 	}
-	None
+	let mut budget = mime::MAX_BODY_OCTETS_PER_CALL;
+	for mailbox in crate::imap::mailbox::list(data_dir, account) {
+		if places.is_empty() {
+			break;
+		}
+		let Ok(snapshot) =
+			crate::imap::mailbox::Snapshot::open(data_dir, account, &mailbox, crypto)
+		else {
+			continue;
+		};
+		for message in snapshot.messages() {
+			// Removing the id makes the first mailbox listed the one that answers it.
+			let Some(texts) = places.remove(&message.id()) else {
+				continue;
+			};
+			let raw = snapshot.read(message).unwrap_or_default();
+			for (text, wanted) in texts {
+				let object = email_object(text, &mailbox, message, &raw, args, &mut budget);
+				for place in wanted {
+					answers[place] = Some(object.clone());
+				}
+			}
+		}
+	}
+	answers
 }
 
-/// Build a JMAP Email object from a message and its raw bytes.
+/// The Email properties that come from the MIME tree.
+const BODY_PROPERTIES: &[&str] = &[
+	"bodyStructure",
+	"bodyValues",
+	"textBody",
+	"htmlBody",
+	"attachments",
+	"hasAttachment",
+	"preview",
+];
+
+/// Whether the request needs the MIME tree: it names one of the body
+/// properties, or it names no properties at all and so asks for every one.
+fn needs_body(args: &Value) -> bool {
+	args.get("properties")
+		.and_then(Value::as_array)
+		.is_none_or(|names| {
+			names.iter().any(|name| {
+				name.as_str()
+					.is_some_and(|name| BODY_PROPERTIES.contains(&name))
+			})
+		})
+}
+
+/// Build a JMAP Email object from a message and its raw bytes, without its
+/// `threadId`: the caller adds the saved one. The MIME tree and the body
+/// properties are built only when [`needs_body`] asks for them. `budget` is
+/// the body octets the calling request has left for its values.
 pub(super) fn email_object(
 	id: &str,
 	mailbox: &str,
 	message: &crate::imap::mailbox::MessageRef,
 	raw: &[u8],
 	args: &Value,
+	budget: &mut usize,
 ) -> Value {
 	let headers = String::from_utf8_lossy(raw);
 	let header = |name: &str| header_value(&headers, name);
-	let mime = mime::email_body(id, raw, args);
+	let mime = if needs_body(args) {
+		mime::email_body(id, raw, args, budget)
+	} else {
+		Value::Null
+	};
 
 	let mut keywords = serde_json::Map::new();
 	for flag in &message.flags {
@@ -105,7 +207,6 @@ pub(super) fn email_object(
 	let mut email = json!({
 		"id": id,
 		"blobId": id,
-		"threadId": id,
 		"mailboxIds": { mailbox: true },
 		"keywords": keywords,
 		"size": message.size,
@@ -279,10 +380,12 @@ pub(super) fn unix_to_utc(time: std::time::SystemTime) -> String {
 /// The JMAP body properties of `raw` with every body value fetched.
 /// Entry point for the MIME fuzz target.
 pub(crate) fn email_body_for_fuzzing(raw: &[u8]) -> Value {
+	let mut budget = mime::MAX_BODY_OCTETS_PER_CALL;
 	mime::email_body(
 		"m",
 		raw,
 		&serde_json::json!({ "fetchAllBodyValues": true, "maxBodyValueBytes": 4096 }),
+		&mut budget,
 	)
 }
 
@@ -293,21 +396,27 @@ pub(super) fn mailbox_object(
 	account: &str,
 	name: &str,
 	parent_id: Option<&str>,
+	crypto: &crate::storage::MessageCrypto,
+	threads: &Threads,
 ) -> Value {
-	let (total, unread) = crate::imap::mailbox::Snapshot::open(
-		data_dir,
-		account,
-		name,
-		&crate::storage::MessageCrypto::disabled(),
-	)
-	.map(|snapshot| {
-		let unread = snapshot
-			.messages()
-			.filter(|m| !m.flags.contains(&crate::imap::mailbox::Flag::Seen))
-			.count();
-		(snapshot.len(), unread)
-	})
-	.unwrap_or((0, 0));
+	let (total, unread, total_threads, unread_threads) =
+		crate::imap::mailbox::Snapshot::open(data_dir, account, name, crypto)
+			.map(|snapshot| {
+				let mut all = std::collections::HashSet::new();
+				let mut unread_threads = std::collections::HashSet::new();
+				let mut unread = 0usize;
+				for message in snapshot.messages() {
+					// An email with no thread known counts alone.
+					let thread = threads.of(message.id()).unwrap_or(message.id());
+					all.insert(thread);
+					if !message.flags.contains(&crate::imap::mailbox::Flag::Seen) {
+						unread += 1;
+						unread_threads.insert(thread);
+					}
+				}
+				(snapshot.len(), unread, all.len(), unread_threads.len())
+			})
+			.unwrap_or((0, 0, 0, 0));
 	json!({
 		"id": name,
 		"name": crate::util::mailbox_path::display_leaf(name),
@@ -316,8 +425,8 @@ pub(super) fn mailbox_object(
 		"sortOrder": 0,
 		"totalEmails": total,
 		"unreadEmails": unread,
-		"totalThreads": total,
-		"unreadThreads": unread,
+		"totalThreads": total_threads,
+		"unreadThreads": unread_threads,
 		"isSubscribed": true,
 		"myRights": {
 			"mayReadItems": true, "mayAddItems": true, "mayRemoveItems": true,

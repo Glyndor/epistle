@@ -75,7 +75,10 @@ fn archive_names(bytes: &[u8]) -> Vec<String> {
 	while offset + 512 <= tar.len() && tar[offset] != 0 {
 		let header = &tar[offset..offset + 512];
 		let name = header[..100].split(|b| *b == 0).next().unwrap();
-		names.push(String::from_utf8(name.to_vec()).unwrap());
+		// The global header records the size of the tar; it is no file.
+		if header[156] != b'g' {
+			names.push(String::from_utf8(name.to_vec()).unwrap());
+		}
 		let size = std::str::from_utf8(&header[124..136])
 			.unwrap()
 			.trim_matches('\0')

@@ -184,3 +184,195 @@ fn a_repeated_export_tightens_what_was_already_there() {
 	assert_eq!(mode(&target.join("cur")), 0o700);
 	assert_eq!(mode(&file), 0o600);
 }
+
+/// A message sealed under one key and exported with another cannot be read:
+/// the export names it and exits with a failure, rather than finishing as if
+/// it were complete.
+#[test]
+fn a_message_that_cannot_be_decrypted_is_a_failure_not_a_skip() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let sealed = MessageCrypto::for_test(b"0123456789abcdef0123456789abcdef");
+	mailbox::append(
+		dir.path(),
+		"alice",
+		"INBOX",
+		&[],
+		b"Subject: hi\r\n\r\nsecret export body\r\n",
+		&sealed,
+	)
+	.expect("append");
+	let other = MessageCrypto::for_test(b"fedcba9876543210fedcba9876543210");
+	let mut out = Vec::new();
+	assert_eq!(
+		run(dir.path(), "alice", &other, &mut out),
+		ExitCode::FAILURE,
+		"a message that cannot be decrypted is a failure"
+	);
+}
+
+#[test]
+fn a_maildir_export_of_a_message_that_cannot_be_decrypted_is_a_failure() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let sealed = MessageCrypto::for_test(b"0123456789abcdef0123456789abcdef");
+	mailbox::append(
+		dir.path(),
+		"alice",
+		"INBOX",
+		&[],
+		b"Subject: hi\r\n\r\nsecret export body\r\n",
+		&sealed,
+	)
+	.expect("append");
+	let other = MessageCrypto::for_test(b"fedcba9876543210fedcba9876543210");
+	let out = tempfile::tempdir().expect("out");
+	assert_eq!(
+		run_maildir(dir.path(), "alice", &other, out.path()),
+		ExitCode::FAILURE,
+		"a message that cannot be decrypted is a failure"
+	);
+}
+
+/// A folders directory that cannot be read makes the export fail and names
+/// it, rather than exporting INBOX alone and finishing as if that were the
+/// whole account.
+#[test]
+fn an_unreadable_folders_directory_is_named_and_fails_the_export() {
+	use std::os::unix::fs::PermissionsExt;
+	// SAFETY: geteuid has no preconditions.
+	if unsafe { libc::geteuid() } == 0 {
+		eprintln!(
+			"SKIPPED an_unreadable_folders_directory_is_named_and_fails_the_export: running as root"
+		);
+		return;
+	}
+	let dir = tempfile::tempdir().expect("tempdir");
+	deliver(dir.path(), "alice", b"Subject: one\r\n\r\nbody one\r\n");
+	mailbox::append(
+		dir.path(),
+		"alice",
+		"Archive",
+		&[],
+		b"Subject: two\r\n\r\nbody two\r\n",
+		&MessageCrypto::disabled(),
+	)
+	.expect("append");
+	let folders = dir.path().join("accounts").join("alice").join("folders");
+	std::fs::set_permissions(&folders, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+	let mut out = Vec::new();
+	let code = run(dir.path(), "alice", &MessageCrypto::disabled(), &mut out);
+	let mut failed = Vec::new();
+	let names = mailboxes(dir.path(), "alice", &mut failed);
+	std::fs::set_permissions(&folders, std::fs::Permissions::from_mode(0o755)).expect("restore");
+	assert_eq!(
+		code,
+		ExitCode::FAILURE,
+		"a folders directory that cannot be read is a failure"
+	);
+	assert_eq!(names, vec!["INBOX".to_string()]);
+	assert_eq!(failed.len(), 1, "the folders directory is the one failure");
+	assert_eq!(failed[0].name, "folders of alice");
+}
+
+/// A folder replaced by a link is not followed: it is named as a failure, and
+/// the export exits with one, while the folders that are directories export.
+#[cfg(unix)]
+#[test]
+fn a_folder_replaced_by_a_link_is_named_and_fails_the_export() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	mailbox::append(
+		dir.path(),
+		"alice",
+		"Work",
+		&[],
+		b"Subject: one\r\n\r\nbody one\r\n",
+		&MessageCrypto::disabled(),
+	)
+	.expect("append");
+	let folders = dir.path().join("accounts").join("alice").join("folders");
+	let elsewhere = dir.path().join("elsewhere");
+	std::fs::create_dir_all(&elsewhere).expect("mkdir");
+	std::os::unix::fs::symlink(&elsewhere, folders.join("Archive")).expect("link");
+	let mut out = Vec::new();
+	assert_eq!(
+		run(dir.path(), "alice", &MessageCrypto::disabled(), &mut out),
+		ExitCode::FAILURE,
+		"a link among the folders is a failure"
+	);
+	let mut failed = Vec::new();
+	let names = mailboxes(dir.path(), "alice", &mut failed);
+	assert_eq!(names, vec!["INBOX".to_string(), "Work".to_string()]);
+	assert_eq!(failed.len(), 1, "the link is the one failure");
+	assert!(
+		failed[0].name.contains("Archive"),
+		"the link is named: {}",
+		failed[0].name
+	);
+}
+
+/// Two messages in INBOX, and the paths of their files in index order.
+fn two_inbox_messages(data_dir: &Path) -> Vec<std::path::PathBuf> {
+	let crypto = MessageCrypto::disabled();
+	for body in [
+		&b"Subject: one\r\n\r\none\r\n"[..],
+		&b"Subject: two\r\n\r\ntwo\r\n"[..],
+	] {
+		mailbox::append(data_dir, "alice", "INBOX", &[], body, &crypto).expect("append");
+	}
+	let snapshot = Snapshot::open(data_dir, "alice", "INBOX", &crypto).expect("open");
+	snapshot
+		.messages()
+		.map(|message| snapshot.message_path(message).expect("path"))
+		.collect()
+}
+
+/// The number of messages in an mbox stream.
+fn mbox_messages(out: &[u8]) -> usize {
+	String::from_utf8_lossy(out)
+		.lines()
+		.filter(|line| line.starts_with("From "))
+		.count()
+}
+
+/// A message the index lists whose file is gone is left out, and the rest of
+/// the mailbox is exported and the export succeeds.
+#[test]
+fn a_message_gone_from_disk_is_left_out_and_the_export_succeeds() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let paths = two_inbox_messages(dir.path());
+	std::fs::remove_file(&paths[0]).expect("remove");
+	let mut out = Vec::new();
+	assert_eq!(
+		run(dir.path(), "alice", &MessageCrypto::disabled(), &mut out),
+		ExitCode::SUCCESS,
+		"a message gone from disk made the export fail"
+	);
+	assert_eq!(mbox_messages(&out), 1);
+}
+
+/// A message that exists but cannot be read is a failure, not a skip: the
+/// export fails and the other message is still written. Not run as root, since
+/// root reads a file whatever its mode.
+#[cfg(unix)]
+#[test]
+fn an_unreadable_message_is_a_failure_and_the_rest_is_exported() {
+	use std::os::unix::fs::PermissionsExt;
+	// SAFETY: geteuid has no preconditions.
+	if unsafe { libc::geteuid() } == 0 {
+		eprintln!(
+			"SKIPPED an_unreadable_message_is_a_failure_and_the_rest_is_exported: running as root"
+		);
+		return;
+	}
+	let dir = tempfile::tempdir().expect("tempdir");
+	let paths = two_inbox_messages(dir.path());
+	std::fs::set_permissions(&paths[0], std::fs::Permissions::from_mode(0o000)).expect("chmod");
+	let mut out = Vec::new();
+	let code = run(dir.path(), "alice", &MessageCrypto::disabled(), &mut out);
+	std::fs::set_permissions(&paths[0], std::fs::Permissions::from_mode(0o600)).expect("restore");
+	assert_eq!(code, ExitCode::FAILURE, "an unreadable message was skipped");
+	assert_eq!(
+		mbox_messages(&out),
+		1,
+		"the readable message was not exported"
+	);
+}

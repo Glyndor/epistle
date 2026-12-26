@@ -1,11 +1,14 @@
 //! IMAP session state machine (sans-IO).
 
+use std::sync::Arc;
+
 use super::command::{Command, FetchItem, Line, ParseError, SearchKey, StoreMode, Tagged};
 use super::mailbox;
+use crate::smtp::directory::Directory;
 use crate::smtp::directory::hash_gate::Verdict;
 
 mod auth;
-mod base_subject;
+pub(crate) mod base_subject;
 mod commands;
 mod condstore;
 mod dispatch;
@@ -19,20 +22,22 @@ mod search_fields;
 mod search_header;
 mod sort_keys;
 mod state;
-mod thread_references;
+pub(crate) mod thread_references;
 
 pub(crate) use auth::parse_bearer;
 
 pub(in crate::imap::session) use response::{
 	ResponseCode, bad_state, tagged_bad, tagged_no, untagged_bad,
 };
-pub use state::{DEFAULT_QUOTA_BYTES, Output, PendingLiteral, SavedSearch, Session, State};
+pub use state::{
+	DEFAULT_QUOTA_BYTES, Output, PendingCommand, PendingLiteral, SavedSearch, Session, State,
+};
 
-/// The size of the non-synchronizing literal a tagged APPEND or REPLACE
-/// line announces (RFC 7888 §4): bytes the client has already sent, which
-/// a rejection must discard.
+/// The size of the non-synchronizing literal a rejected command line ends
+/// with (RFC 7888 §4): bytes the client has already sent, which a rejection
+/// must discard. The tail is read whether or not the line has a tag.
 fn sent_literal(line: &str) -> Option<usize> {
-	super::command::literal_announcement_in_line(line)
+	super::command::literal_announcement_in_tail(line)
 		.filter(|literal| !literal.synchronizing)
 		.map(|literal| literal.size)
 }
@@ -71,8 +76,39 @@ impl Session {
 		))
 	}
 
-	/// Feed one command line (CRLF stripped).
+	/// Feed one command line (CRLF stripped). A command whose arguments carry
+	/// a literal takes several calls: its literal is collected by the network
+	/// layer, and each line after it continues the same command.
 	pub fn command_line(&mut self, line: &str) -> Output {
+		if let Some(command) = self.pending_command.take() {
+			return self.continue_literal_command(command, line);
+		}
+		if line.len() > super::command::MAX_COMMAND_LINE {
+			// A non-synchronizing literal announced by the line is already on the
+			// wire: its payload is discarded, as for a malformed line.
+			let mut output = untagged_bad(ResponseCode::ClientBug, "malformed command");
+			output.discard_literal = sent_literal(line);
+			return output;
+		}
+		if let Some(output) = self.start_literal_command(line) {
+			return output;
+		}
+		self.run_line(line)
+	}
+
+	/// Answer a line that is not UTF-8, which the network layer refuses
+	/// without giving it to the session. A command still waiting for the
+	/// rest of its line ends here with a tagged BAD, so the next line is
+	/// not run as the rest of it.
+	pub fn non_utf8_line(&mut self) -> Output {
+		match self.pending_command.take() {
+			Some(command) => tagged_bad(&command.tag, ResponseCode::ClientBug, "non-ASCII command"),
+			None => untagged_bad(ResponseCode::ClientBug, "non-ASCII command"),
+		}
+	}
+
+	/// Parse one complete command line and run it.
+	fn run_line(&mut self, line: &str) -> Output {
 		let tagged = match super::command::parse_line(line, self.append_limit) {
 			Ok(Line::Command(tagged)) => tagged,
 			Ok(Line::Login(request)) => {
@@ -82,7 +118,12 @@ impl Session {
 				return self.auth(&request.tag, &request.mechanism, request.initial);
 			}
 			Err(ParseError::Malformed) => {
-				return untagged_bad(ResponseCode::ClientBug, "malformed command");
+				// A line without a tag, such as `x{19+}`, is refused without
+				// one, and its non-synchronizing literal is already on the
+				// wire: it is discarded like a rejected command's.
+				let mut output = untagged_bad(ResponseCode::ClientBug, "malformed command");
+				output.discard_literal = sent_literal(line);
+				return output;
 			}
 			Err(ParseError::Unknown(tag)) => {
 				return tagged_bad(&tag, ResponseCode::ClientBug, "unknown command");
@@ -143,6 +184,17 @@ impl Session {
 	/// Whether the client has signed in.
 	pub fn is_authenticated(&self) -> bool {
 		self.account().is_some()
+	}
+
+	/// Take `directory` as the account rules of the next line, as the
+	/// network layer hands in the live one before each line. A session
+	/// that has signed in keeps the directory it had: its withdrawal is
+	/// watched on the live handle.
+	pub(crate) fn with_directory(mut self, directory: Arc<Directory>) -> Self {
+		if self.account().is_none() {
+			self.directory = directory;
+		}
+		self
 	}
 
 	/// The account the client signed in as and the identifier it held then,

@@ -7,6 +7,7 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use crate::api::Principal;
+use crate::api::audit;
 use crate::api::error::ApiError;
 use crate::api::state::{ApiState, MatchedAuth};
 use crate::storage::undo::{CancelError, Canceller};
@@ -54,10 +55,9 @@ pub async fn cancel(
 	}
 	match store.cancel_now(id, Canceller::Account(&account)) {
 		Ok(()) => {
-			tracing::info!(
-				account = %crate::log_id::account(&account),
-				"a held submission was cancelled by its sender"
-			);
+			// The line is written once the entry is taken back, and names the key
+			// that asked for it, never the key.
+			audit::log_send_cancelled(id, &account, principal.key_label(), principal.client_ip());
 			Ok(Json(Canceled { canceled: id }))
 		}
 		Err(CancelError::AlreadySent) => Err(ApiError::already_sent()),

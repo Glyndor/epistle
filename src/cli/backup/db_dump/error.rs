@@ -65,6 +65,20 @@ pub enum BackupError {
 	/// database, so the stack's dump and replay would act on a different
 	/// database from the configured one.
 	DatabaseNotInStack,
+	/// The file the dump is written to could not be created, written or read
+	/// back. Carries the text of the I/O error.
+	DumpFile(String),
+	/// The filesystem the dump file is on has less free space than the dump
+	/// asks for before it starts. Carries the file, the room asked for and the
+	/// bytes that were free.
+	NoRoom {
+		/// The file the dump would have been written to.
+		path: PathBuf,
+		/// The free space the dump asks for, in bytes.
+		needed: u64,
+		/// The free space the filesystem reported, in bytes.
+		free: u64,
+	},
 }
 
 impl std::fmt::Display for BackupError {
@@ -109,6 +123,15 @@ impl std::fmt::Display for BackupError {
 			BackupError::DatabaseNotInStack => write!(
 				f,
 				"a compose stack is present, but [database] url is not the stack's database (postgres://epistle@%2Frun%2Fpostgresql/epistle), so the backup and the restore would act on the stack's database instead of the configured one; point url at the stack, or move the compose directory away if the database is external"
+			),
+			BackupError::DumpFile(error) => write!(
+				f,
+				"the database dump could not be written to its file beside the archive: {error}"
+			),
+			BackupError::NoRoom { path, needed, free } => write!(
+				f,
+				"there is not enough free space for the database dump at {}: {needed} bytes are needed and {free} are free; free some space on that filesystem and back up again",
+				path.display()
 			),
 		}
 	}

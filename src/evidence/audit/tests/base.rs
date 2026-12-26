@@ -126,10 +126,65 @@ fn intact_evidence_verifies_end_to_end() {
 fn a_re_signed_last_day_without_its_token_is_found() {
 	let fixture = Fixture::new();
 	fixture.rewrite_day(2, false);
+	// Inside the grace the missing token is pending, and the walk goes on: the
+	// head no longer names the rewritten last record, which is the break.
+	let report = fixture.verify();
 	assert_eq!(
-		reason(&fixture.verify()),
+		report.pending.iter().map(ToString::to_string).collect::<Vec<_>>(),
+		vec![
+			"2026-10-16: checkpoint: not timestamped: the token is missing (still being requested, or the day was re-signed)"
+				.to_string()
+		]
+	);
+	assert_eq!(
+		reason(&report),
+		"2026-10-14: checkpoint: rollback: the chain ends before its recorded head (a truncated tail or a deleted latest day)"
+	);
+	// After the grace the missing token is the break of its day.
+	let late = verify(
+		fixture.root(),
+		&Options {
+			from: None,
+			to: None,
+			anchors: vec![fixture.tsa.anchor],
+			now: at(DAY + 6, 1),
+		},
+	)
+	.expect("verify");
+	assert_eq!(
+		reason(&late),
 		"2026-10-16: checkpoint: not timestamped: the token is missing (still being requested, or the day was re-signed)"
 	);
+}
+
+#[test]
+fn a_missing_token_inside_its_grace_is_pending_and_the_walk_goes_on() {
+	let fixture = Fixture::new();
+	std::fs::remove_file(files(fixture.root(), Day(DAY + 2)).tsr).expect("remove the token");
+	let report = fixture.verify();
+	assert_eq!(report.first_break, None);
+	assert_eq!(report.pending.len(), 1);
+	assert_eq!(
+		plain(report.pending[0].to_string()),
+		"2026-10-16: checkpoint: not timestamped: the token is missing (still being requested, or the day was re-signed)"
+	);
+	assert_eq!((report.sealed, report.stamped), (3, 2));
+}
+
+#[test]
+fn an_empty_day_file_with_no_checkpoint_is_tolerated_and_named() {
+	let fixture = Fixture::new();
+	std::fs::write(
+		Chain::open(fixture.root())
+			.expect("open")
+			.day_file(Day(DAY - 1)),
+		b"",
+	)
+	.expect("an empty day");
+	let report = fixture.verify();
+	assert_eq!(report.first_break, None);
+	assert_eq!(report.empty, vec![Day(DAY - 1)]);
+	assert_eq!((report.days, report.sealed), (3, 3));
 }
 
 #[test]
@@ -367,4 +422,34 @@ fn a_token_issued_long_after_its_checkpoint_is_refused() {
 		reason(&report),
 		"2026-10-16: checkpoint: timestamp: the token was issued more than 3 days after the checkpoint"
 	);
+}
+
+#[test]
+fn a_missing_token_is_broken_exactly_when_its_grace_has_passed() {
+	let fixture = Fixture::new();
+	std::fs::remove_file(files(fixture.root(), Day(DAY + 2)).tsr).expect("remove the token");
+	let (checkpoint, _) = checkpoint::load(fixture.root(), Day(DAY + 2))
+		.expect("load")
+		.expect("checkpoint");
+	let run = |now: u64| {
+		verify(
+			fixture.root(),
+			&Options {
+				from: None,
+				to: None,
+				anchors: vec![fixture.tsa.anchor],
+				now,
+			},
+		)
+		.expect("verify")
+	};
+	let inside = run(checkpoint.created + TOKEN_GRACE_SECS - 1);
+	assert_eq!(inside.first_break, None);
+	assert_eq!(inside.pending.len(), 1);
+	let edge = run(checkpoint.created + TOKEN_GRACE_SECS);
+	assert!(
+		edge.first_break.is_some(),
+		"the grace is over: the missing token is a break"
+	);
+	assert!(edge.pending.is_empty());
 }

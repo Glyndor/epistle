@@ -298,7 +298,7 @@ impl crate::queue::Connector for NullMx {
 }
 
 #[tokio::test]
-async fn a_null_mx_domain_bounces_at_once_and_is_suppressed() {
+async fn a_null_mx_domain_bounces_at_once_and_is_not_suppressed() {
 	let dir = tempfile::tempdir().expect("tempdir");
 	let spool = spool_to(dir.path(), &["carol@nomail.example"]);
 	let bounces = Arc::new(MemorySink::new());
@@ -315,5 +315,7 @@ async fn a_null_mx_domain_bounces_at_once_and_is_suppressed() {
 	let bodies = bodies(&bounces);
 	assert_eq!(bodies.len(), 1);
 	assert!(bodies[0].contains("Status: 5.1.10\r\n"), "{}", bodies[0]);
-	assert!(suppressed(dir.path(), "carol@nomail.example"));
+	// The null MX is a DNS answer, not the remote's reply to this recipient's
+	// RCPT TO, so it does not suppress the address.
+	assert!(!suppressed(dir.path(), "carol@nomail.example"));
 }

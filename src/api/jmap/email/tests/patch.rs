@@ -54,7 +54,7 @@ fn stored(dir: &std::path::Path, name: &str) -> Vec<Vec<String>> {
 			let mut keywords: Vec<String> = m
 				.flags
 				.iter()
-				.filter_map(super::super::objects::jmap_keyword)
+				.filter_map(crate::api::jmap::objects::jmap_keyword)
 				.collect();
 			keywords.sort();
 			keywords

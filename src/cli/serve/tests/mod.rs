@@ -19,3 +19,8 @@ mod ratelimit_charge;
 mod ratelimit_cross_protocol;
 mod ratelimit_per_recipient;
 mod roles;
+mod startup_sweeps;
+mod startup_wiring;
+mod undo_start;
+mod upgrade_record;
+mod upgrade_stop;

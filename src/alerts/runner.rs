@@ -113,10 +113,10 @@ async fn task_one(
 	ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
 	// The first tick fires immediately; treat it as warmup: just record the
 	// baseline counter value and skip evaluation. From the second tick on,
-	// every interval produces a real delta and a possible fire. The own-IP
-	// counter is a transition counter, so its first sample is evaluated
-	// against zero and a listing found during startup is not lost.
-	if rule.metric == crate::metrics::OWN_IP_BLOCKLISTED {
+	// every interval produces a real delta and a possible fire. The counters
+	// in `counts_from_start` are evaluated against zero instead, so an event
+	// counted before this task existed is not lost in the baseline.
+	if counts_from_start(rule.metric) {
 		state.prev_sample = Some(0);
 	} else {
 		ticker.tick().await;
@@ -145,8 +145,20 @@ async fn task_one(
 	}
 }
 
+/// Whether a rule on `metric` evaluates its first sample against zero. The
+/// own-IP counter is a transition counter. `database_unavailable` and
+/// `clock_drift_exceeded` are bumped by `serve` before the engine starts, so
+/// their startup events would otherwise sit in the baseline.
+fn counts_from_start(metric: &str) -> bool {
+	matches!(
+		metric,
+		crate::metrics::OWN_IP_BLOCKLISTED | "database_unavailable" | "clock_drift_exceeded"
+	)
+}
+
 /// Fire the configured side-effects for a rule that just crossed threshold.
-/// Fails open: every error is logged and the engine keeps running.
+/// Fails open: every error is logged and the engine keeps running. A missing
+/// webhook does not stop the email of the same rule.
 fn dispatch(
 	rule: &CompiledRule,
 	ctx: &DispatchContext,
@@ -165,33 +177,12 @@ fn dispatch(
 		Vec::new()
 	};
 	if rule.webhook {
-		let Some(poster) = ctx.webhook.as_ref() else {
-			tracing::warn!(
+		match ctx.webhook.as_ref() {
+			Some(poster) => post_webhook(rule, poster, delta, &listings),
+			None => tracing::warn!(
 				rule = %rule.name,
 				"alert webhook requested but no webhook is active (the [webhook] section is missing or has enabled = false)"
-			);
-			return Ok(());
-		};
-		if rule.metric == crate::metrics::OWN_IP_BLOCKLISTED {
-			for listing in &listings {
-				let event = WebhookEvent::OwnIpBlocklisted {
-					address: listing.address.to_string(),
-					zone: crate::dnsbl::public_label(&listing.zone),
-					delist_url: listing.delist_url.clone(),
-				};
-				let poster = Arc::clone(poster);
-				tokio::spawn(async move { poster.notify(&event).await });
-			}
-		} else {
-			let event = WebhookEvent::MetricAlert {
-				name: rule.name.clone(),
-				metric: rule.metric.to_string(),
-				value: delta,
-				threshold: rule.threshold,
-				window_secs: rule.window_secs,
-			};
-			let poster = Arc::clone(poster);
-			tokio::spawn(async move { poster.notify(&event).await });
+			),
 		}
 	}
 	if !rule.email.is_empty() {
@@ -210,6 +201,32 @@ fn dispatch(
 			.store(&message, None, &std::collections::BTreeMap::new())?;
 	}
 	Ok(())
+}
+
+/// Post the webhook events of a fire: one per new listing for the own-IP
+/// counter, otherwise one `metric_alert`. Each post runs on its own task.
+fn post_webhook(rule: &CompiledRule, poster: &Arc<Webhook>, delta: u64, listings: &[Listing]) {
+	if rule.metric == crate::metrics::OWN_IP_BLOCKLISTED {
+		for listing in listings {
+			let event = WebhookEvent::OwnIpBlocklisted {
+				address: listing.address.to_string(),
+				zone: crate::dnsbl::public_label(&listing.zone),
+				delist_url: listing.delist_url.clone(),
+			};
+			let poster = Arc::clone(poster);
+			tokio::spawn(async move { poster.notify(&event).await });
+		}
+	} else {
+		let event = WebhookEvent::MetricAlert {
+			name: rule.name.clone(),
+			metric: rule.metric.to_string(),
+			value: delta,
+			threshold: rule.threshold,
+			window_secs: rule.window_secs,
+		};
+		let poster = Arc::clone(poster);
+		tokio::spawn(async move { poster.notify(&event).await });
+	}
 }
 
 /// Build the alert email as a minimal RFC 5322 plain-text message.
@@ -384,6 +401,37 @@ mod tests {
 				headers.contains("X-Auto-Response-Suppress: DR, NDR, RN, NRN, OOF, AutoReply"),
 				suppress
 			);
+		}
+	}
+
+	/// A rule with an email still spools it when no webhook poster is active;
+	/// only the webhook post is skipped.
+	#[test]
+	fn an_email_is_still_spooled_when_the_webhook_has_no_poster() {
+		for webhook in [false, true] {
+			let dir = tempfile::tempdir().expect("tempdir");
+			let spool = Arc::new(FsSpool::open(dir.path()).expect("spool"));
+			let ctx = context(
+				None,
+				Arc::clone(&spool),
+				"mail.example.org".into(),
+				true,
+				true,
+			);
+			let alert = Alert {
+				name: "bounce-storm".into(),
+				metric: "bounced".into(),
+				op: crate::config::AlertOp::Ge,
+				threshold: 50,
+				window_secs: 60,
+				cooldown_secs: 60,
+				enabled: true,
+				webhook,
+				email: vec!["ops@example.org".into()],
+			};
+			let rule = CompiledRule::from_alert(&alert).expect("rule");
+			dispatch(&rule, &ctx, 60, 1_790_000_000, &Metrics::new()).expect("dispatch");
+			assert_eq!(spool.list().expect("list").len(), 1, "webhook = {webhook}");
 		}
 	}
 }

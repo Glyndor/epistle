@@ -18,7 +18,10 @@ impl Content {
 		let bcc = normalized_header(raw, "bcc");
 		let subject = normalized_header(raw, "subject");
 		let mut body = String::new();
-		if let Some(message) = MessageParser::default().parse(raw) {
+		if let Some(message) = MessageParser::default()
+			.max_parts(crate::util::mail_parser::MAX_PARTS)
+			.parse(raw)
+		{
 			for part in message.text_bodies() {
 				body.push_str(&part);
 				body.push('\n');

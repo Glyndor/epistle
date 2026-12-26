@@ -126,24 +126,27 @@ pub(super) async fn copy_move(
 	}
 	let dest_was_dir = dest_meta.as_ref().map(|meta| meta.is_dir());
 	let dest_existed = dest_meta.is_some();
-	// A `MOVE` reads the source again under the lock as well: the copy, the
-	// removal and the log must all agree on what the source is, and it may
-	// have been taken away while this request waited for the lock.
-	let source_meta = if remove {
-		match tokio::fs::symlink_metadata(source).await {
-			Ok(meta) if !meta.file_type().is_symlink() => meta,
-			Ok(_) => {
-				reservation.invalidate();
-				return StatusCode::FORBIDDEN.into_response();
-			}
-			Err(_) => {
-				reservation.invalidate();
-				return StatusCode::NOT_FOUND.into_response();
-			}
+	// The source is read again under the lock, for a `COPY` as for a `MOVE`: the
+	// precondition, the copy and the removal must all agree on what the source
+	// is, and it may have been taken away while this request waited for the lock.
+	let source_meta = match tokio::fs::symlink_metadata(source).await {
+		Ok(meta) if !meta.file_type().is_symlink() => meta,
+		Ok(_) => {
+			reservation.invalidate();
+			return StatusCode::FORBIDDEN.into_response();
 		}
-	} else {
-		source_meta
+		Err(_) => {
+			reservation.invalidate();
+			return StatusCode::NOT_FOUND.into_response();
+		}
 	};
+	// The precondition is judged on the source with the lock held, as a PUT
+	// judges its target. The source was read above under the lock, so it exists
+	// here.
+	if let Some(refusal) = super::super::if_match::refusal(headers, source, true) {
+		reservation.invalidate();
+		return refusal;
+	}
 	// With the lock held, so the depth of the source cannot grow between this
 	// check and the copy.
 	if let Err(response) = quota.check_create(&dest_path, Some(source)).await {

@@ -342,3 +342,27 @@ fn a_monthly_series_before_the_29th_is_unchanged() {
 		["20260115", "20260215", "20260315"]
 	);
 }
+
+#[test]
+fn a_yearly_ordinal_by_day_without_by_month_counts_within_the_year() {
+	// RFC 5545 §3.3.10: the first Monday of the year, and the twentieth Monday
+	// of the year; not the first Monday of each month.
+	assert_eq!(
+		days(
+			"20260101T090000Z",
+			"FREQ=YEARLY;BYDAY=1MO",
+			"20260101T000000Z",
+			"20270101T000000Z"
+		),
+		["20260105"]
+	);
+	assert_eq!(
+		days(
+			"20260101T090000Z",
+			"FREQ=YEARLY;BYDAY=20MO",
+			"20260101T000000Z",
+			"20270101T000000Z"
+		),
+		["20260518"]
+	);
+}

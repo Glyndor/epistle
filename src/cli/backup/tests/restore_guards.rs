@@ -3,6 +3,7 @@
 //! `--dry-run` lists what would be written and changes nothing.
 
 use super::*;
+use crate::cli::backup::restore_stage::STAGING_DIR;
 
 /// Build the smallest possible archive fixture: one `data/...`
 /// entry, no `database.sql` (so the test does not need a stub
@@ -162,4 +163,227 @@ fn restore_dry_run_empty_target_does_not_refuse() {
 		!status_text.contains("refusing"),
 		"empty dir must not be refused: {status_text}"
 	);
+}
+
+/// A restore refused for a non-empty `data_dir` leaves no copy of the archive
+/// beside it: the refusal comes before the archive is written to disk.
+#[test]
+fn a_refused_restore_leaves_no_copy_of_the_archive_beside_data_dir() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let data_dir = dir.path().join("data");
+	std::fs::create_dir_all(&data_dir).expect("data dir");
+	std::fs::write(data_dir.join("accounts.toml"), "[[accounts]]\n").expect("preset");
+	let archive = build_archive_with_one_entry();
+	let config = build_config(&data_dir);
+	let mut out = Vec::new();
+	let mut status = Vec::new();
+	let exit = run_restore(&config, &archive, false, false, &mut out, &mut status);
+	assert_ne!(exit, ExitCode::SUCCESS);
+	let copies: Vec<String> = std::fs::read_dir(dir.path())
+		.expect("parent")
+		.flatten()
+		.map(|entry| entry.file_name().to_string_lossy().into_owned())
+		.filter(|name| name.starts_with(".epistle-restore-"))
+		.collect();
+	assert!(copies.is_empty(), "no archive copy was written: {copies:?}");
+}
+
+/// A restore onto a host where the parent of `data_dir` does not exist yet
+/// creates that parent, as it creates the directories it lays files into.
+#[test]
+fn restore_creates_a_missing_parent_of_data_dir() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let data_dir = dir.path().join("missing/parent/data");
+	let archive = build_archive_with_one_entry();
+	let config = build_config(&data_dir);
+	let mut out = Vec::new();
+	let mut status = Vec::new();
+	let exit = run_restore(&config, &archive, false, false, &mut out, &mut status);
+	assert_eq!(
+		exit,
+		ExitCode::SUCCESS,
+		"{}",
+		String::from_utf8_lossy(&status)
+	);
+	assert!(data_dir.join("accounts/alice/new/m1.eml").exists());
+}
+
+/// A restore whose parent cannot be written copies the archive into a folder
+/// inside `data_dir`, and that folder is gone when the restore returns.
+#[test]
+fn restore_stages_the_archive_inside_data_dir_when_the_parent_is_read_only() {
+	use std::os::unix::fs::PermissionsExt;
+	// SAFETY: geteuid cannot fail.
+	if unsafe { libc::geteuid() } == 0 {
+		// Root writes into a read-only directory, so this case cannot be made here
+		// and the test is skipped, with the reason on stderr. The staging folder
+		// itself is checked as any user by `staging_file_is_private_and_its_folder_is_created_alone`.
+		eprintln!(
+			"skipped restore_stages_the_archive_inside_data_dir_when_the_parent_is_read_only: running as root"
+		);
+		return;
+	}
+	let dir = tempfile::tempdir().expect("tempdir");
+	let parent = dir.path().join("parent");
+	let data_dir = parent.join("data");
+	std::fs::create_dir_all(&data_dir).expect("data dir");
+	std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o500)).expect("chmod");
+	let archive = build_archive_with_one_entry();
+	let config = build_config(&data_dir);
+	let mut out = Vec::new();
+	let mut status = Vec::new();
+	let exit = run_restore(&config, &archive, false, false, &mut out, &mut status);
+	std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)).expect("chmod back");
+	assert_eq!(
+		exit,
+		ExitCode::SUCCESS,
+		"{}",
+		String::from_utf8_lossy(&status)
+	);
+	assert!(data_dir.join("accounts/alice/new/m1.eml").exists());
+	assert!(
+		!data_dir.join(STAGING_DIR).exists(),
+		"the staging folder is removed when the restore returns"
+	);
+}
+
+/// The staging file is private, and its folder is created on its own with mode
+/// `0700`, so it is made in the data directory and nowhere else. This runs as
+/// any user, so it checks the fallback that a read-only parent takes.
+#[test]
+fn staging_file_is_private_and_its_folder_is_created_alone() {
+	use std::os::unix::fs::PermissionsExt;
+	let dir = tempfile::tempdir().expect("tempdir");
+	let data_dir = dir.path().join("data");
+	std::fs::create_dir(&data_dir).expect("data dir");
+	let (file, path, folder) =
+		crate::cli::backup::restore_stage::staging_file(&data_dir).expect("staging file");
+	drop(file);
+	assert_eq!(folder, data_dir.join(STAGING_DIR));
+	let folder_mode = std::fs::metadata(&folder)
+		.expect("folder")
+		.permissions()
+		.mode();
+	let file_mode = std::fs::metadata(&path).expect("file").permissions().mode();
+	assert_eq!(folder_mode & 0o777, 0o700, "the staging folder is private");
+	assert_eq!(file_mode & 0o777, 0o600, "the staged file is private");
+	std::fs::remove_file(&path).expect("remove the file");
+	std::fs::remove_dir(&folder).expect("remove the folder");
+}
+
+/// A link where the staging folder should be is refused, and nothing is written
+/// through it into the place it points at.
+#[test]
+fn staging_folder_that_is_a_link_is_refused() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let data_dir = dir.path().join("data");
+	let elsewhere = dir.path().join("elsewhere");
+	std::fs::create_dir(&data_dir).expect("data dir");
+	std::fs::create_dir(&elsewhere).expect("target");
+	std::os::unix::fs::symlink(&elsewhere, data_dir.join(STAGING_DIR)).expect("link");
+	let result = crate::cli::backup::restore_stage::staging_file(&data_dir);
+	assert!(
+		result.is_err(),
+		"a link named like the staging folder is refused"
+	);
+	assert_eq!(
+		std::fs::read_dir(&elsewhere).expect("target").count(),
+		0,
+		"nothing is written through the link"
+	);
+}
+
+/// A dry run onto a data directory whose parent does not exist creates
+/// nothing: not the parent, and no copy of the archive beside it.
+#[test]
+fn a_dry_run_creates_nothing_when_the_parent_of_data_dir_is_missing() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let parent = dir.path().join("a");
+	let data_dir = parent.join("data");
+	let archive = build_archive_with_one_entry();
+	let config = build_config(&data_dir);
+	let mut out = Vec::new();
+	let mut status = Vec::new();
+	let exit = run_restore(&config, &archive, false, true, &mut out, &mut status);
+	assert_eq!(
+		exit,
+		ExitCode::SUCCESS,
+		"{}",
+		String::from_utf8_lossy(&status)
+	);
+	assert!(!parent.exists(), "a dry run created the parent of data_dir");
+	let left: Vec<String> = std::fs::read_dir(dir.path())
+		.expect("tempdir")
+		.flatten()
+		.map(|entry| entry.file_name().to_string_lossy().into_owned())
+		.collect();
+	assert!(left.is_empty(), "a dry run left {left:?} behind");
+}
+
+/// A restore that finds another restore holding the lock of the data
+/// directory fails before it writes anything.
+#[test]
+fn a_restore_is_refused_while_another_holds_the_data_directory_lock() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let data_dir = dir.path().join("data");
+	std::fs::create_dir(&data_dir).expect("data dir");
+	let _held = crate::cli::backup::restore_lock::take(&data_dir)
+		.expect("lock")
+		.expect("the first lock is free");
+	let archive = build_archive_with_one_entry();
+	let config = build_config(&data_dir);
+	let mut out = Vec::new();
+	let mut status = Vec::new();
+	let exit = run_restore(&config, &archive, false, false, &mut out, &mut status);
+	assert_ne!(exit, ExitCode::SUCCESS);
+	assert!(
+		!data_dir.join("accounts").exists(),
+		"files were written under a held lock"
+	);
+}
+
+/// A staging path that is a regular file is refused, with the path named,
+/// and the file is left as it was.
+#[test]
+fn a_staging_path_that_is_a_regular_file_is_refused_with_its_path() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let data_dir = dir.path().join("data");
+	std::fs::create_dir(&data_dir).expect("data dir");
+	let blocker = data_dir.join(STAGING_DIR);
+	std::fs::write(&blocker, b"not a folder").expect("blocker");
+	let error = crate::cli::backup::restore_stage::staging_file(&data_dir)
+		.expect_err("a regular file is not a staging folder");
+	let message = error.to_string();
+	assert!(
+		message.contains("is not a directory, so the archive cannot be staged there"),
+		"{message}"
+	);
+	assert!(
+		message.contains(&blocker.display().to_string()),
+		"{message}"
+	);
+	assert_eq!(std::fs::read(&blocker).expect("blocker"), b"not a folder");
+}
+
+/// The members of an archive are counted while it is read: one past the bound
+/// is refused, and an archive at the bound is read.
+#[test]
+fn an_archive_with_more_members_than_the_bound_is_refused_while_it_is_read() {
+	let entries: Vec<(String, u32, Vec<u8>)> = (0..3)
+		.map(|index| (format!("data/m{index}.eml"), 0o644, b"body".to_vec()))
+		.collect();
+	let bytes = tar_gz(&entries).expect("tar_gz");
+	let dir = tempfile::tempdir().expect("tempdir");
+	let read = |bound: usize| {
+		let reader = crate::cli::backup::tar_format::Reader::new(
+			flate2::bufread::GzDecoder::new(&bytes[..]),
+			u64::MAX,
+		);
+		crate::cli::backup::restore::inspect(reader, dir.path(), false, bound)
+	};
+	assert!(
+		read(2).is_err(),
+		"a third member was counted past the bound"
+	);
+	assert!(read(3).is_ok(), "an archive at the bound was refused");
 }

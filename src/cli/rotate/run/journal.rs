@@ -196,6 +196,16 @@ impl Journal {
 		}
 	}
 
+	/// A restart step that fits this journal's format: a journal of format 1
+	/// carries no id on any step, and [`Journal::load`] refuses one that does.
+	pub(in crate::cli::rotate) fn restart_step(&self) -> Step {
+		let mut step = Step::pending(Kind::Restart, "", None);
+		if self.version < VERSION {
+			step.id = None;
+		}
+		step
+	}
+
 	/// The unfinished run in `dir`, if there is one. A journal this build
 	/// cannot read is an error, never a fresh start: starting again would
 	/// rotate what the earlier run already did.
@@ -301,4 +311,12 @@ fn write(path: &Path, journal: &Journal) -> Result<(), String> {
 /// The directory a run keeps its journal, its secrets and its lock in.
 pub(in crate::cli::rotate) fn dir(data_dir: &Path) -> PathBuf {
 	data_dir.join("rotate")
+}
+
+/// Whether the journal of a run is in `data_dir`: a run cut short, or one
+/// whose steps are all done and whose journal is not archived yet. The
+/// journal is kept until the report is written, and a backup refuses while it
+/// is there.
+pub(in crate::cli) fn pending(data_dir: &Path) -> bool {
+	dir(data_dir).join(CURRENT).exists()
 }

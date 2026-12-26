@@ -57,7 +57,7 @@ pub fn from_config(config: &Config) -> Option<Webhook> {
 	}
 	let any_tenant = tenants.values().any(Option::is_some);
 	(default.is_some() || any_tenant).then_some(Webhook {
-		default,
+		default: default.map(Arc::new),
 		tenants,
 		metrics: None,
 	})

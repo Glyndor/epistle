@@ -13,13 +13,19 @@ use crate::evidence::test_support::{accepted, at};
 pub(super) fn export(server: &Server, message: u32) -> (tempfile::TempDir, PathBuf) {
 	let dir = tempfile::tempdir().expect("tempdir");
 	let bundle = dir.path().join("bundle");
-	let selector = crate::evidence::bundle::Selector::MessageId(format!("<{message}@example.org>"));
+	let selector = crate::evidence::bundle::Selector::MessageId {
+		id: format!("<{message}@example.org>"),
+		account: "notices".into(),
+		from: crate::evidence::day::Day(0),
+		to: crate::evidence::day::Day(1_000_000),
+	};
 	let code = crate::cli::evidence::bundle::export(
 		server.root(),
 		&crate::storage::MessageCrypto::disabled(),
 		&selector,
 		&bundle,
 		(false, false),
+		super::base::now(),
 		&mut Vec::new(),
 	);
 	assert_eq!(code, ExitCode::SUCCESS);
@@ -204,9 +210,15 @@ fn an_export_that_leaves_records_out_for_want_of_a_seal_does_not_say_it_succeede
 		let code = crate::cli::evidence::bundle::export(
 			server.root(),
 			&crate::storage::MessageCrypto::disabled(),
-			&crate::evidence::bundle::Selector::MessageId("<8@example.org>".into()),
+			&crate::evidence::bundle::Selector::MessageId {
+				id: "<8@example.org>".into(),
+				account: "notices".into(),
+				from: crate::evidence::day::Day(0),
+				to: crate::evidence::day::Day(1_000_000),
+			},
 			&dir.path().join("bundle"),
 			(false, allow),
+			super::base::now(),
 			&mut out,
 		);
 		(code, text(&out))

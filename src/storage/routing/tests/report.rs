@@ -28,7 +28,12 @@ fn report_to(recipient: &str) -> AcceptedMessage {
 
 fn inbox_count(root: &std::path::Path) -> usize {
 	fs::read_dir(root.join("accounts").join("alice").join("new"))
-		.map(|entries| entries.count())
+		.map(|entries| {
+			entries
+				.flatten()
+				.filter(|entry| entry.path().extension().is_some_and(|ext| ext == "eml"))
+				.count()
+		})
 		.unwrap_or(0)
 }
 

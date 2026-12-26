@@ -4,12 +4,39 @@ use std::path::Path;
 
 use super::walker::Walker;
 use crate::evidence::anchor;
+use crate::evidence::day::Day;
 use crate::evidence::final_break::FinalBreak;
 use crate::evidence::record::to_hex;
 use crate::evidence::verify::Break;
 
 /// The most breaks the whole-walk checks report at once.
 const MAX_FINAL_BREAKS: usize = 16;
+
+/// Whether the newest purge record is one a crash left the anchor behind: its
+/// statement is there and checks, and it names days after the anchor's. The
+/// days it names are still on disk, and the walk has read them: a purge that
+/// was cut short is finished by the next sweep, not reported as a mismatch.
+fn unfinished_purge(
+	evidence_root: &Path,
+	anchor: &anchor::Anchor,
+	walker: &Walker,
+	timeline: &crate::evidence::rotation::Timeline,
+) -> bool {
+	let Some(((day, line), purge)) = walker.purges.last() else {
+		return false;
+	};
+	let newer = Day::parse(&purge.through)
+		.zip(Day::parse(&anchor.through))
+		.is_some_and(|(through, reached)| through > reached);
+	newer
+		&& crate::evidence::retention::check_statement(
+			evidence_root,
+			purge,
+			(*day, *line),
+			timeline,
+		)
+		.is_ok()
+}
 
 /// What can only be judged once every day was walked: who signed what, the
 /// hand-overs and purges, the purge anchor and the head. Every break is
@@ -99,9 +126,10 @@ pub(super) fn final_checks(
 	}
 	match (purged, &walker.last_purge) {
 		(Some(anchor), Some(purge))
-			if anchor.last_hash != purge.last_hash
+			if (anchor.last_hash != purge.last_hash
 				|| anchor.checkpoint != purge.checkpoint
-				|| anchor.through != purge.through =>
+				|| anchor.through != purge.through)
+				&& !unfinished_purge(evidence_root, anchor, walker, &timeline) =>
 		{
 			found.push(FinalBreak::AnchorMismatch {
 				day: whole.clone(),

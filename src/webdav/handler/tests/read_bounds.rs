@@ -30,6 +30,46 @@ async fn get_of_a_file_past_the_put_cap_is_refused() {
 	assert_eq!(body.len() as u64, cap);
 }
 
+/// A large file is sent as it is read: no frame of the answer is larger than a
+/// chunk, and the frames together are the file.
+#[tokio::test]
+async fn a_large_file_is_sent_in_chunks() {
+	use std::future::poll_fn;
+
+	use axum::body::Body;
+	use axum::http::{Request, header};
+	use futures_core::Stream;
+	use tower::ServiceExt;
+
+	const CHUNK: usize = 64 * 1024;
+	let dir = tempfile::tempdir().expect("tempdir");
+	let app = test_app(dir.path());
+	send_as_alice(&app, "MKCOL", "/s", &[], b"").await;
+	let content: Vec<u8> = (0..3 * 1024 * 1024u32).map(|n| (n % 251) as u8).collect();
+	std::fs::write(alice_root(dir.path()).join("s/big.bin"), &content).expect("write");
+	let credentials = super::base::base64_encode(super::base::alice().as_bytes());
+	let request = Request::builder()
+		.method("GET")
+		.uri("/s/big.bin")
+		.header(header::AUTHORIZATION, format!("Basic {credentials}"))
+		.body(Body::empty())
+		.expect("request");
+	let response = app.clone().oneshot(request).await.expect("response");
+	assert_eq!(response.status(), StatusCode::OK);
+	let mut frames = Box::pin(response.into_body().into_data_stream());
+	let mut received = Vec::new();
+	while let Some(frame) = poll_fn(|cx| frames.as_mut().poll_next(cx)).await {
+		let frame = frame.expect("frame");
+		assert!(
+			frame.len() <= CHUNK,
+			"a frame of {} octets: the file was read whole",
+			frame.len()
+		);
+		received.extend_from_slice(&frame);
+	}
+	assert!(received == content, "the octets sent are not the file's");
+}
+
 /// A `Depth: 1` listing too long for the reply budget is refused whole with
 /// `507` and `number-of-matches-within-limits`; a small one still answers `207`.
 #[tokio::test]

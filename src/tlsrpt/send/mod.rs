@@ -138,6 +138,17 @@ async fn send_file(sender: &Sender<'_>, day: &str, path: &Path) {
 		let _ = std::fs::remove_file(path);
 		return;
 	};
+	// A journal written under a name that was only the first 64 characters of
+	// its domain can hold the sessions of two domains. Neither owns it, so it
+	// is dropped rather than sent to the first one.
+	if journal
+		.iter()
+		.any(|session| session.policy_domain != domain)
+	{
+		tracing::warn!(day, "TLS-RPT journal holds two domains; dropped");
+		let _ = std::fs::remove_file(path);
+		return;
+	}
 	let rua = match lookup_rua(sender.dns, &domain).await {
 		Ok(rua) => rua,
 		Err(()) => {

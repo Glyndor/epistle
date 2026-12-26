@@ -45,7 +45,7 @@ pub(in super::super) async fn archive_test_state() -> (tempfile::TempDir, ApiSta
 
 /// Append one message and expunge with `retention=30` so the resulting
 /// archive has a single entry to read back from the API.
-async fn seed_one_archived_message(dir: &tempfile::TempDir) -> uuid::Uuid {
+pub(super) async fn seed_one_archived_message(dir: &tempfile::TempDir) -> uuid::Uuid {
 	let id = mailbox::append(
 		dir.path(),
 		"alice",

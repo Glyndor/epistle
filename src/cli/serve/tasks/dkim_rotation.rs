@@ -5,11 +5,12 @@
 //! consumes it so the two cannot drift apart on what "should we rotate" means.
 
 use super::DnsWrite;
+use super::dns_write::Rotation;
 use crate::config::Config;
 
 /// Outcome of the pure rotation-decision policy. Returned by
 /// [`decide_dkim_rotation`] so the decision is unit-testable without
-/// spawning tokio tasks; [`spawn_dkim_rotation`] consumes it to log and
+/// spawning tokio tasks; [`prepare_dkim_rotation`] consumes it to log and
 /// (when `Run`) actually spawn.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DkimRotationPlan {
@@ -43,7 +44,7 @@ pub enum DkimRotationPlan {
 
 /// Pure policy: should the DKIM rotation task be spawned, with what timing,
 /// and did the operator still set the now-ignored legacy fields? Pulled out
-/// of [`spawn_dkim_rotation`] so it can be exercised without I/O.
+/// of [`prepare_dkim_rotation`] so it can be exercised without I/O.
 ///
 /// `write` says where the records go: with the certificates container on,
 /// this process holds no credential, so a `[dns]` entry counts as able to
@@ -94,7 +95,7 @@ pub fn decide_dkim_rotation(config: &Config, write: &DnsWrite) -> DkimRotationPl
 	}
 }
 
-/// Spawn the automatic DKIM key-rotation task whenever `[dkim]` and `[dns]`
+/// Make the automatic DKIM key-rotation task, not yet started, whenever `[dkim]` and `[dns]`
 /// are both configured. Rotation is a security property of the server, so
 /// it runs by default with the constant interval / overlap from
 /// [`crate::dkim`]; an operator does not opt in.
@@ -111,12 +112,12 @@ pub fn decide_dkim_rotation(config: &Config, write: &DnsWrite) -> DkimRotationPl
 /// When `[dns]` is absent, rotation cannot publish the new selector's TXT
 /// and so is not started, but the inactivity is logged once at startup
 /// rather than left silent.
-pub fn spawn_dkim_rotation(
+pub fn prepare_dkim_rotation(
 	config: &Config,
 	dkim_signer: &Option<crate::dkim::ReloadableSigner>,
 	webhook: Option<std::sync::Arc<crate::webhook::Webhook>>,
 	write: &DnsWrite,
-) {
+) -> Option<Rotation> {
 	match decide_dkim_rotation(config, write) {
 		DkimRotationPlan::Off => {
 			// Only the "no [dns]" case is interesting to log here: rotation
@@ -129,6 +130,7 @@ pub fn spawn_dkim_rotation(
                      DKIM keys will not rotate automatically"
 				);
 			}
+			None
 		}
 		DkimRotationPlan::Run {
 			interval,
@@ -165,7 +167,7 @@ pub fn spawn_dkim_rotation(
 					 Move the domain(s) under the managed zone or remove them from [domains] \
 					 and [domain_aliases] to re-enable rotation",
 				);
-				return;
+				return None;
 			}
 			// The decision says "Run" because [dns] is present; build the
 			// actual provider now. A missing or wrong [dns] falls through
@@ -176,12 +178,7 @@ pub fn spawn_dkim_rotation(
 			// the records go through the hand-off the other container
 			// serves.
 			let provider: std::sync::Arc<dyn crate::dns::provider::DnsProvider> = match write {
-				DnsWrite::Direct => {
-					let Some(provider) = config.dns.build_for_host(&config.hostname) else {
-						return;
-					};
-					provider
-				}
+				DnsWrite::Direct => config.dns.build_for_host(&config.hostname)?,
 				DnsWrite::Handoff(dir) => {
 					tracing::info!(
 						"[dkim] rotation publishes through the certificates container: this \
@@ -193,11 +190,9 @@ pub fn spawn_dkim_rotation(
 				}
 			};
 			let Some(signer) = dkim_signer else {
-				return;
+				return None;
 			};
-			let Some(first) = config.dns.first() else {
-				return;
-			};
+			let first = config.dns.first()?;
 			let zone = first.zone.clone();
 			// With a credential in this process, the provider is built again
 			// at the start of every cycle: a token file that changed is read
@@ -237,7 +232,7 @@ pub fn spawn_dkim_rotation(
 				}
 				Err(error) => {
 					tracing::warn!(%error, "[dkim] rotation is disabled: no system resolver to confirm new keys in DNS");
-					return;
+					return None;
 				}
 			}
 			if let Some(webhook) = webhook {
@@ -248,7 +243,7 @@ pub fn spawn_dkim_rotation(
 			}
 			// Wake every minute so an operator's `dkim rotate` request is
 			// served promptly; the scheduled tick still runs hourly.
-			tokio::spawn(async move {
+			Some(Box::pin(async move {
 				rotator.report_orphans().await;
 				let mut ticker = tokio::time::interval(std::time::Duration::from_secs(60));
 				let mut minutes: u64 = 0;
@@ -264,7 +259,7 @@ pub fn spawn_dkim_rotation(
 						tracing::warn!(%error, "dkim rotation tick failed");
 					}
 				}
-			});
+			}))
 		}
 	}
 }

@@ -59,6 +59,16 @@ pub(in super::super) async fn download(
 /// `ann` and `bob` on separate domains, and a key bound to `ann` alone with
 /// the given scopes.
 pub(in super::super) fn ann_only(dir: &std::path::Path, scopes: &[&str]) -> (Router, String) {
+	let (state, secret) = ann_only_state(dir, scopes);
+	(router(state), secret)
+}
+
+/// [`ann_only`] before it is built into a router, for a test that holds the
+/// turns of the accounts of the state it drives.
+pub(in super::super) fn ann_only_state(
+	dir: &std::path::Path,
+	scopes: &[&str],
+) -> (crate::api::ApiState, String) {
 	let secret = crate::test_support::fixtures::api_key().to_string();
 	let mut keys = crate::api::ApiKeyStore::open(dir).expect("open key store");
 	keys.add(crate::api::api_keys::ApiKey {
@@ -111,7 +121,7 @@ pub(in super::super) fn ann_only(dir: &std::path::Path, scopes: &[&str]) -> (Rou
 		FsSpool::open(dir).expect("open spool"),
 	)
 	.with_directory(store.handle());
-	(router(state), secret)
+	(state, secret)
 }
 
 /// Upload `body` into `account`'s blob store, as a client does before it

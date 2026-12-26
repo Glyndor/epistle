@@ -5,12 +5,13 @@
 //! * p inside the band + `spam:true confidence>=0.8` -> Quarantine.
 //! * `spam:true confidence<0.8` -> Accept.
 //! * Mock slower than `timeout_secs` -> Accept, `Failed` outcome.
-//! * Mock returns non-JSON -> Accept.
+//! * Mock returns non-JSON, or a reply without choices -> Failed (accepted).
 //! * Request must never carry the inbound message's `Authorization` or
 //!   `Received` headers, and must not exceed `max_body_bytes` of body.
 //! * Deletion control: the band predicate's contract is pinned, so removing
 //!   the band gate would not silently make the "outside the band" test pass.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
@@ -20,7 +21,7 @@ use axum::response::IntoResponse;
 use axum::routing::post;
 
 use super::super::super::hook::HookVerdict;
-use super::{ConsultOutcome, LlmClassifier, LlmHook};
+use super::{ConsultOutcome, LlmClassifier, LlmHook, completion};
 
 /// Captured state for the mock server, shared across the request handler
 /// and the test that asserts on it.
@@ -166,9 +167,13 @@ async fn p_outside_band_skips_the_call() {
 async fn high_confidence_spam_quarantines() {
 	let (base, state, reply) = mock_server().await;
 	let classifier = classifier(&base);
-	arm(&reply, 200, r#"{"spam":true,"confidence":0.9}"#);
+	arm(
+		&reply,
+		200,
+		&completion(r#"{"spam":true,"confidence":0.99}"#),
+	);
 	let outcome = classifier.consult(&sample_message()).await;
-	assert_eq!(outcome.into_verdict(), HookVerdict::Quarantine);
+	assert_eq!(outcome, ConsultOutcome::Verdict(HookVerdict::Quarantine));
 	let s = state.lock().unwrap();
 	assert_eq!(s.requests, 1);
 	// Outbound Authorization must be the API key we configured.
@@ -188,9 +193,28 @@ async fn high_confidence_spam_quarantines() {
 async fn low_confidence_spam_accepts() {
 	let (base, _state, reply) = mock_server().await;
 	let classifier = classifier(&base);
-	arm(&reply, 200, r#"{"spam":true,"confidence":0.5}"#);
+	arm(
+		&reply,
+		200,
+		&completion(r#"{"spam":true,"confidence":0.5}"#),
+	);
 	let outcome = classifier.consult(&sample_message()).await;
-	assert_eq!(outcome.into_verdict(), HookVerdict::Accept);
+	assert_eq!(outcome, ConsultOutcome::Verdict(HookVerdict::Accept));
+}
+
+/// A reply whose envelope has no choices is a failure: it is counted, and it
+/// is not taken for an acceptance.
+#[tokio::test]
+async fn a_reply_without_choices_is_a_failure() {
+	let (base, _state, reply) = mock_server().await;
+	let classifier = classifier(&base);
+	arm(
+		&reply,
+		200,
+		r#"{"id":"x","object":"chat.completion","choices":[]}"#,
+	);
+	let outcome = classifier.consult(&sample_message()).await;
+	assert_eq!(outcome, ConsultOutcome::Failed);
 }
 
 #[tokio::test]
@@ -217,12 +241,12 @@ async fn timeout_fails_open() {
 }
 
 #[tokio::test]
-async fn non_json_response_accepts() {
+async fn non_json_response_is_a_failure() {
 	let (base, _state, reply) = mock_server().await;
 	let classifier = classifier(&base);
 	arm(&reply, 200, "I am not JSON at all");
 	let outcome = classifier.consult(&sample_message()).await;
-	assert_eq!(outcome.into_verdict(), HookVerdict::Accept);
+	assert_eq!(outcome, ConsultOutcome::Failed);
 }
 
 #[tokio::test]
@@ -314,4 +338,51 @@ impl OutcomeExt for ConsultOutcome {
 			ConsultOutcome::Failed => HookVerdict::Accept,
 		}
 	}
+}
+
+/// A server that answers 307 to a second one, and the count of the requests the
+/// second one receives.
+async fn redirecting_server(path: &'static str) -> (String, Arc<AtomicUsize>) {
+	let received = Arc::new(AtomicUsize::new(0));
+	let count = Arc::clone(&received);
+	let second = tokio::net::TcpListener::bind("127.0.0.1:0")
+		.await
+		.expect("bind");
+	let target = format!("http://{}{path}", second.local_addr().expect("addr"));
+	let app = axum::Router::new().route(
+		path,
+		axum::routing::post(move || async move {
+			count.fetch_add(1, Ordering::SeqCst);
+			completion(r#"{"spam":true,"confidence":0.99}"#)
+		}),
+	);
+	tokio::spawn(async move {
+		axum::serve(second, app).await.expect("serve");
+	});
+	let first = tokio::net::TcpListener::bind("127.0.0.1:0")
+		.await
+		.expect("bind");
+	let base = format!("http://{}", first.local_addr().expect("addr"));
+	let app = axum::Router::new().route(
+		path,
+		axum::routing::post(move || async move {
+			(
+				axum::http::StatusCode::TEMPORARY_REDIRECT,
+				[(axum::http::header::LOCATION, target)],
+				completion(r#"{"spam":true,"confidence":0.99}"#),
+			)
+		}),
+	);
+	tokio::spawn(async move {
+		axum::serve(first, app).await.expect("serve");
+	});
+	(base, received)
+}
+
+#[tokio::test]
+async fn a_redirect_is_not_followed_and_is_a_failed_call() {
+	let (base, received) = redirecting_server("/chat/completions").await;
+	let outcome = classifier(&base).consult(&sample_message()).await;
+	assert_eq!(outcome, ConsultOutcome::Failed);
+	assert_eq!(received.load(Ordering::SeqCst), 0);
 }

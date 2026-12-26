@@ -1,28 +1,44 @@
-//! Validate archive paths before replacing files under the data directory.
+//! Validate archive paths before replacing files under the data directory,
+//! then lay the files down as the archive is read.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use super::tar_format::Reader;
+use crate::util::fs_walk::rooted;
 use crate::util::path_component::StateFile;
+
+/// The compose file of the stack: a restore keeps the one already in place.
+const COMPOSE_FILE: &str = "compose/compose.yaml";
+
+/// The most bytes a UID counter or UIDVALIDITY file may hold.
+const COUNTER_LIMIT: u64 = 64;
+
+#[cfg(test)]
+thread_local! {
+	/// The durability steps of a restore in the order they ran: `sync <path>`
+	/// for a file synced, `rename <path>` for a file renamed into place, both
+	/// with the path relative to `data_dir`.
+	pub(super) static DURABILITY: std::cell::RefCell<Vec<String>> =
+		const { std::cell::RefCell::new(Vec::new()) };
+}
 
 /// Check every file entry of the archive against `data_dir` without writing
 /// anything, so a restore can learn that it cannot lay the files down before
-/// it changes the database.
-pub(super) fn check_files(entries: &[(String, u32, Vec<u8>)], data_dir: &Path) -> io::Result<()> {
-	checked_paths(entries, data_dir).map(drop)
+/// it changes the database. `names` are the archive names of all members.
+pub(super) fn check_files(names: &[&str], data_dir: &Path) -> io::Result<()> {
+	checked_paths(names, data_dir).map(drop)
 }
 
-fn checked_paths<'a>(
-	entries: &'a [(String, u32, Vec<u8>)],
-	data_dir: &Path,
-) -> io::Result<Vec<&'a Path>> {
-	let paths = entries
+fn checked_paths<'a>(names: &[&'a str], data_dir: &Path) -> io::Result<Vec<&'a Path>> {
+	let paths = names
 		.iter()
-		.filter_map(|(name, _, _)| {
+		.filter_map(|&name| {
 			// `database.sql` is the database dump; it goes to the
 			// database restore step, not to `data_dir`. Laying it down
 			// under `data_dir/database.sql` would make the next backup
@@ -30,19 +46,14 @@ fn checked_paths<'a>(
 			// data directory, and is not how the archive describes it
 			// (it lives at the archive root, not under the `data/`
 			// prefix that everything else uses). Skip the entry here;
-			// `run_restore` extracts the SQL bytes from the same
-			// `entries` slice and hands them straight to the database
-			// restore step.
+			// `restore` extracts the SQL bytes from the same archive and
+			// hands them straight to the database restore step.
 			if !lays_down(name) {
 				return None;
 			}
-			match relative_path(name) {
-				Ok(relative) => match validate_destination(data_dir, relative) {
-					Ok(()) => Some(Ok(relative)),
-					Err(error) => Some(Err(error)),
-				},
-				Err(error) => Some(Err(error)),
-			}
+			let checked = relative_path(name)
+				.and_then(|relative| validate_destination(data_dir, relative).map(|()| relative));
+			Some(checked)
 		})
 		.collect::<io::Result<Vec<_>>>()?;
 	refuse_colliding(&paths)?;
@@ -72,20 +83,249 @@ fn refuse_colliding(paths: &[&Path]) -> io::Result<()> {
 	Ok(())
 }
 
-pub(super) fn lay_files(entries: &[(String, u32, Vec<u8>)], data_dir: &Path) -> io::Result<()> {
-	// Preflight the entire archive so a later invalid entry cannot leave a partial restore.
-	let paths = checked_paths(entries, data_dir)?;
-	for ((_, mode, content), relative) in entries
-		.iter()
-		.filter(|(name, _, _)| lays_down(name))
-		.zip(paths)
-	{
-		write_file(data_dir, relative, *mode, content)?;
+/// Lay the files of an archive down under `data_dir`, reading each one from
+/// `reader` as it comes. The names are checked again as they are reached.
+/// Returns the notes a restore prints about what it kept in place.
+pub(super) fn lay_stream<R: Read>(
+	reader: &mut Reader<R>,
+	data_dir: &Path,
+) -> io::Result<Vec<String>> {
+	let mut layout = Layout::default();
+	while let Some(member) = reader.next_member()? {
+		if !lays_down(&member.name) {
+			continue;
+		}
+		let relative = relative_path(&member.name)?;
+		validate_destination(data_dir, relative)?;
+		layout.write(data_dir, relative, member.mode, reader)?;
+	}
+	layout.finish()?;
+	Ok(layout.notes)
+}
+
+/// What a restore has done so far, until its last file is down.
+#[derive(Default)]
+struct Layout {
+	/// The UIDVALIDITY of each folder that a restore moves on, which is
+	/// written before the counter it goes with.
+	validity: BTreeMap<PathBuf, u32>,
+	/// The UIDVALIDITY each folder had in place before this restore wrote to
+	/// it, read once so that an archived file written later does not hide it.
+	live: BTreeMap<PathBuf, Option<u32>>,
+	/// Directories that gained or lost an entry, synced once at the end.
+	dirs: BTreeSet<PathBuf>,
+	notes: Vec<String>,
+}
+
+impl Layout {
+	fn write(
+		&mut self,
+		data_dir: &Path,
+		relative: &Path,
+		mode: u32,
+		data: &mut dyn Read,
+	) -> io::Result<()> {
+		if relative == Path::new(COMPOSE_FILE) && data_dir.join(relative).exists() {
+			self.notes.push(format!(
+				"kept the compose file in place; the archived {COMPOSE_FILE} was not applied, because it may name another database image"
+			));
+			return Ok(());
+		}
+		if relative.file_name() == Some(OsStr::new(StateFile::UidNext.name())) {
+			let archived = read_state(data)?;
+			if parse_number(&archived).is_none() {
+				return Err(io::Error::other(
+					"the archive holds a UID counter that is not a number; it was not laid down",
+				));
+			}
+			self.note_counter(data_dir, relative, &archived)?;
+			return write_file(data_dir, relative, mode, &mut &archived[..], &mut self.dirs);
+		}
+		if relative.file_name() == Some(OsStr::new(StateFile::UidValidity.name())) {
+			let archived = read_state(data)?;
+			return self.write_validity(data_dir, relative, mode, &archived);
+		}
+		write_file(data_dir, relative, mode, data, &mut self.dirs)?;
 		if relative.file_name() == Some(OsStr::new(StateFile::JmapJournal.name())) {
 			forget_jmap_epoch(data_dir, relative)?;
 		}
+		Ok(())
+	}
+
+	/// A restored counter lower than the one in place would hand out UIDs that
+	/// clients already hold for other messages. The folder's UIDVALIDITY is
+	/// written, and synced, before the lower counter is renamed into place, so
+	/// a counter that went back never sits beside the old UIDVALIDITY.
+	fn note_counter(
+		&mut self,
+		data_dir: &Path,
+		relative: &Path,
+		archived: &[u8],
+	) -> io::Result<()> {
+		let Some(folder) = relative.parent() else {
+			return Ok(());
+		};
+		let (Some(live), Some(restored)) = (
+			live_number(data_dir, folder, StateFile::UidNext.name())?,
+			parse_number(archived),
+		) else {
+			return Ok(());
+		};
+		if restored >= live {
+			return Ok(());
+		}
+		let validity = self.bumped_validity(data_dir, folder)?;
+		let file = folder.join(StateFile::UidValidity.name());
+		let text = validity.to_string();
+		write_file(data_dir, &file, 0o600, &mut text.as_bytes(), &mut self.dirs)?;
+		Ok(())
+	}
+
+	/// The UIDVALIDITY a folder takes when a restore moves its counter back, or
+	/// finds an older UIDVALIDITY archived: the one in place plus two, or a new
+	/// one from the clock when no UIDVALIDITY is in place. It is decided once
+	/// per folder.
+	fn bumped_validity(&mut self, data_dir: &Path, folder: &Path) -> io::Result<u32> {
+		if let Some(bumped) = self.validity.get(folder) {
+			return Ok(*bumped);
+		}
+		let bumped = match self.live_validity(data_dir, folder)? {
+			Some(live) => live.saturating_add(2),
+			None => clock_validity(),
+		};
+		self.validity.insert(folder.to_path_buf(), bumped);
+		Ok(bumped)
+	}
+
+	/// Writes an archived UIDVALIDITY. A value older than the one in place moves
+	/// the folder on, as a counter that went back does, and a folder that has a
+	/// new value keeps it: an older archive never restores a UIDVALIDITY that
+	/// clients have already seen replaced.
+	fn write_validity(
+		&mut self,
+		data_dir: &Path,
+		relative: &Path,
+		mode: u32,
+		archived: &[u8],
+	) -> io::Result<()> {
+		let folder = relative.parent().unwrap_or(Path::new(""));
+		let live = self.live_validity(data_dir, folder)?;
+		let older = matches!(
+			(live, parse_number(archived)),
+			(Some(live), Some(restored)) if live > restored
+		);
+		if older {
+			self.bumped_validity(data_dir, folder)?;
+		}
+		match self.validity.get(folder).copied() {
+			Some(bumped) => {
+				let text = bumped.to_string();
+				write_file(
+					data_dir,
+					relative,
+					mode,
+					&mut text.as_bytes(),
+					&mut self.dirs,
+				)
+			}
+			None => write_file(data_dir, relative, mode, &mut &archived[..], &mut self.dirs),
+		}
+	}
+
+	/// The UIDVALIDITY a folder has in place, read the first time this restore
+	/// asks for it, before an archived file can replace it.
+	fn live_validity(&mut self, data_dir: &Path, folder: &Path) -> io::Result<Option<u32>> {
+		if let Some(known) = self.live.get(folder) {
+			return Ok(*known);
+		}
+		let found = live_number(data_dir, folder, StateFile::UidValidity.name())?
+			.filter(|value| *value > 0);
+		self.live.insert(folder.to_path_buf(), found);
+		Ok(found)
+	}
+
+	/// Syncs the directories this restore changed. Each file was synced when it
+	/// was written.
+	fn finish(&mut self) -> io::Result<()> {
+		for dir in std::mem::take(&mut self.dirs) {
+			File::open(&dir)?.sync_all()?;
+			durability("syncdir", &dir);
+		}
+		Ok(())
+	}
+}
+
+/// A UIDVALIDITY taken from the clock: the seconds since the epoch, never zero.
+fn clock_validity() -> u32 {
+	let seconds = std::time::SystemTime::now()
+		.duration_since(std::time::UNIX_EPOCH)
+		.map_or(0, |elapsed| elapsed.as_secs());
+	u32::try_from(seconds).unwrap_or(u32::MAX).max(1)
+}
+
+/// Refuse an archived UID counter or UIDVALIDITY that [`read_state`] would
+/// refuse, judged from the size each member records, before anything is
+/// written. `members` are the archive names with their sizes.
+pub(super) fn check_state_sizes(members: &[(&str, u64)]) -> io::Result<()> {
+	for (name, size) in members {
+		let state = Path::new(name).file_name();
+		let counter = state == Some(OsStr::new(StateFile::UidNext.name()))
+			|| state == Some(OsStr::new(StateFile::UidValidity.name()));
+		if counter && *size > COUNTER_LIMIT {
+			return Err(io::Error::other(
+				"the archive holds a UID counter or UIDVALIDITY that is too large",
+			));
+		}
 	}
 	Ok(())
+}
+
+/// The number in the state file `name` of `folder` under `data_dir`, or `None`
+/// when the file is not there or does not hold one. Any other read error stops
+/// the restore, so a counter that cannot be read is never taken for a missing one.
+fn live_number(data_dir: &Path, folder: &Path, name: &str) -> io::Result<Option<u32>> {
+	match rooted::read(data_dir, data_dir.join(folder).join(name)) {
+		Ok(bytes) => Ok(parse_number(&bytes)),
+		Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+		Err(error) => Err(error),
+	}
+}
+
+/// The bytes of a state file as a number, `None` when they are not one.
+fn parse_number(bytes: &[u8]) -> Option<u32> {
+	std::str::from_utf8(bytes).ok()?.trim().parse().ok()
+}
+
+/// The bytes of an archived counter or UIDVALIDITY, read whole. A number has a
+/// few digits, so anything past [`COUNTER_LIMIT`] is refused.
+fn read_state(data: &mut dyn Read) -> io::Result<Vec<u8>> {
+	let mut bytes = Vec::new();
+	data.take(COUNTER_LIMIT + 1).read_to_end(&mut bytes)?;
+	if bytes.len() as u64 > COUNTER_LIMIT {
+		return Err(io::Error::other(
+			"the archive holds a UID counter or UIDVALIDITY that is too large",
+		));
+	}
+	Ok(bytes)
+}
+
+/// [`lay_stream`] over entries held in memory, for the tests of the layout.
+#[cfg(test)]
+pub(super) fn lay_files(entries: &[(String, u32, Vec<u8>)], data_dir: &Path) -> io::Result<()> {
+	let names: Vec<&str> = entries.iter().map(|(name, _, _)| name.as_str()).collect();
+	check_files(&names, data_dir)?;
+	let mut tar = Vec::new();
+	for (name, mode, data) in entries {
+		tar.extend_from_slice(&super::tar_format::member_blocks(
+			name,
+			*mode,
+			data.len() as u64,
+		));
+		tar.extend_from_slice(data);
+		tar.resize(tar.len().div_ceil(512) * 512, 0);
+	}
+	tar.extend_from_slice(&[0u8; 1024]);
+	lay_stream(&mut Reader::new(&tar[..], u64::MAX), data_dir).map(drop)
 }
 
 /// What a failed database load says about the state it left. `psql` runs the
@@ -173,7 +413,7 @@ fn validate_destination(data_dir: &Path, relative: &Path) -> io::Result<()> {
 	Ok(())
 }
 
-fn create_temp(parent: &Path) -> io::Result<(File, PathBuf)> {
+pub(super) fn create_temp(parent: &Path) -> io::Result<(File, PathBuf)> {
 	static NEXT: AtomicU64 = AtomicU64::new(0);
 	for _ in 0..128 {
 		let id = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -196,7 +436,16 @@ fn create_temp(parent: &Path) -> io::Result<(File, PathBuf)> {
 	))
 }
 
-fn write_file(data_dir: &Path, relative: &Path, mode: u32, content: &[u8]) -> io::Result<()> {
+/// Write `content` to `relative` under `data_dir`, atomically: the bytes go to a
+/// temporary file, are synced, and are renamed over the destination. Every
+/// directory the write touches is added to `dirs` for the final sync.
+fn write_file(
+	data_dir: &Path,
+	relative: &Path,
+	mode: u32,
+	content: &mut dyn Read,
+	dirs: &mut BTreeSet<PathBuf>,
+) -> io::Result<()> {
 	let dest = data_dir.join(relative);
 	let parent = dest
 		.parent()
@@ -223,15 +472,36 @@ fn write_file(data_dir: &Path, relative: &Path, mode: u32, content: &[u8]) -> io
 	// attacker who edited the header) must not bring a credential back
 	// group- or world-readable.
 	let mode = enforced_mode_for(relative, mode & 0o777);
-	let result = (|| {
-		file.write_all(content)?;
+	let result: io::Result<()> = (|| {
+		io::copy(content, &mut file)?;
 		file.set_permissions(std::fs::Permissions::from_mode(mode))?;
+		// The bytes are on disk before the rename makes them the file.
+		file.sync_all()?;
+		durability("sync", relative);
 		validate_destination(data_dir, relative)?;
-		std::fs::rename(&temp, &dest)
+		std::fs::rename(&temp, &dest)?;
+		durability("rename", relative);
+		Ok(())
 	})();
 	// Remove the temporary file on errors; a successful rename already consumed it.
 	let _ = std::fs::remove_file(&temp);
-	result
+	result?;
+	dirs.extend(
+		parent
+			.ancestors()
+			.take_while(|dir| dir.starts_with(data_dir))
+			.map(Path::to_path_buf),
+	);
+	Ok(())
+}
+
+/// Record a durability step for the tests, which check the order of syncs
+/// and renames.
+fn durability(event: &str, path: &Path) {
+	#[cfg(test)]
+	DURABILITY.with(|log| log.borrow_mut().push(format!("{event} {}", path.display())));
+	#[cfg(not(test))]
+	let _ = (event, path);
 }
 
 /// Walk from the leaf `parent` up to (but not including) `data_dir` and

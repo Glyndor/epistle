@@ -48,11 +48,44 @@ impl AccountStore {
 			Ok(disk) => disk,
 			Err(error) => return super::failed(EVENT, account, &error.to_string()),
 		};
+		// The class follows the credential to its new hash: bound to the new
+		// one before the write, the old binding dropped after it. A credential
+		// without a class leaves the bindings file alone.
+		let from = crate::evidence::bindings::app_password_key(verified_hash);
+		let to = crate::evidence::bindings::app_password_key(&fresh);
+		let classed = match crate::evidence::bindings::load(data_dir) {
+			Ok(bindings) => bindings.credentials.contains_key(&from),
+			Err(error) => return super::failed(EVENT, account, &error.to_string()),
+		};
+		if classed
+			&& let Err(error) = crate::evidence::bindings::update(data_dir, |bindings| {
+				if let Some(class) = bindings.credentials.get(&from).copied() {
+					bindings.credentials.insert(to.clone(), class);
+				}
+			}) {
+			return super::failed(EVENT, account, &error.to_string());
+		}
+		// The binding carried to the new hash is dropped when nothing was
+		// written, whether the secret was rotated first or the write failed.
+		let drop_new_binding = || {
+			if classed
+				&& let Err(error) = crate::evidence::bindings::update(data_dir, |bindings| {
+					bindings.credentials.remove(&to);
+				}) {
+				super::failed(EVENT, account, &error.to_string());
+			}
+		};
 		let written = disk.rehash_and_commit(&owner, label, verified_hash, fresh, |entries| {
 			self.replace_app_passwords(entries);
 		});
 		match written {
 			Ok(()) => {
+				if classed
+					&& let Err(error) = crate::evidence::bindings::update(data_dir, |bindings| {
+						bindings.credentials.remove(&from);
+					}) {
+					super::failed(EVENT, account, &error.to_string());
+				}
 				self.rebuild_directory();
 				tracing::info!(
 					target: "epistle::auth",
@@ -61,10 +94,11 @@ impl AccountStore {
 					"rewrote an app password hash at the configured argon2id cost"
 				);
 			}
-			// The secret was rotated or the credential removed first: nothing
-			// to write, nothing to say.
-			Err(StoreError::Invalid(_) | StoreError::NotFound(_)) => {}
-			Err(error) => super::failed(EVENT, account, &error.to_string()),
+			Err(StoreError::Invalid(_) | StoreError::NotFound(_)) => drop_new_binding(),
+			Err(error) => {
+				drop_new_binding();
+				super::failed(EVENT, account, &error.to_string());
+			}
 		}
 	}
 }

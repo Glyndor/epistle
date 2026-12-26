@@ -57,7 +57,7 @@ async fn delete_waits_for_the_accounts_lock() {
 	let held = quota.exclusive().await;
 	let pending = tokio::time::timeout(
 		Duration::from_millis(200),
-		delete(&root.join("a.bin"), &quota),
+		delete(&root.join("a.bin"), &quota, &HeaderMap::new()),
 	)
 	.await;
 	assert!(
@@ -66,7 +66,12 @@ async fn delete_waits_for_the_accounts_lock() {
 	);
 	assert!(root.join("a.bin").exists());
 	drop(held);
-	assert_eq!(delete(&root.join("a.bin"), &quota).await.status(), 204);
+	assert_eq!(
+		delete(&root.join("a.bin"), &quota, &HeaderMap::new())
+			.await
+			.status(),
+		204
+	);
 }
 
 #[tokio::test]
@@ -95,6 +100,28 @@ async fn move_waits_for_the_accounts_lock() {
 	drop(held);
 	let moved = copy_move(&root, &root.join("a.bin"), &headers, true, &quota).await;
 	assert_eq!(moved.status(), 201);
+}
+
+#[tokio::test]
+async fn copy_of_a_source_removed_while_it_waits_for_the_lock_is_not_found() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let root = dir.path().join("accounts/alice/dav");
+	std::fs::create_dir_all(&root).expect("dav");
+	std::fs::write(root.join("a.bin"), b"x").expect("file");
+	let quota = std::sync::Arc::new(quota_for(dir.path()));
+	let mut headers = headers_to("http://localhost/b.bin");
+	headers.insert("If-Match", "\"stale\"".parse().expect("header"));
+	let held = quota.exclusive().await;
+	let copy = tokio::spawn({
+		let (quota, root) = (std::sync::Arc::clone(&quota), root.clone());
+		async move { copy_move(&root, &root.join("a.bin"), &headers, false, &quota).await }
+	});
+	tokio::time::sleep(Duration::from_millis(100)).await;
+	std::fs::remove_file(root.join("a.bin")).expect("removed while the copy waits");
+	drop(held);
+	let answer = copy.await.expect("copy task");
+	assert_eq!(answer.status(), 404);
+	assert!(!root.join("b.bin").exists());
 }
 
 fn headers_to(destination: &str) -> HeaderMap {

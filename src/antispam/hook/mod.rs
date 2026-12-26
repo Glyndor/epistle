@@ -91,7 +91,11 @@ impl HttpHook {
 		timeout: Duration,
 		on_error: ClamdOnError,
 	) -> Result<Self, reqwest::Error> {
-		let client = reqwest::Client::builder().timeout(timeout).build()?;
+		// No redirects: the message goes to the configured URL only.
+		let client = reqwest::Client::builder()
+			.timeout(timeout)
+			.redirect(reqwest::redirect::Policy::none())
+			.build()?;
 		Ok(HttpHook {
 			client,
 			url: url.to_string(),
@@ -119,6 +123,12 @@ impl MailHook for HttpHook {
 					return self.failed();
 				}
 			};
+			// A 3xx is a failed call, whatever its body says.
+			if response.status().is_redirection() {
+				let status = response.status();
+				tracing::warn!(%status, on_error = ?self.on_error, "scanner hook answered with a redirect");
+				return self.failed();
+			}
 			match read_capped(response).await {
 				Some(bytes) => read_verdict(&bytes).unwrap_or_else(|| {
 					tracing::warn!(on_error = ?self.on_error, "scanner hook answer is not a verdict");

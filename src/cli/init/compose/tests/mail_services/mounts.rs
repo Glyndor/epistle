@@ -21,6 +21,7 @@ const TLSA_DIR: &str = "/var/lib/epistle/dns-tlsa";
 const COMPOSE_DIR: &str = "/var/lib/epistle/compose";
 const CERTS_CONFIG_DIR: &str = "/var/lib/epistle/certs-config";
 const HANDOFF_DIR: &str = "/var/lib/epistle/dns-handoff";
+const BACKUPS_DIR: &str = "/var/lib/epistle/backups";
 
 /// A bind mount at its own path: (source, target, read-only).
 fn mount(source: &str, read_only: bool) -> (String, String, bool) {
@@ -76,9 +77,10 @@ fn the_split_layout_mounts_exactly_what_each_service_needs() {
 		[
 			mount("/etc/epistle", true),
 			mount("/var/lib/epistle", false),
+			mount(COMPOSE_DIR, true),
+			mount(BACKUPS_DIR, true),
 			mount(PAIR_DIR, true),
 			mount(TLSA_DIR, true),
-			mount(COMPOSE_DIR, true),
 			mount(CERTS_CONFIG_DIR, true),
 			mount(HANDOFF_DIR, false),
 			mount("/usr/bin/epistle", true),
@@ -173,6 +175,7 @@ fn no_later_mount_shadows_the_paths_certs_owns() {
 		(PAIR_DIR, true),
 		(TLSA_DIR, true),
 		(COMPOSE_DIR, true),
+		(BACKUPS_DIR, true),
 		(CERTS_CONFIG_DIR, true),
 	] {
 		let (target, last_is_read_only) = last_reaching(&mail, path);

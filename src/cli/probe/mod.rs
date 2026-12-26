@@ -5,7 +5,8 @@
 //! the protocol the listener advertises. Exit 1 if any listener failed.
 //! Listeners whose host publication cannot be determined produce warnings.
 //!
-//! The probe runs as the same user the listeners bound on; it does not
+//! The probe runs as the user the listeners bound on in the container, and
+//! as the service account when root runs it on a host; it does not
 //! escalate privileges, ask for credentials, or send any mail. It
 //! exists so the distroless container image (which only ships
 //! `/usr/bin/epistle`, no shell, no curl) can answer the container
@@ -67,6 +68,18 @@ pub(super) struct ProbeLine {
 	pub(super) error: Option<String>,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub(super) warning: Option<String>,
+	/// The listener is up but refused the probe because it is at its
+	/// connection cap. Such a line is `ok`; the field is left out of the JSON
+	/// when it is false.
+	#[serde(skip_serializing_if = "is_false")]
+	pub(super) at_limit: bool,
+}
+
+/// What the human-readable output says about a listener at its connection cap.
+const AT_LIMIT: &str = "at its connection limit";
+
+fn is_false(value: &bool) -> bool {
+	!*value
 }
 
 /// Run the `probe` command. Loads the configuration file, dials each
@@ -153,12 +166,13 @@ async fn probe_one(
 		Err(error) => Err(format!("connect: {error}")),
 	};
 	match result {
-		Ok(()) => ProbeLine {
+		Ok(greeting) => ProbeLine {
 			kind,
 			addr: addr.to_string(),
 			ok: true,
 			error: None,
 			warning: None,
+			at_limit: greeting == Greeting::AtLimit,
 		},
 		Err(reason) => ProbeLine {
 			kind,
@@ -166,6 +180,7 @@ async fn probe_one(
 			ok: false,
 			error: Some(reason),
 			warning: None,
+			at_limit: false,
 		},
 	}
 }
@@ -213,7 +228,7 @@ async fn probe_kind(
 	listener: &Listener,
 	stream: TcpStream,
 	pinned: &Option<Result<Arc<dyn ServerCertVerifier>, String>>,
-) -> Result<(), String> {
+) -> Result<Greeting, String> {
 	match listener.kind {
 		ListenerKind::Smtp => probe_smtp(stream).await,
 		ListenerKind::Submission => probe_smtp(stream).await,
@@ -221,7 +236,7 @@ async fn probe_kind(
 		ListenerKind::Imap => probe_imap(stream).await,
 		ListenerKind::Imaps => probe_imaps(stream, pinned).await,
 		ListenerKind::Pop3s => probe_pop3s(stream, pinned).await,
-		ListenerKind::Autoconfigs => probe_https(stream, pinned).await,
+		ListenerKind::Autoconfigs => probe_https(stream, pinned).await.map(|()| Greeting::Ready),
 		ListenerKind::ManageSieve => probe_sieve(stream).await,
 		ListenerKind::Api
 		| ListenerKind::Jmap
@@ -230,7 +245,7 @@ async fn probe_kind(
 		| ListenerKind::WebDav
 		| ListenerKind::Acme
 		| ListenerKind::Autoconfig
-		| ListenerKind::Metrics => probe_http(stream).await,
+		| ListenerKind::Metrics => probe_http(stream).await.map(|()| Greeting::Ready),
 	}
 }
 async fn tcp_connect(addr: SocketAddr) -> std::io::Result<TcpStream> {
@@ -340,6 +355,7 @@ pub(super) fn render(lines: &[ProbeLine], json: bool, out: &mut impl std::io::Wr
 				.as_ref()
 				.or(line.error.as_ref())
 				.cloned()
+				.or_else(|| line.at_limit.then(|| AT_LIMIT.to_string()))
 				.unwrap_or_default();
 			table.push(vec![
 				state.into(),
@@ -354,6 +370,9 @@ pub(super) fn render(lines: &[ProbeLine], json: bool, out: &mut impl std::io::Wr
 	for line in lines {
 		let _ = match (&line.warning, &line.error) {
 			(Some(reason), _) => writeln!(out, "warn {} {}: {reason}", line.kind, line.addr),
+			(None, None) if line.at_limit => {
+				writeln!(out, "ok {} {}: {AT_LIMIT}", line.kind, line.addr)
+			}
 			(None, None) => writeln!(out, "ok {} {}", line.kind, line.addr),
 			(None, Some(reason)) => writeln!(out, "fail {} {}: {reason}", line.kind, line.addr),
 		};

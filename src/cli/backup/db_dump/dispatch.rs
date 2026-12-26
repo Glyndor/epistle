@@ -1,17 +1,102 @@
 //! Take the dump and replay it, choosing between the host tools and the `db`
 //! service of the compose stack.
 
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 
 use crate::cli::backup::restore_signals::stop_if_arrived;
+use crate::cli::backup::restore_stage::{Staged, scratch};
 use crate::cli::init::compose_file_path;
 use crate::config::Database;
 
+use super::db_dump_container::{load_dump_container_replay_with, transaction};
+use super::db_dump_marker::CLOSING_WINDOW;
+use super::host::host_psql_replay_spec;
+use super::spec::Stdin;
 use super::{
 	BackupError, CommandSpec, container_pg_dump_spec, container_psql_load_spec,
 	default_program_resolver, ensure_stack_database, host_pg_dump_spec, host_psql_load_spec,
-	load_dump_container_with, output_ends_with_pg_dump_complete, run_command_capturing_stdout_with,
+	output_ends_with_pg_dump_complete, run_command_capturing_stdout_with, run_command_with_stdout,
 };
+
+/// The free space the database dump asks for before it is taken, in bytes. The
+/// size of the dump is not known until it is written, so this is a floor: a
+/// dump that runs out of space part way fails on its exit status or on its
+/// closing marker.
+pub(crate) const DUMP_ROOM: u64 = 64 * 1024 * 1024;
+
+/// Take the `pg_dump` into a file of its own beside the archive, and return
+/// that file. The dump is never held in memory: its bytes go from the child
+/// straight into the file, and the file is checked there. The file is created
+/// with mode `0600` in the place a restore stages its archive
+/// (`restore_stage::scratch`), and it is removed when the returned value is
+/// dropped, so a dump that fails, or a stop signal that came during the dump,
+/// leaves nothing behind. `room` is the free space the file's filesystem must
+/// have before the dump starts; the dump is refused with
+/// [`BackupError::NoRoom`] when it has less.
+pub(crate) fn collect_dump_file_with(
+	db: &Database,
+	data_dir: &Path,
+	resolver: &dyn Fn(&str) -> Option<PathBuf>,
+	room: u64,
+) -> Result<Staged, BackupError> {
+	let spec = pg_dump_spec(db, data_dir)?;
+	let (mut staged, file) = scratch(data_dir).map_err(dump_file_error)?;
+	if let Some((free, _total)) = crate::smtp::diskspace::usage(&staged.path) {
+		room_check(free, room, &staged.path)?;
+	}
+	let output = run_command_with_stdout(&spec, resolver, Stdio::from(file))?;
+	if !output.status_ok {
+		return Err(BackupError::CommandFailed {
+			stderr: output.stderr.trim().to_string(),
+			code: output.code,
+		});
+	}
+	stop_if_arrived()?;
+	staged.len = std::fs::metadata(&staged.path)
+		.map_err(dump_file_error)?
+		.len();
+	if staged.len == 0 {
+		return Err(BackupError::EmptyOutput);
+	}
+	if !file_ends_with_pg_dump_complete(&staged.path)? {
+		return Err(BackupError::TruncatedDump);
+	}
+	Ok(staged)
+}
+
+/// Refuse a dump that needs `needed` bytes of room when `free` bytes are free on
+/// the filesystem of `path`.
+pub(super) fn room_check(free: u64, needed: u64, path: &Path) -> Result<(), BackupError> {
+	if free < needed {
+		return Err(BackupError::NoRoom {
+			path: path.to_path_buf(),
+			needed,
+			free,
+		});
+	}
+	Ok(())
+}
+
+/// The error a failure to create, write or read the dump file is reported as.
+fn dump_file_error(error: std::io::Error) -> BackupError {
+	BackupError::DumpFile(error.to_string())
+}
+
+/// Whether the dump in the file at `path` ends with pg_dump's closing marker.
+/// Only the last [`CLOSING_WINDOW`] bytes of the file are read.
+pub(crate) fn file_ends_with_pg_dump_complete(path: &Path) -> Result<bool, BackupError> {
+	let mut file = File::open(path).map_err(dump_file_error)?;
+	let len = file.metadata().map_err(dump_file_error)?.len();
+	let window = len.min(CLOSING_WINDOW as u64);
+	file.seek(SeekFrom::Start(len - window))
+		.map_err(dump_file_error)?;
+	let mut tail = Vec::new();
+	file.read_to_end(&mut tail).map_err(dump_file_error)?;
+	Ok(output_ends_with_pg_dump_complete(&tail))
+}
 
 /// Take the `pg_dump` and produce the bytes that go into the archive. The
 /// caller has already decided the host vs container branch; the branch is
@@ -77,20 +162,47 @@ pub(crate) fn load_dump_with(
 	sql: &[u8],
 	resolver: &dyn Fn(&str) -> Option<PathBuf>,
 ) -> Result<(), BackupError> {
+	load_replay_with(db, data_dir, Stdin::Bytes(transaction(sql)), resolver)
+}
+
+/// Same as [`load_dump_with`] for the dump in the file at `path`. The file is
+/// piped into the replay as it is read, so a restore never holds the dump whole.
+pub(crate) fn load_dump_file_with(
+	db: &Database,
+	data_dir: &Path,
+	path: &Path,
+	resolver: &dyn Fn(&str) -> Option<PathBuf>,
+) -> Result<(), BackupError> {
+	load_replay_with(db, data_dir, Stdin::Dump(path.to_path_buf()), resolver)
+}
+
+/// Replay `input` into the configured database: through the `db` service when
+/// the stack's compose file is there, through the host tools otherwise.
+fn load_replay_with(
+	db: &Database,
+	data_dir: &Path,
+	input: Stdin,
+	resolver: &dyn Fn(&str) -> Option<PathBuf>,
+) -> Result<(), BackupError> {
 	if compose_file_path(data_dir).exists() {
 		ensure_stack_database(db)?;
-		load_dump_container_with(&compose_file_path(data_dir), sql, resolver)
+		load_dump_container_replay_with(&compose_file_path(data_dir), input, resolver)
 	} else {
-		let spec = host_psql_load_spec(db, sql)?;
+		let spec = host_psql_replay_spec(db, input)?;
 		stop_if_arrived()?;
 		run_command_capturing_stdout_with(&spec, resolver).and_then(|output| {
-			if output.status_ok {
-				Ok(())
-			} else {
-				Err(BackupError::CommandFailed {
+			if !output.status_ok {
+				return Err(BackupError::CommandFailed {
 					stderr: output.stderr.trim().to_string(),
 					code: output.code,
-				})
+				});
+			}
+			// As on the container path, a run that exits 0 without the COMMIT tag
+			// did not commit: the stream was cut short and the server rolled back.
+			if super::db_dump_container::confirmed_commit(&output.stdout) {
+				Ok(())
+			} else {
+				Err(BackupError::NotCommitted)
 			}
 		})
 	}

@@ -259,3 +259,36 @@ async fn autoconfigs_listener_is_probed_over_tls() {
 	assert!(line.ok, "HTTPS autoconfig listener must probe ok: {line:?}");
 	assert_eq!(line.kind, "autoconfigs");
 }
+
+/// A TLS listener at its connection cap answers its refusal line after the
+/// handshake: the probe counts it as alive and marks it at its limit, for
+/// IMAPS and for submissions.
+#[tokio::test]
+async fn a_tls_listener_at_its_cap_is_alive_and_marked_at_its_limit() {
+	for (kind, banner) in [
+		(
+			ListenerKind::Imaps,
+			&b"* BYE too many connections, try again later\r\n"[..],
+		),
+		(
+			ListenerKind::Submissions,
+			&b"421 4.7.0 too many connections, try again later\r\n"[..],
+		),
+	] {
+		let pair = Pair::build();
+		let port = spawn_tls_server(pair.a_der.clone(), pair.a_key_pem.clone(), banner).await;
+		let listener = listener(kind, port);
+		let (config, _dir) = config_with_tls(
+			listener,
+			Some(pair.a_path.clone()),
+			Some(pair.a_path.clone()),
+		);
+		let cert_path = config.tls.as_ref().unwrap().cert_file.clone();
+		let results = probe_all(&config.listeners, Some(cert_path.as_path()))
+			.await
+			.expect("probe");
+		let line = &results[0];
+		assert!(line.ok, "a listener at its cap is alive: {line:?}");
+		assert!(line.at_limit, "the line is marked at its limit: {line:?}");
+	}
+}

@@ -25,6 +25,22 @@ fn octet_comparator_is_case_sensitive() {
 }
 
 #[test]
+fn the_comparator_name_is_read_without_letter_case() {
+	// "I;OCTET" is the exact comparator, not the casemap default.
+	let octet = match_spec(&[tag("comparator"), str_arg("I;OCTET")]);
+	assert!(!octet.test_simple("Hello", "hello"));
+	assert!(octet.test_simple("Hello", "Hello"));
+	// "I;ASCII-NUMERIC" compares numbers: 10 is greater than 2.
+	let numeric = match_spec(&[
+		tag("value"),
+		str_arg("gt"),
+		tag("comparator"),
+		str_arg("I;ASCII-NUMERIC"),
+	]);
+	assert!(numeric.test_simple("10", "2"));
+}
+
+#[test]
 fn value_relational_numeric() {
 	let args = [
 		tag("value"),
@@ -88,6 +104,22 @@ fn positional_groups_skip_tag_arguments() {
 		positional_strings(&args),
 		vec!["Subject".to_string(), "a".to_string(), "b".to_string()]
 	);
+}
+
+#[test]
+fn positional_groups_skip_the_arguments_of_content_zone_and_flags() {
+	// The content type, the zone and the flag list are arguments of their tags,
+	// not keys or names.
+	let args = [
+		tag("content"),
+		str_arg("text"),
+		tag("zone"),
+		str_arg("+0100"),
+		tag("flags"),
+		Argument::StrList(vec!["\\Seen".to_string()]),
+		str_arg("Subject"),
+	];
+	assert_eq!(positional_strings(&args), vec!["Subject".to_string()]);
 }
 
 #[test]

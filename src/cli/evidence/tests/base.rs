@@ -96,7 +96,41 @@ fn check_parses_without_a_configuration_and_export_needs_a_selector() {
 		parse(&["export", "--out", "b", "--recipient", "a@example.net"]).is_err(),
 		"no range"
 	);
-	assert!(parse(&["export", "--out", "b", "--message-id", "<1@example.org>"]).is_ok());
+	assert!(
+		parse(&["export", "--out", "b", "--message-id", "<1@example.org>"]).is_err(),
+		"a message needs its account and its days"
+	);
+	assert!(
+		parse(&[
+			"export",
+			"--out",
+			"b",
+			"--message-id",
+			"<1@example.org>",
+			"--from",
+			"2026-01-01",
+			"--to",
+			"2026-01-01",
+		])
+		.is_err(),
+		"a message needs the account that accepted it"
+	);
+	assert!(
+		parse(&[
+			"export",
+			"--out",
+			"b",
+			"--message-id",
+			"<1@example.org>",
+			"--account",
+			"notices",
+			"--from",
+			"2026-10-14",
+			"--to",
+			"2026-10-14",
+		])
+		.is_ok()
+	);
 	assert!(
 		parse(&[
 			"export",
@@ -127,7 +161,12 @@ fn check_runs_without_any_configuration_file() {
 	let server = Server::new();
 	let out_dir = tempfile::tempdir().expect("tempdir");
 	let bundle = out_dir.path().join("bundle");
-	let selector = crate::evidence::bundle::Selector::MessageId("<1@example.org>".into());
+	let selector = crate::evidence::bundle::Selector::MessageId {
+		id: "<1@example.org>".into(),
+		account: "notices".into(),
+		from: crate::evidence::day::Day(0),
+		to: crate::evidence::day::Day(1_000_000),
+	};
 	let mut out = Vec::new();
 	let code = crate::cli::evidence::bundle::export(
 		server.root(),
@@ -135,6 +174,7 @@ fn check_runs_without_any_configuration_file() {
 		&selector,
 		&bundle,
 		(false, false),
+		now(),
 		&mut out,
 	);
 	assert_eq!(code, ExitCode::SUCCESS, "{}", text(&out));

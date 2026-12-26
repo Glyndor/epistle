@@ -74,7 +74,14 @@ pub(super) fn verify(config: &Path, json: bool) -> ExitCode {
 	match Config::load(config) {
 		Ok(config) => match message_crypto(&config) {
 			Ok(crypto) => live::run("verify", json, |mut out| {
-				verify::run(&config.data_dir, &crypto, json, &mut out)
+				let checked = verify::run(&config.data_dir, &crypto, json, &mut out);
+				match verify::usage::correct(&config) {
+					Ok(()) => checked,
+					Err(why) => {
+						style::error(why);
+						ExitCode::FAILURE
+					}
+				}
 			}),
 			Err(code) => code,
 		},

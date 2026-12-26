@@ -84,13 +84,13 @@ fn issued_with(
 	id: Option<crate::directory_store::AccountId>,
 	scopes: &str,
 ) -> String {
-	state
-		.authz()
-		.unwrap()
+	let authz = state.authz().unwrap();
+	authz
 		.issue_token(
 			account,
 			id,
 			&crate::api::oauth::scopes::Scopes::parse(scopes).unwrap(),
+			&authz.random_code().unwrap(),
 			now(),
 		)
 		.unwrap()

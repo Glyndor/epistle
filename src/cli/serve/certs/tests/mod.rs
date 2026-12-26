@@ -1,5 +1,6 @@
 use super::*;
 
+mod hosted;
 mod renewal;
 mod requirements;
 mod selectors;

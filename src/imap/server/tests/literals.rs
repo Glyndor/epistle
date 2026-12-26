@@ -384,3 +384,33 @@ async fn every_literal_of_a_rejected_multiappend_is_drained() {
 	);
 	task.abort();
 }
+
+/// A line without a tag that announces a non-synchronizing literal is refused,
+/// and its payload is drained with it: the CREATE the payload spells is not run.
+#[tokio::test]
+async fn a_tagless_line_drains_its_non_synchronizing_literal() {
+	let (mut tls, task, _dir) = logged_in().await;
+	tls.write_all(b"x{19+}\r\nz CREATE Injected\r\n\r\na3 NOOP\r\n")
+		.await
+		.expect("commands");
+	let reply = read_until(&mut tls, "a3 OK").await;
+	assert!(!reply.lines().any(|line| line.starts_with("z ")), "{reply}");
+	task.abort();
+}
+
+/// A line that is not UTF-8 ends the command waiting for the rest of its line,
+/// so the next command is answered under its own tag.
+#[tokio::test]
+async fn a_non_utf8_line_ends_the_command_waiting_for_its_rest() {
+	let (mut tls, task, _dir) = logged_in().await;
+	tls.write_all(b"a2 SEARCH SUBJECT {5}\r\nhello \xff\r\na4 NOOP\r\na5 LOGOUT\r\n")
+		.await
+		.expect("commands");
+	let reply = read_until(&mut tls, "a5 OK").await;
+	assert!(
+		reply.contains("a2 BAD [CLIENTBUG] non-ASCII command\r\n"),
+		"{reply}"
+	);
+	assert!(reply.contains("a4 OK NOOP completed\r\n"), "{reply}");
+	task.abort();
+}

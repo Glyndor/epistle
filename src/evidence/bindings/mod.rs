@@ -81,7 +81,13 @@ pub fn load(data_dir: &Path) -> std::io::Result<Bindings> {
 	};
 	// SAFETY: geteuid has no preconditions and cannot fail.
 	let me = unsafe { libc::geteuid() };
-	if !meta.file_type().is_file() || meta.uid() != me || meta.mode() & 0o022 != 0 {
+	// A server that starts as root reads what it wrote after dropping to the
+	// service user, which owns the data directory.
+	let folder = std::fs::metadata(data_dir)?.uid();
+	if !meta.file_type().is_file()
+		|| !crate::queue::warmup::state::trusted_owner(meta.uid(), me, Some(folder))
+		|| meta.mode() & 0o022 != 0
+	{
 		return Err(std::io::Error::new(
 			std::io::ErrorKind::PermissionDenied,
 			"class bindings are writable by other users: refused",

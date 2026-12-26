@@ -170,6 +170,29 @@ impl Config {
 				)));
 			}
 		}
+		// A size below the room for the server's own headers, or a zero
+		// deadline, switches clamd off in practice: no message is sent, or
+		// every exchange ends at once, and under accept each message passes
+		// unscanned.
+		if self.antispam.clamd_socket.is_some() {
+			if self.antispam.clamd_max_bytes < HEADROOM_BYTES {
+				return Err(ConfigError::Invalid(format!(
+					"[antispam] clamd_max_bytes ({}) must be at least {HEADROOM_BYTES}: a smaller \
+					 limit cannot hold the headers the server adds, and with clamd_on_error = \
+					 \"accept\" a message over the limit passes unscanned; remove the key for the \
+					 default",
+					self.antispam.clamd_max_bytes
+				)));
+			}
+			if self.antispam.clamd_timeout_secs == 0 {
+				return Err(ConfigError::Invalid(
+					"[antispam] clamd_timeout_secs must be at least 1: a zero deadline ends every \
+					 exchange at once, and with clamd_on_error = \"accept\" every message passes \
+					 unscanned; remove the key for the default"
+						.into(),
+				));
+			}
+		}
 		// Defer promises that nothing passes unscanned. A message over
 		// `clamd_max_bytes` is never sent to clamd, so every message the
 		// server accepts has to fit under it once the server has added its

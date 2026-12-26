@@ -14,9 +14,31 @@ use crate::acme::tlsalpn::AlpnChallengeStore;
 use crate::config::{AcmeChallenge, Config};
 use crate::tls::{ReloadableAcceptor, tls_server_end_point};
 
+type Start<T> = Box<dyn FnOnce() -> T + Send>;
+
+/// The tasks of the TLS setup, not yet started. They write under the data
+/// directory (the ACME account key and pair, the TLSA state), so `serve`
+/// starts them once the privileges are dropped.
+#[derive(Default)]
+pub(super) struct TlsTasks {
+	watch: Option<Start<()>>,
+	renewal: Option<Start<crate::acme::renew::Renewal>>,
+}
+
+impl TlsTasks {
+	/// Start them. The ACME renewal loop is returned so shutdown can stop it,
+	/// and the challenges it still has published are withdrawn before the
+	/// process exits.
+	pub(super) fn start(self) -> Option<crate::acme::renew::Renewal> {
+		if let Some(watch) = self.watch {
+			watch();
+		}
+		self.renewal.map(|renewal| renewal())
+	}
+}
+
 /// TLS/ACME startup state: listener acceptors share one reloadable certificate
-/// source, plus the SCRAM channel-binding hash. The ACME renewal task is
-/// spawned inside the helper and returned so shutdown can stop it.
+/// source, plus the SCRAM channel-binding hash.
 pub(super) struct TlsStack {
 	/// The shared TLS acceptor, whose certificate resolver observes renewal
 	/// even when a listener retains its clone for the lifetime of the server.
@@ -26,13 +48,12 @@ pub(super) struct TlsStack {
 	/// SCRAM-SHA-256-PLUS channel binding hash; `None` when ACME is set.
 	/// It follows a static certificate the operator replaces on disk.
 	pub channel_binding: Option<crate::tls::EndPoint>,
-	/// The ACME renewal loop, stopped at shutdown so the challenges it
-	/// still has published are withdrawn before the process exits.
-	pub acme_renewal: Option<crate::acme::renew::Renewal>,
+	/// The certificate watcher and the ACME renewal loop, not yet started.
+	pub tasks: TlsTasks,
 }
 
 /// Load the TLS acceptor, build the reloadable variant, compute the
-/// SCRAM channel-binding hash, and spawn the ACME renewal task when one
+/// SCRAM channel-binding hash, and prepare the ACME renewal task when one
 /// is configured. Failures propagate through `?` so a missing or
 /// malformed `[tls]` section stops the start.
 #[cfg(test)]
@@ -40,7 +61,10 @@ pub(super) fn build_tls(
 	config: &Config,
 	challenge_store: ChallengeStore,
 ) -> std::io::Result<TlsStack> {
-	build_tls_for(config, challenge_store, ServeRole::All)
+	let mut stack = build_tls_for(config, challenge_store, ServeRole::All)?;
+	// The tests of the stack run with no drop to wait for.
+	drop(std::mem::take(&mut stack.tasks).start());
+	Ok(stack)
 }
 
 /// [`build_tls`] for a process running `role`. With [`ServeRole::Mail`] the
@@ -80,6 +104,8 @@ pub(super) fn build_tls_for(
 		_ => None,
 	};
 
+	let mut tasks = TlsTasks::default();
+
 	// The operator's own pair: pick a replaced pair up without a restart,
 	// keep the channel binding with it, and republish its TLSA record.
 	if watches_files(config)
@@ -95,23 +121,24 @@ pub(super) fn build_tls_for(
 				.dns
 				.build_for_host(&config.hostname)
 				.map(|provider| super::tasks::dns_reconcile::live_provider(config, provider));
-			tokio::spawn(crate::tls::watch::run(
-				watcher,
-				provider,
-				config.hostname.clone(),
-				config.data_dir.clone(),
-			));
+			let (hostname, data_dir) = (config.hostname.clone(), config.data_dir.clone());
+			tasks.watch = Some(Box::new(move || {
+				tokio::spawn(crate::tls::watch::run(
+					watcher, provider, hostname, data_dir,
+				));
+			}));
 		} else {
 			// The mail role neither publishes TLSA nor writes the TLSA state
 			// in data_dir: the certificates container reads that state, and
 			// it must not act on anything this process could have written.
 			// The same holds when the configuration skips the TLSA record:
 			// nothing is published, so nothing is owed either.
-			tokio::spawn(crate::tls::watch::follow(watcher));
+			tasks.watch = Some(Box::new(move || {
+				tokio::spawn(crate::tls::watch::follow(watcher));
+			}));
 		}
 	}
 
-	let mut acme_renewal = None;
 	// The certificates container renews and writes the ACME pair; this
 	// process presents whatever valid pair those files hold.
 	if follows_acme_files(config, role) {
@@ -123,7 +150,9 @@ pub(super) fn build_tls_for(
 					client_ca: config.tls.as_ref().and_then(|tls| tls.client_ca.clone()),
 				};
 				let watcher = crate::tls::watch::CertWatcher::new(acme, reloadable.clone());
-				tokio::spawn(crate::tls::watch::follow(watcher));
+				tasks.watch = Some(Box::new(move || {
+					tokio::spawn(crate::tls::watch::follow(watcher));
+				}));
 			}
 			None => tracing::warn!(
 				"[acme] is configured but no certificate is in service; nothing to reload until one is"
@@ -153,22 +182,24 @@ pub(super) fn build_tls_for(
 				let responder = responder(config, challenge_store, alpn_store, dns.clone())?;
 				let (acme, data_dir, reloadable) =
 					(acme.clone(), config.data_dir.clone(), reloadable.clone());
-				acme_renewal = Some(crate::acme::renew::Renewal::spawn(|stop| {
-					crate::acme::renew::run(
-						crate::acme::renew::RenewalJob {
-							directory_url: acme.directory_url,
-							contacts: acme.contacts,
-							domains: acme.domains,
-							responder,
-							account_key: crate::acme::renew::account_key_path(&data_dir),
-							data_dir,
-							reloadable: Some(reloadable),
-							renew_before_days: u64::from(acme.renew_before_days),
-							tlsa,
-							dns,
-						},
-						stop,
-					)
+				tasks.renewal = Some(Box::new(move || {
+					crate::acme::renew::Renewal::spawn(|stop| {
+						crate::acme::renew::run(
+							crate::acme::renew::RenewalJob {
+								directory_url: acme.directory_url,
+								contacts: acme.contacts,
+								domains: acme.domains,
+								responder,
+								account_key: crate::acme::renew::account_key_path(&data_dir),
+								data_dir,
+								reloadable: Some(reloadable),
+								renew_before_days: u64::from(acme.renew_before_days),
+								tlsa,
+								dns,
+							},
+							stop,
+						)
+					})
 				}));
 			}
 			None => tracing::warn!("[acme] is configured but [tls] is not; skipping ACME renewal"),
@@ -179,7 +210,7 @@ pub(super) fn build_tls_for(
 		tls_acceptor,
 		reloadable_tls,
 		channel_binding,
-		acme_renewal,
+		tasks,
 	})
 }
 
@@ -207,7 +238,7 @@ pub(super) fn follows_acme_files(config: &Config, role: ServeRole) -> bool {
 /// belongs to the `tlsa` group, so a configuration that skips it publishes
 /// no TLSA record, not on a certificate rotation either. The group is in
 /// the set while the operator has not said the zone is signed.
-fn skips_tlsa(config: &Config) -> bool {
+pub(super) fn skips_tlsa(config: &Config) -> bool {
 	config
 		.skip_set()
 		.contains(crate::dns::skip::SkipGroup::Tlsa)

@@ -178,6 +178,41 @@ pub(super) const CORE: &[FixedEntry] = &[
 		Own,
 		"no standard mandate"
 	),
+	number!(
+		"imap-command-literal",
+		crate::imap::command::MAX_COMMAND_LITERAL,
+		"octets",
+		Own,
+		"no standard mandate (largest literal a command other than APPEND or REPLACE may carry)"
+	),
+	number!(
+		"imap-command-literals",
+		crate::imap::command::MAX_COMMAND_LITERALS,
+		"count",
+		Own,
+		"no standard mandate (literals one command other than APPEND or REPLACE may carry)"
+	),
+	number!(
+		"imap-fetch-items",
+		crate::imap::command::MAX_FETCH_ITEMS,
+		"count",
+		Own,
+		"no standard mandate (distinct data items one FETCH may name)"
+	),
+	number!(
+		"imap-search-keys",
+		crate::imap::command::MAX_SEARCH_KEYS,
+		"count",
+		Own,
+		"no standard mandate (distinct top-level criteria one SEARCH, SORT, THREAD or ESEARCH may carry)"
+	),
+	number!(
+		"imap-preauth-literal-octets",
+		crate::imap::command::MAX_PRE_AUTH_LITERAL_OCTETS,
+		"octets",
+		Own,
+		"no standard mandate (literal octets a connection may send before it signs in)"
+	),
 	seconds!(
 		"imap-idle-timeout",
 		crate::imap::server::DEFAULT_READ_TIMEOUT,

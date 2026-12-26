@@ -71,7 +71,7 @@ impl<'a> EmailPatch<'a> {
 				for (keyword, set) in value.as_object().ok_or("invalidProperties")? {
 					if listed(set)? {
 						let same = |flag: &Flag| {
-							super::objects::jmap_keyword(flag)
+							crate::api::jmap::objects::jmap_keyword(flag)
 								.is_some_and(|name| name.eq_ignore_ascii_case(keyword))
 						};
 						if !out.iter().any(same) {
@@ -85,7 +85,7 @@ impl<'a> EmailPatch<'a> {
 				let mut out = current.to_vec();
 				for (keyword, value) in members {
 					let same = |flag: &Flag| {
-						super::objects::jmap_keyword(flag)
+						crate::api::jmap::objects::jmap_keyword(flag)
 							.is_some_and(|name| name.eq_ignore_ascii_case(keyword))
 					};
 					if set_or_remove(value)? {

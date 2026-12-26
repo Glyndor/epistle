@@ -156,9 +156,10 @@ async fn records_delivery_metrics() {
 	);
 
 	// An unreachable endpoint bumps webhook_failed.
-	let bad = Webhook::new_allowing_private("http://127.0.0.1:1/hook", None)
-		.expect("wh")
-		.with_metrics(metrics.clone());
+	let bad = super::retry::fast_retries(
+		Webhook::new_allowing_private("http://127.0.0.1:1/hook", None).expect("wh"),
+	)
+	.with_metrics(metrics.clone());
 	bad.notify(&WebhookEvent::DeliveryFailed {
 		spool_id: None,
 		recipient: "x@y".into(),
@@ -168,6 +169,9 @@ async fn records_delivery_metrics() {
 		extra: BTreeMap::new(),
 	})
 	.await;
+	// The refused connection is retried, then given up, so the failure is
+	// counted after the retries rather than at once.
+	super::support::settle(|| metrics.render().contains("mail_webhook_failed_total 1\n")).await;
 	assert!(
 		metrics.render().contains("mail_webhook_failed_total 1\n"),
 		"{}",
@@ -194,9 +198,21 @@ async fn send_test_posts_a_signed_test_event_and_returns_the_status() {
 	let status = webhook.send_test().await.expect("reachable endpoint");
 	assert_eq!(status.as_u16(), 200);
 	let (body, sig) = captured.lock().expect("lock").clone().expect("a request");
+	// The event_id leads the body and is a UUID; the rest is the test event.
+	assert!(body.starts_with("{\"event_id\":"), "{body}");
+	let id = serde_json::from_str::<serde_json::Value>(&body).expect("json")["event_id"]
+		.as_str()
+		.expect("event_id")
+		.to_string();
+	uuid::Uuid::parse_str(&id).expect("event_id is a UUID");
+	let rest = body
+		.split_once(",\"event\":")
+		.map(|(_, rest)| format!("{{\"event\":{rest}"));
 	assert_eq!(
-		body,
-		"{\"event\":\"test\",\"message\":\"epistle webhook test: connectivity check, no mail activity\"}"
+		rest.as_deref(),
+		Some(
+			"{\"event\":\"test\",\"message\":\"epistle webhook test: connectivity check, no mail activity\"}"
+		)
 	);
 	assert_eq!(
 		sig.as_deref(),

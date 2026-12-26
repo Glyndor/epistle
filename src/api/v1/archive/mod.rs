@@ -11,8 +11,9 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use crate::api::Principal;
+use crate::api::audit::{self, AuditEvent};
 use crate::api::error::ApiError;
-use crate::api::state::{ApiState, MatchedAuth};
+use crate::api::state::{ApiState, ClientIp, MatchedAuth};
 use crate::imap::archive;
 use crate::util::path_component::AccountName;
 
@@ -78,6 +79,7 @@ pub struct Restored {
 /// administrator account only an unrestricted key restores (`403` otherwise).
 pub async fn restore(
 	State(state): State<ApiState>,
+	Extension(client_ip): Extension<ClientIp>,
 	Extension(auth): Extension<MatchedAuth>,
 	Path((name, id)): Path<(String, Uuid)>,
 ) -> Result<Json<Restored>, ApiError> {
@@ -89,6 +91,7 @@ pub async fn restore(
 	}
 	let restored_to = archive::restore(state.data_dir(), &name, id, state.crypto())
 		.map_err(|error| ApiError::not_found(&format!("cannot restore: {error}")))?;
+	audit::log_privilege_change(AuditEvent::ArchiveRestored, &name, client_ip.0);
 	Ok(Json(Restored { id, restored_to }))
 }
 

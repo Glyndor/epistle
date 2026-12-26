@@ -155,6 +155,21 @@ impl Session {
 		refusal: Option<ScramRefusal>,
 		directory: Arc<Directory>,
 	) -> Action {
+		// The strike locks of the exchange are taken before any answer, a
+		// refused one included, as a password sign-in's are: a refused login
+		// waits in the same line as a real one and gets the same answer. The
+		// handle is a local clone, so the session stays free to answer while
+		// the locks are held.
+		let holder = Arc::clone(&self.directory);
+		let _held = match holder.hold_scram_strikes(
+			account,
+			refusal.as_ref(),
+			self.peer_ip,
+			self.auth_protocol,
+		) {
+			Ok(held) => held,
+			Err(_) => return self.auth_busy(),
+		};
 		// A refused exchange stays refused at client-final. A ban that was in
 		// force at client-first holds even if it has since expired: a banned
 		// subject must not clear the row with a valid proof (the credentials
@@ -222,6 +237,12 @@ impl Session {
 		if !line.is_empty() {
 			return Action::Continue(Reply::single(501, "5.5.2 invalid authentication response"));
 		}
+		let holder = Arc::clone(&self.directory);
+		let _held =
+			match holder.hold_scram_strikes(&account, None, self.peer_ip, self.auth_protocol) {
+				Ok(held) => held,
+				Err(_) => return self.auth_busy(),
+			};
 		let bypassed = match self
 			.directory
 			.check_ban(&account, self.peer_ip, self.auth_protocol)

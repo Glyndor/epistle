@@ -23,6 +23,7 @@ async fn deliver_using(acceptor: tokio_rustls::TlsAcceptor, tlsa: Vec<TlsaRecord
 		&["bob@example.org".to_string()],
 		b"Subject: hi\r\n\r\nbody\r\n",
 		false,
+		false,
 		None,
 		&if tlsa.is_empty() {
 			crate::dane::rrset::TlsaRrset::Absent

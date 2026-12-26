@@ -2,7 +2,7 @@
 
 use super::*;
 
-const ALL: [LocalFailure; 8] = [
+const ALL: [LocalFailure; 10] = [
 	LocalFailure::TlsRequired,
 	LocalFailure::TlsaMismatch,
 	LocalFailure::TlsaLookup,
@@ -11,6 +11,8 @@ const ALL: [LocalFailure; 8] = [
 	LocalFailure::Dnssec,
 	LocalFailure::Unreachable,
 	LocalFailure::MxLookup,
+	LocalFailure::RequireTlsUnverified,
+	LocalFailure::RequireTlsUnoffered,
 ];
 
 #[test]
@@ -41,6 +43,27 @@ fn encryption_required_has_its_own_code_and_the_rest_of_tls_is_a_crypto_failure(
 	}
 	assert_eq!(LocalFailure::Unreachable.status(), (4, 1));
 	assert_eq!(LocalFailure::MxLookup.status(), (4, 3));
+}
+
+/// REQUIRETLS that cannot be honoured is refused with its own code, `X.7.30`,
+/// and not the one of a missing STARTTLS.
+#[test]
+fn a_requiretls_refusal_has_its_own_code() {
+	for failure in [
+		LocalFailure::RequireTlsUnverified,
+		LocalFailure::RequireTlsUnoffered,
+	] {
+		assert_eq!(failure.status(), (7, 30));
+	}
+	let DeliveryError::Transient(reason) =
+		LocalFailure::RequireTlsUnoffered.transient("mx.example.net", "detail")
+	else {
+		panic!("a local failure is retried");
+	};
+	assert_eq!(
+		reason,
+		"4.7.30 REQUIRETLS is required but mx.example.net does not offer it"
+	);
 }
 
 #[test]

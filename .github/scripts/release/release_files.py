@@ -17,8 +17,8 @@ Usage:
 `built` is what the build job hands over; `signed` adds one signature for each of
 those. A kind is one package of the release: `amd64` and `arm64` for the .deb,
 `rpm-x86_64` and `rpm-aarch64` for the rpm, `pacman-x86_64` for the pacman
-package. A prerelease tag carries the .deb only: the rpm and the pacman channels
-serve tags of three numbers and refuse anything else.
+package. The rpm and the pacman channels serve tags of three numbers and refuse
+anything else, and the release workflow refuses a prerelease tag before it builds.
 `check` also reads the control fields of the .deb packages with `dpkg-deb` (the
 other formats are read where they are built, and held here by their digest) and
 recomputes SHA256SUMS. It prints one `error:` line per problem and exits 1. It

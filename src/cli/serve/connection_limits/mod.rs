@@ -26,11 +26,15 @@ pub(super) struct MailboxLimits {
 	/// The shared per-account counter applied after authentication on
 	/// the IMAP and POP3 paths.
 	pub per_account_counter: Arc<PerAccountCounter>,
+	/// Days a deleted message stays in the archive (`[storage]
+	/// deleted_retention_days`), for the messages a POP3 `DELE` removes.
+	pub retention_days: u64,
 }
 
 impl MailboxLimits {
 	pub(super) fn from_config(config: &Config) -> Self {
 		MailboxLimits {
+			retention_days: super::tasks::retention_days(config),
 			preauth_timeout: config
 				.preauth_timeout
 				.map_or(DEFAULT_PREAUTH_TIMEOUT, Duration::from_secs),

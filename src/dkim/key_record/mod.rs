@@ -68,14 +68,28 @@ impl KeyRecord {
 	}
 }
 
-/// The key record that verifies a signature, picked from the TXT answer of
-/// a selector. `None` when no record can verify it: the answer holds no
-/// usable record (malformed, revoked or without a key), or every usable
-/// record declares a key type the signature does not use.
-pub(crate) fn select(texts: &[String], algorithm: Algorithm) -> Option<KeyRecord> {
+/// The service a signature is verified for. A key's `s=` tag lists the
+/// services it may verify; ordinary mail takes `email` and `*`, and a TLS-RPT
+/// report (RFC 8460 section 3) also takes `tlsrpt`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Service {
+	Mail,
+	TlsRpt,
+}
+
+/// The key record that verifies a signature for `service`, picked from the
+/// TXT answer of a selector. `None` when no record can verify it: the answer
+/// holds no usable record (malformed, revoked, without a key, or not for
+/// this service), or every usable record declares a key type the signature
+/// does not use.
+pub(crate) fn select_for(
+	texts: &[String],
+	algorithm: Algorithm,
+	service: Service,
+) -> Option<KeyRecord> {
 	texts
 		.iter()
-		.filter_map(|text| parse(text))
+		.filter_map(|text| parse_for(text, service))
 		.find(|record| record.fits(algorithm))
 }
 
@@ -97,6 +111,11 @@ const MAX_TAGS: usize = 64;
 /// `p=` tag, a revoked key (an empty `p=`), a `p=` that is not base64, or
 /// a `k=` tag this verifier does not implement.
 pub(crate) fn parse(text: &str) -> Option<KeyRecord> {
+	parse_for(text, Service::Mail)
+}
+
+/// [`parse`] for the given service.
+fn parse_for(text: &str, service: Service) -> Option<KeyRecord> {
 	let mut key_type = KeyType::Rsa;
 	let mut public_key: Option<Vec<u8>> = None;
 	let mut strict_identity = false;
@@ -126,10 +145,13 @@ pub(crate) fn parse(text: &str) -> Option<KeyRecord> {
 			// The hash algorithms the key is limited to: this verifier
 			// signs and checks with SHA-256 only.
 			"h" if !value.split(':').any(|hash| hash == "sha256") => return None,
-			// The services the key is limited to: it has to cover email.
-			"s" if !value
-				.split(':')
-				.any(|service| service == "email" || service == "*") =>
+			// The services the key is limited to: it has to cover the service
+			// being verified. TLS-RPT reports may also use a key for `tlsrpt`.
+			"s" if !value.split(':').any(|listed| match listed {
+				"email" | "*" => true,
+				"tlsrpt" => service == Service::TlsRpt,
+				_ => false,
+			}) =>
 			{
 				return None;
 			}

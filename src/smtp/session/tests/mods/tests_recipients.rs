@@ -99,3 +99,27 @@ fn a_recipient_named_twice_is_kept_once_and_does_not_use_the_cap() {
 		"each recipient once"
 	);
 }
+
+/// A repeat of a recipient with a stricter NOTIFY is kept once, and its
+/// failure DSN is switched off, whatever the case of the address.
+#[test]
+fn a_repeat_with_a_stricter_notify_switches_the_failure_dsn_off() {
+	let mut session = session_with_cap(100, 1);
+	assert_eq!(
+		reply_code(&session.command_line("RCPT TO:<r0@example.org> NOTIFY=SUCCESS")),
+		250
+	);
+	assert_eq!(
+		reply_code(&session.command_line("RCPT TO:<R0@example.org> NOTIFY=NEVER")),
+		250
+	);
+	session.command_line("DATA");
+	session.data_line(b"Subject: x");
+	session.data_line(b"");
+	let Some(Action::Deliver(_, message)) = session.data_line(b".") else {
+		panic!("the message is delivered");
+	};
+	assert_eq!(message.recipients, vec!["r0@example.org".to_string()]);
+	assert_eq!(message.no_dsn.len(), 1, "{:?}", message.no_dsn);
+	assert!(message.no_dsn[0].eq_ignore_ascii_case("r0@example.org"));
+}

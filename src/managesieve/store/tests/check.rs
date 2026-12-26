@@ -110,3 +110,66 @@ fn a_matches_key_the_matcher_would_refuse_is_refused_at_upload() {
 	))
 	.expect("a :contains key is not a pattern");
 }
+
+#[test]
+fn a_test_tag_or_action_the_interpreter_does_not_run_is_refused_with_its_line() {
+	assert_eq!(
+		reason("keep;\r\nif nosuchtest { discard; }"),
+		"line 2: \"nosuchtest\" is not supported"
+	);
+	assert_eq!(
+		reason("keep;\nnosuchaction;"),
+		"line 2: \"nosuchaction\" is not supported"
+	);
+	assert_eq!(
+		reason("require \"body\";\r\nif body :content \"text\" :contains \"x\" { discard; }"),
+		"line 2: :content is not supported"
+	);
+	assert_eq!(
+		reason("require \"fileinto\";\nfileinto :bogus \"A\";"),
+		"line 2: :bogus is not supported"
+	);
+	assert_eq!(
+		reason("require \"imap4flags\";\r\naddflag \"v\" \"\\\\Seen\";"),
+		"a test or action is given arguments in a form the interpreter does not run"
+	);
+}
+
+#[test]
+fn a_comparator_the_interpreter_does_not_run_is_refused_with_its_line() {
+	assert_eq!(
+		reason("keep;\nif header :comparator \"i;foo\" :is \"subject\" \"x\" { discard; }"),
+		"line 2: \"i;foo\" is not supported"
+	);
+	assert_eq!(
+		reason("keep;\nif header :comparator :is \"subject\" \"x\" { discard; }"),
+		"line 2: :comparator is not supported"
+	);
+}
+
+#[test]
+fn a_test_given_fewer_arguments_than_it_reads_is_refused() {
+	for script in [
+		"keep;\nif not string \"x\" { keep; }",
+		"keep;\nif not header :contains \"subject\" { keep; }",
+	] {
+		assert_eq!(
+			reason(script),
+			"a test or action is given arguments in a form the interpreter does not run",
+			"{script:?}"
+		);
+	}
+}
+
+#[test]
+fn what_the_interpreter_runs_is_accepted_whatever_the_letter_case() {
+	for script in [
+		"require \"FileInto\";\r\nFILEINTO :Copy \"A\";",
+		"if header :contains \"subject\" \"x\" { discard; }",
+		"require [\"variables\"];\r\nset \"a\" \"x\";\r\nif not string :is \"${a}\" \"x\" { keep; }",
+		"if header :comparator \"I;OCTET\" :is \"subject\" \"x\" { keep; }",
+		"require [\"fileinto\", \"MAILBOX\"];\r\nfileinto :create \"Box\";",
+	] {
+		assert!(ScriptStore::validate(script).is_ok(), "{script}");
+	}
+}

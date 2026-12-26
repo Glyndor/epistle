@@ -24,10 +24,15 @@ fn add_bob(state: &ApiState) {
 
 fn token_for(state: &ApiState, account: &str, id: Option<AccountId>) -> String {
 	let scopes = super::super::scopes::Scopes::parse("read").expect("scopes");
-	state
-		.authz()
-		.expect("authz")
-		.issue_token(account, id, &scopes, now())
+	let authz = state.authz().expect("authz");
+	authz
+		.issue_token(
+			account,
+			id,
+			&scopes,
+			&authz.random_code().expect("jti"),
+			now(),
+		)
 		.expect("token")
 }
 

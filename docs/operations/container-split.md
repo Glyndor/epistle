@@ -42,9 +42,10 @@ directory. It is not a way to use the token. `mail` writes a file a record to pu
 credential; `certs` checks every request and refuses anything that is not
 a DKIM key record (`<selector>._domainkey.<domain>`) of a domain this
 installation serves, in a zone the `[dns]` configuration covers, under a
-selector this installation uses (one a rotation makes, or one the operator
-configured in `[dkim]` or in a `[[dkim.domain]]` entry), and the refusal is
-answered with the reason. A request the rotation would never make is
+selector a rotation makes (the selectors the operator configures under
+`[dkim]` and `[[dkim.domain]]` are not carried to this container, so a
+request for one of them is refused as well), and the refusal is answered with
+the reason. A request the rotation would never make is
 therefore the only thing that reaches the provider, and the key material
 never leaves `mail`. `certs` decides by itself when to renew, and it takes
 the requests it finds in the directory as it finds them.
@@ -147,8 +148,20 @@ and `REACHED` on the last is the state the container is meant to give.
   configuration `mail` serves. It carries `hostname`, `data_dir`, `domains`,
   `domain_aliases`, `log_format`, `[privileges]`, `[acme]` and the `[dns]`
   entries, and nothing else: no account, no password hash, no API token hash,
-  no DKIM key path, no SRS secret, no OAuth or storage setting. A section
-  added to the configuration later reaches the container only if the list in
+  no DKIM key path, no SRS secret, no OAuth or storage setting. Its `domains`
+  and `domain_aliases` are the ones `mail` serves: the names of the domain
+  state file when that file exists, the configuration file's own otherwise.
+  `epistle domain add`, `remove`, `alias` and `import` do not write this file
+  for the container, and neither do the management API routes that change the
+  hosted domains. When the stack runs `certs` the commands say so, and the
+  container learns the change at the next `epistle stack update`, which
+  writes the file and restarts `certs` to read it. `epistle status` reports
+  while the file does not name a domain the state file hosts. The DKIM
+  selectors the operator configures under `[dkim]` and `[[dkim.domain]]` are
+  not carried to the container either, so `certs` refuses a hand-off request
+  that names one of them; the selectors of the rotation itself are accepted.
+  A section added to the configuration later reaches the container only if the
+  list in
   `src/cli/init/compose/certs_config.rs` names it. The file is mode 0600 in a
   directory of mode 0700, owned by the service account, and it is written
   while the lock beside the compose file is held, before the compose file that

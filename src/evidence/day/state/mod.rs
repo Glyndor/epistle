@@ -5,7 +5,10 @@
 //! only the text would go on covering whatever the day was rewritten to
 //! afterwards. So an acknowledgement of such a break also carries a digest of
 //! the day as it was: every line before the acknowledgement and the day's
-//! checkpoint files. Change any of them and the break is back.
+//! checkpoint files. Change any of them and the break is back, except that an
+//! acknowledgement taken before the day was sealed covers the break whatever
+//! the checkpoint files become afterwards: its digest leaves them out, and the
+//! files are judged on their own by the check of the day.
 
 use std::io::{BufRead, BufReader};
 use std::path::Path;
@@ -43,6 +46,27 @@ pub fn day_state(
 	day: Day,
 	before_line: Option<u64>,
 ) -> std::io::Result<String> {
+	digest(evidence_root, day, before_line, true)
+}
+
+/// The digest [`day_state`] gives while `day` has no checkpoint: the same
+/// lines, with the checkpoint files taken as absent. An acknowledgement
+/// taken before the day was sealed names this one, and it covers the break
+/// whatever the checkpoint files become afterwards.
+pub fn day_state_unsealed(
+	evidence_root: &Path,
+	day: Day,
+	before_line: Option<u64>,
+) -> std::io::Result<String> {
+	digest(evidence_root, day, before_line, false)
+}
+
+fn digest(
+	evidence_root: &Path,
+	day: Day,
+	before_line: Option<u64>,
+	sealed: bool,
+) -> std::io::Result<String> {
 	let mut context = ring::digest::Context::new(&ring::digest::SHA256);
 	context.update(b"epistle evidence day state 3\n");
 	match open_day(&day_file(&evidence_root.join(CHAIN_DIR), day)) {
@@ -66,7 +90,11 @@ pub fn day_state(
 		("sig", &paths.sig),
 		("tsr", &paths.tsr),
 	] {
-		part(&mut context, name, read_bounded(path, MAX_FILE)?.as_deref());
+		let bytes: Option<Vec<u8>> = match sealed {
+			true => read_bounded(path, MAX_FILE)?,
+			false => None,
+		};
+		part(&mut context, name, bytes.as_deref());
 	}
 	Ok(to_hex(context.finish().as_ref()))
 }

@@ -303,10 +303,7 @@ impl DnsProvider for SpaceshipProvider {
 		}))
 	}
 	fn list(&self, zone: &str) -> ListOp<'_> {
-		let zone_name = zone.to_string();
-		Box::pin(crate::dns::providers::listing(zone_name, async move {
-			self.list_inner().await
-		}))
+		crate::dns::providers::own_listing(&self.zone, zone, self.list_inner())
 	}
 	fn publish_snapshot<'a>(&'a self, zone: &'a str) -> SnapshotOp<'a> {
 		Box::pin(crate::dns::providers::within(self.snapshot_inner(zone)))

@@ -104,3 +104,114 @@ fn a_secret_rotated_in_the_meantime_is_not_put_back() {
 	});
 	assert_eq!(persisted_app(dir.path()), rotated);
 }
+
+#[test]
+fn a_class_bound_to_an_app_password_follows_it_to_the_rewritten_hash() {
+	let dir = tempfile::tempdir().expect("dir");
+	let old = hash_of(secret(), DEFAULT);
+	let store = store_with_app(dir.path(), old.clone());
+	crate::evidence::bindings::update(dir.path(), |bindings| {
+		bindings.credentials.insert(
+			crate::evidence::bindings::app_password_key(&old),
+			crate::evidence::MailClass::Transactional,
+		);
+	})
+	.expect("bind");
+	let signed_in = cost::scoped(STRONGER, || login(&store, secret()));
+	assert_eq!(signed_in.as_deref(), Some("alice"));
+	let stored = persisted_app(dir.path());
+	assert_ne!(stored, old);
+	let credentials = crate::evidence::bindings::load(dir.path())
+		.expect("bindings")
+		.credentials;
+	assert_eq!(
+		credentials.get(&crate::evidence::bindings::app_password_key(&stored)),
+		Some(&crate::evidence::MailClass::Transactional),
+		"the class did not follow the app password to its rewritten hash"
+	);
+	assert!(
+		!credentials.contains_key(&crate::evidence::bindings::app_password_key(&old)),
+		"the binding of the old hash was kept"
+	);
+}
+
+#[test]
+fn a_sign_in_that_rewrites_an_app_password_without_a_class_writes_no_bindings() {
+	let dir = tempfile::tempdir().expect("dir");
+	let old = hash_of(secret(), DEFAULT);
+	let store = store_with_app(dir.path(), old.clone());
+	let signed_in = cost::scoped(STRONGER, || login(&store, secret()));
+	assert_eq!(signed_in.as_deref(), Some("alice"));
+	assert_ne!(persisted_app(dir.path()), old);
+	assert!(
+		!dir.path().join("class-bindings.json").exists(),
+		"a credential without a class wrote the class bindings"
+	);
+}
+
+#[test]
+fn a_class_carried_to_a_rewrite_that_is_not_written_is_dropped() {
+	let dir = tempfile::tempdir().expect("dir");
+	let old = hash_of(secret(), DEFAULT);
+	let store = store_with_app(dir.path(), old.clone());
+	crate::evidence::bindings::update(dir.path(), |bindings| {
+		bindings.credentials.insert(
+			crate::evidence::bindings::app_password_key(&old),
+			crate::evidence::MailClass::Transactional,
+		);
+	})
+	.expect("bind");
+	let rotated = hash_of(fixtures::wrong_password(), DEFAULT);
+	AppPasswordStore::open(dir.path())
+		.expect("open")
+		.rotate("alice", "phone", rotated.clone())
+		.expect("rotate");
+	cost::scoped(STRONGER, || {
+		store.rehash_app_password("alice", "phone", &old, secret());
+	});
+	assert_eq!(persisted_app(dir.path()), rotated);
+	let credentials = crate::evidence::bindings::load(dir.path())
+		.expect("bindings")
+		.credentials;
+	assert_eq!(
+		credentials.len(),
+		1,
+		"a binding was left for a hash that was never stored"
+	);
+	assert!(credentials.contains_key(&crate::evidence::bindings::app_password_key(&old)));
+}
+
+/// A write that fails before anything is stored leaves the class on the old
+/// hash only: the binding made for the new hash is dropped. The lock file of
+/// the app passwords is a directory here, so the write cannot take its lock,
+/// whoever runs the test.
+#[test]
+fn a_failed_write_drops_the_class_carried_to_the_new_hash() {
+	let dir = tempfile::tempdir().expect("dir");
+	let old = hash_of(secret(), DEFAULT);
+	let store = store_with_app(dir.path(), old.clone());
+	crate::evidence::bindings::update(dir.path(), |bindings| {
+		bindings.credentials.insert(
+			crate::evidence::bindings::app_password_key(&old),
+			crate::evidence::MailClass::Transactional,
+		);
+	})
+	.expect("bind");
+	// The lock file the store made is put out of the way by a directory of its name.
+	let lock = dir.path().join(".app_passwords.toml.lock");
+	std::fs::remove_file(&lock).expect("the lock file");
+	std::fs::create_dir(&lock).expect("lock directory");
+	cost::scoped(STRONGER, || {
+		store.rehash_app_password("alice", "phone", &old, secret());
+	});
+	assert_eq!(persisted_app(dir.path()), old, "nothing was written");
+	let credentials = crate::evidence::bindings::load(dir.path())
+		.expect("bindings")
+		.credentials;
+	assert_eq!(
+		credentials.len(),
+		1,
+		"a binding was left for a hash that was never stored"
+	);
+	assert!(credentials.contains_key(&crate::evidence::bindings::app_password_key(&old)));
+}

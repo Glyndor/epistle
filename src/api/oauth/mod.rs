@@ -188,16 +188,19 @@ impl AuthzServer {
 	}
 
 	/// Sign an access-token JWT for `account`, valid for the access token
-	/// lifetime from `now`. The `sub` is the account name, which the verifier of this
-	/// server's own tokens returns as the identity. When the account holds an
-	/// internal identifier, the `aid` claim carries it, and the API refuses the
-	/// token once the account with that name holds another one (see
+	/// lifetime from `now`, with the identifier `jti`. The caller keeps `jti`
+	/// with the refresh family the token came from, so that revoking the family
+	/// revokes the token too. The `sub` is the account name, which the verifier
+	/// of this server's own tokens returns as the identity. When the account
+	/// holds an internal identifier, the `aid` claim carries it, and the API
+	/// refuses the token once the account with that name holds another one (see
 	/// `access::oauth_principal`). `None` only if signing fails (fail closed).
 	fn issue_token(
 		&self,
 		account: &str,
 		account_id: Option<crate::directory_store::AccountId>,
 		scopes: &scopes::Scopes,
+		jti: &str,
 		now: u64,
 	) -> Option<String> {
 		let mut claims = serde_json::json!({
@@ -207,7 +210,7 @@ impl AuthzServer {
 			"iat": now,
 			"exp": now.checked_add(self.access_ttl)?,
 			"scope": scopes.as_string(),
-			"jti": self.random_code()?,
+			"jti": jti,
 		});
 		if let Some(id) = account_id {
 			claims["aid"] = serde_json::Value::String(id.to_string());

@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use super::Principal;
 use super::send_gate::SendGate;
 use super::wire::Held;
+use crate::api::audit::log_vacation_change;
 use crate::api::state::ApiState;
 use crate::directory_store::HeldAccounts;
 use crate::storage::vacation_store::{
@@ -114,11 +115,10 @@ pub(crate) fn set(
 		Ok(held) => held,
 		Err(error) => return error,
 	};
-	// A condition that is not a string never equals a state.
-	let expected = args
-		.get("ifInState")
-		.filter(|value| !value.is_null())
-		.map(|value| value.as_str().unwrap_or_default());
+	let expected = match super::state::if_in_state(args, call_id) {
+		Ok(expected) => expected,
+		Err(error) => return error,
+	};
 	let mut not_created = serde_json::Map::new();
 	let mut not_updated = serde_json::Map::new();
 	let mut not_destroyed = serde_json::Map::new();
@@ -177,6 +177,7 @@ pub(crate) fn set(
 				}
 				Ok((old, EditResult::Written(new))) => {
 					updated.insert(SINGLETON_ID.to_string(), Value::Null);
+					log_vacation_change(&account, principal.key_label(), principal.client_ip());
 					(old.to_string(), new.to_string())
 				}
 				Err(error) => return store_failure(&error, &account, call_id),

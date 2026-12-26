@@ -34,6 +34,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::imap::mailbox::{self, Flag};
 use crate::storage::MessageCrypto;
+use crate::util::blocking::may_block;
 use crate::util::path_component::{AccountName, FixedDir};
 use crate::util::path_containment::contained_child;
 
@@ -389,56 +390,62 @@ pub fn store_copy(
 	crypto: &MessageCrypto,
 	quota: Option<u64>,
 ) -> Result<u32, SaveError> {
-	// The copy is stored mail like any other: it counts against the
-	// account's quota, and one that would not fit is not stored. The
-	// check and the write are one step, under the account's admission
-	// lock — the same one the delivery path takes — so two submissions
-	// of one account at the same moment cannot both pass the check and
-	// leave the account over its quota.
-	let lock = crate::smtp::quota::delivery_lock_for(data_dir, account);
-	let _admission = lock.lock().unwrap_or_else(|e| e.into_inner());
-	// The reservations of uploads first, the usage after: see
-	// `crate::smtp::quota::reserve`.
-	let reserved = crate::smtp::quota::reserved_bytes(data_dir, account);
-	if let Some(limit) = quota
-		&& mailbox::account_usage(data_dir, account, crypto)
-			.saturating_add(reserved)
-			.saturating_add(data.len() as u64)
-			> limit
-	{
-		return Err(SaveError::OverQuota);
-	}
-	let flag = Flag::Seen;
-	// Ensure the Sent mailbox exists. The IMAP side expects one;
-	// `ensure_defaults` creates the standard five (Sent, Drafts, ...)
-	// when the account directory is first opened.
-	mailbox::ensure_defaults(data_dir, account).map_err(|e| SaveError::Account(e.to_string()))?;
-	let sent = crate::imap::special_use::sent_folder(data_dir, account);
-	if !mailbox::exists(data_dir, account, &sent) {
-		mailbox::create(data_dir, account, &sent).map_err(|e| SaveError::Account(e.to_string()))?;
-	}
-	let id = mailbox::append_dated(
-		data_dir,
-		account,
-		&sent,
-		std::slice::from_ref(&flag),
-		None,
-		data,
-		crypto,
-	)
-	.map_err(|e| SaveError::Io(e.to_string()))?;
-	let (_validity, uid) = mailbox::appenduid(data_dir, account, &sent, id)
-		.ok_or_else(|| SaveError::Io("mailbox vanished after append".into()))?;
-	// Record only after the file is on disk: a failed record keeps the
-	// copy and triggers a second attempt next submission, which then
-	// dedupes through the same guard. A missing record after a saved
-	// copy is the harmless direction; a record without a copy would be
-	// the harmful one (the IMAP APPEND path would silently drop the
-	// client's copy).
-	let _ = Guard::open(data_dir, account)
-		.map_err(|e| SaveError::Account(e.to_string()))?
-		.record(message_id);
-	Ok(uid)
+	// The wait for the admission lock and the work under it hand the runtime
+	// worker over.
+	may_block(|| -> Result<u32, SaveError> {
+		// The copy is stored mail like any other: it counts against the
+		// account's quota, and one that would not fit is not stored. The
+		// check and the write are one step, under the account's admission
+		// lock — the same one the delivery path takes — so two submissions
+		// of one account at the same moment cannot both pass the check and
+		// leave the account over its quota.
+		let lock = crate::smtp::quota::delivery_lock_for(data_dir, account);
+		let _admission = lock.lock().unwrap_or_else(|e| e.into_inner());
+		// The reservations of uploads first, the usage after: see
+		// `crate::smtp::quota::reserve`.
+		let reserved = crate::smtp::quota::reserved_bytes(data_dir, account);
+		if let Some(limit) = quota
+			&& mailbox::account_usage(data_dir, account, crypto)
+				.saturating_add(reserved)
+				.saturating_add(data.len() as u64)
+				> limit
+		{
+			return Err(SaveError::OverQuota);
+		}
+		let flag = Flag::Seen;
+		// Ensure the Sent mailbox exists. The IMAP side expects one;
+		// `ensure_defaults` creates the standard five (Sent, Drafts, ...)
+		// when the account directory is first opened.
+		mailbox::ensure_defaults(data_dir, account)
+			.map_err(|e| SaveError::Account(e.to_string()))?;
+		let sent = crate::imap::special_use::sent_folder(data_dir, account);
+		if !mailbox::exists(data_dir, account, &sent) {
+			mailbox::create(data_dir, account, &sent)
+				.map_err(|e| SaveError::Account(e.to_string()))?;
+		}
+		let id = mailbox::append_dated(
+			data_dir,
+			account,
+			&sent,
+			std::slice::from_ref(&flag),
+			None,
+			data,
+			crypto,
+		)
+		.map_err(|e| SaveError::Io(e.to_string()))?;
+		let (_validity, uid) = mailbox::appenduid(data_dir, account, &sent, id, crypto)
+			.ok_or_else(|| SaveError::Io("mailbox vanished after append".into()))?;
+		// Record only after the file is on disk: a failed record keeps the
+		// copy and triggers a second attempt next submission, which then
+		// dedupes through the same guard. A missing record after a saved
+		// copy is the harmless direction; a record without a copy would be
+		// the harmful one (the IMAP APPEND path would silently drop the
+		// client's copy).
+		let _ = Guard::open(data_dir, account)
+			.map_err(|e| SaveError::Account(e.to_string()))?
+			.record(message_id);
+		Ok(uid)
+	})
 }
 
 /// Look up the UID of a message that lives in `Sent` and has the given
@@ -449,8 +456,9 @@ pub fn lookup_sent_uid(
 	data_dir: &Path,
 	account: &str,
 	message_id: &str,
+	crypto: &MessageCrypto,
 ) -> std::io::Result<Option<u32>> {
-	mailbox::lookup_message_id_in_sent(data_dir, account, message_id)
+	mailbox::lookup_message_id_in_sent(data_dir, account, message_id, crypto)
 }
 
 #[cfg(test)]

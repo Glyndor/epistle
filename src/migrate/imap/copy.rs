@@ -74,6 +74,9 @@ pub(super) async fn folder(
 	let mut windows = 0u64;
 	let mut width = 10_000u32;
 	let mut tail = false;
+	// Set once a listed message came back without its body: the folder's saved
+	// progress then stays below it, for the next run to ask for it again.
+	let mut held = false;
 	let window_limit = 32 * (u64::from(examined.exists) + 1);
 	loop {
 		let to = examined
@@ -96,16 +99,19 @@ pub(super) async fn folder(
 				.list_uids(from, to, (examined.exists as usize).saturating_add(16))
 				.await?
 		};
+		// The tail lists what arrived after EXAMINE, so EXISTS, which the server
+		// sent before it arrived, does not bound it; list_uids bounds that
+		// listing by EXISTS plus 16 on its own.
 		let count = report.messages.saturating_add(listed.len() as u64);
 		let allowance = if examined.uid_next == 0 { 16 } else { 0 };
-		if count > u64::from(examined.exists) + allowance {
+		if !tail && count > u64::from(examined.exists) + allowance {
 			return Err(super::ClientError::Protocol(
 				"IMAP listing exceeds EXISTS; saved progress is retained; run again to resume"
 					.into(),
 			)
 			.into());
 		}
-		if count > u64::from(examined.exists) {
+		if !tail && count > u64::from(examined.exists) {
 			tracing::warn!(
 				folder = %plan.display,
 				exists = examined.exists,
@@ -141,7 +147,7 @@ pub(super) async fn folder(
 						local,
 						&target.crypto,
 						&mut client.metadata,
-						target.max_message_size,
+						dedupe::recovery_limit(target.max_message_size),
 						saved.as_ref().is_some_and(|state| state.in_progress),
 					)?);
 				}
@@ -192,6 +198,25 @@ pub(super) async fn folder(
 				};
 				fetched.sort_by_key(|item| item.uid);
 				fetched.dedup_by_key(|item| item.uid);
+				let received: std::collections::HashSet<u32> =
+					fetched.iter().map(|item| item.uid).collect();
+				let gap = wanted
+					.iter()
+					.map(|item| item.uid)
+					.filter(|uid| !received.contains(uid))
+					.min();
+				let blocked = held;
+				if let Some(uid) = gap {
+					if !held {
+						report.held_uid = Some(uid);
+					}
+					held = true;
+					tracing::warn!(
+						folder = %plan.display,
+						uid,
+						"the server returned no body for a listed message; the next run asks for it again"
+					);
+				}
 				report.vanished += (wanted.len() - fetched.len()) as u64;
 				state.in_progress = true;
 				states
@@ -216,7 +241,8 @@ pub(super) async fn folder(
 									"the messages stored before the stop are not recorded: the next run matches them against the local mailbox again"
 								);
 							}
-							state.in_progress = dedupe || matches!(error, MigrateError::Storage(_));
+							state.in_progress =
+								dedupe || held || matches!(error, MigrateError::Storage(_));
 							state.copied = state.copied.saturating_add(report.copied);
 							states
 								.save(&plan.remote, &state)
@@ -224,22 +250,26 @@ pub(super) async fn folder(
 							return Err(error);
 						}
 					}
-					state.last_uid = uid;
+					if !blocked && gap.is_none_or(|gap| uid < gap) {
+						state.last_uid = uid;
+					}
 				}
 				// The messages of this batch are stored and synchronized, so
 				// record them before the checkpoint that confirms it.
 				ledger.confirm(&settled).map_err(MigrateError::State)?;
-				state.last_uid = state.last_uid.max(batch.last().map_or(0, |item| item.uid));
+				if !held {
+					state.last_uid = state.last_uid.max(batch.last().map_or(0, |item| item.uid));
+				}
 				// Keep replay active across checkpoints until every old copy
 				// has been accounted for, including after another interruption.
-				state.in_progress = dedupe;
+				state.in_progress = dedupe || held;
 				states
 					.save(&plan.remote, &state)
 					.map_err(MigrateError::State)?;
 				report.seconds = started.elapsed().as_secs_f64();
 				progress.folder_progress(report);
 			}
-			if let Some(end) = to {
+			if let Some(end) = to.filter(|_| !held) {
 				state.last_uid = state.last_uid.max(end);
 			}
 			states
@@ -261,7 +291,7 @@ pub(super) async fn folder(
 		return Ok(());
 	}
 	state.copied = state.copied.saturating_add(report.copied);
-	state.in_progress = false;
+	state.in_progress = held;
 	states
 		.save(&plan.remote, &state)
 		.map_err(MigrateError::State)?;

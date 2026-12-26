@@ -1,6 +1,6 @@
 //! A purge that is cut short is finished, once, from any step.
 
-use super::base::{DAY, stamp_all, verified};
+use super::base::{DAY, stamp_all, verified, with_empty_day};
 use super::*;
 use crate::evidence::test_support::{accepted_for, at};
 use crate::evidence::tsa::fake::FakeTsa;
@@ -35,7 +35,12 @@ pub(super) fn purge_records(root: &Path) -> usize {
 
 #[test]
 fn a_purge_cut_short_at_any_step_is_finished_once_and_the_chain_verifies() {
-	for cut_at in [Step::Statement, Step::Recorded, Step::Anchored] {
+	for cut_at in [
+		Step::Verified,
+		Step::Statement,
+		Step::Recorded,
+		Step::Anchored,
+	] {
 		let (dir, key, mut tsa, now) = old_days();
 		sweep_steps(dir.path(), &key, &[tsa.anchor], now, |step| step == cut_at)
 			.expect_err("cut short");
@@ -71,6 +76,37 @@ fn a_purge_cut_short_at_any_step_is_finished_once_and_the_chain_verifies() {
 		assert_eq!(statements, 2, "{cut_at:?}: one statement and its signature");
 		assert_eq!(purge_records(dir.path()), 1, "{cut_at:?}");
 	}
+}
+
+#[test]
+fn a_second_purge_recorded_but_not_anchored_is_finished_by_the_next_sweep() {
+	let (dir, key, mut tsa, now) = old_days();
+	sweep(dir.path(), &key, &[tsa.anchor], now).expect("the first purge");
+	let chain = Chain::open(dir.path()).expect("chain");
+	for offset in 4..6 {
+		chain
+			.append_at(at(DAY + offset, 1), accepted_for(offset as u32, 2))
+			.expect("append");
+	}
+	stamp_all(dir.path(), &key, &mut tsa, at(DAY + 8, 0));
+	let later = at(DAY + 8, 12);
+	sweep_steps(dir.path(), &key, &[tsa.anchor], later, |step| {
+		step == Step::Recorded
+	})
+	.expect_err("cut short after the purge record");
+	// The record is in the chain and the anchor is one purge behind: that is
+	// an unfinished purge, not a break.
+	let swept = sweep(dir.path(), &key, &[tsa.anchor], later + 300).expect("the next sweep");
+	assert_eq!(swept.refused, None);
+	assert_eq!(verified(dir.path(), &tsa, later + 600).first_break, None);
+	assert!(
+		chain
+			.days()
+			.expect("days")
+			.iter()
+			.all(|day| *day >= Day(DAY + 5)),
+		"a purged day is still there"
+	);
 }
 
 #[test]
@@ -121,4 +157,49 @@ fn a_day_that_cannot_be_read_while_resuming_keeps_the_statement() {
 	std::fs::remove_dir(&day_file).expect("unblock");
 	std::fs::write(&day_file, kept).expect("restore");
 	sweep(dir.path(), &key, &[tsa.anchor], now + 600).expect("the next sweep");
+}
+
+#[test]
+fn an_empty_day_in_a_purge_run_is_removed_once_whatever_the_cut() {
+	for cut_at in [
+		Step::Verified,
+		Step::Statement,
+		Step::Recorded,
+		Step::Anchored,
+	] {
+		let (dir, key, mut tsa) = with_empty_day();
+		let now = at(DAY + 5, 12);
+		sweep_steps(dir.path(), &key, &[tsa.anchor], now, |step| step == cut_at)
+			.expect_err("cut short");
+		let swept = sweep(dir.path(), &key, &[tsa.anchor], now + 300).expect("the next sweep");
+		assert!(
+			swept.refused.is_none(),
+			"{cut_at:?}: the next sweep refused"
+		);
+		let chain = Chain::open(dir.path()).expect("chain");
+		assert!(
+			!chain.day_file(Day(DAY + 1)).exists(),
+			"{cut_at:?}: the empty day is still there"
+		);
+		assert!(
+			chain
+				.days()
+				.expect("days")
+				.iter()
+				.all(|day| *day >= Day(DAY + 3)),
+			"{cut_at:?}: purged days are still there"
+		);
+		let later = at(DAY + 7, 0);
+		chain
+			.append_at(at(DAY + 6, 1), accepted_for(9, 2))
+			.expect("append after");
+		stamp_all(dir.path(), &key, &mut tsa, later);
+		let report = verified(dir.path(), &tsa, later);
+		assert_eq!(
+			report.first_break.as_ref().map(ToString::to_string),
+			None,
+			"{cut_at:?}"
+		);
+		assert_eq!(purge_records(dir.path()), 1, "{cut_at:?}");
+	}
 }

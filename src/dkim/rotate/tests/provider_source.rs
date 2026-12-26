@@ -47,24 +47,24 @@ async fn each_cycle_builds_the_provider_again_and_writes_with_the_new_one() {
 	assert!(built[1].upserts.lock().unwrap().is_empty());
 }
 
+/// A token file only root reads is read before the privileges are dropped and
+/// not after: the provider built then keeps writing.
 #[tokio::test]
-async fn a_cycle_whose_provider_cannot_be_built_writes_nothing() {
+async fn a_cycle_whose_provider_cannot_be_built_writes_with_the_one_it_had() {
 	let mut f = fixture(false);
 	f.rotator = f.rotator.with_provider_source(Arc::new(|| {
-		Err("the token_env variable X is not set".into())
+		Err("the token_file /etc/mail/token cannot be read".into())
 	}));
 	request_rotation(f.dir.path(), 5 * DAY).expect("request");
 
 	f.rotator.cycle(5 * DAY + 60, false).await.expect("cycle");
 
-	assert_eq!(
-		f.signer.current().selector(),
-		"ed0",
-		"the key does not switch"
-	);
-	assert!(f.dns.upserts.lock().unwrap().is_empty());
 	assert!(
-		pending_request(f.dir.path()).is_some(),
-		"the request stays for the next cycle"
+		!f.dns.upserts.lock().unwrap().is_empty(),
+		"the rotation stopped writing"
+	);
+	assert!(
+		pending_request(f.dir.path()).is_none(),
+		"the request is served"
 	);
 }

@@ -5,41 +5,74 @@ use super::*;
 #[test]
 fn parse_reply_quarantines_on_high_confidence_spam() {
 	assert_eq!(
-		parse_reply(br#"{"spam":true,"confidence":0.9}"#),
-		HookVerdict::Quarantine
+		parse_reply(completion(r#"{"spam":true,"confidence":0.9}"#).as_bytes()),
+		ConsultOutcome::Verdict(HookVerdict::Quarantine)
 	);
 }
 
 #[test]
 fn parse_reply_accepts_on_low_confidence_spam() {
 	assert_eq!(
-		parse_reply(br#"{"spam":true,"confidence":0.5}"#),
-		HookVerdict::Accept
+		parse_reply(completion(r#"{"spam":true,"confidence":0.5}"#).as_bytes()),
+		ConsultOutcome::Verdict(HookVerdict::Accept)
 	);
 }
 
 #[test]
 fn parse_reply_accepts_when_not_spam() {
 	assert_eq!(
-		parse_reply(br#"{"spam":false,"confidence":0.99}"#),
-		HookVerdict::Accept
+		parse_reply(completion(r#"{"spam":false,"confidence":0.99}"#).as_bytes()),
+		ConsultOutcome::Verdict(HookVerdict::Accept)
 	);
 }
 
 #[test]
-fn parse_reply_fails_open_on_malformed_json() {
-	assert_eq!(parse_reply(b"not json"), HookVerdict::Accept);
-	assert_eq!(parse_reply(b""), HookVerdict::Accept);
-	assert_eq!(parse_reply(br#"{"spam":true}"#), HookVerdict::Accept);
+fn parse_reply_counts_a_bare_verdict_without_the_envelope_as_a_failure() {
+	// The verdict sent without the chat-completions envelope is not a reply
+	// any compatible endpoint returns, so it is not read as an acceptance.
+	assert_eq!(
+		parse_reply(br#"{"spam":false,"confidence":0.99}"#),
+		ConsultOutcome::Failed
+	);
+	assert_eq!(
+		parse_reply(br#"{"spam":true,"confidence":0.99}"#),
+		ConsultOutcome::Failed
+	);
 }
 
 #[test]
-fn parse_reply_fails_open_on_out_of_range_confidence() {
-	// NaN and out-of-range values don't shape into our verdict: the model
-	// being uncertain is treated as "not high-confidence spam".
+fn parse_reply_counts_a_reply_without_choices_as_a_failure() {
 	assert_eq!(
-		parse_reply(br#"{"spam":true,"confidence":-0.1}"#),
-		HookVerdict::Accept
+		parse_reply(br#"{"id":"x","object":"chat.completion","choices":[]}"#),
+		ConsultOutcome::Failed
+	);
+	assert_eq!(
+		parse_reply(br#"{"id":"x","object":"chat.completion"}"#),
+		ConsultOutcome::Failed
+	);
+}
+
+#[test]
+fn parse_reply_counts_malformed_content_as_a_failure() {
+	assert_eq!(parse_reply(b"not json"), ConsultOutcome::Failed);
+	assert_eq!(parse_reply(b""), ConsultOutcome::Failed);
+	assert_eq!(
+		parse_reply(completion("not json").as_bytes()),
+		ConsultOutcome::Failed
+	);
+	assert_eq!(
+		parse_reply(completion(r#"{"spam":true}"#).as_bytes()),
+		ConsultOutcome::Failed
+	);
+}
+
+#[test]
+fn parse_reply_accepts_an_out_of_range_confidence_below_the_bar() {
+	// A confidence outside [0, 1] is read as given: below the bar it is a
+	// weak signal, so the message is accepted.
+	assert_eq!(
+		parse_reply(completion(r#"{"spam":true,"confidence":-0.1}"#).as_bytes()),
+		ConsultOutcome::Verdict(HookVerdict::Accept)
 	);
 }
 
@@ -75,22 +108,6 @@ fn extract_safe_headers_unfolds_continued_subject() {
 }
 
 #[test]
-fn body_bytes_caps_at_max() {
-	let raw = b"From: x\r\nSubject: y\r\n\r\nABCDEFGHIJ";
-	assert_eq!(body_bytes(raw, 5), b"ABCDE");
-	assert_eq!(body_bytes(raw, 1000), b"ABCDEFGHIJ");
-}
-
-#[test]
-fn body_bytes_handles_no_blank_line() {
-	let raw = b"From: x Subject: y\r\nNOTBLANK";
-	// No blank-line separator: every byte is treated as body, so a small
-	// cap clamps to the limit.
-	assert_eq!(body_bytes(raw, 100), raw.as_slice());
-	assert_eq!(body_bytes(raw, 5).len(), 5);
-}
-
-#[test]
 fn build_request_body_includes_truncated_body() {
 	let raw = b"From: a@b\r\nSubject: hi\r\n\r\nabcdefghij";
 	let body = build_request_body(4, raw);
@@ -99,6 +116,43 @@ fn build_request_body_includes_truncated_body() {
 	assert!(text.contains("Subject: hi"), "{text}");
 	assert!(text.contains("abcd"), "{text}");
 	assert!(!text.contains("efghij"), "{text}");
+}
+
+/// The excerpt carries the text part of a multipart message, and none of
+/// the attachment: not its file name, not its encoded bytes, and not the
+/// headers of the message it encloses.
+#[test]
+fn build_request_body_sends_the_text_parts_and_nothing_else() {
+	let raw = b"From: alice@example.org\r\n\
+Subject: hi\r\n\
+Content-Type: multipart/mixed; boundary=\"b\"\r\n\
+\r\n\
+--b\r\n\
+Content-Type: text/plain; charset=utf-8\r\n\
+\r\n\
+hello text part\r\n\
+--b\r\n\
+Content-Type: application/octet-stream; name=\"secret-name.bin\"\r\n\
+Content-Disposition: attachment; filename=\"secret-name.bin\"\r\n\
+Content-Transfer-Encoding: base64\r\n\
+\r\n\
+QVRUQUNITUVOVC1NQVJLRVI=\r\n\
+--b\r\n\
+Content-Type: message/rfc822\r\n\
+\r\n\
+X-Inner: inner-header-marker\r\n\
+Content-Type: text/plain\r\n\
+\r\n\
+enclosed-text-marker\r\n\
+--b--\r\n";
+	let body = build_request_body(16 * 1024, raw);
+	let text = String::from_utf8_lossy(&body);
+	assert!(text.contains("hello text part"), "{text}");
+	assert!(text.contains("From: alice@example.org"), "{text}");
+	assert!(!text.contains("secret-name.bin"), "{text}");
+	assert!(!text.contains("QVRUQUNITUVOVC1NQVJLRVI="), "{text}");
+	assert!(!text.contains("inner-header-marker"), "{text}");
+	assert!(!text.contains("enclosed-text-marker"), "{text}");
 }
 
 #[test]
@@ -112,26 +166,6 @@ fn openai_request_json_uses_provided_model_and_json_object_format() {
 	);
 	assert!(text.contains("\"temperature\":0"), "{text}");
 	assert!(text.contains("hello"), "{text}");
-}
-
-#[test]
-fn find_body_start_locates_blank_line() {
-	let raw = b"From: x\r\nSubject: y\r\n\r\nbody";
-	// Body starts after the CRLFCRLF separator at byte index 19.
-	assert_eq!(find_body_start(raw), Some(23));
-}
-
-#[test]
-fn find_body_start_falls_back_to_lf_lf() {
-	let raw = b"From: x\nSubject: y\n\nbody";
-	// CRLF not present: tolerate bare LFLF.
-	assert_eq!(find_body_start(raw), Some(20));
-}
-
-#[test]
-fn find_body_start_returns_none_when_missing() {
-	let raw = b"From: x Subject: y\r\nNOTBLANK";
-	assert_eq!(find_body_start(raw), None);
 }
 
 /// A header of any size reaches the provider cut to a fixed number of bytes,
@@ -161,4 +195,92 @@ fn a_folded_header_is_cut_on_a_character_boundary() {
 	let kept = extract_safe_headers(&raw);
 	assert_eq!(kept.len(), 1);
 	assert!(kept[0].len() <= 1024 && kept[0].is_char_boundary(kept[0].len()));
+}
+
+#[test]
+fn parse_reply_counts_an_extra_field_in_the_verdict_as_a_failure() {
+	// The verdict is the strict `{spam, confidence}`: an extra field is not
+	// read as a quarantine.
+	assert_eq!(
+		parse_reply(completion(r#"{"spam":true,"confidence":0.95,"reason":"x"}"#).as_bytes()),
+		ConsultOutcome::Failed
+	);
+}
+
+#[test]
+fn parse_reply_counts_prose_or_fenced_json_as_a_failure() {
+	for content in [
+		r#"Sure: {"spam":true,"confidence":0.95}"#,
+		"```json\n{\"spam\":true,\"confidence\":0.95}\n```",
+	] {
+		assert_eq!(
+			parse_reply(completion(content).as_bytes()),
+			ConsultOutcome::Failed,
+			"{content}"
+		);
+	}
+}
+
+#[test]
+fn parse_reply_quarantines_exactly_at_the_bar_and_accepts_just_below() {
+	assert_eq!(
+		parse_reply(completion(r#"{"spam":true,"confidence":0.8}"#).as_bytes()),
+		ConsultOutcome::Verdict(HookVerdict::Quarantine)
+	);
+	assert_eq!(
+		parse_reply(completion(r#"{"spam":true,"confidence":0.7999}"#).as_bytes()),
+		ConsultOutcome::Verdict(HookVerdict::Accept)
+	);
+}
+
+/// An attachment whose type is text is still an attachment, and the text of
+/// a message it encloses is not part of this message's text.
+#[test]
+fn body_text_leaves_out_a_text_attachment_and_an_enclosed_message_body() {
+	let raw = b"From: alice@example.org\r\n\
+Content-Type: multipart/mixed; boundary=\"b\"\r\n\
+\r\n\
+--b\r\n\
+Content-Type: text/plain; charset=utf-8\r\n\
+\r\n\
+visible text\r\n\
+--b\r\n\
+Content-Type: text/plain; charset=utf-8\r\n\
+Content-Disposition: attachment; filename=\"notes.txt\"\r\n\
+\r\n\
+ATTACHMENTMARK\r\n\
+--b\r\n\
+Content-Type: message/rfc822\r\n\
+\r\n\
+Content-Type: text/plain\r\n\
+\r\n\
+NESTEDMARK\r\n\
+--b--\r\n";
+	let excerpt = body_text(raw, 16 * 1024);
+	assert!(excerpt.contains("visible text"), "{excerpt}");
+	assert!(!excerpt.contains("ATTACHMENTMARK"), "{excerpt}");
+	assert!(!excerpt.contains("NESTEDMARK"), "{excerpt}");
+}
+
+/// An HTML-only message reads as text: tags and script text are not shown.
+#[test]
+fn body_text_shows_an_html_only_message_as_text() {
+	let raw = b"From: alice@example.org\r\n\
+Content-Type: text/html; charset=utf-8\r\n\
+\r\n\
+<p>Hola <b>mundo</b></p><script>x()</script>\r\n";
+	let excerpt = body_text(raw, 16 * 1024);
+	assert!(excerpt.contains("Hola mundo"), "{excerpt}");
+	assert!(!excerpt.contains('<'), "{excerpt}");
+	assert!(!excerpt.contains("x()"), "{excerpt}");
+}
+
+/// A cut that would split a two-byte character backs up to its start.
+#[test]
+fn body_text_cut_on_a_multibyte_character_keeps_whole_characters() {
+	let raw = format!(
+		"From: alice@example.org\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{}",
+		"\u{f1}".repeat(100)
+	);
+	assert_eq!(body_text(raw.as_bytes(), 5), "\u{f1}\u{f1}");
 }

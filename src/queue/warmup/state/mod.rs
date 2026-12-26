@@ -342,7 +342,7 @@ fn private(_meta: &std::fs::Metadata, _folder: Option<&std::fs::Metadata>) -> bo
 /// started as root that drops to the service user later (`[privileges]`)
 /// opens the warm-up before the drop, and must not take the service
 /// user's files for somebody else's.
-fn trusted_owner(owner: u32, euid: u32, folder_owner: Option<u32>) -> bool {
+pub(crate) fn trusted_owner(owner: u32, euid: u32, folder_owner: Option<u32>) -> bool {
 	owner == euid || owner == 0 || Some(owner) == folder_owner
 }
 

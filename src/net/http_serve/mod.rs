@@ -6,8 +6,10 @@
 //! client that trickles a header or simply stays connected holds a socket
 //! and a task forever (slowloris). Every plain-HTTP listener (the API and
 //! JMAP, WebDAV, autoconfig, ACME and metrics) serves through here instead.
-//! A request body is held to the bounds of [`super::body_deadline`].
+//! A request body is held to the bounds of [`super::body_deadline`], and an
+//! answer is held to [`WRITE_STALL`] and [`RATE_FLOOR_AFTER`].
 
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use axum::Router;
@@ -21,6 +23,7 @@ use tokio::net::TcpListener;
 use super::conn_limit::{
 	Admission, Admitted, DEFAULT_HTTP_CONNECTIONS, DEFAULT_HTTP_CONNECTIONS_PER_IP, refuse,
 };
+use pace::Pacer;
 
 /// How long a client gets to send a complete request head. hyper starts
 /// this clock whenever it waits for a head, so it also closes a
@@ -29,6 +32,23 @@ pub const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Largest request head accepted, in bytes; a larger one gets 431.
 pub const MAX_REQUEST_HEAD: usize = 64 * 1024;
+
+/// How long a write may wait without the client accepting a single octet
+/// before the connection is cut.
+pub const WRITE_STALL: Duration = Duration::from_secs(30);
+
+/// Octets an answer sends before its client has to keep up with
+/// [`MIN_RESPONSE_RATE`].
+pub const RATE_FLOOR_AFTER: u64 = 1024 * 1024;
+
+/// The slowest average, in octets per second, the client of an answer past
+/// [`RATE_FLOOR_AFTER`] may take over each [`RATE_WINDOW`] that its write
+/// waits in.
+pub const MIN_RESPONSE_RATE: u64 = 10 * 1024;
+
+/// The time a write waits in one window before [`MIN_RESPONSE_RATE`] is
+/// checked over that window.
+pub const RATE_WINDOW: Duration = Duration::from_secs(30);
 
 /// What a plain-HTTP listener sends a connection it has no room for.
 const BUSY: &[u8] = b"HTTP/1.1 503 Service Unavailable\r\nRetry-After: 5\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
@@ -95,8 +115,19 @@ pub(crate) async fn serve_on_with<A: crate::net::accept::Accept>(
 				continue;
 			}
 		};
+		let pacer = Arc::new(Mutex::new(Pacer::default()));
+		let answers = Arc::clone(&pacer);
 		let router = router
 			.clone()
+			.layer(axum::middleware::map_request(
+				move |request: axum::extract::Request| {
+					answers
+						.lock()
+						.unwrap_or_else(PoisonError::into_inner)
+						.begin_answer();
+					std::future::ready(request)
+				},
+			))
 			.layer(axum::middleware::map_request(
 				super::body_deadline::bound_default,
 			))
@@ -105,6 +136,7 @@ pub(crate) async fn serve_on_with<A: crate::net::accept::Accept>(
 			Held {
 				stream,
 				_admitted: admitted,
+				pacer,
 			},
 			router,
 		));
@@ -114,9 +146,33 @@ pub(crate) async fn serve_on_with<A: crate::net::accept::Accept>(
 /// A stream that keeps its [`Admitted`] places for as long as it lives. An
 /// upgraded connection (the JMAP WebSocket) outlives the future that serves
 /// the HTTP part, so the places travel inside the stream hyper hands over.
+/// Its writes are paced: see `pace`.
 struct Held<S> {
 	stream: S,
 	_admitted: Admitted,
+	/// Shared with the router, which starts each answer's count.
+	pacer: Arc<Mutex<Pacer>>,
+}
+
+impl<S> Held<S> {
+	/// Judge one poll of the output with the pacer of this connection.
+	fn judge(
+		&self,
+		cx: &mut std::task::Context<'_>,
+		polled: std::task::Poll<std::io::Result<usize>>,
+	) -> std::task::Poll<std::io::Result<usize>> {
+		let mut pacer = self.pacer.lock().unwrap_or_else(PoisonError::into_inner);
+		pacer.judge(cx, polled)
+	}
+
+	/// Judge one poll of a flush or a shutdown, which carries no octets.
+	fn judge_unit(
+		&self,
+		cx: &mut std::task::Context<'_>,
+		polled: std::task::Poll<std::io::Result<()>>,
+	) -> std::task::Poll<std::io::Result<()>> {
+		self.judge(cx, polled.map_ok(|()| 0)).map_ok(|_| ())
+	}
 }
 
 impl<S: AsyncRead + Unpin> AsyncRead for Held<S> {
@@ -135,21 +191,24 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Held<S> {
 		cx: &mut std::task::Context<'_>,
 		buf: &[u8],
 	) -> std::task::Poll<std::io::Result<usize>> {
-		std::pin::Pin::new(&mut self.stream).poll_write(cx, buf)
+		let polled = std::pin::Pin::new(&mut self.stream).poll_write(cx, buf);
+		self.judge(cx, polled)
 	}
 
 	fn poll_flush(
 		mut self: std::pin::Pin<&mut Self>,
 		cx: &mut std::task::Context<'_>,
 	) -> std::task::Poll<std::io::Result<()>> {
-		std::pin::Pin::new(&mut self.stream).poll_flush(cx)
+		let polled = std::pin::Pin::new(&mut self.stream).poll_flush(cx);
+		self.judge_unit(cx, polled)
 	}
 
 	fn poll_shutdown(
 		mut self: std::pin::Pin<&mut Self>,
 		cx: &mut std::task::Context<'_>,
 	) -> std::task::Poll<std::io::Result<()>> {
-		std::pin::Pin::new(&mut self.stream).poll_shutdown(cx)
+		let polled = std::pin::Pin::new(&mut self.stream).poll_shutdown(cx);
+		self.judge_unit(cx, polled)
 	}
 
 	fn poll_write_vectored(
@@ -157,7 +216,8 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Held<S> {
 		cx: &mut std::task::Context<'_>,
 		bufs: &[std::io::IoSlice<'_>],
 	) -> std::task::Poll<std::io::Result<usize>> {
-		std::pin::Pin::new(&mut self.stream).poll_write_vectored(cx, bufs)
+		let polled = std::pin::Pin::new(&mut self.stream).poll_write_vectored(cx, bufs);
+		self.judge(cx, polled)
 	}
 
 	fn is_write_vectored(&self) -> bool {
@@ -182,6 +242,8 @@ where
 		tracing::debug!(%error, "HTTP connection ended");
 	}
 }
+
+mod pace;
 
 #[cfg(test)]
 mod tests;

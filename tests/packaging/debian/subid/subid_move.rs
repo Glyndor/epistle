@@ -21,10 +21,30 @@ struct Run {
 /// Run `postinst configure 0.10.1` with the given tables; `epistle` exits
 /// with `exit`.
 fn upgrade(subuid: &str, subgid: &str, login_defs: &str, exit: u8) -> Run {
+	upgrade_in(subuid, subgid, login_defs, exit, None, None)
+}
+
+/// As [`upgrade`], with `journal` written as the move journal first and
+/// `legacy` as the journal an earlier version left in the account's home.
+fn upgrade_in(
+	subuid: &str,
+	subgid: &str,
+	login_defs: &str,
+	exit: u8,
+	journal: Option<&str>,
+	legacy: Option<&str>,
+) -> Run {
 	let dir = tempfile::tempdir().unwrap();
 	let root = dir.path();
 	std::fs::create_dir_all(root.join("state/data")).unwrap();
 	std::fs::create_dir_all(root.join("config")).unwrap();
+	std::fs::create_dir_all(root.join("subid-store")).unwrap();
+	if let Some(journal) = journal {
+		std::fs::write(root.join("subid-store/journal"), journal).unwrap();
+	}
+	if let Some(legacy) = legacy {
+		std::fs::write(root.join("state/.subid-move"), legacy).unwrap();
+	}
 	std::fs::write(root.join("subuid"), subuid).unwrap();
 	std::fs::write(root.join("subgid"), subgid).unwrap();
 	std::fs::write(root.join("login.defs"), login_defs).unwrap();
@@ -54,6 +74,7 @@ fn upgrade(subuid: &str, subgid: &str, login_defs: &str, exit: u8) -> Run {
 		("/etc/login.defs", "login.defs"),
 		("/var/lib/glyndor/epistle", "state"),
 		("/var/lib/epistle-rollback", "rollback"),
+		("/var/lib/epistle-subid", "subid-store"),
 		("/etc/epistle", "config"),
 		("/run/systemd/system", "no-systemd"),
 		("/proc/sys", "missing-sys"),
@@ -143,6 +164,34 @@ fn no_room_warns_without_calling_epistle() {
 	assert_eq!(run.epistle, "");
 	assert!(
 		run.stderr.contains("no free block of 65536 ids"),
+		"{}",
+		run.stderr
+	);
+}
+
+#[test]
+fn a_cut_move_is_undone_even_when_the_tables_no_longer_overlap() {
+	let journal = "subuid 100000 165536 65536\nsubgid 100000 165536 65536\n";
+	let run = upgrade_in(CLEAN, CLEAN, "", 0, Some(journal), None);
+	assert_eq!(run.code, Some(0), "{}", run.stderr);
+	assert_eq!(
+		run.epistle, "move-subids --uid-start 231072 --gid-start 231072\n",
+		"the journal is handed to epistle move-subids whatever the tables say"
+	);
+}
+
+#[test]
+fn a_legacy_journal_is_reported_on_upgrade_and_not_read() {
+	let legacy = "subuid 100000 165536 65536\nsubgid 100000 165536 65536\n";
+	let run = upgrade_in(CLEAN, CLEAN, "", 0, None, Some(legacy));
+	assert_eq!(run.code, Some(0), "{}", run.stderr);
+	assert_eq!(
+		run.epistle, "",
+		"the legacy journal is not handed to epistle move-subids"
+	);
+	assert!(
+		run.stderr
+			.contains("is the journal of an earlier version and is not read"),
 		"{}",
 		run.stderr
 	);

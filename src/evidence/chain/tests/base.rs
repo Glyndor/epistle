@@ -149,3 +149,13 @@ fn two_writers_never_fork_the_chain() {
 		expected = sha256(line);
 	}
 }
+
+#[test]
+fn a_day_file_that_is_a_link_to_an_empty_file_is_not_an_empty_day() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let chain = Chain::open(dir.path()).expect("open");
+	let target = dir.path().join("elsewhere.jsonl");
+	fs::write(&target, b"").expect("target");
+	std::os::unix::fs::symlink(&target, chain.day_file(Day(DAY))).expect("link");
+	assert!(!is_empty_unsealed(dir.path(), Day(DAY)));
+}

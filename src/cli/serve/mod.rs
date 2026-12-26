@@ -2,7 +2,9 @@ use crate::config::{Config, ListenerKind};
 use crate::directory_store::FileWatcher;
 use crate::smtp::server::{Server, TlsMode};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 mod api_listener;
+mod background;
 mod connection_limits;
 pub(super) mod dkim;
 mod evidence;
@@ -53,7 +55,6 @@ async fn serve(
 		store = store.with_ldap_authenticator(auth);
 	}
 	let metrics = Arc::new(crate::metrics::Metrics::new());
-	crate::clock::check_drift(&metrics);
 	let reputation_pool = tasks::connect_database(&config, &metrics).await?;
 	store = store.with_metrics(metrics.clone());
 	let policy = ban_policy::ban_policy_for(&config);
@@ -127,9 +128,10 @@ async fn serve(
 	let scopes = Arc::new(crate::antispam::scopes::Scopes::from_config(&config));
 	let mailbox_limits = connection_limits::MailboxLimits::from_config(&config);
 	let http_limits = connection_limits::http_limits(&config);
+	let (held_sink, releaser) = undo::wrap(&config, &crypto, &directory, Arc::new(split))?;
 	let sink = crate::antispam::submission_scan::ScanningSink::wrap_resolving(
 		config.antispam.scan_authenticated,
-		undo::wrap(&config, &crypto, &directory, Arc::new(split))?,
+		held_sink,
 		clamd,
 		attachment_policy.clone(),
 		(
@@ -146,63 +148,13 @@ async fn serve(
 			.await
 			.map_err(std::io::Error::other)?;
 	}
-	fill_ids::run(&config, &account_store, &crypto).await;
 	let api_keys_set = startup::api_keys(&config);
 	let warmup = queue::open_warmup(&config, &metrics, webhook.as_ref());
-	let watcher = FileWatcher::new(config.data_dir.clone(), Arc::clone(&account_store))
-		.with_api_keys(Arc::clone(&api_keys_set)
-			as Arc<dyn crate::directory_store::file_watcher::ApiKeyReloader>)
-		.with_warmup(
-			Arc::clone(&warmup) as Arc<dyn crate::directory_store::file_watcher::WarmupReloader>
-		)
-		.with_state(
-			Arc::clone(&live) as Arc<dyn crate::directory_store::file_watcher::StateReloader>
-		)
-		.spawn(crate::directory_store::reload_status::POLL_INTERVAL);
-	evidence::spawn(evidence.tasks.take());
-	queue::spawn_queue_worker(
-		&config,
-		crypto.clone(),
-		Arc::clone(&sink),
-		Arc::clone(&spf_dns),
-		&metrics,
-		webhook.as_ref(),
-		warmup,
-		Arc::clone(&evidence.service),
-		&tenant_ids,
-	)?;
-	tasks::spawn_dmarc_flush(&config, Arc::clone(&spf_dns), Arc::clone(&sink))?;
-	tasks::spawn_tlsrpt_reports(&config, Arc::clone(&spf_dns), Arc::clone(&sink))?;
-	tasks::spawn_rotations(
-		&config,
-		role,
-		&dkim_signer,
-		&domain_signers,
-		webhook.as_ref(),
-		&live,
-	);
-	if role.writes_dns() {
-		tasks::dns_reconcile::spawn(&config);
-	}
-	tasks::spawn_alert_engine(
-		&config,
-		Arc::clone(&metrics),
-		webhook.as_ref().map(Arc::clone),
-		Arc::new(crate::storage::FsSpool::open_with_crypto(
-			&config.data_dir,
-			crypto.clone(),
-		)?),
-	);
-	if role != ServeRole::Certs {
-		tasks::spawn_own_ip_blocklist(&config, Arc::clone(&metrics));
-	}
-	tasks::spawn_storage_maintenance(&config, evidence.service.time());
-	tasks::spawn_ban_sweep(reputation_pool.clone(), policy.known_network_window_secs);
 	let TlsStack {
 		tls_acceptor,
 		reloadable_tls,
 		channel_binding,
-		acme_renewal,
+		tasks: tls_tasks,
 	} = tls::build_tls_for(&config, challenge_store.clone(), role)?;
 	let ipv4_any_ports = startup::ipv4_any_ports(&config);
 	// The sockets are bound before the privileges are dropped: that is the
@@ -479,16 +431,78 @@ async fn serve(
 			}
 		}
 	}
+	// Made before the drop: a [dns] credential only root can read is read here.
+	let rotations = tasks::prepare_rotations(
+		&config,
+		role,
+		&dkim_signer,
+		&domain_signers,
+		webhook.as_ref(),
+		&live,
+	);
 	// The drop comes before any listener starts: until this point the
 	// sockets are bound but nothing is served, so no request is ever handled
 	// with root's authority. A failure to drop aborts the start, and the
 	// bound sockets go with it.
 	crate::privdrop::drop_privileges(config.privileges.as_ref())?;
+	// The decoy key and the staging sweep write and remove files under the data
+	// directory, so they run as the service user, not as root.
+	startup::prepare_data_dir(&config.data_dir);
+	// Runs `timedatectl`: a child started before the drop would be root's.
+	crate::clock::check_drift(&metrics);
+	// Every pass that writes under the data directory starts from here on.
+	fill_ids::run(&config, &account_store, &crypto).await;
+	let watcher = FileWatcher::new(config.data_dir.clone(), Arc::clone(&account_store))
+		.with_api_keys(Arc::clone(&api_keys_set)
+			as Arc<dyn crate::directory_store::file_watcher::ApiKeyReloader>)
+		.with_warmup(
+			Arc::clone(&warmup) as Arc<dyn crate::directory_store::file_watcher::WarmupReloader>
+		)
+		.with_state(
+			Arc::clone(&live) as Arc<dyn crate::directory_store::file_watcher::StateReloader>
+		)
+		.spawn(crate::directory_store::reload_status::POLL_INTERVAL);
+	background::spawn(background::Inputs {
+		config: &config,
+		role,
+		crypto: &crypto,
+		sink: &sink,
+		spf_dns: &spf_dns,
+		metrics: &metrics,
+		webhook: &webhook,
+		rotations,
+		evidence: &mut evidence,
+		reputation_pool: &reputation_pool,
+		known_network_window_secs: policy.known_network_window_secs,
+		api_state: &api_state,
+	})?;
+	let threads_stop = Arc::new(AtomicBool::new(false));
+	let threads = api_state.is_some().then(|| {
+		api_listener::spawn_threads_upgrade(&config, &account_store, &crypto, &threads_stop)
+	});
+	let acme_renewal = tls_tasks.start();
+	// Before the queue worker and the listeners: nothing moves mail meanwhile.
+	undo::start(releaser);
+	queue::spawn_queue_worker(
+		&config,
+		crypto.clone(),
+		Arc::clone(&sink),
+		Arc::clone(&spf_dns),
+		&metrics,
+		webhook.as_ref(),
+		warmup,
+		Arc::clone(&evidence.service),
+		&tenant_ids,
+	)?;
 	let handles: Vec<tokio::task::JoinHandle<std::io::Result<()>>> =
 		tasks.into_iter().map(tokio::spawn).collect();
 	let stopped = wait::until_stopped(handles, &drain, acme_renewal).await;
 	if stopped.is_ok() {
 		evidence::record_stop(&evidence);
+	}
+	threads_stop.store(true, Ordering::Relaxed);
+	if let Some(handle) = threads {
+		let _ = tokio::task::spawn_blocking(move || handle.join()).await;
 	}
 	watcher.abort();
 	let _ = watcher.await;

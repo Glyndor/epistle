@@ -36,6 +36,11 @@ impl crate::spf::DnsLookup for BankDns {
 /// Deliver `headers` from eve@sender.example to bob@example.org; return
 /// the server output and the stored messages.
 async fn receive(headers: &str) -> (String, Arc<MemorySink>) {
+	receive_bytes(headers.as_bytes()).await
+}
+
+/// [`receive`] for a header block that is not UTF-8.
+async fn receive_bytes(headers: &[u8]) -> (String, Arc<MemorySink>) {
 	let sink = Arc::new(MemorySink::new());
 	let directory = DirectoryHandle::new(Directory::new(
 		["example.org".to_string()],
@@ -47,12 +52,13 @@ async fn receive(headers: &str) -> (String, Arc<MemorySink>) {
 	let (client, server_stream) = tokio::io::duplex(64 * 1024);
 	let peer = Some("192.0.2.7".parse().expect("ip"));
 	let task = tokio::spawn(async move { server.handle(server_stream, peer).await });
-	let script = format!(
-		"EHLO client.sender.example\r\nMAIL FROM:<eve@sender.example>\r\n\
-		 RCPT TO:<bob@example.org>\r\nDATA\r\n{headers}Subject: hi\r\n\r\nhello\r\n.\r\nQUIT\r\n"
-	);
+	let mut script = b"EHLO client.sender.example\r\nMAIL FROM:<eve@sender.example>\r\n\
+		 RCPT TO:<bob@example.org>\r\nDATA\r\n"
+		.to_vec();
+	script.extend_from_slice(headers);
+	script.extend_from_slice(b"Subject: hi\r\n\r\nhello\r\n.\r\nQUIT\r\n");
 	let (mut read, mut write) = tokio::io::split(client);
-	write.write_all(script.as_bytes()).await.expect("write");
+	write.write_all(&script).await.expect("write");
 	write.shutdown().await.expect("shutdown");
 	let mut output = Vec::new();
 	read.read_to_end(&mut output).await.expect("read");
@@ -63,15 +69,72 @@ async fn receive(headers: &str) -> (String, Arc<MemorySink>) {
 fn stored(sink: &MemorySink) -> String {
 	let messages = sink.messages();
 	assert_eq!(messages.len(), 1);
-	String::from_utf8(messages[0].data.clone()).expect("ascii")
+	String::from_utf8_lossy(&messages[0].data).into_owned()
 }
 
+/// Two From fields name two domains. The policy of each is evaluated and the
+/// strictest of those that fail is applied: sender.example passes, and
+/// bank.example's `p=reject` refuses the message.
 #[tokio::test]
 async fn two_from_fields_fail_dmarc() {
 	let (output, sink) = receive("From: eve@sender.example\r\nFrom : ceo@bank.example\r\n").await;
+	assert!(
+		output.contains("550 5.7.1 rejected by DMARC policy"),
+		"{output}"
+	);
+	assert!(sink.messages().is_empty());
+}
+
+#[tokio::test]
+async fn two_from_domains_in_one_field_apply_the_strictest_failing_policy() {
+	let (output, sink) = receive("From: ceo@bank.example, eve@sender.example\r\n").await;
+	assert!(
+		output.contains("550 5.7.1 rejected by DMARC policy"),
+		"{output}"
+	);
+	assert!(sink.messages().is_empty());
+}
+
+/// Two From domains that both fail, one of them under `p=reject`: the reject
+/// policy of the failing domain applies, and the other domain does not
+/// change the outcome.
+#[tokio::test]
+async fn a_failing_from_naming_two_domains_takes_the_reject_policy_of_one() {
+	let (output, sink) = receive("From: ceo@bank.example, boss@other.example\r\n").await;
+	assert!(
+		output.contains("550 5.7.1 rejected by DMARC policy"),
+		"{output}"
+	);
+	assert!(sink.messages().is_empty());
+}
+
+#[tokio::test]
+async fn a_trailing_dot_on_the_from_domain_is_the_policy_domain() {
+	let (output, sink) = receive("From: ceo@bank.example.\r\n").await;
+	assert!(
+		output.contains("550 5.7.1 rejected by DMARC policy"),
+		"{output}"
+	);
+	assert!(sink.messages().is_empty());
+}
+
+#[tokio::test]
+async fn a_from_with_a_non_utf8_address_is_filed_in_junk_not_refused() {
+	let (output, sink) = receive_bytes(b"From: ceo\xff@bank.example\r\n").await;
 	assert!(output.contains("250 2.0.0"), "{output}");
-	let data = stored(&sink);
-	assert!(data.contains("\tdmarc=fail\r\n"), "{data}");
+	let messages = sink.messages();
+	assert_eq!(messages.len(), 1);
+	assert_eq!(messages[0].mailbox.as_deref(), Some("Junk"));
+}
+
+#[tokio::test]
+async fn a_non_utf8_byte_in_another_field_does_not_turn_dmarc_off() {
+	let (output, sink) = receive_bytes(b"From: ceo@bank.example\r\nX-Note: \xff\r\n").await;
+	assert!(
+		output.contains("550 5.7.1 rejected by DMARC policy"),
+		"{output}"
+	);
+	assert!(sink.messages().is_empty());
 }
 
 #[tokio::test]

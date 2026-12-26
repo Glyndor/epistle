@@ -19,7 +19,7 @@ use ring::signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
 use super::record::{sha256, to_hex};
 
 /// The private key file, under the evidence root.
-const KEY_FILE: &str = "key.pk8";
+pub(crate) const KEY_FILE: &str = "key.pk8";
 /// The staged successor of the signing key, under the evidence root.
 const NEXT_FILE: &str = "key.next.pk8";
 /// The directory of published public keys, under the evidence root.
@@ -198,6 +198,11 @@ fn generate_into(path: &Path) -> std::io::Result<()> {
 		Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
 		Err(error) => Err(error),
 	}
+}
+
+/// Whether the evidence key file is on disk. Checking does not create one.
+pub(crate) fn key_file_present(evidence_root: &Path) -> bool {
+	evidence_root.join(KEY_FILE).exists()
 }
 
 /// Where the id of the evidence key is pinned: next to the evidence

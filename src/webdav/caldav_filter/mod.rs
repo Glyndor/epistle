@@ -26,6 +26,8 @@
 //! that gets an unfiltered answer to a filtered query would show the wrong
 //! calendar.
 
+use std::sync::Arc;
+
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 
@@ -122,10 +124,22 @@ pub fn parse(body: &str) -> Result<CalendarQueryFilter, Unsupported> {
 	if !tag_attr(root.tag, "name").is_some_and(|name| name.eq_ignore_ascii_case("VCALENDAR")) {
 		return Err(Unsupported);
 	}
-	let components = only_children(&root, &["comp-filter"])?
-		.iter()
-		.map(|(_, element)| comp_filter(element))
-		.collect::<Result<_, _>>()?;
+	// The limits are checked as the components are read, so a filter over
+	// them is refused before the rest of it is parsed.
+	let children = only_children(&root, &["comp-filter"])?;
+	if children.len() > MAX_FILTER_COMPONENTS {
+		return Err(Unsupported);
+	}
+	let mut components = Vec::with_capacity(children.len());
+	let mut properties = 0usize;
+	for (_, element) in &children {
+		let component = comp_filter(element)?;
+		properties += component.prop_filters.len();
+		if properties > MAX_FILTER_PROPERTIES {
+			return Err(Unsupported);
+		}
+		components.push(component);
+	}
 	Ok(CalendarQueryFilter { components })
 }
 
@@ -228,6 +242,21 @@ pub const MAX_QUERY_WORK: usize = 100_000;
 /// request as a whole draws from.
 pub const MAX_REQUEST_WORK: usize = 2_000_000;
 
+/// The bytes of stored objects one whole `calendar-query` or
+/// `addressbook-query` may read, summed over the collection. The bytes read
+/// have an allowance of their own, not a share of [`MAX_REQUEST_WORK`]: an
+/// ordinary collection (20,000 objects of 2 KiB) is listed whole.
+pub const MAX_REQUEST_READ_BYTES: usize = 256 * 1024 * 1024;
+
+/// The most `comp-filter` children a filter may name under `VCALENDAR`. A
+/// filter over the limit is refused with `supported-filter`.
+pub const MAX_FILTER_COMPONENTS: usize = 32;
+
+/// The most `prop-filter` elements a filter may name, in all of its component
+/// filters together. A calendar prop-filter holds at most one `text-match`, so
+/// this bounds the text-matches of a calendar filter as well.
+pub const MAX_FILTER_PROPERTIES: usize = 64;
+
 /// The search could not tell whether the object matches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TooMuchWork {
@@ -246,6 +275,30 @@ pub enum Verdict {
 	No,
 	/// The search ran out of work before it could tell.
 	Unknown,
+}
+
+/// Run [`matches_within`] or the CardDAV equivalent `search` over the object
+/// `bytes` on the blocking pool, under `granted` units, so that matching does
+/// not hold an async worker. The bytes come back with the answer and with
+/// what the search spent, so the caller can still return the object. A search
+/// that panics answers [`TooMuchWork::Object`].
+pub(super) async fn search_off_workers<T: Send + Sync + 'static>(
+	filter: Arc<T>,
+	bytes: Vec<u8>,
+	granted: usize,
+	search: fn(&T, &str, &mut usize) -> Result<bool, TooMuchWork>,
+) -> (Result<bool, TooMuchWork>, usize, Vec<u8>) {
+	let searched = tokio::task::spawn_blocking(move || {
+		let (verdict, spent) = {
+			let text = String::from_utf8_lossy(&bytes);
+			let mut left = granted;
+			let verdict = search(&filter, &text, &mut left);
+			(verdict, granted - left)
+		};
+		(verdict, spent, bytes)
+	})
+	.await;
+	searched.unwrap_or_else(|_| (Err(TooMuchWork::Object), 0, Vec::new()))
 }
 
 /// Whether the object matches the filter.
@@ -281,8 +334,12 @@ pub fn matches_within(
 	for comp_filter in &filter.components {
 		let mut matched = false;
 		let mut unknown = false;
-		for comp in components.iter().filter(|c| c.name == comp_filter.name) {
+		// Every component of the object is looked at, those of another name too.
+		for comp in &components {
 			*left = left.checked_sub(1).ok_or(TooMuchWork::Budget)?;
+			if comp.name != comp_filter.name {
+				continue;
+			}
 			if comp_filter.is_not_defined {
 				// The object holds such a component, so it cannot be absent.
 				return Ok(false);
@@ -348,17 +405,28 @@ fn prop_filters_pass(
 
 /// Whether one prop-filter accepts the component. `is-not-defined` holds only
 /// when the property is absent; a `text-match` holds when one value passes it;
-/// a bare prop-filter holds when the property is present.
+/// a bare prop-filter holds when the property is present. The filter reads
+/// every property line of the component, whatever its name, and is charged
+/// for all of them.
 fn prop_filter_passes(
 	filter: &PropFilter,
 	comp: &super::caldav_filter_ical::Component,
 	left: &mut usize,
 ) -> Result<bool, TooMuchWork> {
-	let needle = filter
-		.text_match
-		.as_ref()
-		.map(folded_needle)
-		.unwrap_or_default();
+	*left = left
+		.checked_sub(comp.property_count())
+		.ok_or(TooMuchWork::Budget)?;
+	let needle = match &filter.text_match {
+		Some(tm) => {
+			// The needle is lowered again for every component, and that reads
+			// all of it: one unit per 256 bytes, as a comparison pays.
+			*left = left
+				.checked_sub(tm.text.len() / 256)
+				.ok_or(TooMuchWork::Budget)?;
+			folded_needle(tm)
+		}
+		None => String::new(),
+	};
 	for value in comp.values(&filter.name) {
 		*left = left
 			.checked_sub(comparison_charge(value.len(), needle.len()))

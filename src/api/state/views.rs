@@ -166,4 +166,10 @@ impl ApiState {
 	) -> Arc<std::sync::Mutex<std::collections::HashMap<String, usize>>> {
 		Arc::clone(&self.inner.caller_slots)
 	}
+
+	/// The turns of the `/set` calls under way, per account
+	/// ([`crate::api::jmap::set_lock`]).
+	pub(crate) fn set_locks(&self) -> Arc<crate::api::jmap::set_lock::SetLocks> {
+		Arc::clone(&self.inner.set_locks)
+	}
 }

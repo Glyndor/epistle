@@ -28,6 +28,8 @@ fn a_given_up_message_carries_the_permanent_status_and_the_sentence() {
 		(LocalFailure::Dnssec, "5.7.5"),
 		(LocalFailure::Unreachable, "5.4.1"),
 		(LocalFailure::MxLookup, "5.4.3"),
+		(LocalFailure::RequireTlsUnverified, "5.7.30"),
+		(LocalFailure::RequireTlsUnoffered, "5.7.30"),
 	] {
 		let reason = reason(failure);
 		let recipient = ReportRecipient::new("bob@elsewhere.example", &reason);

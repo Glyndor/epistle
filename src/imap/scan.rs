@@ -50,7 +50,7 @@ pub(super) fn scan_mailbox(
 	ids.sort();
 	// The UIDs of every message, the missing ones assigned under the
 	// mailbox's UID lock.
-	let uids = super::uid::resolve_uids(root, account_dir, &ids);
+	let uids = super::uid::resolve_uids(root, account_dir, &ids)?;
 	// A sequence number must grow with the UID (RFC 9051 §2.3.1.1), and the
 	// client numbers a message that arrived while it was away after the ones
 	// it knew. A message whose UUID sorts before the others (the clock went

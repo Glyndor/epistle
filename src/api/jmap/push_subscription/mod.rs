@@ -15,6 +15,7 @@
 use serde_json::{Value, json};
 
 use super::Principal;
+use super::state;
 use crate::api::api_keys::Scope;
 use crate::api::state::ApiState;
 
@@ -22,6 +23,11 @@ use crate::api::state::ApiState;
 /// leaves room for a handful of devices per credential while keeping a single
 /// credential from growing the in-memory store without bound.
 pub(crate) const MAX_PER_CALLER: usize = 16;
+
+/// The most octets one stored subscription may hold, as its object is kept
+/// in memory for the life of the server. Counted on the object as it is
+/// stored, with its `id` and `verificationCode`.
+pub(crate) const MAX_SUBSCRIPTION_BYTES: usize = 4 * 1024;
 
 /// One stored subscription and the caller that created it.
 #[derive(Clone)]
@@ -90,6 +96,16 @@ mod tests;
 /// static token is its own caller. `None` when the credential no longer maps
 /// to a key, which owns nothing.
 pub(crate) fn owner_of(state: &ApiState, principal: &Principal) -> Option<String> {
+	owner_of_with_scopes(state, principal, JMAP_SCOPES)
+}
+
+/// [`owner_of`] for a route that admits a key by `scopes` rather than by the
+/// JMAP ones: a key that holds none of `scopes` owns nothing there.
+pub(crate) fn owner_of_with_scopes(
+	state: &ApiState,
+	principal: &Principal,
+	scopes: &[Scope],
+) -> Option<String> {
 	if let Some(name) = principal.bound_account() {
 		// A key bound to an account its domains do not reach owns nothing,
 		// the same reach it has everywhere else.
@@ -109,14 +125,16 @@ pub(crate) fn owner_of(state: &ApiState, principal: &Principal) -> Option<String
 		.duration_since(std::time::UNIX_EPOCH)
 		.map(|d| d.as_secs())
 		.unwrap_or(0);
-	const EVERY_SCOPE: &[Scope] = &[Scope::MailRead, Scope::MailWrite, Scope::Send];
 	state
 		.api_keys()
 		.snapshot()
 		.iter()
-		.find(|key| key.admits_any(&credential.token, credential.client_ip, now, EVERY_SCOPE))
+		.find(|key| key.admits_any(&credential.token, credential.client_ip, now, scopes))
 		.map(|key| format!("key:{}", key.label))
 }
+
+/// The scopes a JMAP caller holds one of: the mail ones and `send`.
+const JMAP_SCOPES: &[Scope] = &[Scope::MailRead, Scope::MailWrite, Scope::Send];
 
 fn forbidden(call_id: &str) -> Value {
 	json!(["error", { "type": "forbidden" }, call_id])
@@ -231,6 +249,15 @@ pub(crate) fn set(state: &ApiState, principal: &Principal, args: &Value, call_id
 	let Some(owner) = owner_of(state, principal) else {
 		return forbidden(call_id);
 	};
+	// The state of subscriptions is the constant "0" (`newState` below), so a
+	// call that names any other state changes nothing.
+	let expected = match state::if_in_state(args, call_id) {
+		Ok(expected) => expected,
+		Err(error) => return error,
+	};
+	if expected.is_some_and(|expected| expected != "0") {
+		return json!(["error", { "type": "stateMismatch" }, call_id]);
+	}
 	let mut created = serde_json::Map::new();
 	let mut not_created = serde_json::Map::new();
 	let mut updated = serde_json::Map::new();
@@ -265,6 +292,10 @@ pub(crate) fn set(state: &ApiState, principal: &Principal, args: &Value, call_id
 				// We never verify or push, so report no pending keys.
 				map.entry("verificationCode").or_insert(Value::Null);
 			}
+			if !fits(&object) {
+				not_created.insert(key.clone(), too_large());
+				continue;
+			}
 			store.push(StoredSubscription {
 				owner: owner.clone(),
 				object,
@@ -283,11 +314,17 @@ pub(crate) fn set(state: &ApiState, principal: &Principal, args: &Value, call_id
 					continue;
 				}
 			};
-			if let Some(target) = sub.object.as_object_mut() {
+			let mut next = sub.object.clone();
+			if let Some(target) = next.as_object_mut() {
 				for (k, v) in patch {
 					target.insert(k.clone(), v.clone());
 				}
 			}
+			if !fits(&next) {
+				not_updated.insert(id.clone(), too_large());
+				continue;
+			}
+			sub.object = next;
 			updated.insert(id.clone(), Value::Null);
 		}
 		for id in destroys.into_iter().flatten().filter_map(Value::as_str) {
@@ -329,7 +366,8 @@ fn invalid(properties: &[&str]) -> Value {
 /// host and no embedded credentials, the same rule every outbound request
 /// that carries a secret follows ([`crate::net::HttpsUrl`]); nothing is
 /// pushed yet, but a stored subscription must already be one we could
-/// deliver to safely. `expires`, when present, must be a UTCDate.
+/// deliver to safely. `expires`, when present, must be a UTCDate, and `keys`
+/// must be null or an object of strings.
 fn check_create(props: &Value) -> Result<(), Value> {
 	let url_ok = props
 		.get("url")
@@ -342,11 +380,38 @@ fn check_create(props: &Value) -> Result<(), Value> {
 	if !expires_ok(props.get("expires")) {
 		bad.push("expires");
 	}
+	if !keys_ok(props.get("keys")) {
+		bad.push("keys");
+	}
 	if bad.is_empty() {
 		Ok(())
 	} else {
 		Err(invalid(&bad))
 	}
+}
+
+/// `keys` is absent or null, or an object whose values are all strings
+/// (RFC 8620 §7.2: `String[String]|null`).
+fn keys_ok(keys: Option<&Value>) -> bool {
+	match keys {
+		None | Some(Value::Null) => true,
+		Some(Value::Object(keys)) => keys.values().all(Value::is_string),
+		Some(_) => false,
+	}
+}
+
+/// Whether a stored subscription object is within [`MAX_SUBSCRIPTION_BYTES`].
+fn fits(object: &Value) -> bool {
+	serde_json::to_vec(object).is_ok_and(|bytes| bytes.len() <= MAX_SUBSCRIPTION_BYTES)
+}
+
+/// The set error for a subscription over [`MAX_SUBSCRIPTION_BYTES`], which
+/// names the limit.
+fn too_large() -> Value {
+	json!({
+		"type": "tooLarge",
+		"description": format!("a push subscription may hold at most {MAX_SUBSCRIPTION_BYTES} octets"),
+	})
 }
 
 /// Check an update patch: only [`UPDATABLE`] properties, and a valid

@@ -84,3 +84,36 @@ kind = "smtp"
 		"subjectpass off must not require a database"
 	);
 }
+
+/// Loads a configuration file holding `subjectpass` (an inline table) through
+/// `Config::load`, the way the server reads it.
+fn load_with_subjectpass(subjectpass: &str) -> Result<crate::config::Config, String> {
+	use std::os::unix::fs::PermissionsExt;
+	let dir = tempfile::tempdir().expect("tempdir");
+	let path = dir.path().join("epistle.toml");
+	let body = format!(
+		"hostname = \"mail.example.org\"\ndata_dir = {:?}\ndomains = [\"example.org\"]\nsubjectpass = {subjectpass}\n\n[[listeners]]\nkind = \"smtp\"\n",
+		dir.path().canonicalize().expect("canonical data dir")
+	);
+	std::fs::write(&path, body).expect("write config");
+	std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("mode");
+	crate::config::Config::load(&path).map_err(|error| error.to_string())
+}
+
+#[test]
+fn a_disabled_subjectpass_with_an_inverted_band_loads() {
+	// The band is checked only when SubjectPass is on: a section that is off
+	// is not refused for thresholds it never uses.
+	let result =
+		load_with_subjectpass("{ enabled = false, uncertain_low = 0.7, uncertain_high = 0.3 }");
+	assert!(result.is_ok(), "{:?}", result.err());
+}
+
+#[test]
+fn an_enabled_subjectpass_with_an_inverted_band_is_refused_naming_the_field() {
+	let error =
+		load_with_subjectpass("{ enabled = true, uncertain_low = 0.7, uncertain_high = 0.3 }")
+			.err()
+			.expect("an inverted band must be refused when enabled");
+	assert!(error.contains("[subjectpass] uncertain_low"), "{error}");
+}

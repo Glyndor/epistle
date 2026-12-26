@@ -193,13 +193,50 @@ impl SplitDelivery {
 	}
 }
 
+/// The reply a full mailbox refuses a copy with, in the failure report and in
+/// the evidence of the recipient.
+pub(super) const MAILBOX_FULL_REPLY: &str = "552 5.2.2 mailbox full";
+
 /// What happened to the recipients delivered on this server.
 #[derive(Debug, Clone)]
 pub(super) struct LocalDone {
 	/// The recipients that resolved to an account or an alias.
 	pub recipients: Vec<String>,
-	/// Why a rule of theirs rejected the message, when one did.
-	pub reject: Option<String>,
+	/// The recipients that were not stored here, each with what refused them.
+	pub refused: Vec<crate::storage::delivery::Refusal>,
+}
+
+/// The recipients a Sieve `reject` refused, grouped by the reason their rule
+/// gave, in the order of `recipients`: one failure report goes out per reason.
+fn rejections_by_reason(
+	refused: &[crate::storage::delivery::Refusal],
+	recipients: &[String],
+) -> Vec<(String, Vec<String>)> {
+	let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+	for recipient in recipients {
+		let reason = refused.iter().find_map(|refusal| {
+			refusal
+				.reason
+				.as_deref()
+				.filter(|_| refusal.recipients.contains(recipient))
+		});
+		let Some(reason) = reason else {
+			continue;
+		};
+		match groups.iter_mut().find(|(known, _)| known == reason) {
+			Some((_, group)) => group.push(recipient.clone()),
+			None => groups.push((reason.to_string(), vec![recipient.clone()])),
+		}
+	}
+	groups
+}
+
+/// Whether the copy to `recipient` was not stored here, because an account it
+/// reaches refused it: a Sieve `reject` or a full mailbox.
+fn was_refused(refused: &[crate::storage::delivery::Refusal], recipient: &str) -> bool {
+	refused
+		.iter()
+		.any(|refusal| refusal.recipients.iter().any(|r| r == recipient))
 }
 
 /// The value of header `field` from a raw message's header block, if present.
@@ -220,6 +257,7 @@ mod evidence;
 mod forward;
 mod outbound;
 mod route;
+use route::Route;
 mod seal;
 mod sink;
 mod srs_slot;

@@ -25,3 +25,21 @@ fn unterminated_reference_is_kept_literally() {
 	assert_eq!(expand_with("a${name"), "a${name");
 	assert_eq!(expand_with("${"), "${");
 }
+
+#[test]
+fn a_dollar_brace_that_is_not_a_variable_name_is_left_as_it_is() {
+	// RFC 5229 section 3: `${doh!}` and `${fo\\o}` are not variable names.
+	assert_eq!(
+		expand("a ${50% off} b", |_| None::<&str>, 100),
+		"a ${50% off} b"
+	);
+	assert_eq!(expand("${doh!}", |_| None::<&str>, 100), "${doh!}");
+	assert_eq!(expand("${fo\\o}", |_| None::<&str>, 100), "${fo\\o}");
+}
+
+#[test]
+fn a_well_formed_name_never_set_is_empty() {
+	assert_eq!(expand("[${missing}]", |_| None::<&str>, 100), "[]");
+	assert_eq!(expand("[${ns.name}]", |_| None::<&str>, 100), "[]");
+	assert_eq!(expand("[${1}]", |_| None::<&str>, 100), "[]");
+}

@@ -76,6 +76,11 @@ pub(super) struct MockState {
 	/// provider's last read and its change: swapped in when the next change
 	/// arrives, before it is checked.
 	pub(super) race: Option<Vec<Rrset>>,
+	/// The managed zones the listing answers; `None` answers one public zone
+	/// named `example-org`.
+	pub(super) managed_zones: Option<Value>,
+	/// The path of every `POST /changes` request, in arrival order.
+	pub(super) change_paths: Vec<String>,
 }
 
 pub(super) type Shared = Arc<Mutex<MockState>>;
@@ -221,11 +226,14 @@ pub(super) async fn list_zones(
 	{
 		return Err(axum::http::StatusCode::FORBIDDEN);
 	}
-	Ok(axum::Json(serde_json::json!({
-		"managedZones": [
-			{ "name": "example-org", "dnsName": "example.org." }
-		]
-	})))
+	let zones = s.managed_zones.clone().unwrap_or_else(|| {
+		serde_json::json!({
+			"managedZones": [
+				{ "name": "example-org", "dnsName": "example.org." }
+			]
+		})
+	});
+	Ok(axum::Json(zones))
 }
 
 /// GET /dns/v1/projects/{p}/managedZones/{z}/rrsets — return the current set.
@@ -262,6 +270,7 @@ pub(super) async fn list_rrsets(
 pub(super) async fn post_change(
 	State(state): State<Shared>,
 	headers: axum::http::HeaderMap,
+	uri: axum::http::Uri,
 	body: String,
 ) -> Result<axum::Json<Value>, axum::http::StatusCode> {
 	let auth = headers
@@ -273,6 +282,7 @@ pub(super) async fn post_change(
 	}
 	let mut s = state.lock().unwrap();
 	s.bearers.push(auth.to_string());
+	s.change_paths.push(uri.path().to_string());
 	let parsed: Value =
 		serde_json::from_str(&body).map_err(|_| axum::http::StatusCode::BAD_REQUEST)?;
 	if let Some(raced) = s.race.take() {

@@ -9,7 +9,7 @@ use crate::smtp::sink::MemorySink;
 pub(super) struct FakeDns {
 	pub(super) txt: HashMap<String, Vec<String>>,
 	fail: bool,
-	fail_names: Vec<String>,
+	pub(super) fail_names: Vec<String>,
 }
 
 impl crate::spf::DnsLookup for FakeDns {
@@ -67,6 +67,9 @@ pub(super) fn sample_record(domain: &str) -> DeliveryRecord {
 		published_policy: "reject".to_string(),
 		published_subdomain_policy: "reject".to_string(),
 		pct: 100,
+		spf_aligned: Some(true),
+		dkim_aligned: Some(true),
+		dkim_results: Vec::new(),
 	}
 }
 
@@ -112,16 +115,30 @@ fn day_period_round_trips() {
 }
 
 #[test]
-fn record_path_sanitizes_domain() {
+fn record_path_is_the_domain_and_a_name_no_host_has_has_no_journal() {
 	let dir = std::path::Path::new("/tmp");
-	let path = record_path(dir, "example.org");
+	let path = record_path(dir, "example.org").expect("a host name");
 	assert_eq!(
 		path.file_name().unwrap().to_str().unwrap(),
 		"example.org.jsonl"
 	);
-	let path = record_path(dir, "bad/domain");
-	let filename = path.file_name().unwrap().to_str().unwrap();
-	assert!(!filename.contains('/'), "{filename}");
+	let path = record_path(dir, "a_b.com").expect("a host name");
+	assert_eq!(path.file_name().unwrap().to_str().unwrap(), "a_b.com.jsonl");
+	assert!(record_path(dir, "bad/domain").is_none());
+	assert!(record_path(dir, "bad domain").is_none());
+}
+
+/// A domain with a slash is not recorded, so it writes into no journal: the
+/// journal of `a_b.com` holds only the records of `a_b.com`.
+#[test]
+fn a_slash_in_the_domain_writes_into_no_other_domains_journal() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	record_delivery(dir.path(), "20240101", &sample_record("a/b.com"));
+	record_delivery(dir.path(), "20240101", &sample_record("a_b.com"));
+	let day = dir.path().join("dmarc-reports").join("20240101");
+	let records = read_records(&day.join("a_b.com.jsonl"));
+	assert_eq!(records.len(), 1, "{records:?}");
+	assert_eq!(records[0].header_from, "a_b.com");
 }
 
 #[test]
@@ -141,6 +158,9 @@ fn record_and_read_roundtrip() {
 		published_policy: "reject".to_string(),
 		published_subdomain_policy: "reject".to_string(),
 		pct: 100,
+		spf_aligned: Some(true),
+		dkim_aligned: Some(true),
+		dkim_results: Vec::new(),
 	};
 	record_delivery(dir.path(), "20240101", &record);
 	let path = dir

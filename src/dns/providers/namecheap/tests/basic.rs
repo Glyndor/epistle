@@ -212,17 +212,46 @@ async fn list_with_srvs_and_incomplete_records_skips_malformed() {
 }
 
 #[tokio::test]
-async fn list_without_hosts_result_block_returns_empty() {
+async fn list_without_hosts_result_block_is_an_error() {
 	let xml = r#"<?xml version="1.0" encoding="UTF-8"?><ApiResponse Status="OK"><Errors/><CommandResponse Type="namecheap.domains.dns.getHosts"/></ApiResponse>"#;
 	let (provider, _state) = mock(xml, None).await;
-	let records = provider.list("example.org").await.expect("list");
-	assert!(records.is_empty());
+	provider
+		.list("example.org")
+		.await
+		.expect_err("an answer without the hosts block is not an empty zone");
 }
 
 #[tokio::test]
-async fn api_response_without_command_response_still_extracts_empty_hosts() {
+async fn api_response_without_command_response_is_an_error() {
 	let xml =
 		r#"<?xml version="1.0" encoding="UTF-8"?><ApiResponse Status="OK"><Errors/></ApiResponse>"#;
+	let (provider, _state) = mock(xml, None).await;
+	provider
+		.list("example.org")
+		.await
+		.expect_err("an answer without CommandResponse is not an empty zone");
+}
+
+#[tokio::test]
+async fn upsert_without_hosts_result_block_sends_no_set_hosts() {
+	let xml = r#"<?xml version="1.0" encoding="UTF-8"?><ApiResponse Status="OK"><Errors/><CommandResponse Type="namecheap.domains.dns.getHosts"/></ApiResponse>"#;
+	let (provider, state) = mock(xml, None).await;
+	provider
+		.upsert(
+			"example.org",
+			txt("_dmarc.example.org", "v=DMARC1; p=reject"),
+		)
+		.await
+		.expect_err("an unknown zone must not be written back");
+	assert!(
+		state.lock().unwrap().set_hosts_calls.is_empty(),
+		"setHosts would delete the zone's other hosts"
+	);
+}
+
+#[tokio::test]
+async fn an_empty_hosts_result_block_is_an_empty_zone() {
+	let xml = r#"<?xml version="1.0" encoding="UTF-8"?><ApiResponse Status="OK"><Errors/><CommandResponse Type="namecheap.domains.dns.getHosts"><DomainDNSGetHostsResult Domain="example.org"/></CommandResponse></ApiResponse>"#;
 	let (provider, _state) = mock(xml, None).await;
 	let records = provider.list("example.org").await.expect("list");
 	assert!(records.is_empty());

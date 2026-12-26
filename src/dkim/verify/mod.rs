@@ -7,8 +7,8 @@ use ring::signature::{ED25519, RSA_PKCS1_1024_8192_SHA256_FOR_LEGACY_USE_ONLY, U
 use crate::spf::{DnsFailure, DnsLookup};
 
 use super::canon;
-use super::key_record;
-use super::signature::{Algorithm, Canon};
+use super::key_record::{self, Service};
+use super::signature::{Algorithm, Canon, strip_b};
 
 /// Outcome of one signature (RFC 8601 keywords).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,7 +102,17 @@ pub async fn verify_message(dns: &dyn DnsLookup, raw: &[u8]) -> Vec<DkimResult> 
 	let header_index = HeaderIndex::build(&message);
 	let mut results = Vec::with_capacity(signatures.len());
 	for (index, header) in signatures {
-		results.push(verify_one(dns, &message, &header_index, index, header.value).await);
+		results.push(
+			verify_one(
+				dns,
+				&message,
+				&header_index,
+				index,
+				header.value,
+				Service::Mail,
+			)
+			.await,
+		);
 	}
 	results
 }
@@ -134,9 +144,16 @@ pub(crate) async fn verify_tlsrpt(dns: &dyn DnsLookup, raw: &[u8]) -> bool {
 		if signature.body_length.is_none()
 			&& signature.domain.eq_ignore_ascii_case(&from_domain)
 			&& signature.signed_headers.iter().any(|name| name == "from")
-			&& verify_one(dns, &message, &header_index, index, header.value)
-				.await
-				.outcome
+			&& verify_one(
+				dns,
+				&message,
+				&header_index,
+				index,
+				header.value,
+				Service::TlsRpt,
+			)
+			.await
+			.outcome
 				== DkimOutcome::Pass
 		{
 			return true;
@@ -176,6 +193,7 @@ async fn verify_one(
 	header_index: &HeaderIndex,
 	signature_index: usize,
 	signature_value: &str,
+	service: Service,
 ) -> DkimResult {
 	let signature = match super::signature::parse(signature_value) {
 		Ok(signature) => signature,
@@ -292,7 +310,7 @@ async fn verify_one(
 		));
 	}
 	let dkim_header = &message.headers[signature_index];
-	let unsigned_value = strip_b_tag(dkim_header.value);
+	let unsigned_value = strip_b(dkim_header.value);
 	let mut dkim_line = canon::header(
 		signature.header_canon,
 		match signature.header_canon {
@@ -318,7 +336,7 @@ async fn verify_one(
 			};
 		}
 	};
-	let Some(record) = key_record::select(&texts, signature.algorithm) else {
+	let Some(record) = key_record::select_for(&texts, signature.algorithm, service) else {
 		return DkimResult {
 			outcome: DkimOutcome::PermError,
 			domain,
@@ -376,23 +394,6 @@ pub(crate) fn header_names(raw: &[u8]) -> Vec<String> {
 				.collect()
 		})
 		.unwrap_or_default()
-}
-
-/// Remove the value of the `b=` tag, keeping the tag itself (section 3.7).
-fn strip_b_tag(value: &str) -> String {
-	value
-		.split(';')
-		.map(|tag| {
-			let trimmed = tag.trim_start();
-			if trimmed.starts_with("b=") || trimmed.starts_with("b =") {
-				let prefix_len = tag.len() - trimmed.len();
-				format!("{}b=", &tag[..prefix_len])
-			} else {
-				tag.to_string()
-			}
-		})
-		.collect::<Vec<_>>()
-		.join(";")
 }
 
 /// A raw message split into headers and body.

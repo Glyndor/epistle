@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 mod host;
-mod journal;
+pub(crate) mod journal;
 mod mover;
 mod retry;
 mod shift;
@@ -48,6 +48,12 @@ pub(super) fn run(args: MoveArgs) -> ExitCode {
 			return ExitCode::FAILURE;
 		}
 	};
+	if std::fs::symlink_metadata(journal::LEGACY).is_ok() {
+		super::style::warn(format_args!(
+			"{} is the journal of an earlier version and is not read; check the ranges with epistle check subid, then remove it",
+			journal::LEGACY
+		));
+	}
 	let targets = mover::Targets {
 		uid: args.uid_start,
 		gid: args.gid_start,

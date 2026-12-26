@@ -346,6 +346,19 @@ impl Directory {
 		account: Option<&str>,
 		ip: Option<std::net::IpAddr>,
 	) -> Result<strike_locks::Held<'_>, strike_locks::Crowded> {
+		let subjects = self.strike_subjects(login, account, ip);
+		self.strike_locks.hold(&subjects)
+	}
+
+	/// The subjects a sign-in takes the strike locks of: the client, the
+	/// account seen from the client, and the account. A login that names no
+	/// account takes the locks of a decoy account derived from the login.
+	fn strike_subjects(
+		&self,
+		login: &str,
+		account: Option<&str>,
+		ip: Option<std::net::IpAddr>,
+	) -> Vec<String> {
 		let mut subjects = Vec::with_capacity(3);
 		if self.ban_store.is_some() {
 			if let Some(ip) = ip {
@@ -365,7 +378,43 @@ impl Directory {
 				subjects.push(bans::subject_account(account));
 			}
 		}
-		self.strike_locks.hold(&subjects)
+		subjects
+	}
+
+	/// The strike locks of a SCRAM exchange of `name` from `ip`: the stripes a
+	/// password sign-in of that login takes (see [`Directory::authenticate_verdict`]).
+	/// A real exchange holds those of its account. A refused one holds those of
+	/// the account it is counted against, or those of the login as presented when
+	/// no account is resolved, and those of the login when a ban refuses it, as a
+	/// password sign-in of an unknown login does. An exchange holds them from its
+	/// ban question at client-final to its answer, so a burst of proofs for one
+	/// account is counted one at a time and a refused login waits in the same line.
+	/// A full line answers [`strike_locks::Crowded`] and counts the rejection at
+	/// the gate, as a password sign-in does.
+	pub(crate) fn hold_scram_strikes(
+		&self,
+		name: &str,
+		refusal: Option<&ScramRefusal>,
+		ip: Option<std::net::IpAddr>,
+		protocol: crate::config::Protocol,
+	) -> Result<strike_locks::Held<'_>, strike_locks::Crowded> {
+		let account = match refusal {
+			None => Some(name),
+			Some(ScramRefusal::Banned) => None,
+			Some(ScramRefusal::Denied { account }) => account.as_deref(),
+		};
+		let mut subjects = self.strike_subjects(name, account, ip);
+		// A banned login also takes the locks of the account it resolves to, so
+		// its exchange waits in the same line as that account's sign-ins, and
+		// the two kinds of exchange take the stripes in one order.
+		if let Some(ScramRefusal::Banned) = refusal
+			&& let Some((real, _)) = self.credentials(name)
+		{
+			subjects.extend(self.strike_subjects(&real, Some(real.as_str()), ip));
+		}
+		self.strike_locks
+			.hold(&subjects)
+			.inspect_err(|_| self.note_gate_rejection(protocol))
 	}
 
 	/// The shared ban check that every password-based authentication path

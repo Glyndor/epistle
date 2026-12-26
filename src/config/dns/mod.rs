@@ -386,7 +386,7 @@ impl Dns {
 
 /// Load and parse a Google service-account JSON file.
 fn load_gcloud_account(path: &std::path::Path) -> Option<ServiceAccount> {
-	let bytes = std::fs::read(path).ok()?;
+	let bytes = crate::privdrop::identity::read(path).ok()?;
 	serde_json::from_slice(&bytes).ok()
 }
 

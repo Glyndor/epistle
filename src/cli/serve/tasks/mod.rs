@@ -57,8 +57,8 @@ pub(super) use oauth::build_authz_server;
 pub(in crate::cli) use oauth::build_oauth_verifier;
 pub(super) use own_ip_blocklist::spawn_own_ip_blocklist;
 pub(super) use sweeps::{
-	dmarc_journal_dir, retention_days, spawn_dmarc_flush, spawn_storage_maintenance,
-	spawn_tlsrpt_reports,
+	dmarc_journal_dir, retention_days, spawn_dmarc_flush, spawn_remote_blob_upkeep,
+	spawn_storage_maintenance, spawn_tlsrpt_reports,
 };
 
 mod bayes;
@@ -76,10 +76,10 @@ pub(crate) mod dns_reconcile;
 
 mod domain_rotation;
 
-pub(super) use domain_rotation::spawn_domain_rotations;
+pub(super) use domain_rotation::prepare_domain_rotations;
 pub(in crate::cli) use domain_rotation::{decide_domain_rotation, dns_publishes_for};
 
-pub(super) use dkim_rotation::spawn_dkim_rotation;
+pub(super) use dkim_rotation::prepare_dkim_rotation;
 pub(in crate::cli) use dkim_rotation::{DkimRotationPlan, decide_dkim_rotation};
 
 mod dns_write;
@@ -88,4 +88,4 @@ pub(in crate::cli) use dns_write::DnsWrite;
 
 #[cfg(test)]
 pub(super) use dns_write::dns_write_for_role;
-pub(super) use dns_write::spawn_rotations;
+pub(super) use dns_write::{Rotation, prepare_rotations};

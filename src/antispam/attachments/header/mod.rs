@@ -8,7 +8,14 @@
 //! RFC 2047 decoded by mail-parser), and anything two readers could see
 //! differently marks the part ambiguous.
 
+use std::collections::HashSet;
+
 use mail_parser::{ContentType, HeaderName, MessageParser};
+
+/// The most distinct `Content-Type` parameters one block keeps. Past it the
+/// block is ambiguous, so it is scanned as the rest of the walk scans what
+/// it cannot trust, and the de-duplication stays linear in the block.
+const MAX_PARAMS: usize = 256;
 
 /// RFC 2046 section 5.1.1 caps a boundary at 70 characters. Clients accept
 /// longer ones, so the walk does too, and marks the part ambiguous.
@@ -113,8 +120,9 @@ pub fn parse(block: &[u8]) -> PartHeader {
 		.to_ascii_lowercase()
 	};
 	let mut declared_types: Vec<String> = Vec::new();
+	let mut seen_types: HashSet<String> = HashSet::new();
 	for name in types.iter().map(type_name) {
-		if !declared_types.contains(&name) {
+		if seen_types.insert(name.clone()) {
 			declared_types.push(name);
 		}
 	}
@@ -124,6 +132,7 @@ pub fn parse(block: &[u8]) -> PartHeader {
 		.unwrap_or_else(|| "text/plain".to_string());
 
 	let mut names: Vec<String> = Vec::new();
+	let mut seen_names: HashSet<&str> = HashSet::new();
 	for (params, keys) in [
 		(&dispositions, &["filename", "name"][..]),
 		(&types, &["name", "filename"][..]),
@@ -133,7 +142,7 @@ pub fn parse(block: &[u8]) -> PartHeader {
 				let key = name.trim_end_matches('*');
 				if keys.iter().any(|wanted| key.eq_ignore_ascii_case(wanted))
 					&& !value.is_empty()
-					&& !names.iter().any(|seen| *seen == value)
+					&& seen_names.insert(value)
 				{
 					names.push(value.to_string());
 				}
@@ -201,11 +210,18 @@ pub fn parse(block: &[u8]) -> PartHeader {
 	// Every parameter of every `Content-Type`, the first of each name: the
 	// readers follow the first declaration, as clients do.
 	let mut content_type_params: Vec<(String, String)> = Vec::new();
+	let mut param_names: HashSet<String> = HashSet::new();
 	for (name, value) in types.iter().flat_map(|ct| ct.attributes()) {
 		let name = name.trim_end_matches('*').to_ascii_lowercase();
-		if !content_type_params.iter().any(|(seen, _)| *seen == name) {
-			content_type_params.push((name, value.to_string()));
+		if param_names.contains(&name) {
+			continue;
 		}
+		if content_type_params.len() == MAX_PARAMS {
+			ambiguous = true;
+			break;
+		}
+		param_names.insert(name.clone());
+		content_type_params.push((name, value.to_string()));
 	}
 
 	let multipart = declared_type.starts_with("multipart/");

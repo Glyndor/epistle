@@ -3,6 +3,8 @@
 
 use crate::config::Database;
 
+use super::db_dump_container::transaction;
+use super::spec::Stdin;
 use super::{BackupError, CommandSpec};
 
 /// The host-side `pg_dump` invocation. Reads the URL, strips the password
@@ -32,10 +34,21 @@ pub(crate) fn host_pg_dump_spec(db: &Database) -> Result<CommandSpec, BackupErro
 	Ok(spec)
 }
 
-/// The host-side `psql` invocation for replay. The SQL is fed on stdin
-/// because `psql` reads it that way without a temp file. The password is
-/// applied through `PGPASSWORD` exactly as `pg_dump` does.
+/// The host-side `psql` invocation for replay. The SQL is fed on stdin, as
+/// `psql -f -`, wrapped in one transaction the stream carries itself, the same
+/// shape the container path uses. `-1` is not given: `psql` refuses it without
+/// `-c` or `-f`, and it commits whatever it was given when the input ends. The
+/// password is applied through `PGPASSWORD` exactly as `pg_dump` does.
 pub(crate) fn host_psql_load_spec(db: &Database, sql: &[u8]) -> Result<CommandSpec, BackupError> {
+	host_psql_replay_spec(db, Stdin::Bytes(transaction(sql)))
+}
+
+/// The host-side `psql` invocation for a replay of either kind: the standard
+/// input is `input`, which is written to `psql` as it is.
+pub(super) fn host_psql_replay_spec(
+	db: &Database,
+	input: Stdin,
+) -> Result<CommandSpec, BackupError> {
 	let (url_without_password, url_password) = split_url_password(&db.url);
 	let from_file = url_password.is_none();
 	let password = match url_password {
@@ -46,8 +59,9 @@ pub(crate) fn host_psql_load_spec(db: &Database, sql: &[u8]) -> Result<CommandSp
 		"psql".to_string(),
 		"-v".to_string(),
 		"ON_ERROR_STOP=1".to_string(),
-		"-1".to_string(),
 		"-X".to_string(),
+		"-f".to_string(),
+		"-".to_string(),
 	];
 	// When the password comes from `password_file`, psql would otherwise
 	// prompt on the missing-password URL; pass `--no-password` so it
@@ -57,7 +71,7 @@ pub(crate) fn host_psql_load_spec(db: &Database, sql: &[u8]) -> Result<CommandSp
 		argv.push("--no-password".to_string());
 	}
 	argv.push(url_without_password);
-	let mut spec = CommandSpec::new(argv).with_stdin(sql.to_vec());
+	let mut spec = CommandSpec::new(argv).with_stdin(input);
 	if let Some(password) = password {
 		spec = spec.with_env("PGPASSWORD", &password);
 	}

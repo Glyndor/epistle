@@ -26,10 +26,11 @@ fn kinds(events: &[crate::api::audit::tests::base::CapturedEvent]) -> Vec<String
 		.collect()
 }
 
-/// Creating an account with a password writes one `account.password_reset`,
-/// the event the management route writes for the same change.
+/// Creating an account with a password writes an `account.created` and then
+/// an `account.password_reset`, the events the management route writes for
+/// the same change.
 #[tokio::test(flavor = "multi_thread")]
-async fn creating_a_user_with_a_password_writes_one_line() {
+async fn creating_a_user_with_a_password_writes_two_lines() {
 	let (_dir, state) = build_state();
 	let app = app(state);
 	let create = serde_json::json!({
@@ -51,14 +52,18 @@ async fn creating_a_user_with_a_password_writes_one_line() {
 		assert_eq!(status, StatusCode::CREATED, "{body}");
 	});
 
-	assert_eq!(kinds(&events), ["account.password_reset"], "{events:?}");
+	assert_eq!(
+		kinds(&events),
+		["account.created", "account.password_reset"],
+		"{events:?}"
+	);
 	let audit = audit_events(&events);
 	assert_eq!(
-		audit[0].fields.get("account").map(String::as_str),
+		audit[1].fields.get("account").map(String::as_str),
 		Some(crate::log_id::account("alice").as_str())
 	);
 	assert_eq!(
-		audit[0].fields.get("client_ip").map(String::as_str),
+		audit[1].fields.get("client_ip").map(String::as_str),
 		Some("unknown")
 	);
 
@@ -77,9 +82,10 @@ async fn creating_a_user_with_a_password_writes_one_line() {
 	);
 }
 
-/// An account born suspended writes `account.disabled`.
+/// An account born suspended writes `account.created`, its password reset and
+/// `account.disabled`.
 #[tokio::test(flavor = "multi_thread")]
-async fn creating_a_suspended_user_writes_one_line() {
+async fn creating_a_suspended_user_writes_three_lines() {
 	let (_dir, state) = build_state();
 	let app = app(state);
 	let create = serde_json::json!({
@@ -103,23 +109,27 @@ async fn creating_a_suspended_user_writes_one_line() {
 
 	assert_eq!(
 		kinds(&events),
-		["account.password_reset", "account.disabled"],
+		[
+			"account.created",
+			"account.password_reset",
+			"account.disabled"
+		],
 		"{events:?}"
 	);
 	// The suspension line names the account and the key that asked, the way
 	// the management route writes it.
 	let audit = audit_events(&events);
 	assert_eq!(
-		audit[1].fields.get("account").map(String::as_str),
+		audit[2].fields.get("account").map(String::as_str),
 		Some(crate::log_id::account("alice").as_str())
 	);
 	assert_eq!(
-		audit[1].fields.get("key").map(String::as_str),
+		audit[2].fields.get("key").map(String::as_str),
 		Some("scim"),
 		"the label of the key, never the key"
 	);
 	assert_eq!(
-		audit[1].fields.get("client_ip").map(String::as_str),
+		audit[2].fields.get("client_ip").map(String::as_str),
 		Some("unknown")
 	);
 	let blob = audit_blob(&events);
@@ -165,7 +175,11 @@ async fn a_refused_creation_writes_no_line() {
 	});
 
 	// Only the first, accepted, request left a trace.
-	assert_eq!(kinds(&events), ["account.password_reset"], "{events:?}");
+	assert_eq!(
+		kinds(&events),
+		["account.created", "account.password_reset"],
+		"{events:?}"
+	);
 }
 
 /// A `PATCH` that sets the password writes `account.password_reset`, and one
@@ -505,4 +519,31 @@ async fn a_deletion_carries_the_client_that_asked() {
 			"the line names the client that asked: {line:?}"
 		);
 	}
+}
+
+/// A user created without a password writes `account.created` alone: no
+/// password was set, so no reset is written.
+#[tokio::test(flavor = "multi_thread")]
+async fn creating_a_user_without_a_password_writes_one_line() {
+	let (_dir, state) = build_state();
+	let app = app(state);
+	let create = serde_json::json!({
+		"userName": "alice",
+		"active": true,
+		"emails": [{"value": "alice@example.org"}],
+	});
+
+	let events = run_with_capture(async {
+		let (status, body) = send(
+			&app,
+			"POST",
+			"/scim/v2/Users",
+			Some(SCIM_KEY_SECRET.as_str()),
+			Some(&create),
+		)
+		.await;
+		assert_eq!(status, StatusCode::CREATED, "{body}");
+	});
+
+	assert_eq!(kinds(&events), ["account.created"], "{events:?}");
 }

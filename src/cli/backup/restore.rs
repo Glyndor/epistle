@@ -1,14 +1,17 @@
-//! The `epistle restore` subcommand: read the tar.gz, check that the target
+//! The `epistle restore` subcommand: read the archive, check that the target
 //! can take it, replay the database and lay the files down.
 
-use std::io::Write;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use super::db_dump::{self, DATABASE_SQL_NAME, load_dump_with, output_ends_with_pg_dump_complete};
-use super::gunzip::gunzip_archive;
-use super::restore_files::{check_files, lay_files, load_failure_state};
-use super::{keys_note, restore_signals, tar_format};
+use super::db_dump::{self, DATABASE_SQL_NAME, load_dump_file_with};
+use super::gunzip::MAX_EXPANDED;
+use super::restore_files::{check_files, check_state_sizes, lay_stream, load_failure_state};
+use super::restore_lock;
+use super::restore_stage::{self, Staged};
+use super::tar_format::Reader;
+use super::{keys_note, restore_signals};
 use crate::cli::term::live::{Steps, quiet};
 use crate::config::Config;
 
@@ -22,6 +25,7 @@ use crate::config::Config;
 /// `None`), `dry_run` lists the entries the restore would write without
 /// touching `data_dir` or the database. Status messages go to `status`
 /// so the operator can tell them apart from the archive stream.
+#[cfg(test)]
 pub(in crate::cli) fn run_restore(
 	config: &Config,
 	archive: &[u8],
@@ -30,11 +34,25 @@ pub(in crate::cli) fn run_restore(
 	out: &mut impl Write,
 	status: &mut impl Write,
 ) -> ExitCode {
-	run_restore_with(
+	run_restore_from(config, &mut &archive[..], force, dry_run, None, out, status)
+}
+
+/// Run the restore, reading the archive from `archive` as it comes.
+pub(in crate::cli) fn run_restore_from(
+	config: &Config,
+	archive: &mut dyn Read,
+	force: bool,
+	dry_run: bool,
+	max_size: Option<u64>,
+	out: &mut impl Write,
+	status: &mut impl Write,
+) -> ExitCode {
+	run_restore_with_from(
 		config,
 		archive,
 		force,
 		dry_run,
+		max_size,
 		out,
 		status,
 		&db_dump::default_program_resolver,
@@ -45,6 +63,7 @@ pub(in crate::cli) fn run_restore(
 /// path passes a resolver that returns absolute paths to its stubs;
 /// production callers pass the default, which is a no-op and lets
 /// `Command::new` resolve through `PATH` exactly as it always has.
+#[cfg(test)]
 pub(in crate::cli) fn run_restore_with(
 	config: &Config,
 	archive: &[u8],
@@ -54,11 +73,35 @@ pub(in crate::cli) fn run_restore_with(
 	status: &mut impl Write,
 	resolver: &dyn Fn(&str) -> Option<PathBuf>,
 ) -> ExitCode {
+	run_restore_with_from(
+		config,
+		&mut &archive[..],
+		force,
+		dry_run,
+		None,
+		out,
+		status,
+		resolver,
+	)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_restore_with_from(
+	config: &Config,
+	archive: &mut dyn Read,
+	force: bool,
+	dry_run: bool,
+	max_size: Option<u64>,
+	out: &mut impl Write,
+	status: &mut impl Write,
+	resolver: &dyn Fn(&str) -> Option<PathBuf>,
+) -> ExitCode {
 	restore_summarising(
 		config,
 		archive,
 		force,
 		dry_run,
+		max_size.unwrap_or(MAX_EXPANDED),
 		out,
 		status,
 		resolver,
@@ -77,13 +120,28 @@ pub(in crate::cli) struct RestoreSummary {
 	pub paths: Vec<String>,
 }
 
-/// [`run_restore`] that also reports the [`RestoreSummary`], so a caller
-/// that prints JSON does not have to read the text listing back.
+/// [`run_restore_reporting_from`] over an archive held in memory.
+#[cfg(test)]
 pub(in crate::cli) fn run_restore_reporting(
 	config: &Config,
 	archive: &[u8],
 	force: bool,
 	dry_run: bool,
+	out: &mut impl Write,
+	status: &mut impl Write,
+) -> (ExitCode, RestoreSummary) {
+	run_restore_reporting_from(config, &mut &archive[..], force, dry_run, None, out, status)
+}
+
+/// Run the restore and report its [`RestoreSummary`], so a caller that prints
+/// JSON does not have to read the text listing back. The archive is read from
+/// `archive` as it comes.
+pub(in crate::cli) fn run_restore_reporting_from(
+	config: &Config,
+	archive: &mut dyn Read,
+	force: bool,
+	dry_run: bool,
+	max_size: Option<u64>,
 	out: &mut impl Write,
 	status: &mut impl Write,
 ) -> (ExitCode, RestoreSummary) {
@@ -93,6 +151,7 @@ pub(in crate::cli) fn run_restore_reporting(
 		archive,
 		force,
 		dry_run,
+		max_size.unwrap_or(MAX_EXPANDED),
 		out,
 		status,
 		&db_dump::default_program_resolver,
@@ -101,12 +160,78 @@ pub(in crate::cli) fn run_restore_reporting(
 	(exit, summary)
 }
 
+/// One member of the archive as the check of it saw it.
+struct Listed {
+	name: String,
+	size: u64,
+}
+
+/// The most members an archive may hold. The name of each one is kept until
+/// the restore ends, so a longer archive is refused while it is read.
+const MAX_MEMBERS: usize = 1 << 22;
+
+/// The members of the archive, in order, and the content of `database.sql`.
+pub(super) struct Listing {
+	members: Vec<Listed>,
+	/// The dump, as a file of its own, when it was kept.
+	database_sql: Option<Staged>,
+}
+
+/// Read every member of the staged archive, and then the rest of the stream, so
+/// the gzip trailer is read and its checksum and length are compared before
+/// anything is written. The database dump is copied to a file of its own when
+/// `keep_sql` is set, and is never held in memory; every other member is read
+/// and dropped.
+pub(super) fn inspect<R: BufRead>(
+	mut reader: Reader<flate2::bufread::GzDecoder<R>>,
+	data_dir: &Path,
+	keep_sql: bool,
+	max_members: usize,
+) -> std::io::Result<Listing> {
+	let mut members = Vec::new();
+	let mut database_sql = None;
+	while let Some(member) = reader.next_member()? {
+		if members.len() >= max_members {
+			return Err(std::io::Error::other(format!(
+				"the archive holds more than {max_members} members; nothing was restored"
+			)));
+		}
+		if member.name == DATABASE_SQL_NAME && database_sql.is_none() && keep_sql {
+			let (mut sql, mut file) = restore_stage::scratch_in_staging(data_dir)?;
+			sql.len = std::io::copy(&mut reader, &mut file)?;
+			database_sql = Some(sql);
+		} else {
+			// The body is read and dropped: the whole archive has to be read
+			// for its checksum to be checked against what it records.
+			std::io::copy(&mut reader, &mut std::io::sink())?;
+		}
+		members.push(Listed {
+			name: member.name,
+			size: member.size,
+		});
+	}
+	reader.drain()?;
+	// Nothing may follow the gzip member: a second member, or any other data,
+	// is not part of this archive.
+	let mut source = reader.into_source();
+	if !source.get_mut().fill_buf()?.is_empty() {
+		return Err(std::io::Error::other(
+			"data follows the end of the archive, so it is not a backup made by epistle; nothing was restored",
+		));
+	}
+	Ok(Listing {
+		members,
+		database_sql,
+	})
+}
+
 #[allow(clippy::too_many_arguments)]
 fn restore_summarising(
 	config: &Config,
-	archive: &[u8],
+	archive: &mut dyn Read,
 	force: bool,
 	dry_run: bool,
+	bound: u64,
 	out: &mut impl Write,
 	status: &mut impl Write,
 	resolver: &dyn Fn(&str) -> Option<PathBuf>,
@@ -117,66 +242,131 @@ fn restore_summarising(
 	} else {
 		Steps::start(&["archive", "database", "files"], false)
 	};
+	// The check of the target and every write run under one lock, held until
+	// the restore ends, so two restores cannot both find the directory free.
+	// A dry run writes nothing and takes none.
+	let _restoring = if dry_run {
+		None
+	} else {
+		match restore_lock::take(&config.data_dir) {
+			Ok(Some(lock)) => Some(lock),
+			Ok(None) => {
+				crate::cli::style::error(format_args!(
+					"refusing to restore: another restore is writing {}; wait for it to end",
+					config.data_dir.display()
+				));
+				return ExitCode::FAILURE;
+			}
+			Err(error) => {
+				crate::cli::style::error(format_args!(
+					"cannot lock {} for the restore: {error}",
+					config.data_dir.display()
+				));
+				return ExitCode::FAILURE;
+			}
+		}
+	};
+	// The refusal comes before the archive is copied to disk, so a restore that
+	// is refused never writes the credentials it would have restored.
+	if let Err(message) = quiet(|| refuse_unsafe_targets(config, force, dry_run, status)) {
+		crate::cli::style::error(format_args!("{message}"));
+		return ExitCode::FAILURE;
+	}
 	steps.begin("archive");
-	let tar = match gunzip_archive(archive) {
-		Ok(tar) => tar,
+	// A dry run reads the archive as it comes and writes nothing, not even the
+	// copy a restore keeps beside the data directory.
+	let staged = if dry_run {
+		None
+	} else {
+		match restore_stage::stage(archive, &config.data_dir) {
+			Ok(staged) => Some(staged),
+			Err(error) => {
+				steps.fail();
+				crate::cli::style::error(format_args!("reading archive: {error}"));
+				return ExitCode::FAILURE;
+			}
+		}
+	};
+	let keep_sql = !dry_run && config.database.is_some();
+	let listing = match &staged {
+		Some(staged) => staged
+			.reader(bound)
+			.and_then(|reader| inspect(reader, &config.data_dir, keep_sql, MAX_MEMBERS)),
+		None => inspect(
+			Reader::new(
+				flate2::bufread::GzDecoder::new(BufReader::new(archive)),
+				bound,
+			)
+			.bounded(bound),
+			&config.data_dir,
+			keep_sql,
+			MAX_MEMBERS,
+		),
+	};
+	let listing = match listing {
+		Ok(listing) => listing,
 		Err(error) => {
-			steps.fail();
 			crate::cli::style::error(format_args!("reading archive: {error}"));
 			return ExitCode::FAILURE;
 		}
 	};
-	let entries = match tar_format::read_entries(&tar) {
-		Ok(entries) => entries,
-		Err(error) => {
-			crate::cli::style::error(format_args!("reading archive: {error}"));
-			return ExitCode::FAILURE;
-		}
-	};
-	if entries.is_empty() {
+	if listing.members.is_empty() {
 		steps.fail();
 		crate::cli::style::error("archive is empty");
 		return ExitCode::FAILURE;
 	}
 	steps.done();
-	if let Err(message) = quiet(|| refuse_unsafe_targets(config, force, dry_run, status)) {
-		crate::cli::style::error(format_args!("{message}"));
+	summary.entries = listing.members.len();
+	let names: Vec<&str> = listing.members.iter().map(|m| m.name.as_str()).collect();
+	// An oversized counter is refused here, before the database is replayed,
+	// and not by the layout pass after it.
+	let sized: Vec<(&str, u64)> = listing
+		.members
+		.iter()
+		.map(|member| (member.name.as_str(), member.size))
+		.collect();
+	if let Err(error) = check_state_sizes(&sized) {
+		crate::cli::style::error(format_args!("laying down files: {error}"));
 		return ExitCode::FAILURE;
 	}
-	summary.entries = entries.len();
 	if dry_run {
 		// The preview answers for the same checks the restore makes before it
 		// writes, so an archive it would refuse does not read as a green run.
-		if let Err(error) = check_files(&entries, &config.data_dir) {
+		if let Err(error) = check_files(&names, &config.data_dir) {
 			crate::cli::style::error(format_args!("laying down files: {error}"));
 			return ExitCode::FAILURE;
 		}
-		let _ = writeln!(out, "would restore {} entries:", entries.len());
-		for (name, _mode, content) in &entries {
-			if name == DATABASE_SQL_NAME {
+		let _ = writeln!(out, "would restore {} entries:", listing.members.len());
+		for member in &listing.members {
+			if member.name == DATABASE_SQL_NAME {
 				summary.paths.push(DATABASE_SQL_NAME.to_string());
 				let _ = writeln!(
 					out,
 					"  database.sql ({} bytes, replayed to psql)",
-					content.len()
+					member.size
 				);
 			} else {
-				summary.paths.push(format!("data/{name}"));
+				summary.paths.push(format!("data/{}", member.name));
 				// A name comes from the archive: escaped, it cannot pass
 				// for a further line of this listing.
-				let _ = writeln!(out, "  data/{}", crate::cli::term::sanitize(name));
+				let _ = writeln!(out, "  data/{}", crate::cli::term::sanitize(&member.name));
 			}
 		}
 		let _ = writeln!(out, "no files written; rerun without --dry-run to apply");
 		return ExitCode::SUCCESS;
 	}
+	let Some(staged) = staged else {
+		steps.fail();
+		crate::cli::style::error("reading archive: no copy of the archive was kept");
+		return ExitCode::FAILURE;
+	};
 	// Nothing is written until everything that can be checked has been: the
 	// files must be placeable, and the dump must be there if a database is
 	// configured. The database goes first because its load is one
 	// transaction that stops at the first error, so a failure leaves the
 	// data directory and the database as they were. Laying the files first
 	// left them restored and the database not.
-	if let Err(error) = check_files(&entries, &config.data_dir) {
+	if let Err(error) = check_files(&names, &config.data_dir) {
 		crate::cli::style::error(format_args!("laying down files: {error}"));
 		return ExitCode::FAILURE;
 	}
@@ -184,16 +374,22 @@ fn restore_summarising(
 	// there, as it has to be when the backup is made. This catches a cut, not a
 	// forgery: whoever writes the archive can write the marker too, and the SQL
 	// then runs as it is, so an archive is only as trustworthy as where it came from.
-	if config.database.is_some()
-		&& let Some((_, _, sql)) = entries
-			.iter()
-			.find(|(name, _, _)| name == DATABASE_SQL_NAME)
-		&& !output_ends_with_pg_dump_complete(sql)
+	if let Some(sql) = listing.database_sql.as_ref()
+		&& config.database.is_some()
 	{
-		crate::cli::style::error(
-			"database.sql in the archive does not end with the pg_dump closing marker, so it is incomplete; nothing was restored",
-		);
-		return ExitCode::FAILURE;
+		match db_dump::file_ends_with_pg_dump_complete(&sql.path) {
+			Ok(true) => {}
+			Ok(false) => {
+				crate::cli::style::error(
+					"database.sql in the archive does not end with the pg_dump closing marker, so it is incomplete; nothing was restored",
+				);
+				return ExitCode::FAILURE;
+			}
+			Err(error) => {
+				crate::cli::style::error(format_args!("reading archive: {error}"));
+				return ExitCode::FAILURE;
+			}
+		}
 	}
 	// From here on a stop signal is held: the restore either stops before it
 	// writes anything or finishes both halves, and the signal is raised again
@@ -206,16 +402,12 @@ fn restore_summarising(
 	let mut database_loaded = false;
 	if let Some(db) = &config.database {
 		steps.begin("database");
-		let Some(sql) = entries
-			.iter()
-			.find(|(name, _, _)| name == DATABASE_SQL_NAME)
-			.map(|(_, _, content)| content)
-		else {
+		let Some(sql) = listing.database_sql.as_ref() else {
 			steps.fail();
 			crate::cli::style::error("archive has no database.sql but [database] is configured");
 			return ExitCode::FAILURE;
 		};
-		if let Err(error) = load_dump_with(db, &config.data_dir, sql, resolver) {
+		if let Err(error) = load_dump_file_with(db, &config.data_dir, &sql.path, resolver) {
 			steps.fail();
 			crate::cli::style::error(format_args!(
 				"database load: {error}; {}",
@@ -227,19 +419,33 @@ fn restore_summarising(
 		steps.done();
 	}
 	steps.begin("files");
-	if let Err(error) = lay_files(&entries, &config.data_dir) {
-		steps.fail();
-		let state = if database_loaded {
-			"; the database was already restored from the archive, so fix the cause and run the restore again with --force"
-		} else {
-			""
-		};
-		crate::cli::style::error(format_args!("laying down files: {error}{state}"));
-		return ExitCode::FAILURE;
-	}
+	let laid = staged
+		.reader(bound)
+		.and_then(|mut reader| lay_stream(&mut reader, &config.data_dir));
+	let notes = match laid {
+		Ok(notes) => notes,
+		Err(error) => {
+			steps.fail();
+			let state = if database_loaded {
+				"; the database was already restored from the archive, so fix the cause and run the restore again with --force"
+			} else {
+				""
+			};
+			crate::cli::style::error(format_args!("laying down files: {error}{state}"));
+			return ExitCode::FAILURE;
+		}
+	};
 	steps.done();
-	writeln!(out, "restored {} entries", entries.len()).ok();
-	keys_note::after_restore(&config.data_dir, &entries, status);
+	for note in &notes {
+		let _ = writeln!(status, "{note}");
+	}
+	writeln!(out, "restored {} entries", listing.members.len()).ok();
+	let listed: Vec<(String, u32, Vec<u8>)> = listing
+		.members
+		.iter()
+		.map(|member| (member.name.clone(), 0, Vec::new()))
+		.collect();
+	keys_note::after_restore(&config.data_dir, &listed, status);
 	steps.conclude(true, "restore");
 	ExitCode::SUCCESS
 }

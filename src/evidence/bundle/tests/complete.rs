@@ -204,6 +204,7 @@ fn a_bundle_for_one_recipient_needs_that_recipients_outcome_and_not_the_others()
 			to: Day(DAY + 1),
 		},
 		&bundle,
+		at(DAY + 3, 12),
 	)
 	.expect("export");
 	let records =

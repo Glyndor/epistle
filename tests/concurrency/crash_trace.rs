@@ -123,13 +123,21 @@ fn boundary(
 		.then(|| format!("syscall={syscall} path={}", path.display())))
 }
 
-struct KillOnDrop(i32);
+/// Kills the traced child when `kill_at` returns early, unless `kill_at` has
+/// already reaped it: a reaped pid can be given to another process.
+struct KillOnDrop {
+	pid: i32,
+	reaped: bool,
+}
 impl Drop for KillOnDrop {
 	fn drop(&mut self) {
-		// SAFETY: the parent retains its Child until this tracer has joined,
-		// so this pid cannot have been reaped and reused by another process.
+		if self.reaped {
+			return;
+		}
+		// SAFETY: the child has not been reaped, so its pid still names it and
+		// cannot have been reused by another process.
 		unsafe {
-			libc::kill(self.0, libc::SIGKILL);
+			libc::kill(self.pid, libc::SIGKILL);
 		}
 	}
 }
@@ -143,7 +151,7 @@ pub fn kill_at(
 	cut: usize,
 	ready: SyncSender<()>,
 ) -> io::Result<String> {
-	let _cleanup = KillOnDrop(pid);
+	let mut cleanup = KillOnDrop { pid, reaped: false };
 	let deadline = Instant::now() + DEADLINE;
 	ptrace(
 		libc::PTRACE_SEIZE,
@@ -153,6 +161,7 @@ pub fn kill_at(
 	ptrace(libc::PTRACE_INTERRUPT, tid, 0)?;
 	let status = wait(tid, deadline)?;
 	if !libc::WIFSTOPPED(status) {
+		cleanup.reaped = true;
 		return Err(io::Error::other("child exited before tracing"));
 	}
 	ptrace(libc::PTRACE_SYSCALL, tid, 0)?;
@@ -163,6 +172,7 @@ pub fn kill_at(
 	loop {
 		let status = wait(tid, deadline)?;
 		if !libc::WIFSTOPPED(status) {
+			cleanup.reaped = true;
 			return Err(io::Error::other(format!(
 				"child exited before cut {cut}, status={status}"
 			)));
@@ -176,6 +186,7 @@ pub fn kill_at(
 						return Err(io::Error::last_os_error());
 					}
 					let terminal = wait(tid, deadline)?;
+					cleanup.reaped = !libc::WIFSTOPPED(terminal);
 					if !libc::WIFSIGNALED(terminal) || libc::WTERMSIG(terminal) != libc::SIGKILL {
 						return Err(io::Error::other(format!(
 							"unexpected kill status {terminal}"

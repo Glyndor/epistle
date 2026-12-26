@@ -25,7 +25,12 @@ pub(super) fn message(recipients: &[&str]) -> AcceptedMessage {
 
 pub(super) fn inbox_count(root: &std::path::Path, account: &str) -> usize {
 	fs::read_dir(root.join("accounts").join(account).join("new"))
-		.map(|entries| entries.count())
+		.map(|entries| {
+			entries
+				.flatten()
+				.filter(|entry| entry.path().extension().is_some_and(|ext| ext == "eml"))
+				.count()
+		})
 		.unwrap_or(0)
 }
 

@@ -2,7 +2,7 @@
 
 use super::super::super::command::SortKey;
 use super::super::base_subject::base_subject;
-use super::super::helpers::{header_value_raw, search_matches};
+use super::super::helpers::{MessageCache, header_value_raw, saved_search_uids, search_matches};
 use super::super::mailbox::MessageRef;
 use super::super::sort_keys::{address_key, internal_seconds, sent_seconds};
 use super::super::state::State;
@@ -48,6 +48,7 @@ impl Session {
 
 		let total = snapshot.max_identifier(false);
 		let maxima = (total, snapshot.max_identifier(true));
+		let saved = saved_search_uids(self.saved_search.as_ref());
 		let needs_text = keys
 			.iter()
 			.any(|(_, key)| !matches!(key, SortKey::Arrival | SortKey::Size));
@@ -58,16 +59,15 @@ impl Session {
 			let Some(message) = snapshot.by_sequence(seqno) else {
 				continue;
 			};
-			let mut content: Option<String> = None;
+			let mut cache = MessageCache::default();
 			let matches = criteria.iter().all(|key| {
-				search_matches(key, message, seqno, maxima, snapshot, &mut content, &[])
+				search_matches(key, message, seqno, maxima, snapshot, &mut cache, saved)
 			});
 			if !matches {
 				continue;
 			}
-			let text = needs_text.then(|| {
-				String::from_utf8_lossy(&snapshot.read(message).unwrap_or_default()).into_owned()
-			});
+			let text = needs_text
+				.then(|| String::from_utf8_lossy(cache.raw(snapshot, message)).into_owned());
 			let values = keys
 				.iter()
 				.map(|(_, key)| sort_value(*key, message, text.as_deref()))

@@ -48,6 +48,7 @@ use super::{AccountId, AccountStore, DynamicAccount, StoreError, same_owner};
 use crate::queue::SuppressionList;
 use crate::storage::undo::UndoStore;
 use crate::storage::{CorrespondentStore, FsSpool};
+use crate::util::blocking::may_block;
 use crate::util::path_containment::{contained, contained_child};
 
 /// What to do with the account's queued outbound mail when it is removed.
@@ -99,6 +100,11 @@ pub struct Removed {
 	/// Queued messages left untouched because the queue policy was
 	/// [`QueuePolicy::Drain`].
 	pub queued_messages_left: u32,
+	/// Whether the walk of the queue that follows the removal of the account's
+	/// row failed. The removal stands; the entries that walk did not discard
+	/// stay queued under the name, and the count of discarded messages leaves
+	/// out what that walk discarded before it failed.
+	pub late_walk_failed: bool,
 	/// Per-token Bayesian rows dropped from the account's scope so a
 	/// recreated name does not inherit the previous user's training.
 	/// `0` when no database is wired or the scope was empty.
@@ -249,6 +255,29 @@ fn process_held(
 	}
 }
 
+/// Walk the queue and the undo store once more, after the account row is gone.
+/// A submission the account made while the removal ran, after its first walk,
+/// is taken here, as the policy says, and by then no session of the account
+/// may go on. Only [`QueuePolicy::Discard`] needs the walk: a message the
+/// policy keeps is counted where it is kept.
+fn discard_late_submissions(
+	spool: &FsSpool,
+	data_dir: &Path,
+	(account, account_id): (&str, Option<AccountId>),
+	policy: QueuePolicy,
+) -> std::io::Result<u32> {
+	if policy != QueuePolicy::Discard {
+		return Ok(0);
+	}
+	let (discarded, _) = process_spool_queue(spool, data_dir, (account, account_id), policy)?;
+	let held = UndoStore::open_existing(data_dir, spool.crypto().clone())?;
+	let held_discarded = match held {
+		Some(held) => process_held(&held, (account, account_id), policy)?.0,
+		None => 0,
+	};
+	Ok(discarded.saturating_add(held_discarded))
+}
+
 /// Remove `name` and its whole footprint on disk.
 ///
 /// Order matters and is encoded here:
@@ -284,6 +313,10 @@ fn process_held(
 ///    directory row is the last thing the on-disk state loses. A crash
 ///    mid-flight therefore leaves an account that still exists and can
 ///    be re-removed, never a ghost with data on disk.
+/// 8. With [`QueuePolicy::Discard`], once the row is gone, the queue is walked
+///    once more, so a submission accepted after step 3 is discarded too. A
+///    failure of that walk does not undo the removal; see
+///    [`Removed::late_walk_failed`].
 pub async fn remove_account(
 	store: &AccountStore,
 	spool: &FsSpool,
@@ -418,6 +451,7 @@ pub async fn remove_account_on(
 				crate::storage::BlobError::Io(error) => StoreError::Io(error),
 				other => StoreError::Io(std::io::Error::other(other.to_string())),
 			})?;
+		may_block(|| crate::storage::blob_usage::forget(data_dir, &partition));
 	}
 
 	// Clear every ban row keyed on this account name so a recreated
@@ -479,14 +513,33 @@ pub async fn remove_account_on(
 	// before this block (and its mail is removed here) or finds the account
 	// gone and stores nothing. Without the lock it could write after the
 	// walk.
-	let mailbox_files = {
+	let mailbox_files = may_block(|| -> Result<_, StoreError> {
 		let lock = crate::smtp::quota::delivery_lock_for(data_dir, name);
 		let _admission = lock.lock().unwrap_or_else(|e| e.into_inner());
 		let mailbox_root = account_root(data_dir, name).map_err(StoreError::Io)?;
 		let files = remove_mailbox_dir(&mailbox_root).map_err(StoreError::Io)?;
 		store.remove_reserved(name, &reserved.token)?;
-		files
-	};
+		Ok(files)
+	})?;
+	// The row is gone, so the removal stands whatever this walk meets: a
+	// failure is logged and reported, and the entries it did not reach stay
+	// queued under the name.
+	// The walk reads and decrypts every queued envelope, so it runs where
+	// the runtime worker is handed over, as the block above does.
+	let late_walk_failed =
+		match may_block(|| discard_late_submissions(spool, data_dir, (name, reserved.id), queue)) {
+			Ok(late) => {
+				queued_messages_discarded = queued_messages_discarded.saturating_add(late);
+				false
+			}
+			Err(error) => {
+				tracing::warn!(
+					%error,
+					"the queue walk after a removal failed; the submissions it did not reach stay queued"
+				);
+				true
+			}
+		};
 
 	Ok(Removed {
 		mailbox_files,
@@ -496,6 +549,7 @@ pub async fn remove_account_on(
 		correspondent_addresses,
 		queued_messages_discarded,
 		queued_messages_left,
+		late_walk_failed,
 		bayes_tokens_removed,
 	})
 }

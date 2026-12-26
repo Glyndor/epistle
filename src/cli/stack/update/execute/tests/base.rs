@@ -41,6 +41,9 @@ struct Fake {
 	/// Whether the compose file on disk lets `mail` write the directory of the
 	/// configuration `certs` starts with.
 	mail_unprotected: bool,
+	/// The dump the last `keep_dump` wrote, which a later attempt finds until
+	/// the update ends.
+	kept: Option<PathBuf>,
 }
 
 impl Fake {
@@ -63,11 +66,15 @@ impl UpdateHost for Fake {
 	}
 	fn keep_dump(&mut self, _: &[u8]) -> Result<PathBuf, String> {
 		self.call("keep", String::new())?;
-		Ok(PathBuf::from(
-			"/data/backups/pre-0.12.0-20261012T000000Z.sql.gz",
-		))
+		let path = PathBuf::from("/data/backups/pre-0.12.0-20261012T000000Z.sql.gz");
+		self.kept = Some(path.clone());
+		Ok(path)
+	}
+	fn earlier_dump(&self) -> Option<PathBuf> {
+		self.kept.clone()
 	}
 	fn discard_dumps(&mut self) -> Result<usize, String> {
+		self.kept = None;
 		self.call("discard", String::new())?;
 		Ok(1)
 	}

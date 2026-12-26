@@ -46,7 +46,7 @@ pub(super) fn searchable(raw: &[u8]) -> String {
 	if needs_decoding
 		&& let Some(message) = MessageParser::default()
 			.max_depth(2 * MAX_MIME_DEPTH + 2)
-			.max_parts(usize::MAX)
+			.max_parts(crate::util::mail_parser::MAX_PARTS)
 			.parse(raw)
 	{
 		for part in message.parts() {

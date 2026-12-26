@@ -192,3 +192,108 @@ async fn reservation_of_a_removal_that_stopped_is_taken_over() {
 	.expect("run again");
 	assert!(store.dynamic("alice").is_none());
 }
+
+/// A submission the account makes after the removal has walked the queue, and
+/// before its row is gone, is discarded when the policy discards the queue. The
+/// messages of another account are left as they are.
+#[tokio::test]
+async fn a_submission_accepted_during_a_discarding_removal_is_discarded() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let (store, spool, gate) = gated(dir.path());
+	add_account(&store, "alice", "alice@example.org");
+	add_account(&store, "bob", "bob@example.org");
+	let removal = {
+		let store = Arc::clone(&store);
+		let data = dir.path().to_path_buf();
+		tokio::spawn(async move {
+			let spool = FsSpool::open(&data).expect("open spool");
+			remove_account(&store, &spool, &data, "alice", QueuePolicy::Discard, None).await
+		})
+	};
+	// The queue has been walked and the account still holds its row.
+	gate.entered.notified().await;
+	enqueue(&spool, "alice@example.org", Some("alice"), "late");
+	enqueue(&spool, "bob@example.org", Some("bob"), "bobs");
+	gate.release.notify_one();
+	let removed = removal.await.expect("task").expect("removed");
+	assert_eq!(removed.queued_messages_discarded, 1, "{removed:?}");
+	let senders: Vec<Option<String>> = spool
+		.list()
+		.expect("list")
+		.into_iter()
+		.map(|id| spool.load(id).expect("load").envelope.account)
+		.collect();
+	assert_eq!(senders, [Some("bob".to_string())], "{senders:?}");
+}
+
+/// A submission the account makes while the removal runs, which the queue cannot
+/// give up because an outcome is still owed for it, does not undo the removal:
+/// the account is gone, the report says the walk failed, and the entry stays
+/// queued for an operator.
+#[tokio::test]
+async fn a_late_submission_that_cannot_be_discarded_does_not_undo_the_removal() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let (store, spool, gate) = gated(dir.path());
+	add_account(&store, "alice", "alice@example.org");
+	let removal = {
+		let store = Arc::clone(&store);
+		let data = dir.path().to_path_buf();
+		tokio::spawn(async move {
+			let spool = FsSpool::open(&data).expect("open spool");
+			remove_account(&store, &spool, &data, "alice", QueuePolicy::Discard, None).await
+		})
+	};
+	gate.entered.notified().await;
+	enqueue(&spool, "alice@example.org", Some("alice"), "late");
+	let late = spool.list().expect("list")[0];
+	spool
+		.update_envelope(late, |envelope| {
+			envelope
+				.outcomes_pending
+				.push(crate::storage::PendingOutcome {
+					recipient: "ana@remote.example".into(),
+					result: crate::evidence::record::OutcomeKind::Delivered,
+					attempt: 1,
+					remote: None,
+					reply: None,
+					tls: None,
+					dane: false,
+					mta_sts: None,
+				});
+		})
+		.expect("owed");
+	gate.release.notify_one();
+	let removed = removal.await.expect("task").expect("the removal stands");
+	assert!(removed.late_walk_failed, "{removed:?}");
+	assert_eq!(removed.queued_messages_discarded, 0, "{removed:?}");
+	assert!(store.dynamic("alice").is_none(), "the row is still there");
+	assert_eq!(spool.list().expect("list"), [late], "the owed entry went");
+}
+
+/// A submission the account makes while the removal runs, and that waits in
+/// the undo store rather than the spool, is taken back when the policy discards
+/// the queue, and it is counted.
+#[tokio::test]
+async fn a_held_submission_accepted_during_a_discarding_removal_is_taken_back() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let (store, _, gate) = gated(dir.path());
+	add_account(&store, "alice", "alice@example.org");
+	let removal = {
+		let store = Arc::clone(&store);
+		let data = dir.path().to_path_buf();
+		tokio::spawn(async move {
+			let spool = FsSpool::open(&data).expect("open spool");
+			remove_account(&store, &spool, &data, "alice", QueuePolicy::Discard, None).await
+		})
+	};
+	gate.entered.notified().await;
+	let undo = super::queue_and_names::undo_store(dir.path());
+	let late = super::queue_and_names::hold(&undo, "alice");
+	gate.release.notify_one();
+	let removed = removal.await.expect("task").expect("removed");
+	assert_eq!(removed.queued_messages_discarded, 1, "{removed:?}");
+	assert!(
+		undo.lookup(late).expect("lookup").is_none(),
+		"the held entry is gone"
+	);
+}

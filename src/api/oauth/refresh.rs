@@ -29,19 +29,25 @@
 //! is refused when the account with that name holds another identifier now: a
 //! family never outlives the account it was granted to, even when a new account
 //! takes the name. A family with no entry is judged by the name of its account,
-//! as before.
+//! as before. The same file keeps the access tokens each family gave that have
+//! not expired, so that revoking the family revokes them too ([`revoke`]).
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use super::revocation;
 use crate::api::ApiState;
 use crate::directory_store::AccountId;
 
 const FILE: &str = "oauth_refresh.json";
 /// The sibling that maps each family to the identifier of its account.
 const IDS_FILE: &str = "oauth_refresh_ids.json";
+/// How many access tokens of one family may be live at once. Ending the family
+/// revokes every one of them, so none is dropped from the list: a refresh that
+/// would go past this many live ones is refused instead.
+pub(super) const MAX_ACCESS_TOKENS: usize = 64;
 
 /// A refresh token is 32 bytes in base64url, 43 characters; anything longer
 /// is no token of ours and is refused before it is hashed or the store read.
@@ -111,9 +117,70 @@ struct Record {
 /// whose account held one at the time. A family of an account that held none
 /// (one of an external directory), and one begun before the identifier was
 /// kept, has no entry.
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 struct Ids {
 	families: HashMap<String, AccountId>,
+	/// The access tokens each family gave that may still be live, oldest first.
+	/// A file that predates them has none.
+	#[serde(default)]
+	access: HashMap<String, Vec<Issued>>,
+}
+
+/// An access token a family gave: the SHA-256 of its `jti`, the key the
+/// revocation file keeps it under, and the second it expires.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub(super) struct Issued {
+	id: String,
+	expires_at: u64,
+}
+
+impl Issued {
+	/// The record of the access token with the identifier `jti`.
+	pub(super) fn new(jti: &str, expires_at: u64) -> Self {
+		Self {
+			id: hash(jti),
+			expires_at,
+		}
+	}
+}
+
+/// Keep the access token `issued` for `family`, after the ones that expired
+/// by `now`. [`rotate`] refuses a refresh that would go past
+/// [`MAX_ACCESS_TOKENS`] live ones, so the list never needs to drop any.
+fn remember_access(ids: &mut Ids, family: &str, issued: Issued, now: u64) {
+	let kept = ids.access.entry(family.to_string()).or_default();
+	kept.retain(|token| token.expires_at > now);
+	kept.push(issued);
+}
+
+/// The access tokens of `family` still live at `now`, as the revocation file
+/// keys them, with their expiry.
+fn live_access(ids: &Ids, family: &str, now: u64) -> Vec<(String, u64)> {
+	ids.access
+		.get(family)
+		.into_iter()
+		.flatten()
+		.filter(|issued| issued.expires_at > now)
+		.map(|issued| (issued.id.clone(), issued.expires_at))
+		.collect()
+}
+
+/// Delete `family`, after revoking the access tokens it gave that are still
+/// live. The revocations are written first, in the same locked step, so a
+/// failure leaves the family in place for the next attempt.
+fn end_family(
+	dir: &Path,
+	store: &mut Store,
+	ids: &Ids,
+	family: &str,
+	now: u64,
+) -> std::io::Result<()> {
+	let live = live_access(ids, family, now);
+	if !live.is_empty() {
+		revocation::record(dir, &live, now)?;
+	}
+	drop_family(store, family);
+	Ok(())
 }
 
 /// Read the sibling file; a file that is not there is an empty map, one that
@@ -140,7 +207,8 @@ pub(super) enum Outcome {
 		scope: String,
 		account_id: Option<AccountId>,
 	},
-	/// Unknown, expired or revoked.
+	/// Unknown, expired or revoked, or its family already holds
+	/// [`MAX_ACCESS_TOKENS`] live access tokens.
 	Refused,
 	/// The request asked for more scope than the family holds; nothing changed.
 	ScopeTooWide,
@@ -177,9 +245,9 @@ fn edit<R>(dir: &Path, mutate: impl FnOnce(&mut Store, &mut Ids) -> R) -> std::i
 		Store::default,
 		|store| -> std::io::Result<()> {
 			let mut ids = read_ids(dir)?;
-			let on_disk = ids.families.clone();
+			let on_disk = ids.clone();
 			result = Some(mutate(store, &mut ids));
-			if ids.families != on_disk {
+			if ids != on_disk {
 				write_ids(dir, &ids)?;
 			}
 			Ok(())
@@ -197,10 +265,12 @@ fn prune_ids(dir: &Path, store: &Store) {
 		return;
 	};
 	let live: HashSet<&str> = store.tokens.values().map(|r| r.family.as_str()).collect();
-	let before = ids.families.len();
+	let before = ids.clone();
 	ids.families
 		.retain(|family, _| live.contains(family.as_str()));
-	if ids.families.len() != before {
+	ids.access
+		.retain(|family, _| live.contains(family.as_str()));
+	if ids != before {
 		let _ = write_ids(dir, &ids);
 	}
 }
@@ -225,6 +295,8 @@ pub(super) struct FirstToken<'a> {
 	pub(super) scope: &'a str,
 	/// Digest of the account's password hash right now.
 	pub(super) credential: &'a str,
+	/// The access token that goes with this refresh token.
+	pub(super) access: &'a Issued,
 }
 
 /// Start a family for `account`: store `token` as its first member. When the
@@ -246,6 +318,7 @@ pub(super) fn start_family(
 		account_id,
 		scope,
 		credential,
+		access,
 	} = *first;
 	edit(dir, |store, ids| {
 		sweep(store, now);
@@ -290,6 +363,7 @@ pub(super) fn start_family(
 		if let Some(id) = account_id {
 			ids.families.insert(family.to_string(), id);
 		}
+		remember_access(ids, family, access.clone(), now);
 		Started::Opened
 	})
 }
@@ -313,6 +387,13 @@ fn holds(dir: &Path, presented: &str) -> std::io::Result<bool> {
 	Ok(store.tokens.contains_key(&hash(presented)))
 }
 
+/// The tokens an exchange hands out: the refresh token that replaces the
+/// presented one, and the access token that goes with it.
+pub(super) struct Next<'a> {
+	pub(super) token: &'a str,
+	pub(super) access: &'a Issued,
+}
+
 /// Exchange `presented` for `next`, in one locked step. `still_valid` is given
 /// the name of the account of a record, the identifier its family was begun
 /// with and its credential marker, and answers `None` when the family may not
@@ -323,7 +404,7 @@ fn holds(dir: &Path, presented: &str) -> std::io::Result<bool> {
 pub(super) fn rotate(
 	dir: &Path,
 	presented: &str,
-	next: &str,
+	next: Next<'_>,
 	ttl: u64,
 	now: u64,
 	still_valid: impl FnOnce(&str, Option<AccountId>, &str) -> Option<Option<AccountId>>,
@@ -332,23 +413,26 @@ pub(super) fn rotate(
 	if !holds(dir, presented)? {
 		return Ok(Outcome::Refused);
 	}
-	edit(dir, |store, ids| {
+	edit(dir, |store, ids| -> std::io::Result<Outcome> {
 		sweep(store, now);
 		let key = hash(presented);
 		let Some(record) = store.tokens.get(&key).cloned() else {
-			return Outcome::Refused;
+			return Ok(Outcome::Refused);
 		};
 		if record.rotated {
-			drop_family(store, &record.family);
-			return Outcome::Reuse;
+			end_family(dir, store, ids, &record.family, now)?;
+			return Ok(Outcome::Reuse);
 		}
 		let held = ids.families.get(&record.family).copied();
 		let Some(bound) = still_valid(&record.account, held, &record.credential) else {
-			drop_family(store, &record.family);
-			return Outcome::AccountChanged;
+			end_family(dir, store, ids, &record.family, now)?;
+			return Ok(Outcome::AccountChanged);
 		};
 		if !scope_ok(&record.scope) {
-			return Outcome::ScopeTooWide;
+			return Ok(Outcome::ScopeTooWide);
+		}
+		if live_access(ids, &record.family, now).len() >= MAX_ACCESS_TOKENS {
+			return Ok(Outcome::Refused);
 		}
 		if let Some(old) = store.tokens.get_mut(&key) {
 			old.rotated = true;
@@ -358,36 +442,41 @@ pub(super) fn rotate(
 		{
 			ids.families.insert(record.family.clone(), id);
 		}
+		remember_access(ids, &record.family, next.access.clone(), now);
 		store.tokens.insert(
-			hash(next),
+			hash(next.token),
 			Record {
 				expires_at: now.saturating_add(ttl),
 				rotated: false,
 				..record.clone()
 			},
 		);
-		Outcome::Rotated {
+		Ok(Outcome::Rotated {
 			account: record.account,
 			scope: record.scope,
 			account_id: bound,
-		}
-	})
+		})
+	})?
 }
 
 /// Delete the family `presented` belongs to (RFC 7009), whether it is the
-/// current token or an older one. Unknown, empty and oversized tokens change
-/// nothing and take no lock: the endpoint has no credential, so a guess must
-/// not cost a locked write.
+/// current token or an older one, and revoke the access tokens it gave that
+/// are still live (RFC 7009 section 2.1). The revocations are written before
+/// the family goes, under the same lock, so a failure to write them leaves
+/// the family in place for the next attempt. Unknown, empty and oversized
+/// tokens change nothing and take no lock: the endpoint has no credential, so
+/// a guess must not cost a locked write.
 pub(super) fn revoke(dir: &Path, presented: &str, now: u64) -> std::io::Result<()> {
 	if !holds(dir, presented)? {
 		return Ok(());
 	}
-	edit(dir, |store, _| {
+	edit(dir, |store, ids| -> std::io::Result<()> {
 		sweep(store, now);
-		if let Some(family) = store.tokens.get(&hash(presented)).map(|r| r.family.clone()) {
-			drop_family(store, &family);
-		}
-	})
+		let Some(family) = store.tokens.get(&hash(presented)).map(|r| r.family.clone()) else {
+			return Ok(());
+		};
+		end_family(dir, store, ids, &family, now)
+	})?
 }
 
 /// Whether the account behind a record may still use it: it exists, is not

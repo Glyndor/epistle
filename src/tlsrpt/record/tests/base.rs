@@ -86,3 +86,90 @@ fn trailing_semicolon_is_tolerated() {
 		.expect("valid");
 	assert_eq!(record.rua, vec!["mailto:a@example.com"]);
 }
+
+#[test]
+fn keeps_at_most_five_report_uris_in_the_order_of_the_record() {
+	let uris: Vec<String> = (0..50)
+		.map(|n| format!("mailto:r{n}@example.com"))
+		.collect();
+	let record = parse(&format!("v=TLSRPTv1; rua={}", uris.join(",")))
+		.expect("is tlsrpt")
+		.expect("valid");
+	assert_eq!(record.rua, uris[..5].to_vec());
+}
+
+#[test]
+fn a_repeated_report_uri_is_kept_once_whatever_the_case_of_its_scheme_and_host() {
+	let record = parse(
+		"v=TLSRPTv1; rua=mailto:a@example.com, MAILTO:a@EXAMPLE.COM ,https://r.example.net/r,HTTPS://R.Example.NET/r,mailto:a@example.com",
+	)
+	.expect("is tlsrpt")
+	.expect("valid");
+	assert_eq!(
+		record.rua,
+		vec!["mailto:a@example.com", "https://r.example.net/r"]
+	);
+}
+
+#[test]
+fn https_uris_that_differ_only_in_path_case_are_both_kept() {
+	let record = parse("v=TLSRPTv1; rua=https://r.example.net/Ingest,https://r.example.net/ingest")
+		.expect("is tlsrpt")
+		.expect("valid");
+	assert_eq!(
+		record.rua,
+		vec![
+			"https://r.example.net/Ingest",
+			"https://r.example.net/ingest"
+		]
+	);
+}
+
+#[test]
+fn https_uris_that_differ_only_in_query_case_are_both_kept() {
+	let record = parse("v=TLSRPTv1; rua=https://r.example.net/r?k=V,https://r.example.net/r?k=v")
+		.expect("is tlsrpt")
+		.expect("valid");
+	assert_eq!(record.rua.len(), 2);
+}
+
+#[test]
+fn https_uris_that_differ_only_in_userinfo_case_are_both_kept() {
+	let record = parse("v=TLSRPTv1; rua=https://Ops@r.example.net/r,https://ops@r.example.net/r")
+		.expect("is tlsrpt")
+		.expect("valid");
+	assert_eq!(
+		record.rua,
+		vec!["https://Ops@r.example.net/r", "https://ops@r.example.net/r"]
+	);
+}
+
+#[test]
+fn mailto_addresses_that_differ_only_in_local_part_case_are_both_kept() {
+	let record = parse("v=TLSRPTv1; rua=mailto:Ops@example.com,mailto:ops@example.com")
+		.expect("is tlsrpt")
+		.expect("valid");
+	assert_eq!(
+		record.rua,
+		vec!["mailto:Ops@example.com", "mailto:ops@example.com"]
+	);
+}
+
+#[test]
+fn repeats_do_not_use_up_the_five_report_uris() {
+	let mut uris = vec!["mailto:a@example.com".to_string(); 10];
+	uris.extend((0..5).map(|n| format!("mailto:r{n}@example.com")));
+	let record = parse(&format!("v=TLSRPTv1; rua={}", uris.join(",")))
+		.expect("is tlsrpt")
+		.expect("valid");
+	assert_eq!(
+		record.rua,
+		vec![
+			"mailto:a@example.com",
+			"mailto:r0@example.com",
+			"mailto:r1@example.com",
+			"mailto:r2@example.com",
+			"mailto:r3@example.com",
+		]
+	);
+}

@@ -15,6 +15,7 @@ src/smtp/                 the SMTP protocol: address, command, line, auth, trace
 src/smtp/session/         one SMTP session
 src/smtp/server/          the listener that accepts connections and drives sessions
 src/imap/mailbox/         mailboxes on disk: flags, hierarchy, journal
+src/imap/threads/         the thread of each stored message, saved per account
 ```
 
 `src/main.rs` is a thin entry point. All server logic is in the library

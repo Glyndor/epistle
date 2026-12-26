@@ -91,3 +91,16 @@ fn what_epistle_does_names_a_command_and_what_it_cannot_do_names_none() {
 		}
 	}
 }
+
+#[test]
+fn the_per_server_hmac_keys_name_the_scram_decoy_key() {
+	let entry = entry("server-hmac-keys");
+	assert!(
+		entry.stored_in.contains("`scram-decoy.key`"),
+		"the SCRAM decoy key is stored under data_dir with the other per-server keys"
+	);
+	assert!(
+		text(&entry.rotate).contains("SCRAM"),
+		"the operator is told what a new SCRAM decoy key changes"
+	);
+}

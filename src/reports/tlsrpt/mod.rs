@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use super::bounds::{self, MAX_KEYWORD, MAX_TEXT};
+use super::bounds::{self, MAX_COUNT, MAX_KEYWORD, MAX_TEXT};
 
 /// Most `policies` entries kept from one report. A sender reports one entry
 /// per policy domain and policy type; a typical report about this server
@@ -130,7 +130,7 @@ impl TlsReport {
 	}
 
 	/// Cap every free-text field copied from the document, see
-	/// [`bounds::cap_text`].
+	/// [`bounds::cap_text`], and every session count, see [`bounds::MAX_COUNT`].
 	fn cap_fields(&mut self) {
 		bounds::cap_in_place(&mut self.organization_name, MAX_TEXT);
 		bounds::cap_in_place(&mut self.report_id, MAX_TEXT);
@@ -142,10 +142,16 @@ impl TlsReport {
 		for policy in &mut self.policies {
 			bounds::cap_in_place(&mut policy.policy_type, MAX_KEYWORD);
 			bounds::cap_in_place(&mut policy.policy_domain, MAX_TEXT);
+			let summary = &mut policy.summary;
+			summary.total_successful_session_count =
+				summary.total_successful_session_count.min(MAX_COUNT);
+			summary.total_failure_session_count =
+				summary.total_failure_session_count.min(MAX_COUNT);
 			for failure in &mut policy.failure_details {
 				bounds::cap_in_place(&mut failure.result_type, MAX_KEYWORD);
 				bounds::cap_in_place(&mut failure.sending_mta_ip, MAX_KEYWORD);
 				bounds::cap_in_place(&mut failure.receiving_mx_hostname, MAX_TEXT);
+				failure.failed_session_count = failure.failed_session_count.min(MAX_COUNT);
 			}
 		}
 	}

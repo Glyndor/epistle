@@ -141,3 +141,79 @@ fn copies_at_the_same_moment_stop_at_the_quota() {
 		assert_eq!(copied, 3, "every round must copy as many as fit");
 	}
 }
+
+#[test]
+fn copy_opens_the_target_once_for_all_its_messages() {
+	const COPIED: usize = 40;
+	let dir = tempfile::tempdir().expect("tempdir");
+	for n in 0..COPIED {
+		deliver(dir.path(), &message(n));
+	}
+	let mut session = session(dir.path(), u64::MAX);
+	crate::imap::snapshot::OPENED.with(|opened| opened.borrow_mut().clear());
+	let copied = text(&session.command_line("b1 COPY 1:* Archive"));
+	assert!(copied.contains("b1 OK"), "{copied}");
+	let opened = crate::imap::snapshot::OPENED.with(|opened| {
+		opened
+			.borrow()
+			.iter()
+			.filter(|name| name.as_str() == "Archive")
+			.count()
+	});
+	assert_eq!(
+		opened, 1,
+		"the target is opened once, not once per copied message"
+	);
+	assert_eq!(archived(dir.path()), COPIED);
+}
+
+#[test]
+fn a_move_keeps_its_sources_when_its_copies_cannot_be_synced() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	for n in 0..2 {
+		deliver(dir.path(), &message(n));
+	}
+	let mut session = session(dir.path(), u64::MAX);
+	crate::imap::mailbox::FAIL_SYNC.with(|refuse| refuse.set(true));
+	let moved = text(&session.command_line("b1 UID MOVE 1:* Archive"));
+	crate::imap::mailbox::FAIL_SYNC.with(|refuse| refuse.set(false));
+	assert!(moved.contains("b1 NO"), "{moved}");
+	assert_eq!(
+		archived(dir.path()),
+		0,
+		"a refused MOVE leaves nothing in the target"
+	);
+	let inbox = crate::imap::mailbox::Snapshot::open(
+		dir.path(),
+		"alice",
+		"INBOX",
+		&crate::storage::MessageCrypto::disabled(),
+	)
+	.map_or(0, |snapshot| snapshot.len());
+	assert_eq!(inbox, 2, "the sources are still in INBOX");
+}
+
+#[test]
+fn a_copy_into_an_encrypted_mailbox_keeps_the_plaintext_sizes_in_the_index() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let crypto = crate::storage::MessageCrypto::for_test(b"0123456789abcdef0123456789abcdef");
+	let raw = message(0);
+	crate::imap::mailbox::append(dir.path(), "alice", "INBOX", &[], &raw, &crypto).expect("append");
+	let mut session = Session::new("mail.example.org", dir.path().to_path_buf(), directory())
+		.with_crypto(crypto.clone());
+	session.command_line(&format!("a1 LOGIN alice {}", fixtures::password()));
+	session.command_line("a2 CREATE Archive");
+	assert!(text(&session.command_line("a3 SELECT INBOX")).contains("a3 OK"));
+	let copied = text(&session.command_line("b1 COPY 1:* Archive"));
+	assert!(copied.contains("b1 OK"), "{copied}");
+
+	// The index written by the copy is the one a later open with the key reads.
+	let archive = crate::imap::mailbox::Snapshot::open(dir.path(), "alice", "Archive", &crypto)
+		.expect("archive");
+	let sizes: Vec<u64> = archive.messages().map(|message| message.size).collect();
+	assert_eq!(
+		sizes,
+		vec![raw.len() as u64],
+		"RFC822.SIZE is the plaintext size"
+	);
+}

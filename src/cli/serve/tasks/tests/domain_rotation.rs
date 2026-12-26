@@ -62,3 +62,43 @@ fn without_dns_no_domain_rotates() {
 	assert!(plan.rotating.is_empty());
 	assert_eq!(plan.unmanaged, ["b.example.org", "other.net"]);
 }
+
+/// The rotation is made with no runtime, so nothing is started, and it holds
+/// the provider built from the token file as it could be read then.
+#[test]
+fn a_rotation_is_made_from_the_token_file_and_not_started() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let key_file = dir.path().join("own.pem");
+	let (pem, _) = crate::dkim::generate_key().expect("key");
+	std::fs::write(&key_file, pem).expect("write key");
+	let token_file = dir.path().join("token");
+	std::fs::write(&token_file, uuid::Uuid::new_v4().simple().to_string()).expect("token");
+	// A secret file the server reads is one its owner alone can read.
+	#[cfg(unix)]
+	{
+		use std::os::unix::fs::PermissionsExt;
+		std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o600))
+			.expect("private");
+	}
+	let config: Config = toml::from_str(&format!(
+		"hostname = 'mail.example.org'\ndata_dir = '{data}'\ndomains = ['example.org']\n\
+		 [dkim]\nselector = 's1'\nkey_file = '{key}'\n\
+		 [[dkim.domain]]\nname = 'example.org'\nselector = 'own1'\nkey_file = '{key}'\n\
+		 [dns]\nprovider = 'cloudflare'\nzone = 'example.org'\ntoken_file = '{token}'\n",
+		data = dir.path().display(),
+		key = key_file.display(),
+		token = token_file.display(),
+	))
+	.expect("parses");
+	let signer = crate::dkim::Signer::load("own1", &key_file).expect("load");
+	let signers = [crate::dkim::DomainSigner {
+		domain: "example.org".to_string(),
+		signer: crate::dkim::ReloadableSigner::new(std::sync::Arc::new(signer)),
+	}];
+	let live = crate::editable::LiveConfig::new(config.clone());
+
+	let rotations =
+		super::super::prepare_domain_rotations(&config, &signers, None, &DnsWrite::Direct, &live);
+
+	assert_eq!(rotations.len(), 1);
+}

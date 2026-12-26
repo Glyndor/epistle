@@ -18,6 +18,8 @@ fn released(rig: &Rig, account: &str, account_id: Option<AccountId>) -> uuid::Uu
 		release_at: 10,
 		message: message(&["carol@remote.example"]),
 		submission: Submission::default(),
+		served: Vec::new(),
+		attempts: 0,
 	};
 	rig.store.hold(&held).expect("hold");
 	let pending = rig.store.due(10).expect("due").remove(0);

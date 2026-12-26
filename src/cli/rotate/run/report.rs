@@ -124,6 +124,9 @@ pub(super) fn label(step: &Step) -> String {
 
 fn result(step: &Step, reload: Option<Reload>) -> &'static str {
 	match step.kind {
+		// An API key, an app password or an SRS domain that was gone when the
+		// run reached it decided no value, so nothing was rotated for it.
+		Kind::ApiKey | Kind::AppPassword | Kind::SrsSecret if step.intent.is_none() => "gone",
 		Kind::DkimKey | Kind::DkimDomainKey => "queued",
 		Kind::AccountReset => "reset",
 		// A restart made by the run that was cut short is not known here.
@@ -134,7 +137,7 @@ fn result(step: &Step, reload: Option<Reload>) -> &'static str {
 
 /// Whether the step's new secret is handed to the operator. An SRS secret
 /// never leaves the server.
-fn shown(kind: Kind) -> bool {
+pub(super) fn shown(kind: Kind) -> bool {
 	matches!(kind, Kind::ApiKey | Kind::AppPassword | Kind::WebhookSecret)
 }
 
@@ -179,7 +182,8 @@ pub(in crate::cli::rotate) fn print(
 	let handed: Vec<(&Step, &str)> = journal
 		.steps
 		.iter()
-		.filter(|step| shown(step.kind))
+		// A step whose credential is gone has no value and hands over none.
+		.filter(|step| shown(step.kind) && step.intent.is_some())
 		.filter_map(|step| secrets.get(&step.secret_key()).map(|secret| (step, secret)))
 		.collect();
 	let (left, mut after) = remaining(journal);

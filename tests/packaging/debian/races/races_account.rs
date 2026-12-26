@@ -77,8 +77,8 @@ fn install_that_fails_twice_is_asked_again_for_each_directory() {
 	assert_eq!(run.code, Some(0), "{}", run.stderr);
 	assert_eq!(
 		host.calls("install").len(),
-		4,
-		"three attempts for the state directory, which also holds data, and one for the configuration"
+		3,
+		"three attempts for the state directory; the data directory is made as the account, and the configuration exists"
 	);
 	for dir in ["state", "state/data", "config"] {
 		assert!(host.root().join(dir).is_dir(), "{dir} was not created");

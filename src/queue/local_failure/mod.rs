@@ -33,6 +33,13 @@ pub(crate) enum LocalFailure {
 	Unreachable,
 	/// The mail servers could not be looked up: `X.4.3`.
 	MxLookup,
+	/// REQUIRETLS is requested and the mail server records are neither
+	/// DNSSEC-validated nor covered by an MTA-STS enforce policy: `X.7.30`
+	/// (RFC 8689 section 4.2.1).
+	RequireTlsUnverified,
+	/// REQUIRETLS is requested and the server does not offer it after
+	/// STARTTLS: `X.7.30` (RFC 8689 section 4.2).
+	RequireTlsUnoffered,
 }
 
 impl LocalFailure {
@@ -45,6 +52,7 @@ impl LocalFailure {
 			| LocalFailure::Handshake
 			| LocalFailure::MtaStsNoServer
 			| LocalFailure::Dnssec => (7, 5),
+			LocalFailure::RequireTlsUnverified | LocalFailure::RequireTlsUnoffered => (7, 30),
 			LocalFailure::Unreachable => (4, 1),
 			LocalFailure::MxLookup => (4, 3),
 		}
@@ -73,6 +81,13 @@ impl LocalFailure {
 			}
 			LocalFailure::Unreachable => format!("the mail server {host} could not be reached"),
 			LocalFailure::MxLookup => format!("the mail servers of {host} could not be looked up"),
+			LocalFailure::RequireTlsUnverified => format!(
+				"REQUIRETLS is required but {host} is neither DNSSEC-validated nor covered by an \
+				 enforce MTA-STS policy"
+			),
+			LocalFailure::RequireTlsUnoffered => {
+				format!("REQUIRETLS is required but {host} does not offer it")
+			}
 		}
 	}
 

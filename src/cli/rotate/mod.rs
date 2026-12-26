@@ -11,7 +11,7 @@ mod plan;
 pub(super) mod registry;
 mod run;
 
-pub(super) use run::lock;
+pub(super) use run::{journal::pending as journal_pending, lock};
 
 use std::io::Write;
 use std::path::Path;

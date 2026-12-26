@@ -10,7 +10,7 @@
 use serde::Deserialize;
 
 mod notices;
-mod validate;
+pub(in crate::config) mod validate;
 
 /// One hosted domain's SRS secret.
 #[derive(Clone, Deserialize)]

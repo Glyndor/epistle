@@ -242,9 +242,11 @@ pub(super) fn pem_encode(der: &[u8]) -> String {
 /// Load a PKCS#8 PEM ed25519 private key from a file. Shared by DKIM signing
 /// and ARC sealing, which use the same key format.
 pub(crate) fn load_ed25519_key(key_file: &std::path::Path) -> Result<Ed25519KeyPair, SignerError> {
-	let pem = std::fs::read_to_string(key_file).map_err(|source| SignerError::Read {
-		path: key_file.display().to_string(),
-		source,
+	let pem = crate::privdrop::identity::read_to_string(key_file).map_err(|source| {
+		SignerError::Read {
+			path: key_file.display().to_string(),
+			source,
+		}
 	})?;
 	let der =
 		pem_body(&pem).ok_or_else(|| SignerError::InvalidKey(key_file.display().to_string()))?;
@@ -253,9 +255,11 @@ pub(crate) fn load_ed25519_key(key_file: &std::path::Path) -> Result<Ed25519KeyP
 }
 
 pub(crate) fn load_rsa_key(key_file: &std::path::Path) -> Result<RsaKeyPair, SignerError> {
-	let pem = std::fs::read_to_string(key_file).map_err(|source| SignerError::Read {
-		path: key_file.display().to_string(),
-		source,
+	let pem = crate::privdrop::identity::read_to_string(key_file).map_err(|source| {
+		SignerError::Read {
+			path: key_file.display().to_string(),
+			source,
+		}
 	})?;
 	let der =
 		pem_body(&pem).ok_or_else(|| SignerError::InvalidKey(key_file.display().to_string()))?;

@@ -2,7 +2,7 @@
 //! ESEARCH return options they carry, and their parsers.
 
 use super::parse::parse_astring;
-use super::search_key::parse_search_key;
+use super::search_key::{SearchKey, parse_search_key};
 use super::{Command, ParseError};
 
 /// The threading algorithm a `THREAD` command asked for. The parser
@@ -85,7 +85,7 @@ pub(super) fn parse_sort(tag: &str, args: &str, uid: bool) -> Result<Command, Pa
 	let mut remaining = criteria_text.trim();
 	while !remaining.is_empty() {
 		let (key, next) = parse_search_key(remaining).ok_or_else(bad)?;
-		criteria.push(key);
+		push_criterion(&mut criteria, key).ok_or_else(bad)?;
 		remaining = next.trim_start();
 	}
 	if keys.is_empty() || criteria.is_empty() {
@@ -118,7 +118,7 @@ pub(super) fn parse_thread(tag: &str, args: &str, uid: bool) -> Result<Command, 
 	let mut remaining = criteria_text.trim();
 	while !remaining.is_empty() {
 		let (key, next) = parse_search_key(remaining).ok_or_else(bad)?;
-		criteria.push(key);
+		push_criterion(&mut criteria, key).ok_or_else(bad)?;
 		remaining = next.trim_start();
 	}
 	if criteria.is_empty() {
@@ -154,6 +154,23 @@ fn parse_sort_keys(text: &str) -> Option<Vec<(bool, SortKey)>> {
 	}
 	// A trailing REVERSE with no key is malformed.
 	if reverse { None } else { Some(keys) }
+}
+
+/// Most top-level criteria one SEARCH, SORT, THREAD or ESEARCH may carry.
+pub(crate) const MAX_SEARCH_KEYS: usize = 256;
+
+/// Add a top-level criterion to the list the criteria are ANDed in. An equal
+/// criterion is already there, so a repeat is dropped rather than evaluated
+/// again. `None` when the list holds `MAX_SEARCH_KEYS` distinct criteria.
+fn push_criterion(criteria: &mut Vec<SearchKey>, key: SearchKey) -> Option<()> {
+	if criteria.contains(&key) {
+		return Some(());
+	}
+	if criteria.len() >= MAX_SEARCH_KEYS {
+		return None;
+	}
+	criteria.push(key);
+	Some(())
 }
 
 pub(super) fn parse_search(tag: &str, args: &str, uid: bool) -> Result<Command, ParseError> {
@@ -195,7 +212,7 @@ pub(super) fn parse_search(tag: &str, args: &str, uid: bool) -> Result<Command, 
 			break;
 		}
 		let (key, after) = parse_search_key(rest).ok_or_else(bad)?;
-		criteria.push(key);
+		push_criterion(&mut criteria, key).ok_or_else(bad)?;
 		rest = after.trim_start();
 	}
 	if criteria.is_empty() {
@@ -295,7 +312,7 @@ pub(super) fn parse_esearch(tag: &str, args: &str) -> Result<Command, ParseError
 	let mut criteria = Vec::new();
 	while !rest.is_empty() {
 		let (key, after) = parse_search_key(rest).ok_or_else(bad)?;
-		criteria.push(key);
+		push_criterion(&mut criteria, key).ok_or_else(bad)?;
 		rest = after.trim_start();
 	}
 	if criteria.is_empty() {

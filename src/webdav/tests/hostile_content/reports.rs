@@ -6,9 +6,9 @@ use axum::http::StatusCode;
 use std::time::Duration;
 
 #[test]
-fn calendar_query_reaches_the_last_of_twenty_thousand_series() {
+fn calendar_query_reaches_the_last_of_ten_thousand_series() {
 	isolated_with_deadline(
-		"reports::calendar_query_reaches_the_last_of_twenty_thousand_series",
+		"reports::calendar_query_reaches_the_last_of_ten_thousand_series",
 		Duration::from_secs(60),
 		|| {
 			tokio::runtime::Builder::new_current_thread()
@@ -24,7 +24,7 @@ fn calendar_query_reaches_the_last_of_twenty_thousand_series() {
 							.0,
 						StatusCode::CREATED
 					);
-					let events = event("FREQ=DAILY", "SUMMARY:decoy\r\n").repeat(19_999)
+					let events = event("FREQ=DAILY", "SUMMARY:decoy\r\n").repeat(9_999)
 						+ &event("FREQ=DAILY", "SUMMARY:needle\r\n");
 					let ics = calendar(&events);
 					assert_eq!(

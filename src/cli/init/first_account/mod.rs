@@ -284,7 +284,8 @@ pub(super) fn create(
 		config.domain_aliases.clone(),
 		config.accounts.clone(),
 	)
-	.map_err(|error| fail(format!("opening the account store: {error}")))?;
+	.map_err(|error| fail(format!("opening the account store: {error}")))?
+	.with_aliases(crate::aliases::current(&config));
 	let name = first.name();
 	let address = first.stored_address();
 	let exists =

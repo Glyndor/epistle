@@ -44,11 +44,16 @@ fn host_replay_stops_on_errors_in_one_transaction() {
 				"psql",
 				"-v",
 				"ON_ERROR_STOP=1",
-				"-1",
 				"-X",
+				"-f",
+				"-",
 				"postgres://epistle@localhost/epistle"
 			],
-		"host replay argv must keep ON_ERROR_STOP and one transaction"
+		"host replay reads its script from standard input and runs no `-1`: {:?}",
+		spec.argv()
 	);
-	assert!(spec.stdin_payload() == Some(b"SELECT 1;\n".as_slice()));
+	assert!(
+		spec.stdin_payload() == Some(b"BEGIN;\nSELECT 1;\n\nCOMMIT;\n".as_slice()),
+		"the statements are wrapped in one transaction the stream carries itself"
+	);
 }

@@ -9,7 +9,7 @@ use crate::cli::trace::capture::run_with_capture;
 #[test]
 fn the_overspending_warning_is_said_once_an_hour_for_an_account() {
 	let dir = tempfile::tempdir().expect("tempdir");
-	let script = format!("discard;\n{}", "noop;\n".repeat(25_000));
+	let script = format!("discard;\n{}", "if false {}\n".repeat(25_000));
 	let delivery = setup(dir.path(), &script);
 	let events = run_with_capture(|| {
 		for _ in 0..5 {

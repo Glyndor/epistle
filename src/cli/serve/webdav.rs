@@ -41,5 +41,22 @@ pub(super) fn future(
 	}
 	.with_quota(quota_default, crypto);
 	let router = crate::webdav::router_for(state);
-	super::tasks::serve_http(listener, router, http_limits)
+	let data_dir = config.data_dir.clone();
+	let task = super::tasks::serve_http(listener, router, http_limits);
+	// The leftovers of an interrupted write are removed beside the listener,
+	// which answers from its first moment. The walk runs on a thread of its
+	// own, and its handle is dropped, so the stop of the listener does not wait
+	// for it. A staging file younger than the staging TTL is kept, so a write
+	// in progress is not touched.
+	Box::pin(async move {
+		drop(spawn_staging_sweep(data_dir));
+		task.await
+	})
+}
+
+/// The walk of the staging files, on a thread of its own. The runtime waits
+/// for its blocking pool when it stops, so a walk over every account must not
+/// run there: the stop of the listener would wait for it.
+pub(super) fn spawn_staging_sweep(data_dir: std::path::PathBuf) -> std::thread::JoinHandle<()> {
+	std::thread::spawn(move || crate::webdav::handler::sweep_staging(&data_dir))
 }

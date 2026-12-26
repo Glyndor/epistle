@@ -478,13 +478,14 @@ fn load_key_bytes(
 	storage: &crate::config::Storage,
 ) -> Result<Option<Zeroizing<Vec<u8>>>, CryptoError> {
 	if let Some(path) = &storage.encryption_key_file {
-		let raw: Zeroizing<String> =
-			Zeroizing::new(std::fs::read_to_string(path).map_err(|source| {
+		let raw: Zeroizing<String> = Zeroizing::new(
+			crate::privdrop::identity::read_to_string(path).map_err(|source| {
 				CryptoError::KeyFile {
 					path: path.clone(),
 					source,
 				}
-			})?);
+			})?,
+		);
 		return Ok(Some(decode_key_text(raw.trim())?));
 	}
 	if let Some(var) = &storage.encryption_key_env {

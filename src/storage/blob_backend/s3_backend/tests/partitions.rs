@@ -197,3 +197,25 @@ async fn a_purge_of_a_foreign_partition_still_removes_the_shared_blobs_it_owns()
 		"the partition of the other account is left alone"
 	);
 }
+
+/// The usage of an account counts the blobs of its own partition only: a
+/// partition that records another account's identifier counts for nobody
+/// else.
+#[tokio::test]
+async fn the_usage_of_an_account_leaves_out_a_partition_of_another_one() {
+	let (backend, _state) = mock().await;
+	let blob_id = id("0019cdcd");
+	let earlier = crate::directory_store::AccountId::new();
+	let later = crate::directory_store::AccountId::new();
+	let owner = crate::storage::BlobAccount::new_with_id("bob", Some(earlier)).expect("bob");
+	let other = crate::storage::BlobAccount::new_with_id("bob", Some(later)).expect("bob");
+	backend
+		.put(&owner, blob_id, "", b"mine")
+		.await
+		.expect("put");
+
+	let counted = backend.account_blobs(&other).await.expect("listing");
+	assert!(counted.is_empty(), "{counted:?}");
+	let own = backend.account_blobs(&owner).await.expect("listing");
+	assert_eq!(own.len(), 1);
+}

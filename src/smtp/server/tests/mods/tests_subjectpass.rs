@@ -89,15 +89,42 @@ struct FixedScorer {
 	/// the order it was asked. The band is expected to consult the scope
 	/// that the recipient resolved to, not the envelope address.
 	accounts_asked: std::sync::Mutex<Vec<String>>,
+	/// Whether the corpora report enough training to be trusted.
+	trusted: bool,
+	/// Whether the shared corpus reports enough training to be trusted.
+	shared_trusted: bool,
 }
 
 impl FixedScorer {
 	fn new(score: f64) -> Arc<Self> {
+		Self::with_trust(score, true)
+	}
+
+	/// A scorer over corpora that are not trained yet.
+	fn untrained(score: f64) -> Arc<Self> {
+		Self::with_trust(score, false)
+	}
+
+	fn with_trust(score: f64, trusted: bool) -> Arc<Self> {
 		Arc::new(FixedScorer {
 			score,
 			account_score: std::sync::Mutex::new(Some(score)),
 			trained: std::sync::Mutex::new(Vec::new()),
 			accounts_asked: std::sync::Mutex::new(Vec::new()),
+			trusted,
+			shared_trusted: trusted,
+		})
+	}
+
+	/// Accounts whose own corpora are trained, over an untrained shared corpus.
+	fn account_trained(score: f64) -> Arc<Self> {
+		Arc::new(FixedScorer {
+			score,
+			account_score: std::sync::Mutex::new(Some(score)),
+			trained: std::sync::Mutex::new(Vec::new()),
+			accounts_asked: std::sync::Mutex::new(Vec::new()),
+			trusted: true,
+			shared_trusted: false,
 		})
 	}
 
@@ -143,6 +170,18 @@ impl crate::antispam::corpus::BayesScorer for FixedScorer {
 			.push(account.to_string());
 		let value = *self.account_score.lock().expect("account_score lock");
 		Box::pin(async move { value })
+	}
+
+	fn is_trusted<'a>(
+		&'a self,
+		scope: &'a str,
+	) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
+		let trusted = if scope == crate::antispam::corpus::SHARED {
+			self.shared_trusted
+		} else {
+			self.trusted
+		};
+		Box::pin(async move { trusted })
 	}
 
 	fn train(&self, _scope: &str, _text: &str, spam: bool) {
@@ -236,6 +275,100 @@ async fn an_uncertain_message_without_an_llm_is_refused_with_a_token() {
 		scorer.trained(),
 		Vec::<bool>::new(),
 		"a challenged message must not train the corpus"
+	);
+}
+
+/// Without an LLM, a score well below the band is delivered, not challenged.
+#[tokio::test]
+async fn without_an_llm_a_score_below_the_band_is_not_challenged() {
+	let sink = Arc::new(MemorySink::new());
+	let scorer = FixedScorer::new(0.01);
+	let server = band_server(&sink, &scorer).with_subjectpass(subject_pass());
+
+	let script = subjectpass_script(SENDER, b"Subject: hello\r\n\r\nbody\r\n");
+	let output = converse(server, None, script).await;
+
+	assert!(
+		!output.contains("550 5.7.1"),
+		"a score of 0.01 is outside the band, got: {output}"
+	);
+	assert_eq!(sink.messages().len(), 1, "expected the message delivered");
+}
+
+/// A corpus that has not been trained scores every message alike, so the
+/// band never challenges on its score.
+#[tokio::test]
+async fn an_untrained_corpus_is_never_challenged() {
+	let sink = Arc::new(MemorySink::new());
+	let scorer = FixedScorer::untrained(0.5);
+	let server = band_server(&sink, &scorer).with_subjectpass(subject_pass());
+
+	let script = subjectpass_script(SENDER, b"Subject: hello\r\n\r\nbody\r\n");
+	let output = converse(server, None, script).await;
+
+	assert!(
+		!output.contains("550 5.7.1"),
+		"an untrained corpus must not drive a challenge, got: {output}"
+	);
+	assert_eq!(sink.messages().len(), 1, "expected the message delivered");
+}
+
+/// An account whose own corpus is trained scores its mail, so its band is
+/// challenged even though the shared corpus, which a fresh server has not
+/// trained, would not be.
+#[tokio::test]
+async fn a_trained_account_corpus_drives_the_challenge_over_an_untrained_shared_one() {
+	let sink = Arc::new(MemorySink::new());
+	let scorer = FixedScorer::account_trained(0.5);
+	let server = band_server(&sink, &scorer).with_subjectpass(subject_pass());
+
+	let script = subjectpass_script(SENDER, b"Subject: hello\r\n\r\nbody\r\n");
+	let output = converse(server, None, script).await;
+
+	assert!(
+		output.contains("550 5.7.1 this message needs a human"),
+		"a trained account corpus must drive the challenge, got: {output}"
+	);
+	assert!(sink.messages().is_empty(), "{output}");
+}
+
+/// The band the operator sets replaces the default one: 0.5 is inside the
+/// default band but outside this one, so it is delivered.
+#[tokio::test]
+async fn a_score_outside_the_configured_band_is_delivered() {
+	let sink = Arc::new(MemorySink::new());
+	let scorer = FixedScorer::new(0.5);
+	let pass = subject_pass().with_band(0.0, 0.1);
+	let server = band_server(&sink, &scorer).with_subjectpass(pass);
+
+	let script = subjectpass_script(SENDER, b"Subject: hello\r\n\r\nbody\r\n");
+	let output = converse(server, None, script).await;
+
+	assert!(
+		!output.contains("550 5.7.1"),
+		"0.5 is outside the configured band, got: {output}"
+	);
+	assert_eq!(sink.messages().len(), 1, "expected the message delivered");
+}
+
+/// A score inside the configured band is challenged.
+#[tokio::test]
+async fn a_score_inside_the_configured_band_is_challenged() {
+	let sink = Arc::new(MemorySink::new());
+	let scorer = FixedScorer::new(0.05);
+	let pass = subject_pass().with_band(0.0, 0.1);
+	let server = band_server(&sink, &scorer).with_subjectpass(pass);
+
+	let script = subjectpass_script(SENDER, b"Subject: hello\r\n\r\nbody\r\n");
+	let output = converse(server, None, script).await;
+
+	assert!(
+		output.contains("550 5.7.1 this message needs a human"),
+		"0.05 is inside the configured band, got: {output}"
+	);
+	assert!(
+		sink.messages().is_empty(),
+		"a challenged message is not stored"
 	);
 }
 
@@ -484,6 +617,57 @@ async fn a_scanner_quarantine_with_subjectpass_does_not_challenge_again() {
 		scorer.trained(),
 		vec![true],
 		"only the scanner's spam training call must happen"
+	);
+}
+
+/// A consult of the LLM that fails (here the endpoint refuses the connection)
+/// challenges an in-band message while SubjectPass is on: the message is not
+/// accepted, stored or trained, and the failure is counted.
+#[tokio::test]
+async fn a_failed_llm_consult_challenges_an_in_band_message() {
+	let sink = Arc::new(MemorySink::new());
+	let scorer = FixedScorer::new(0.5);
+	let closed = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+	let port = closed.local_addr().expect("local address").port();
+	drop(closed);
+	let classifier = crate::antispam::llm::LlmClassifier::new(
+		&format!("http://127.0.0.1:{port}/chat/completions"),
+		"test-key",
+		"test-model",
+		5,
+		4096,
+	)
+	.expect("classifier");
+	let llm = crate::antispam::llm::LlmHook {
+		classifier: Arc::new(classifier),
+		low: 0.0,
+		high: 1.0,
+	};
+	let metrics = Arc::new(crate::metrics::Metrics::new());
+	let server = band_server(&sink, &scorer)
+		.with_metrics(Arc::clone(&metrics))
+		.with_llm(llm)
+		.with_subjectpass(subject_pass());
+
+	let script = subjectpass_script(SENDER, b"Subject: hello\r\n\r\nbody\r\n");
+	let output = converse(server, None, script).await;
+
+	assert!(
+		output.contains("550 5.7.1 this message needs a human"),
+		"a failed consult must challenge the message, got: {output}"
+	);
+	assert!(
+		sink.messages().is_empty(),
+		"a challenged message is not stored"
+	);
+	assert_eq!(
+		scorer.trained(),
+		Vec::<bool>::new(),
+		"a challenged message must not train the corpus"
+	);
+	assert!(
+		metrics.render().contains("mail_llm_failed_total 1\n"),
+		"the failed consult is counted"
 	);
 }
 

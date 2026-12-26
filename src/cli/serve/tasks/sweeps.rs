@@ -104,6 +104,39 @@ pub(in crate::cli::serve) fn spawn_blob_reclamation(config: &Config) {
 	});
 }
 
+/// The blobs of a remote backend: build and correct the usage ledger of each
+/// account with a storage limit from the listing of the store, and delete the
+/// blobs older than `BLOB_TTL` that the same listing shows. Each account is
+/// listed at the start and once a day after it; an account whose listing
+/// failed is tried again the next hour.
+///
+/// With the local backend nothing is spawned, and a ledger left from a remote
+/// one is removed so that it is not counted.
+pub(in crate::cli::serve) fn spawn_remote_blob_upkeep(state: crate::api::ApiState) {
+	if !state.blob_backend().keeps_remotely() {
+		// The ledgers are read and locked on the blocking pool: a start must not
+		// wait for file locks on a runtime thread.
+		drop(discard_local_ledgers(state.data_dir().to_path_buf()));
+		return;
+	}
+	tokio::spawn(async move {
+		let mut ticker = tokio::time::interval(std::time::Duration::from_secs(3600));
+		ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+		let mut listed = std::collections::HashMap::new();
+		loop {
+			ticker.tick().await;
+			crate::api::upkeep_remote_blobs(&state, BLOB_TTL, &mut listed).await;
+		}
+	});
+}
+
+/// Remove the usage ledgers left from a remote backend, on the blocking pool.
+pub(in crate::cli::serve) fn discard_local_ledgers(
+	data_dir: std::path::PathBuf,
+) -> tokio::task::JoinHandle<()> {
+	tokio::task::spawn_blocking(move || crate::storage::blob_usage::discard_all(&data_dir))
+}
+
 /// Spawn the hourly archive sweep when `[storage] deleted_retention_days` is
 /// positive. The task iterates every account and drops archive entries whose
 /// sidecar timestamp is older than the retention window, so the per-account
@@ -216,10 +249,11 @@ pub(in crate::cli::serve) fn spawn_suppression_sweep(
 pub(in crate::cli::serve) fn spawn_storage_maintenance(
 	config: &Config,
 	time: Arc<crate::evidence::timeref::TimeRef>,
+	crypto: crate::storage::MessageCrypto,
 ) {
 	spawn_blob_reclamation(config);
 	spawn_archive_sweep(config, Arc::clone(&time));
-	super::cleanup::spawn_cleanup(config, Arc::clone(&time));
+	super::cleanup::spawn_cleanup(config, Arc::clone(&time), crypto);
 	spawn_suppression_sweep(config, time);
 	spawn_reports_sweep(config);
 	super::super::tasks_delivery::spawn_delivery_log_sweep(config);

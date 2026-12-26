@@ -14,14 +14,14 @@ use super::{support::*, wire};
 const LINES: usize = 8;
 const DEPTH: usize = 16;
 
-fn account_store(root: &Path) -> Arc<AccountStore> {
+pub(super) fn account_store(root: &Path) -> Arc<AccountStore> {
 	let store = AccountStore::open(root, vec!["epistle.test".into()], HashMap::new(), vec![])
 		.expect("open store");
 	add_tester(&store);
 	Arc::new(store)
 }
 
-fn add_tester(store: &AccountStore) {
+pub(super) fn add_tester(store: &AccountStore) {
 	let hash = epistle::smtp::auth::hash_password(&wire::PASSWORD).expect("password hash");
 	store
 		.add(DynamicAccount {
@@ -35,7 +35,7 @@ fn add_tester(store: &AccountStore) {
 
 /// Sessions with the recipient accepted and the whole body queued; only the
 /// final dot is withheld, so the race is the finalisation and nothing else.
-async fn sessions_before_the_dot(listener: &Listener) -> Vec<tokio::net::TcpStream> {
+pub(super) async fn sessions_before_the_dot(listener: &Listener) -> Vec<tokio::net::TcpStream> {
 	let mut sessions = Vec::new();
 	for id in 0..DEPTH {
 		let mut stream = listener.connect().await;
@@ -46,7 +46,7 @@ async fn sessions_before_the_dot(listener: &Listener) -> Vec<tokio::net::TcpStre
 	sessions
 }
 
-async fn finish(stream: &mut tokio::net::TcpStream) -> String {
+pub(super) async fn finish(stream: &mut tokio::net::TcpStream) -> String {
 	wire::send(stream, b".\r\n").await;
 	wire::line(stream)
 		.await
@@ -56,7 +56,7 @@ async fn finish(stream: &mut tokio::net::TcpStream) -> String {
 
 /// Everything left under the removed account's mailbox root. The empty root
 /// itself is allowed; any entry below it is mail or state that should be gone.
-fn leftovers(root: &Path) -> Vec<String> {
+pub(super) fn leftovers(root: &Path) -> Vec<String> {
 	fn walk(dir: &Path, found: &mut Vec<String>) {
 		let Ok(entries) = std::fs::read_dir(dir) else {
 			return;

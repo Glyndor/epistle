@@ -74,6 +74,10 @@ impl LocalDelivery {
 			from_name: from_name.as_deref(),
 			user_address: delivered_to,
 			html_body: None,
+			entity_headers: request
+				.entity
+				.as_ref()
+				.map(|entity| entity.headers.as_slice()),
 		};
 		self.answer(account, delivered_to, message, &vacation, request.days)
 	}
@@ -97,6 +101,7 @@ impl LocalDelivery {
 			from_name: from_name.as_deref(),
 			user_address: delivered_to,
 			html_body: setting.html_body.as_deref(),
+			entity_headers: None,
 		};
 		self.answer(
 			account,

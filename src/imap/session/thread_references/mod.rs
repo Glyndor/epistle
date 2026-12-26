@@ -22,11 +22,11 @@
 mod build;
 mod forest;
 mod gather;
-mod msgid;
+pub(crate) mod msgid;
 mod render;
 
 use super::base_subject::base_subject_and_reply;
-use super::helpers::{header_value_raw, search_matches};
+use super::helpers::{MessageCache, header_value_raw, saved_search_uids, search_matches};
 use super::sort_keys::sent_seconds;
 use super::state::State;
 use super::{Output, SearchKey, Session};
@@ -135,20 +135,20 @@ impl Session {
 		};
 		let total = snapshot.max_identifier(false);
 		let maxima = (total, snapshot.max_identifier(true));
+		let saved = saved_search_uids(self.saved_search.as_ref());
 		let mut threader = Threader::new();
 		for seqno in 1..=total {
 			let Some(message) = snapshot.by_sequence(seqno) else {
 				continue;
 			};
-			let mut content: Option<String> = None;
+			let mut cache = MessageCache::default();
 			let is_match = criteria.iter().all(|key| {
-				search_matches(key, message, seqno, maxima, snapshot, &mut content, &[])
+				search_matches(key, message, seqno, maxima, snapshot, &mut cache, saved)
 			});
 			if !is_match {
 				continue;
 			}
-			let raw = snapshot.read(message).unwrap_or_default();
-			let text = String::from_utf8_lossy(&raw);
+			let text = String::from_utf8_lossy(cache.raw(snapshot, message));
 			threader.add(seqno, message.uid, sent_seconds(&text, message), &text);
 		}
 		// RFC 5256 §4: `"THREAD" [SP 1*thread-list]`, so no space when

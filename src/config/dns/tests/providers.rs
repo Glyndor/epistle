@@ -27,6 +27,18 @@ fn a_single_dns_table_is_one_entry() {
 }
 
 #[test]
+fn a_zone_is_read_in_its_normalised_form() {
+	let lone = config("[dns]\nprovider = \"digitalocean\"\nzone = \"Example.org.\"\n");
+	assert_eq!(lone.dns.first().unwrap().zone, "example.org");
+	let several = config(&format!(
+		"{}{}",
+		entry("Example.org.", ""),
+		entry("Example.net", "")
+	));
+	assert_eq!(several.dns.zones(), vec!["example.org", "example.net"]);
+}
+
+#[test]
 fn no_dns_section_is_no_entry() {
 	assert!(config("").dns.is_empty());
 }

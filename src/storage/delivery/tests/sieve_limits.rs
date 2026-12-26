@@ -318,7 +318,7 @@ fn an_overspent_run_that_asked_to_forward_sends_nothing_and_keeps_the_message() 
 	let dir = tempfile::tempdir().expect("tempdir");
 	let script = format!(
 		"discard;\nredirect \"someone@target.example\";\n{}",
-		"noop;\n".repeat(25_000)
+		"if false {}\n".repeat(25_000)
 	);
 	let delivery = setup(dir.path(), &script);
 	let mut redirects = 1;
@@ -352,7 +352,7 @@ fn an_overspent_run_that_asked_to_forward_sends_nothing_and_keeps_the_message() 
 #[test]
 fn an_overspent_run_that_only_discarded_still_discards() {
 	let dir = tempfile::tempdir().expect("tempdir");
-	let script = format!("discard;\n{}", "noop;\n".repeat(25_000));
+	let script = format!("discard;\n{}", "if false {}\n".repeat(25_000));
 	let delivery = setup(dir.path(), &script);
 	delivery
 		.deliver_routed(&message("hi"), None)

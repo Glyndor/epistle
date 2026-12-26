@@ -75,6 +75,12 @@ macro_rules! mail_data_commands {
 				/// the operator is asked to type `y`.
 				#[arg(long, short = 'y')]
 				yes: bool,
+				/// The most bytes the archive may expand to and the most it may
+				/// record as its own size: a byte count, or a count with a binary
+				/// suffix (K, M, G or T). Defaults to 1T; an archive past it is
+				/// refused before anything is written.
+				#[arg(long, value_name = "SIZE", value_parser = crate::cli::backup::parse_size)]
+				max_size: Option<u64>,
 				/// Print the result as one JSON object on stdout.
 				#[arg(long)]
 				json: bool,

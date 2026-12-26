@@ -182,6 +182,6 @@ fn an_old_server_that_does_not_say_where_its_cluster_is_is_not_moved() {
 	let mut stack = Fake::new();
 	stack.fail = Some("datadir");
 	upgrade(&mut stack, NEW).expect_err("the move does not start");
-	assert_eq!(stack.calls, ["counts", "datadir"]);
+	assert_eq!(stack.calls, ["datadir"]);
 	assert!(stack.compose.contains(OLD));
 }

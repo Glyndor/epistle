@@ -89,7 +89,7 @@ impl ApiState {
 		let crypto = self.inner.spool.crypto().clone();
 		// Reverse dedup: if the same Message-ID already lives in
 		// Sent (the client appended first), skip the copy.
-		if save_sent::lookup_sent_uid(self.inner.spool.data_dir(), account, &message_id)
+		if save_sent::lookup_sent_uid(self.inner.spool.data_dir(), account, &message_id, &crypto)
 			.ok()
 			.flatten()
 			.is_some()

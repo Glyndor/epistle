@@ -10,7 +10,8 @@ pub enum StoreError {
 	#[error("invalid account: {0}")]
 	Invalid(String),
 	/// An account or address with this name already exists in the store.
-	/// Carries the conflicting name or address.
+	/// Carries the conflicting name or address, or the alias or masked address
+	/// that already holds the address.
 	#[error("account {0} already exists")]
 	Duplicate(String),
 	/// No dynamic account with the requested name. Carries the missing name.

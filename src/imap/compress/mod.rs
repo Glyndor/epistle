@@ -34,6 +34,10 @@ pub(super) struct Deflate<S> {
 	raw_in: Vec<u8>,
 	/// How much of `raw_in` the inflater has consumed.
 	raw_in_pos: usize,
+	/// Whether the last inflate pass filled its whole output buffer. The
+	/// inflater may then still hold inflated bytes it has not returned, and
+	/// it needs no more input to give them out.
+	output_pending: bool,
 	/// Inflated bytes not yet handed to the caller.
 	plain_in: VecDeque<u8>,
 	/// Compressed bytes the inner stream has not accepted yet.
@@ -57,6 +61,7 @@ impl<S> Deflate<S> {
 			decompress: Decompress::new(false),
 			raw_in: Vec::new(),
 			raw_in_pos: 0,
+			output_pending: false,
 			plain_in: VecDeque::new(),
 			raw_out: VecDeque::new(),
 			eof: false,
@@ -107,7 +112,7 @@ impl<S: AsyncRead + Unpin> AsyncRead for Deflate<S> {
 				return Poll::Ready(Ok(()));
 			}
 
-			if self.raw_in_pos < self.raw_in.len() {
+			if self.raw_in_pos < self.raw_in.len() || self.output_pending {
 				let before_in = self.decompress.total_in();
 				let before_out = self.decompress.total_out();
 				let mut out = vec![0u8; CHUNK];
@@ -121,6 +126,10 @@ impl<S: AsyncRead + Unpin> AsyncRead for Deflate<S> {
 				let produced =
 					usize::try_from(self.decompress.total_out() - before_out).unwrap_or(0);
 				self.raw_in_pos += consumed;
+				// A full buffer can leave inflated bytes behind in the
+				// inflater with all the input consumed, so the next pass
+				// runs without new input before the inner stream is read.
+				self.output_pending = produced == CHUNK;
 				self.plain_in.extend(&out[..produced]);
 				if status == Status::StreamEnd {
 					self.eof = true;

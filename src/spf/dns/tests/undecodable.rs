@@ -7,7 +7,11 @@
 //! answer: reporting it as a temporary failure made every bounce from such a
 //! host wait for a retry that never ends.
 
+use std::net::{IpAddr, Ipv4Addr};
+
 use hickory_resolver::proto::op::Message;
+use hickory_resolver::proto::rr::rdata::A;
+use hickory_resolver::proto::rr::{RData, Record, RecordType};
 
 use super::server::{self, Reply};
 use super::{DnsFailure, DnsLookup};
@@ -63,5 +67,39 @@ async fn an_internationalized_name_is_still_asked_for_under_its_punycode_form() 
 	assert!(
 		asked.iter().any(|name| name.contains("xn--bcher-kva")),
 		"the server was asked for {asked:?}"
+	);
+}
+
+#[tokio::test]
+async fn a_trailing_dot_ends_the_name_and_is_looked_up_as_the_name() {
+	let port = server::spawn(|query: &Message| {
+		let Some(question) = query.queries.first() else {
+			return Reply::Answers(Vec::new());
+		};
+		if question.query_type() != RecordType::A {
+			return Reply::Answers(Vec::new());
+		}
+		Reply::Answers(vec![Record::from_rdata(
+			question.name().clone(),
+			300,
+			RData::A(A(Ipv4Addr::new(192, 0, 2, 7))),
+		)])
+	})
+	.await;
+	let dns = server::resolver(port);
+	assert_eq!(
+		dns.addresses("mail.example.com.").await,
+		Ok(vec![IpAddr::from([192, 0, 2, 7])])
+	);
+}
+
+#[tokio::test]
+async fn a_label_longer_than_the_wire_allows_has_no_address_and_no_failure() {
+	let port = server::spawn(|_| Reply::Failed).await;
+	let dns = server::resolver(port);
+	let label = "a".repeat(64);
+	assert_eq!(
+		dns.addresses(&format!("{label}.example.org")).await,
+		Ok(Vec::new())
 	);
 }

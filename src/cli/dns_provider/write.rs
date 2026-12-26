@@ -20,6 +20,7 @@ use super::super::config_edit::{
 use super::super::resource::{self, ResourceError};
 use super::super::stack::StackAction;
 use super::compose::TokenSource;
+use super::token_env;
 use crate::config::Config;
 
 /// Save the provider, and make its credential reachable inside the container.
@@ -70,10 +71,19 @@ pub(super) fn run(
 	let dropped: Vec<&str> = current
 		.dns
 		.for_zone(&zone)
-		.and_then(|dns| dns.token_env.as_deref())
 		.into_iter()
-		.chain(args.token_env.as_deref())
+		.flat_map(token_env::of_entry)
+		.chain(token_env::of_args(args))
 		.collect();
+	// The variables the entry reads its secret and consumer key from reach the
+	// container the same way as the token variable.
+	let keys: Vec<&str> = [
+		args.secret_key_env.as_deref(),
+		args.consumer_key_env.as_deref(),
+	]
+	.into_iter()
+	.flatten()
+	.collect();
 	// The generated compose file is rewritten through the companion, so it
 	// is read and written under the lock that guards it. The common lock
 	// above was taken first and this one after it, in every command that
@@ -89,6 +99,7 @@ pub(super) fn run(
 		source,
 		args.credentials_file.as_deref().map(Path::new),
 		&dropped,
+		&keys,
 	)?;
 	// The variable the token lives in has to be visible where the container
 	// reads it. This command knows its name, so a variable it does not see
@@ -99,6 +110,11 @@ pub(super) fn run(
 		&& !super::token_env::is_set(name)
 	{
 		crate::cli::style::warn_to(status, super::token_env::warning(name, compose.service));
+	}
+	for name in &keys {
+		if !super::token_env::is_set(name) {
+			crate::cli::style::warn_to(status, super::token_env::warning(name, compose.service));
+		}
 	}
 	// The services whose definition the compose change touches: each one of
 	// them has to be recreated, or its container keeps the mount it had.

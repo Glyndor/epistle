@@ -74,6 +74,58 @@ fn non_relay_kinds_skip_relay_validation() {
 }
 
 #[test]
+fn a_rule_matches_by_account_or_by_domain_not_both() {
+	let both = rule(Some("bob"), Some("partner.example"), TransportKind::Fail);
+	let error = both.validate().expect_err("account and domain together");
+	assert!(
+		error.contains("account") && error.contains("domain"),
+		"{error}"
+	);
+	assert!(
+		rule(Some("bob"), None, TransportKind::Fail)
+			.validate()
+			.is_ok()
+	);
+	assert!(
+		rule(None, Some("partner.example"), TransportKind::Fail)
+			.validate()
+			.is_ok()
+	);
+}
+
+#[test]
+fn a_direct_or_fail_rule_takes_no_relay_field() {
+	type Setter = fn(&mut Transport);
+	let fields: [(&str, Setter); 6] = [
+		("host", |rule| rule.host = Some("smarthost.test".into())),
+		("port", |rule| rule.port = Some(587)),
+		("starttls", |rule| rule.starttls = true),
+		("username", |rule| rule.username = Some("u".into())),
+		("password", |rule| rule.password = Some("p".into())),
+		("socks_proxy", |rule| {
+			rule.socks_proxy = Some("127.0.0.1:1080".into())
+		}),
+	];
+	for kind in [TransportKind::Direct, TransportKind::Fail] {
+		for (name, set) in fields {
+			let mut with_field = rule(None, Some("partner.example"), kind);
+			set(&mut with_field);
+			let error = with_field
+				.validate()
+				.expect_err("a relay field on a non-relay rule");
+			assert!(error.contains(name), "{name}: {error}");
+		}
+	}
+	// The same fields are accepted on the relay they belong to.
+	let mut relay = rule(None, Some("partner.example"), TransportKind::Relay);
+	relay.host = Some("smarthost.test".into());
+	relay.port = Some(587);
+	relay.starttls = true;
+	relay.socks_proxy = Some("127.0.0.1:1080".into());
+	assert!(relay.validate().is_ok());
+}
+
+#[test]
 fn debug_redacts_the_relay_password() {
 	let mut r = rule(None, None, TransportKind::Relay);
 	r.host = Some("smarthost.test".into());

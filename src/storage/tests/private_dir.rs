@@ -1,6 +1,8 @@
+use std::ffi::OsStr;
 use std::os::unix::fs::{PermissionsExt, symlink};
 
 use crate::storage::create_private_dir;
+use crate::storage::private_dir::hook;
 
 fn mode(path: &std::path::Path) -> u32 {
 	std::fs::metadata(path).expect("stat").permissions().mode() & 0o777
@@ -57,6 +59,17 @@ fn refuses_a_dangling_link_inside_the_root() {
 	std::fs::create_dir(&root).expect("mkdir root");
 	symlink(outer.path().join("missing"), root.join("link")).expect("symlink");
 	let error = create_private_dir(&root, &root.join("link")).expect_err("refuse");
+	assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+	assert!(!outer.path().join("missing").exists());
+}
+
+#[test]
+fn a_dangling_link_as_a_middle_component_is_refused_and_creates_nothing_at_its_target() {
+	let outer = tempfile::tempdir().expect("tempdir");
+	let root = outer.path().join("root");
+	std::fs::create_dir(&root).expect("mkdir root");
+	symlink(outer.path().join("missing"), root.join("link")).expect("symlink");
+	let error = create_private_dir(&root, &root.join("link").join("child")).expect_err("refuse");
 	assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
 	assert!(!outer.path().join("missing").exists());
 }
@@ -192,4 +205,125 @@ fn a_root_behind_a_dangling_link_is_refused() {
 	let error = create_private_dir(&root, &root.join("leaf")).expect_err("refuse");
 	assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
 	assert!(!outer.path().join("missing").exists());
+}
+
+#[test]
+fn a_child_swapped_for_a_link_out_of_the_root_after_its_parent_is_open_is_refused() {
+	let outer = tempfile::tempdir().expect("tempdir");
+	let root = outer.path().join("root");
+	let outside = outer.path().join("outside");
+	std::fs::create_dir(&root).expect("mkdir root");
+	std::fs::create_dir(root.join("child")).expect("mkdir child");
+	std::fs::create_dir(&outside).expect("mkdir outside");
+	std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+	std::fs::write(outside.join("keep"), "outside").expect("write");
+	let (hook_root, hook_outside) = (root.clone(), outside.clone());
+	hook::set(move |_parent, name| {
+		assert_eq!(name, OsStr::new("child"));
+		std::fs::rename(hook_root.join("child"), hook_root.join("child-moved")).expect("rename");
+		symlink(&hook_outside, hook_root.join("child")).expect("symlink");
+	});
+	let error = create_private_dir(&root, &root.join("child").join("leaf")).expect_err("refuse");
+	assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+	assert!(!outside.join("leaf").exists());
+	assert_eq!(mode(&outside), 0o755);
+	assert_eq!(
+		std::fs::read(outside.join("keep")).expect("read"),
+		b"outside"
+	);
+}
+
+#[test]
+fn a_link_in_the_middle_of_the_path_that_leads_inside_the_root_is_followed() {
+	let root = tempfile::tempdir().expect("tempdir");
+	let real = root.path().join("real");
+	std::fs::create_dir(&real).expect("mkdir");
+	std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+	symlink(&real, root.path().join("alias")).expect("symlink");
+	create_private_dir(root.path(), &root.path().join("alias").join("child")).expect("create");
+	assert_eq!(mode(&real.join("child")), 0o700);
+	assert_eq!(mode(&real), 0o755);
+}
+
+#[test]
+fn a_loop_of_links_inside_the_root_is_refused_without_hanging() {
+	let root = tempfile::tempdir().expect("tempdir");
+	symlink(root.path().join("b"), root.path().join("a")).expect("symlink");
+	symlink(root.path().join("a"), root.path().join("b")).expect("symlink");
+	let error =
+		create_private_dir(root.path(), &root.path().join("a").join("x")).expect_err("refuse");
+	assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+	assert!(std::fs::symlink_metadata(root.path().join("a")).is_ok());
+}
+
+/// Install a hook that turns every child it is asked about into a link to a
+/// fresh directory inside the root, and installs itself again.
+fn swap_every_step(root: std::path::PathBuf, calls: std::rc::Rc<std::cell::Cell<usize>>) {
+	hook::set(move |parent, name| {
+		let call = calls.get() + 1;
+		calls.set(call);
+		let target = root.join(format!("gen{call}"));
+		std::fs::create_dir(&target).expect("mkdir target");
+		let probed = parent.join(name);
+		match std::fs::symlink_metadata(&probed) {
+			Ok(meta) if meta.file_type().is_symlink() => {
+				std::fs::remove_file(&probed).expect("unlink");
+			}
+			Ok(_) => std::fs::remove_dir(&probed).expect("rmdir"),
+			Err(_) => {}
+		}
+		symlink(&target, &probed).expect("symlink");
+		swap_every_step(root.clone(), calls.clone());
+	});
+}
+
+#[test]
+fn links_swapped_in_at_every_step_are_refused_after_the_bound() {
+	let outer = tempfile::tempdir().expect("tempdir");
+	let root = outer.path().canonicalize().expect("canonicalize");
+	let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+	swap_every_step(root.clone(), calls.clone());
+	let error = create_private_dir(&root, &root.join("t").join("leaf")).expect_err("refuse");
+	assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+	assert!(
+		calls.get() <= 9,
+		"restarts are bounded, got {}",
+		calls.get()
+	);
+	assert!(!root.join("gen9").join("leaf").exists());
+}
+
+#[test]
+fn a_regular_file_in_the_middle_of_the_path_is_already_exists_and_keeps_its_content() {
+	let root = tempfile::tempdir().expect("tempdir");
+	let file = root.path().join("file");
+	std::fs::write(&file, b"keep").expect("write");
+	let error = create_private_dir(root.path(), &file.join("child")).expect_err("refuse");
+	assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+	assert_eq!(std::fs::read(&file).expect("read"), b"keep");
+	assert!(!file.join("child").exists());
+}
+
+#[test]
+fn a_link_to_the_root_itself_is_followed_and_the_child_is_made_inside_the_root() {
+	let outer = tempfile::tempdir().expect("tempdir");
+	let root = outer.path().join("root");
+	std::fs::create_dir(&root).expect("mkdir");
+	symlink(".", root.join("self")).expect("symlink");
+	create_private_dir(&root, &root.join("self").join("x")).expect("create");
+	assert_eq!(mode(&root.join("x")), 0o700);
+	assert_eq!(
+		std::fs::read_dir(outer.path()).expect("read").count(),
+		1,
+		"nothing is created outside the root"
+	);
+}
+
+#[test]
+fn an_existing_root_is_tightened_to_owner_only_and_gets_no_entry() {
+	let root = tempfile::tempdir().expect("tempdir");
+	std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o755)).expect("chmod");
+	create_private_dir(root.path(), root.path()).expect("create");
+	assert_eq!(mode(root.path()), 0o700);
+	assert_eq!(std::fs::read_dir(root.path()).expect("read").count(), 0);
 }

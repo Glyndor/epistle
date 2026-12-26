@@ -1,4 +1,6 @@
 use super::*;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[test]
 fn parses_known_actions() {
@@ -202,4 +204,53 @@ async fn http_hook_gives_up_after_its_own_deadline_not_a_fixed_one() {
 	let started = std::time::Instant::now();
 	assert_eq!(hook.scan(b"raw").await, HookVerdict::Defer);
 	assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+/// A server that answers 307 to a second one, and the count of the requests the
+/// second one receives.
+async fn redirecting_server(path: &'static str) -> (String, Arc<AtomicUsize>) {
+	let received = Arc::new(AtomicUsize::new(0));
+	let count = Arc::clone(&received);
+	let second = tokio::net::TcpListener::bind("127.0.0.1:0")
+		.await
+		.expect("bind");
+	let target = format!("http://{}{path}", second.local_addr().expect("addr"));
+	let app = axum::Router::new().route(
+		path,
+		axum::routing::post(move || async move {
+			count.fetch_add(1, Ordering::SeqCst);
+			r#"{"action":"reject"}"#
+		}),
+	);
+	tokio::spawn(async move {
+		axum::serve(second, app).await.expect("serve");
+	});
+	let first = tokio::net::TcpListener::bind("127.0.0.1:0")
+		.await
+		.expect("bind");
+	let base = format!("http://{}", first.local_addr().expect("addr"));
+	let app = axum::Router::new().route(
+		path,
+		axum::routing::post(move || async move {
+			(
+				axum::http::StatusCode::TEMPORARY_REDIRECT,
+				[(axum::http::header::LOCATION, target)],
+				r#"{"action":"reject"}"#,
+			)
+		}),
+	);
+	tokio::spawn(async move {
+		axum::serve(first, app).await.expect("serve");
+	});
+	(base, received)
+}
+
+#[tokio::test]
+async fn http_hook_does_not_follow_a_redirect_and_counts_it_as_a_failed_call() {
+	let (base, received) = redirecting_server("/scan").await;
+	let url = format!("{base}/scan");
+	assert_eq!(deferring(&url).scan(b"raw").await, HookVerdict::Defer);
+	let hook = HttpHook::new(&url).expect("hook");
+	assert_eq!(hook.scan(b"raw").await, HookVerdict::Accept);
+	assert_eq!(received.load(Ordering::SeqCst), 0);
 }

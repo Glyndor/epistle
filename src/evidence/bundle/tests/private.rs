@@ -4,7 +4,8 @@ use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::Path;
 
 use super::*;
-use crate::evidence::audit::tests::base::Fixture;
+use crate::evidence::audit::tests::base::{DAY, Fixture};
+use crate::evidence::test_support::at;
 use crate::storage::MessageCrypto;
 
 const MESSAGE: &str = "<1@example.org>";
@@ -14,8 +15,9 @@ fn run(fixture: &Fixture, out: &Path) -> Result<Exported, BundleError> {
 	super::super::export(
 		fixture.root(),
 		&MessageCrypto::disabled(),
-		&Selector::MessageId(MESSAGE.into()),
+		&super::base::of_message(MESSAGE),
 		out,
+		at(DAY + 3, 12),
 	)
 }
 

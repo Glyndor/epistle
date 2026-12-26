@@ -147,7 +147,8 @@ formats rejects unknown fields, and a record of an account with no identifier
 is written exactly as before.
 
 - The spool envelope (`spool/new/<id>.json`): `account_id` next to `account`.
-- A held submission of undo send (`undo/pending/`, `undo/inflight/`): `account_id`
+- A held submission of undo send (`undo/pending/`, `undo/inflight/`,
+  `undo/handed/`): `account_id`
   next to `account` in the metadata. The record of a released submission
   (`undo/released/<epoch>-<id>.done`) holds the name only, as it always did; the
   identifier is in a file beside it, `<epoch>-<id>.id`, which a release that
@@ -431,8 +432,10 @@ and SCIM `DELETE /Users/{id}` all run the same removal) deletes everything the
 account owns, so that an account created later with the same name inherits
 none of it:
 
-- its mailbox directory, with the Sieve scripts, vacation state, ACLs and DAV
-  data inside it;
+- its mailbox directory, with the Sieve scripts, vacation state, ACLs, DAV
+  data and the [threads](configuration.md#threads) of its mail (`.threads`,
+  `.thread_keys`, `.threads_pending` and their locks, the grouping in `.threads`
+  staying in the clear) inside it;
 - its blobs, in its partition of `blobs/accounts/` and in the shared pool older
   versions wrote (flat and sharded, with their `.type` and `.owner` sidecars)
   for those whose `.owner` names it, and, with `[storage.blobs]` set to S3, the
@@ -509,6 +512,23 @@ held its identifier when it was issued, and no other with the same name:
   identifier, at `0600`. The file is a sibling and not a field of the records
   because the records of `oauth_refresh.json` refuse fields they do not know.
   A refresh with a family begun with another identifier ends the family.
+- the same file keeps, for each family, the access tokens it gave that have
+  not expired yet, as the SHA-256 of each token's identifier and its expiry
+  (at most 64 live per family: a refresh that would make a 65th is refused, so
+  none is dropped). Revoking the family, or one of its refresh tokens, and
+  ending it by reuse, by its account being disabled, locked, removed or changed
+  (password or second factor), writes those into `oauth_revocations.json` in
+  the same step that deletes the family, so the access tokens it keeps stop at
+  once. A family ended by the cap on families writes nothing, and its access
+  tokens stay valid until they expire. If the revocations cannot be written the
+  family is kept, and the step is tried again. Access
+  tokens given before this version have no entry, so revoking their family does
+  not end them before they expire. Each rotation rewrites the whole of
+  `oauth_refresh_ids.json`, and every change of the store reads it whole first;
+  each entry is about 105 bytes, so a family at the bound adds about 6.7 KB to
+  every rotation of any family. A client that refreshes when its access token
+  expires keeps about one entry per family. This is a cost in time and disk
+  writes, not in correctness.
 
 The effect is a new session for every OAuth client of the server at the first
 start of this version, and not only for the ones that change account.
@@ -605,6 +625,53 @@ sealed envelopes; new writes are plaintext.
 - 0.12.0 cannot read sealed envelopes. After a downgrade those messages stay
   queued and skipped until the newer version runs again; nothing is
   deleted.
+
+## Mailbox sidecars
+
+A message in an IMAP mailbox keeps its state in files beside its `.eml`:
+`<id>.flags`, `<id>.uid`, `<id>.modseq` and `<id>.zone`. The mailbox keeps the
+counters `.uidnext` and `.modseqctr`, and the locks `.uid_lock` and
+`.modseq_lock`.
+
+- **Synced before the rename.** A flags sidecar is written under a staging
+  name, its content is synced, and only then is it renamed to its final name.
+  A sidecar renamed without a sync could be left empty by a power cut, and an
+  empty flags sidecar reads as a message without flags. The message stays in
+  the mailbox, and an empty or cut flags sidecar is logged once per message;
+  the messages remembered as logged are kept up to 4096.
+- **One sync per command.** A command that writes many sidecars or stamps
+  syncs the mailbox once, after its last write, and before it reports success.
+  On Linux that is one `syncfs` of the filesystem. Elsewhere the content of
+  each staged file is synced before its rename, and the directory is synced
+  once, except for the flags of a batch STORE, whose directory is not synced
+  there. APPEND, COPY, MOVE, delivery and the UID assignment of a scan work this
+  way. A STORE that names more than 16 messages stages every flags sidecar first
+  and syncs the mailbox once; a STORE of 16 messages or fewer syncs each sidecar.
+- **A mod-sequence for every new message.** Each path that adds a message to a
+  mailbox gives it the next mod-sequence of that mailbox, under the mailbox's
+  mod-sequence lock that the rename into place runs under: APPEND, delivery,
+  COPY and MOVE, JMAP import and create, and the restore from the archive. Two
+  new messages of one mailbox become visible in the order of their
+  mod-sequences, so a client that asks `CHANGEDSINCE` sees both. A message
+  stored before this change has no `.modseq` file and reads as mod-sequence 1,
+  as it did before.
+- **Failed UID writes are errors.** When the UID sidecar of a message, or the
+  counter, cannot be written, the scan that assigns it fails and no UID is
+  announced for that message. The next scan continues after the largest UID the
+  sidecars hold, so no UID is handed out twice. While the write keeps failing,
+  SELECT and STATUS on that mailbox fail, because the scan that opens it cannot
+  finish. APPEND still stores the message, and its reply has no APPENDUID code
+  when the mailbox cannot be opened. The messages themselves stay on disk.
+- **A STORE that fails after its stamps.** In a batch the mod-sequence of each
+  message is stamped before the flags are committed. When the commit fails the
+  STORE answers `NO [SERVERBUG]`, and the stamped messages keep the new
+  mod-sequence with their old flags. That only makes a client fetch them again.
+- **Staged leftovers.** A flags sidecar staged by a command that stopped before
+  its rename is removed when a later batch STORE opens on the mailbox, once it
+  is more than an hour old.
+- **Upgrade.** Nothing is converted. A mailbox written by an earlier version
+  reads as before until its first change. Its metadata index stays valid until
+  the first new message advances the mailbox counter.
 
 ## `epistle status`
 

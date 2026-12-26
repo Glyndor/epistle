@@ -19,8 +19,18 @@ use crate::storage::MessageCrypto;
 /// Which records to export.
 #[derive(Debug, Clone)]
 pub enum Selector {
-	/// One message, by its `Message-ID` (exact, as recorded).
-	MessageId(String),
+	/// One message of one account, by its `Message-ID` (exact, as recorded),
+	/// accepted between two days.
+	MessageId {
+		/// The `Message-ID`, exactly as recorded.
+		id: String,
+		/// The account that accepted the message.
+		account: String,
+		/// First day of acceptance.
+		from: Day,
+		/// Last day of acceptance.
+		to: Day,
+	},
 	/// Every message to one recipient accepted between two days.
 	Recipient {
 		/// The recipient address (case-insensitive).
@@ -42,6 +52,9 @@ pub struct Exported {
 	/// Days whose records could not be included because they are not
 	/// sealed yet.
 	pub unsealed: Vec<Day>,
+	/// Kept messages whose own retention has passed and whose bytes the sweep
+	/// has removed as designed: the bundle leaves them out and says so.
+	pub expired: Vec<Uuid>,
 }
 
 /// Outcomes can arrive up to the queue's give-up window after acceptance.
@@ -51,16 +64,20 @@ const OUTCOME_DAYS: i64 = 7;
 /// directory that must not exist yet and whose parent must. The directory is
 /// created by one call that fails when anything, a link included, is already
 /// there, so a path planted between a check and the creation is not followed.
+/// `now` is the time the export is made at: a kept message whose retention
+/// has passed by then is left out.
 pub fn export(
 	evidence_root: &Path,
 	crypto: &MessageCrypto,
 	selector: &Selector,
 	out: &Path,
+	now: u64,
 ) -> Result<Exported, BundleError> {
 	let days = Chain::open(evidence_root)?.days()?;
 	let (first, last) = match selector {
-		Selector::MessageId(_) => (days.first().copied(), days.last().copied()),
-		Selector::Recipient { from, to, .. } => (Some(*from), Some(Day(to.0 + OUTCOME_DAYS))),
+		Selector::MessageId { from, to, .. } | Selector::Recipient { from, to, .. } => {
+			(Some(*from), Some(Day(to.0 + OUTCOME_DAYS)))
+		}
 	};
 	let (Some(first), Some(last)) = (first, last) else {
 		return Err(BundleError::Refused("no evidence matches".into()));
@@ -136,11 +153,23 @@ pub fn export(
 		.filter(|(_, day)| written.contains(day))
 		.map(|(id, _)| *id)
 		.collect();
+	let today = Day::of_epoch(now);
 	for (id, day, days, digest) in kept
 		.into_iter()
 		.filter(|(_, day, _, _)| written.contains(day))
 	{
-		let stored = find_kept(evidence_root, id, day, days)?;
+		// The sweep removes a kept message's bytes once its own retention has
+		// passed, and the sweep may not have run yet: bytes still there go in,
+		// and bytes gone past their retention leave the message out, said so.
+		let Some(stored) = find_kept(evidence_root, id, day, days)? else {
+			if day.0 + i64::from(days) < today.0 {
+				done.expired.push(id);
+				continue;
+			}
+			return Err(BundleError::Refused(format!(
+				"the message {id} is recorded as kept and is not in the evidence directory"
+			)));
+		};
 		let bytes = if crate::storage::is_envelope(&stored) {
 			crypto
 				.decode_with_aad(&stored, id.as_bytes())
@@ -161,11 +190,15 @@ pub fn export(
 	Ok(done)
 }
 
-/// The bytes of the message kept for `id`: under the day of its record or,
-/// when the clock that kept it read the next or the previous one across
-/// midnight, under that. A message recorded as kept and not there stops the
-/// export: a bundle must not say less than the log does.
-fn find_kept(evidence_root: &Path, id: Uuid, day: Day, days: u32) -> Result<Vec<u8>, BundleError> {
+/// The bytes of the message kept for `id`, or `None` when they are not there:
+/// under the day of its record or, when the clock that kept it read the next
+/// or the previous one across midnight, under that.
+fn find_kept(
+	evidence_root: &Path,
+	id: Uuid,
+	day: Day,
+	days: u32,
+) -> Result<Option<Vec<u8>>, BundleError> {
 	for candidate in [day, Day(day.0 + 1), Day(day.0 - 1)] {
 		let path = evidence_root
 			.join(crate::evidence::service::MESSAGES_DIR)
@@ -173,14 +206,12 @@ fn find_kept(evidence_root: &Path, id: Uuid, day: Day, days: u32) -> Result<Vec<
 			.join(days.to_string())
 			.join(format!("{id}.eml"));
 		match crate::evidence::checkpoint::read_bounded(&path, super::MAX_FILE) {
-			Ok(Some(stored)) => return Ok(stored),
+			Ok(Some(stored)) => return Ok(Some(stored)),
 			Ok(None) => {}
 			Err(error) => return Err(error.into()),
 		}
 	}
-	Err(BundleError::Refused(format!(
-		"the message {id} is recorded as kept and is not in the evidence directory"
-	)))
+	Ok(None)
 }
 
 /// A small file of the evidence directory (a key, a signature, a statement):
@@ -243,8 +274,19 @@ fn scan_day(
 			continue;
 		};
 		let wanted = match (&record.entry, selector) {
-			(Entry::Accepted(accepted), Selector::MessageId(id)) => {
+			(
+				Entry::Accepted(accepted),
+				Selector::MessageId {
+					id,
+					account,
+					from,
+					to,
+				},
+			) => {
 				accepted.message_id.as_deref() == Some(id.as_str())
+					&& accepted.account == *account
+					&& day >= *from
+					&& day <= *to
 			}
 			(Entry::Accepted(accepted), Selector::Recipient { address, from, to }) => {
 				day >= *from

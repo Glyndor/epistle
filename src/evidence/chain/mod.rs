@@ -31,6 +31,12 @@ use super::timeref::TimeRef;
 /// The name of the directory holding the day files, under the evidence root.
 pub const CHAIN_DIR: &str = "chain";
 
+// How many times the day files of a chain were listed, on this thread.
+#[cfg(test)]
+thread_local! {
+	pub(crate) static DAYS_LISTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// A failure after the record may already be on disk: it was written, and
 /// what followed (the directory's sync, the head) failed, or the line could
 /// not be cut off after a failed write. Whoever holds something that goes
@@ -229,6 +235,12 @@ impl Chain {
 		Ok(work())
 	}
 
+	/// [`Chain::append_at`] for a caller inside [`Chain::locked`], which holds
+	/// the lock already: taking it again would wait for itself.
+	pub(crate) fn append_at_held(&self, time: u64, entry: Entry) -> std::io::Result<[u8; 32]> {
+		self.append_held(|| Ok(time), entry)
+	}
+
 	fn append_with(
 		&self,
 		clock: impl FnOnce() -> std::io::Result<u64>,
@@ -240,6 +252,15 @@ impl Chain {
 			.map_err(|_| std::io::Error::other("evidence chain lock poisoned"))?;
 		let lock = self.lock_file()?;
 		lock.lock()?;
+		self.append_held(clock, entry)
+	}
+
+	/// The append under the chain lock, which the caller holds.
+	fn append_held(
+		&self,
+		clock: impl FnOnce() -> std::io::Result<u64>,
+		entry: Entry,
+	) -> std::io::Result<[u8; 32]> {
 		let now = clock()?;
 		let last = self.last_position_before_append(Day::of_epoch(now))?;
 		// Times never go backwards in the chain: a clock behind the newest
@@ -272,7 +293,16 @@ impl Chain {
 		let created = !path.exists();
 		let mut file = append_file(&path)?;
 		let length = file.seek(SeekFrom::End(0))?;
-		self.write_line(&mut file, &line, length)?;
+		if let Err(error) = self.write_line(&mut file, &line, length) {
+			// A day file this call created goes with the failed record, when
+			// the cut left nothing of it behind: an empty file would close its
+			// day with no record ever confirmed in it.
+			if created && !Unconfirmed::is(&error) {
+				drop(file);
+				let _ = fs::remove_file(&path);
+			}
+			return Err(error);
+		}
 		// From here the record is durable: a failure says so.
 		if created {
 			File::open(&self.dir)
@@ -363,6 +393,8 @@ impl Chain {
 
 	/// Every day that has a file, oldest first.
 	pub fn days(&self) -> std::io::Result<Vec<Day>> {
+		#[cfg(test)]
+		DAYS_LISTED.with(|listed| listed.set(listed.get() + 1));
 		let mut days = Vec::new();
 		for entry in fs::read_dir(&self.dir)? {
 			let entry = entry?;
@@ -432,6 +464,15 @@ pub fn server_alive(evidence_root: &Path) -> bool {
 /// The file of `day` under the chain directory `dir`.
 pub fn day_file(dir: &Path, day: Day) -> PathBuf {
 	dir.join(format!("{}.jsonl", day.name()))
+}
+
+/// Whether `day` has a day file of no bytes and no checkpoint: a day that
+/// closed with no record ever confirmed in it. It holds nothing to verify,
+/// seal or purge, so the verification and the sealing pass over it.
+pub fn is_empty_unsealed(evidence_root: &Path, day: Day) -> bool {
+	let path = day_file(&evidence_root.join(CHAIN_DIR), day);
+	fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file() && meta.len() == 0)
+		&& !super::checkpoint::files(evidence_root, day).json.exists()
 }
 
 /// Create `dir` (and missing parents) owner-only.

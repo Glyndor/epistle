@@ -45,20 +45,27 @@ pub enum EvidenceCli {
 	///
 	/// Anyone can check the bundle without the server.
 	Export {
-		/// The message's `Message-ID`, exactly as sent (with the brackets).
+		/// The message's `Message-ID`, exactly as sent (with the brackets);
+		/// needs `--account`, `--from` and `--to`.
 		#[arg(
 			long,
 			required_unless_present = "recipient",
-			conflicts_with = "recipient"
+			conflicts_with = "recipient",
+			requires_all = ["account", "from", "to"]
 		)]
 		message_id: Option<String>,
+		/// The account that accepted the message, with `--message-id`.
+		#[arg(long)]
+		account: Option<String>,
 		/// A recipient address; needs `--from` and `--to`.
 		#[arg(long, requires_all = ["from", "to"])]
 		recipient: Option<String>,
-		/// First day of acceptance (`YYYY-MM-DD`), with `--recipient`.
+		/// First day of acceptance (`YYYY-MM-DD`), with `--recipient` or
+		/// `--message-id`.
 		#[arg(long, value_parser = parse_day)]
 		from: Option<Day>,
-		/// Last day of acceptance (`YYYY-MM-DD`), with `--recipient`.
+		/// Last day of acceptance (`YYYY-MM-DD`), with `--recipient` or
+		/// `--message-id`.
 		#[arg(long, value_parser = parse_day)]
 		to: Option<Day>,
 		/// The bundle directory to create; it must not exist.
@@ -355,6 +362,7 @@ pub(super) fn run(
 		EvidenceCli::Verify { from, to, json } => verify::verify(&root, from, to, now, json, out),
 		EvidenceCli::Export {
 			message_id,
+			account,
 			recipient,
 			from,
 			to,
@@ -366,14 +374,21 @@ pub(super) fn run(
 				Ok(crypto) => crypto,
 				Err(code) => return code,
 			};
-			let selector = match (message_id, recipient, from, to) {
-				(Some(id), _, _, _) => crate::evidence::bundle::Selector::MessageId(id),
-				(None, Some(address), Some(from), Some(to)) => {
+			let selector = match (message_id, account, recipient, from, to) {
+				(Some(id), Some(account), _, Some(from), Some(to)) => {
+					crate::evidence::bundle::Selector::MessageId {
+						id,
+						account,
+						from,
+						to,
+					}
+				}
+				(None, _, Some(address), Some(from), Some(to)) => {
 					crate::evidence::bundle::Selector::Recipient { address, from, to }
 				}
 				_ => {
 					return super::exit::refused(
-						"give --message-id, or --recipient with --from and --to",
+						"give --message-id with --account, --from and --to, or --recipient with --from and --to",
 					);
 				}
 			};
@@ -383,6 +398,7 @@ pub(super) fn run(
 				&selector,
 				&bundle,
 				(json, allow_unsealed),
+				now,
 				out,
 			)
 		}

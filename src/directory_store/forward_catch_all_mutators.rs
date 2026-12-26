@@ -93,6 +93,8 @@ impl AccountStore {
 	/// * a domain another account (static or dynamic) already catches. The
 	///   directory keeps one catch-all account per domain, so a second one
 	///   would silently take the domain from the first;
+	/// * a domain that `domains.toml` no longer hosts on disk, a removal
+	///   the running snapshot has not seen yet;
 	/// * a duplicate domain.
 	///
 	/// The domain is stored lowercase, as the directory compares it.
@@ -124,7 +126,12 @@ impl AccountStore {
 				owner.name
 			)));
 		}
-		self.mutate_store(|state| {
+		self.mutate_store_hosted(|state| {
+			if !self.hosts_on_disk(&domain_lower)? {
+				return Err(StoreError::Invalid(
+					crate::util::address_reason::not_handled(&domain_lower),
+				));
+			}
 			if let Some(owner) = state
 				.accounts
 				.iter()

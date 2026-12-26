@@ -39,7 +39,7 @@ impl SplitDelivery {
 					.forward_sender(&message.reverse_path, domain_of(&redirect.delivered_to)),
 				recipients: vec![redirect.to],
 				data,
-				require_tls: false,
+				require_tls: message.require_tls,
 				mailbox: None,
 				tlsrpt_verified: false,
 				sender_verified: false,
@@ -101,8 +101,8 @@ impl SplitDelivery {
 			self.identification.system_auto_submitted,
 			self.identification.system_auto_response_suppress,
 		) {
-			Some(report) => self.store_outbound(
-				&report,
+			Some(report) => self.store_report(
+				report,
 				crate::webhook::single_domain([forwarder]).as_deref(),
 			),
 			None => Ok(()),
@@ -150,8 +150,8 @@ impl SplitDelivery {
 			self.identification.system_auto_submitted,
 			self.identification.system_auto_response_suppress,
 		) {
-			Some(bounce) => self.store_outbound(
-				&bounce,
+			Some(bounce) => self.store_report(
+				bounce,
 				crate::webhook::single_domain(looped.iter().map(String::as_str)).as_deref(),
 			),
 			None => Ok(()),

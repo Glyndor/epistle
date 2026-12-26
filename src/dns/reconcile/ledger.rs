@@ -56,10 +56,23 @@ impl Ledger {
 		self.entries.iter().any(|e| same_record(&e.record, record))
 	}
 
+	/// Note that `record` is about to be written at `at`. The entries in its
+	/// slot stay: the value it replaces is still epistle's until the write is
+	/// confirmed, so a run that ends before the answer finds the update still
+	/// to be made.
+	pub fn intend(&mut self, record: &DnsRecord, at: u64) {
+		self.entries.retain(|e| !same_record(&e.record, record));
+		self.push(record, None, at);
+	}
+
 	/// Note that `record` was written at `at`. It takes the place of the
 	/// entry in the same slot, the value it replaced.
 	pub fn remember(&mut self, record: &DnsRecord, identity: Option<String>, at: u64) {
 		self.entries.retain(|e| !same_slot(&e.record, record));
+		self.push(record, identity, at);
+	}
+
+	fn push(&mut self, record: &DnsRecord, identity: Option<String>, at: u64) {
 		self.entries.push(LedgerEntry {
 			record: record.clone(),
 			identity,

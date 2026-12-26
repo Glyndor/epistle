@@ -64,14 +64,24 @@ pub(in crate::cli::init) struct ComposeFile {
 }
 
 impl ComposeFile {
+	/// `key_envs` names the variables the `[dns]` entries read their secret and
+	/// consumer keys from, which the services that hold the credential forward.
 	pub(in crate::cli::init) fn build(
 		answers: &Answers,
 		published_ports: Vec<String>,
 		database: bool,
 		listeners: &[Listener],
+		key_envs: &[String],
 	) -> Self {
 		let nofile = super::services::mail_nofile(super::services::host_hard_nofile());
-		Self::build_with_nofile(answers, published_ports, database, nofile, listeners)
+		Self::build_with_nofile(
+			answers,
+			published_ports,
+			database,
+			nofile,
+			listeners,
+			key_envs,
+		)
 	}
 
 	/// [`Self::build`] asking for `nofile` open files in the `mail` service.
@@ -81,17 +91,18 @@ impl ComposeFile {
 		database: bool,
 		nofile: Option<u64>,
 		listeners: &[Listener],
+		key_envs: &[String],
 	) -> Self {
 		let image = resolve_image(answers.image.as_deref());
 		let mut services = BTreeMap::new();
 		services.insert(
 			"mail".to_string(),
-			ComposeService::new_mail(&image, answers, database, published_ports, nofile),
+			ComposeService::new_mail(&image, answers, database, published_ports, nofile, key_envs),
 		);
 		if answers.services.certs {
 			services.insert(
 				"certs".to_string(),
-				ComposeService::new_certs(&image, answers),
+				ComposeService::new_certs(&image, answers, key_envs),
 			);
 		}
 		// Off only when the answers or the host's memory said so.

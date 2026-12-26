@@ -97,6 +97,41 @@ enum Specificity {
 }
 
 impl Transport {
+	/// Clear the relay fields of a `direct` or `fail` rule, which only a
+	/// `relay` uses, and return the names of those that were set.
+	pub(crate) fn clear_relay_fields(&mut self) -> Vec<&'static str> {
+		if self.kind == TransportKind::Relay {
+			return Vec::new();
+		}
+		let mut set = Vec::new();
+		if self.host.take().is_some() {
+			set.push("host");
+		}
+		if self.port.take().is_some() {
+			set.push("port");
+		}
+		if std::mem::take(&mut self.starttls) {
+			set.push("starttls");
+		}
+		if self.username.take().is_some() {
+			set.push("username");
+		}
+		if self.password.take().is_some() {
+			set.push("password");
+		}
+		if self.socks_proxy.take().is_some() {
+			set.push("socks_proxy");
+		}
+		set
+	}
+
+	/// Drop the domain of a rule that matches by account and by domain, and
+	/// return it: the matcher reads the account alone.
+	pub(crate) fn clear_redundant_domain(&mut self) -> Option<String> {
+		self.account.as_ref()?;
+		self.domain.take()
+	}
+
 	/// How specifically this rule matches the given sender account and
 	/// recipient domain, or `None` if it does not match.
 	fn specificity(
@@ -118,14 +153,21 @@ impl Transport {
 		Some(Specificity::Any)
 	}
 
-	/// Validate a `relay` rule has a host and port, and that AUTH is only used
-	/// over STARTTLS (credentials never cross plaintext). Other kinds ignore the
-	/// relay fields.
+	/// Validate the fields of a rule belong together: a rule matches by account
+	/// or by domain, not both; a `relay` rule has a host and port, and AUTH is
+	/// only used over STARTTLS (credentials never cross plaintext); and the
+	/// relay fields appear only on a `relay` rule.
 	pub fn validate(&self) -> Result<(), String> {
 		if !self.enabled && self.kind != TransportKind::Relay {
 			return Err(
 				"only a relay transport can be switched off with enabled = false; \
 				 remove a fail or direct rule instead"
+					.into(),
+			);
+		}
+		if self.account.is_some() && self.domain.is_some() {
+			return Err(
+				"a transport rule matches by account or by domain, not both: remove one of them"
 					.into(),
 			);
 		}
@@ -135,6 +177,26 @@ impl Transport {
 			}
 			if self.username.is_some() && !self.starttls {
 				return Err("relay AUTH requires starttls (no plaintext credentials)".into());
+			}
+		} else {
+			let set: Vec<&str> = [
+				("host", self.host.is_some()),
+				("port", self.port.is_some()),
+				("starttls", self.starttls),
+				("username", self.username.is_some()),
+				("password", self.password.is_some()),
+				("socks_proxy", self.socks_proxy.is_some()),
+			]
+			.into_iter()
+			.filter(|(_, set)| *set)
+			.map(|(field, _)| field)
+			.collect();
+			if !set.is_empty() {
+				return Err(format!(
+					"{} set on a rule that is not a relay: only `kind = \"relay\"` takes them; \
+					 set the kind or remove them",
+					set.join(", ")
+				));
 			}
 		}
 		Ok(())

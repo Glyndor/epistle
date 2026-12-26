@@ -44,6 +44,9 @@ pub enum FetchItem {
 
 use super::*;
 
+/// Most distinct data items one FETCH may name.
+pub(crate) const MAX_FETCH_ITEMS: usize = 256;
+
 pub(super) fn parse_fetch(tag: &str, args: &str, uid: bool) -> Result<Command, ParseError> {
 	let bad = || ParseError::BadArguments(tag.to_string());
 	let (sequence_text, items_text) = args.split_once(' ').ok_or_else(bad)?;
@@ -104,6 +107,19 @@ pub(super) fn parse_fetch(tag: &str, args: &str, uid: bool) -> Result<Command, P
 			)),
 		}
 	}
+	// An item named twice is answered once, and a FETCH answers at most
+	// `MAX_FETCH_ITEMS` distinct items, so one command cannot make the server
+	// render a message more times than that.
+	let mut distinct = Vec::new();
+	for item in items {
+		if !distinct.contains(&item) {
+			distinct.push(item);
+		}
+	}
+	if distinct.len() > MAX_FETCH_ITEMS {
+		return Err(bad());
+	}
+	let mut items = distinct;
 	if items.is_empty() {
 		return Err(bad());
 	}

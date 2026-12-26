@@ -15,7 +15,7 @@ fn mox_out(source: &Path, out: &Path) -> Vec<OsString> {
 }
 
 #[test]
-fn the_password_list_moves_to_the_requested_path_only_on_success() {
+fn the_password_list_moves_to_the_requested_path_on_success_and_on_failure() {
 	for success in [true, false] {
 		let (home, source, out) = (
 			tempfile::tempdir().unwrap(),
@@ -31,30 +31,44 @@ fn the_password_list_moves_to_the_requested_path_only_on_success() {
 			"the run writes into the staging directory"
 		);
 		assert!(!requested.exists(), "nothing is written before the run");
-		// The delegated run writes the list.
+		// The delegated run writes the list, and then succeeds or fails after the
+		// accounts it names were created.
 		write(&staged, "bob\tpassword\n", 0o600);
 		stage.finish(success).unwrap();
 		assert!(
 			entries(home.path()).is_empty(),
 			"the staging directory goes either way"
 		);
-		if success {
-			assert_eq!(fs::read_to_string(&requested).unwrap(), "bob\tpassword\n");
-			assert_eq!(mode(&requested), 0o600);
-			let owner = fs::metadata(&requested).unwrap().uid();
-			// SAFETY: geteuid takes no arguments and cannot fail.
-			assert_eq!(
-				owner,
-				unsafe { libc::geteuid() },
-				"owned by the root parent"
-			);
-		} else {
-			assert!(
-				!requested.exists(),
-				"a failed run leaves nothing at the path"
-			);
-		}
+		assert_eq!(
+			fs::read_to_string(&requested).unwrap(),
+			"bob\tpassword\n",
+			"success {success}"
+		);
+		assert_eq!(mode(&requested), 0o600);
+		let owner = fs::metadata(&requested).unwrap().uid();
+		// SAFETY: geteuid takes no arguments and cannot fail.
+		assert_eq!(
+			owner,
+			unsafe { libc::geteuid() },
+			"owned by the root parent"
+		);
 	}
+}
+
+#[test]
+fn a_failed_run_that_wrote_no_list_leaves_nothing_at_the_path() {
+	let (home, source, out) = (
+		tempfile::tempdir().unwrap(),
+		tempfile::tempdir().unwrap(),
+		tempfile::tempdir().unwrap(),
+	);
+	let requested = out.path().join("passwords.txt");
+	let line = mox_out(source.path(), &requested);
+	let stage = Stage::prepare(&line, home.path(), me(), &Owner::default().chown()).unwrap();
+	// The run failed before it wrote the list.
+	stage.finish(false).unwrap();
+	assert!(!requested.exists());
+	assert!(entries(home.path()).is_empty());
 }
 
 #[test]

@@ -95,6 +95,7 @@ pub(super) fn build(config: &Config, inputs: Inputs<'_>) -> std::io::Result<crat
 		crate::storage::FsSpool::open_with_crypto(&config.data_dir, crypto.clone())?,
 	)
 	.with_delivery_log_days(config.delivery_log_days())
+	.with_deleted_retention_days(super::tasks::retention_days(config))
 	.with_webhook(webhook.clone())
 	.with_disabled_domains(config.disabled_domains.clone())
 	.with_domain_catalog(crate::domain::catalog::Catalog::from_config(config))
@@ -138,6 +139,26 @@ pub(super) fn build(config: &Config, inputs: Inputs<'_>) -> std::io::Result<crat
 		state = state.with_authz(authz);
 	}
 	Ok(state)
+}
+
+/// Mail stored before threads were saved gets them now, beside delivery. Called
+/// once the privileges are dropped, so the files it creates belong to the
+/// service user and the server can take their locks and append to them. The
+/// pass ends between two messages once `stop` is set; the caller keeps the
+/// handle and joins it at shutdown.
+pub(super) fn spawn_threads_upgrade(
+	config: &Config,
+	account_store: &Arc<crate::directory_store::AccountStore>,
+	crypto: &crate::storage::MessageCrypto,
+	stop: &Arc<std::sync::atomic::AtomicBool>,
+) -> std::thread::JoinHandle<()> {
+	let accounts: Vec<String> = account_store
+		.account_views()
+		.into_iter()
+		.map(|(name, _, _)| name)
+		.collect();
+	let (data_dir, key, stop) = (config.data_dir.clone(), crypto.clone(), Arc::clone(stop));
+	std::thread::spawn(move || crate::imap::threads::upgrade(&data_dir, &accounts, &key, &stop))
 }
 
 /// Warn about each `[api] admins` entry that no account can be called. The

@@ -409,3 +409,61 @@ fn an_empty_inbox_opens_under_a_data_dir_that_does_not_exist_yet() {
 	assert!(snapshot.is_empty());
 	assert!(!absent.exists(), "opening must not create anything");
 }
+
+#[test]
+fn a_message_delivered_to_the_inbox_is_held() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	assert!(!holds_messages(dir.path(), "alice", "INBOX").expect("holds"));
+	deliver(dir.path(), "alice", b"Subject: x\r\n\r\nbody\r\n");
+	assert!(holds_messages(dir.path(), "alice", "INBOX").expect("holds"));
+	assert!(holds_messages(dir.path(), "alice", "inbox").expect("holds"));
+}
+
+#[test]
+fn an_encrypted_message_is_found_by_its_message_id_only_with_its_key() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let key = crate::test_support::fixtures::bytes::<32>();
+	let crypto = MessageCrypto::for_test(&key);
+	let body = b"Message-ID: <a@x>\r\nSubject: s\r\n\r\nbody\r\n";
+	append(dir.path(), "alice", "INBOX", &[], body, &crypto).expect("append");
+	let other = MessageCrypto::for_test(&[9u8; 32]);
+	let lookup = |crypto: &MessageCrypto| {
+		lookup_message_id_in_mailbox(dir.path(), "alice", "INBOX", "<a@x>", crypto).expect("lookup")
+	};
+	assert!(
+		lookup(&crypto).is_some(),
+		"the message is found with its key"
+	);
+	assert_eq!(lookup(&other), None, "a wrong key opens nothing");
+	assert_eq!(lookup(&MessageCrypto::disabled()), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_folders_directory_is_listed_as_an_error_and_a_missing_one_is_not() {
+	use std::os::unix::fs::PermissionsExt;
+	let dir = tempfile::tempdir().expect("tempdir");
+	let missing = list_checked(dir.path(), "alice");
+	assert_eq!(missing.names, vec!["INBOX".to_string()]);
+	assert!(
+		missing.error.is_none(),
+		"a missing folders directory is no error"
+	);
+	let folders = dir.path().join("accounts").join("alice").join("folders");
+	std::fs::create_dir_all(&folders).expect("folders");
+	std::fs::set_permissions(&folders, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+	if std::fs::read_dir(&folders).is_ok() {
+		// Running as root: the mode does not refuse the read.
+		std::fs::set_permissions(&folders, std::fs::Permissions::from_mode(0o755))
+			.expect("restore");
+		return;
+	}
+	let listing = list_checked(dir.path(), "alice");
+	std::fs::set_permissions(&folders, std::fs::Permissions::from_mode(0o755)).expect("restore");
+	assert_eq!(listing.names, vec!["INBOX".to_string()]);
+	assert!(listing.links.is_empty());
+	assert_eq!(
+		listing.error.map(|error| error.kind()),
+		Some(std::io::ErrorKind::PermissionDenied)
+	);
+}

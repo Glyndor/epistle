@@ -85,6 +85,10 @@ pub struct Principal {
 	/// The identifier the account held when the key was made, for a key bound
 	/// to an account that had one. `None` otherwise.
 	account_id: Option<crate::directory_store::AccountId>,
+	/// The peer the request came from, when the listener reports it. It is set
+	/// for every principal of a request, the configured token included, so that
+	/// an audit line can name the client address.
+	client_ip: Option<std::net::IpAddr>,
 }
 
 impl std::fmt::Debug for Principal {
@@ -133,6 +137,7 @@ impl Principal {
 			expires_at: None,
 			configured: false,
 			account_id: None,
+			client_ip: None,
 		}
 	}
 	/// The reach of the configured static token: every scope, every account,
@@ -149,6 +154,7 @@ impl Principal {
 			expires_at: None,
 			configured: true,
 			account_id: None,
+			client_ip: None,
 		}
 	}
 
@@ -166,6 +172,7 @@ impl Principal {
 			expires_at: None,
 			configured: false,
 			account_id: None,
+			client_ip: None,
 		}
 	}
 
@@ -201,6 +208,7 @@ impl Principal {
 			expires_at: key.expires_at,
 			configured: false,
 			account_id: key.account_id,
+			client_ip: None,
 		}
 	}
 
@@ -219,13 +227,18 @@ impl Principal {
 		// resolution, so that one made after a request's body has arrived is
 		// held to what the middleware asked: a route such a key may use, and
 		// an account that is still there to act on.
-		if principal.bound_account().is_some()
+		let principal = if principal.bound_account().is_some()
 			&& !(auth.account_scoped
 				&& crate::api::account_bound::bound_account_is_live(state, &principal))
 		{
-			return Principal::unreachable(principal.credential);
+			Principal::unreachable(principal.credential)
+		} else {
+			principal
+		};
+		Principal {
+			client_ip: auth.client_ip,
+			..principal
 		}
-		principal
 	}
 
 	/// The key of `auth` as it is now, without the restrictions that depend on
@@ -314,6 +327,12 @@ impl Principal {
 	/// The label of the key this principal came from, for an audit line.
 	pub fn key_label(&self) -> Option<&str> {
 		self.label.as_deref()
+	}
+
+	/// The peer address the request came from, when the listener reported it:
+	/// what an audit line names as the client address.
+	pub fn client_ip(&self) -> Option<std::net::IpAddr> {
+		self.client_ip
 	}
 
 	/// The domains the credential is confined to, lowercased, or `None` when

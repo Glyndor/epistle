@@ -203,3 +203,103 @@ fn a_class_is_bound_to_the_new_credential_not_to_its_label() {
 		Some(crate::evidence::MailClass::Transactional)
 	);
 }
+
+#[test]
+fn a_class_follows_an_app_password_rotated_to_its_new_hash() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	seed_dynamic_account(dir.path(), "alice", "alice@example.org");
+	let config = config(dir.path());
+	let created = create(
+		&config,
+		"alice",
+		"notices",
+		None,
+		None,
+		None,
+		Some(crate::evidence::MailClass::Transactional),
+		false,
+		&mut Vec::new(),
+	);
+	assert_eq!(created, ExitCode::SUCCESS);
+	let before = AppPasswordStore::open(dir.path())
+		.expect("store")
+		.for_account("alice")[0]
+		.hash
+		.clone();
+	let rotated = crate::cli::app::passwords::rotate(
+		&config,
+		("alice", "notices"),
+		(true, false),
+		false,
+		&mut Vec::new(),
+	);
+	assert_eq!(rotated, ExitCode::SUCCESS);
+	let after = AppPasswordStore::open(dir.path())
+		.expect("store")
+		.for_account("alice")[0]
+		.hash
+		.clone();
+	assert_ne!(after, before);
+	let credentials = crate::evidence::bindings::load(dir.path())
+		.expect("bindings")
+		.credentials;
+	assert_eq!(
+		credentials.get(&crate::evidence::bindings::app_password_key(&after)),
+		Some(&crate::evidence::MailClass::Transactional),
+		"the class did not follow the app password to its new hash"
+	);
+	assert!(
+		!credentials.contains_key(&crate::evidence::bindings::app_password_key(&before)),
+		"the binding of the old hash was kept"
+	);
+}
+
+#[test]
+fn a_failed_rotation_leaves_no_class_bound_to_a_hash_that_was_not_stored() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	seed_dynamic_account(dir.path(), "alice", "alice@example.org");
+	let config = config(dir.path());
+	let created = create(
+		&config,
+		"alice",
+		"notices",
+		None,
+		None,
+		None,
+		Some(crate::evidence::MailClass::Transactional),
+		false,
+		&mut Vec::new(),
+	);
+	assert_eq!(created, ExitCode::SUCCESS);
+	let before = AppPasswordStore::open(dir.path())
+		.expect("store")
+		.for_account("alice")[0]
+		.hash
+		.clone();
+	// The store writes under a lock file beside it. A directory in the lock's
+	// place makes the store's write fail after the new binding was written.
+	let lock = dir.path().join(".app_passwords.toml.lock");
+	std::fs::remove_file(&lock).expect("the lock file of the create");
+	std::fs::create_dir(&lock).expect("a directory in the lock's place");
+	let rotated = crate::cli::app::passwords::rotate(
+		&config,
+		("alice", "notices"),
+		(true, false),
+		false,
+		&mut Vec::new(),
+	);
+	assert_ne!(rotated, ExitCode::SUCCESS);
+	let credentials = crate::evidence::bindings::load(dir.path())
+		.expect("bindings")
+		.credentials;
+	assert_eq!(
+		credentials.len(),
+		1,
+		"a binding was left for a hash that was never stored"
+	);
+	assert_eq!(
+		credentials.get(&crate::evidence::bindings::app_password_key(&before)),
+		Some(&crate::evidence::MailClass::Transactional),
+		"the class of the stored credential was dropped"
+	);
+}

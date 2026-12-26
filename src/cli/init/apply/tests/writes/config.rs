@@ -182,7 +182,7 @@ fn apply_preserves_unknown_top_level_keys() {
 		 dnsbl_url_zones = []\n\
 		 first_time_sender_delay_secs = 0\n\
 		 masked_addresses_max = 0\n\
-		 srs_secret = \"keep-me\"\n",
+		 srs_secret = \"keep-me-0123456789abcdef\"\n",
 		data_dir.display(),
 	);
 	std::fs::write(&config_path, existing).expect("write existing config");
@@ -199,7 +199,7 @@ fn apply_preserves_unknown_top_level_keys() {
 	assert!(outcome.error.is_none(), "apply failed: {:?}", outcome.error);
 	drop(outcome);
 	let merged = std::fs::read_to_string(&config_path).expect("read merged");
-	// The merged file carries the inline `srs_secret = "keep-me"`
+	// The merged file carries the inline `srs_secret = "keep-me-0123456789abcdef"`
 	// fixture. A panic that interpolated the full file would
 	// dump the SRS secret into the CI log; a boolean captures
 	// the contract without echoing the file.

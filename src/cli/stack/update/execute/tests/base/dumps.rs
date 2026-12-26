@@ -135,3 +135,25 @@ fn dumps_that_cannot_be_removed_do_not_fail_a_verified_update() {
 		host.logged
 	);
 }
+
+#[test]
+fn a_retried_update_reuses_the_dump_of_its_first_attempt() {
+	let mut host = Fake {
+		database: true,
+		fail: Some("healthy"),
+		..Fake::default()
+	};
+	execute(&mut host, &plan(true)).expect_err("mail never got healthy");
+	host.fail = None;
+	execute(&mut host, &plan(true)).unwrap();
+	let count = |name: &str| host.calls.iter().filter(|call| *call == name).count();
+	assert_eq!(count("dump"), 1, "{:?}", host.calls);
+	assert_eq!(count("keep"), 1, "{:?}", host.calls);
+	assert!(
+		host.logged
+			.iter()
+			.any(|line| line.starts_with("database dumped to ") && line.contains("pre-0.12.0-")),
+		"{:?}",
+		host.logged
+	);
+}

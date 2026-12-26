@@ -104,3 +104,49 @@ fn a_signature_with_a_hostile_number_of_tags_is_refused_early() {
 	let error = parse(&format!("{SAMPLE}; {tags}")).expect_err("too many tags");
 	assert_eq!(error.0, "too many tags");
 }
+
+#[test]
+fn a_domain_or_selector_that_is_not_a_host_name_is_refused() {
+	let long = "a".repeat(260);
+	for value in [
+		"v=1; a=rsa-sha256; d=x.example(; s=sel; h=from; bh=aGFzaA==; b=c2ln".to_string(),
+		"v=1; a=rsa-sha256; d=a..example; s=sel; h=from; bh=aGFzaA==; b=c2ln".to_string(),
+		format!("v=1; a=rsa-sha256; d={long}.example; s=sel; h=from; bh=aGFzaA==; b=c2ln"),
+		"v=1; a=rsa-sha256; d=example.org; s=sel(; h=from; bh=aGFzaA==; b=c2ln".to_string(),
+	] {
+		assert!(parse(&value).is_err(), "{value}");
+	}
+}
+
+#[test]
+fn strip_b_keeps_the_bytes_up_to_the_equals_sign_of_the_b_tag() {
+	assert_eq!(strip_b(" v=1; bh=AB=; b=C2ln"), " v=1; bh=AB=; b=");
+	assert_eq!(strip_b(" v=1;\r\n\tb\r\n\t=C2ln"), " v=1;\r\n\tb\r\n\t=");
+	assert_eq!(strip_b(" v=1; b =C2ln"), " v=1; b =");
+	assert_eq!(strip_b(" v=1; x=b=y"), " v=1; x=b=y");
+}
+
+#[test]
+fn a_selector_or_domain_may_carry_an_underscore() {
+	for (domain, selector) in [
+		("example.com", "mail_2024"),
+		("ex_ample.com", "_s"),
+		("example.com", "a_b_c"),
+	] {
+		let value =
+			format!("v=1; a=rsa-sha256; d={domain}; s={selector}; h=from; bh=aGFzaA==; b=c2ln");
+		let signature = parse(&value).expect("underscore is a valid DNS label character");
+		assert_eq!(signature.domain, domain);
+		assert_eq!(signature.selector, selector);
+	}
+	for (domain, selector) in [
+		("example.com", "mail_2024;x"),
+		("exa(mple.com", "sel"),
+		("example.com", "sel("),
+		("ex\u{e9}ample.com", "sel"),
+	] {
+		let value =
+			format!("v=1; a=rsa-sha256; d={domain}; s={selector}; h=from; bh=aGFzaA==; b=c2ln");
+		assert!(parse(&value).is_err(), "{value}");
+	}
+}

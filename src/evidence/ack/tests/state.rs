@@ -1,9 +1,11 @@
-//! An acknowledgement covers the day as the operator saw it, and nothing the
-//! day is rewritten to afterwards.
+//! An acknowledgement covers the day as the operator saw it: a rewrite of the
+//! lines before it brings the break back, and so does a change of the seal of
+//! a day the operator saw sealed.
 
-use crate::evidence::ack::{Operator, acknowledge_at};
+use crate::evidence::ack::{Operator, acknowledge_at, is_acknowledged};
 use crate::evidence::audit::tests::base::{DAY, Fixture};
 use crate::evidence::chain::Chain;
+use crate::evidence::checkpoint::files;
 use crate::evidence::day::Day;
 use crate::evidence::record::{Entry, Record, sha256, to_hex};
 use crate::evidence::test_support::{accepted, at};
@@ -60,6 +62,29 @@ fn the_seal_of_an_acknowledged_day_is_still_checked() {
 		next.to_string().contains("Merkle root does not match"),
 		"the seal was not looked at: {next}"
 	);
+}
+
+#[test]
+fn an_acknowledgement_of_a_sealed_day_stops_covering_it_once_its_seal_changes() {
+	let fixture = Fixture::new();
+	edit(&fixture, 1, "Notice 1", "Notice X");
+	let first = fixture.verify().first_break.expect("a break");
+	acknowledge_at(
+		fixture.root(),
+		&fixture.key,
+		&first,
+		"restored from backup",
+		&operator(),
+		at(DAY + 3, 13),
+	)
+	.expect("acknowledge");
+	assert!(is_acknowledged(fixture.root(), &first));
+	// The seal of the day is changed after the operator looked at it.
+	let paths = files(fixture.root(), Day(DAY + 1));
+	let mut json = std::fs::read(&paths.json).expect("json");
+	json.push(b' ');
+	std::fs::write(&paths.json, json).expect("write");
+	assert!(!is_acknowledged(fixture.root(), &first));
 }
 
 #[test]
@@ -142,5 +167,65 @@ fn lines_rewritten_after_an_acknowledgement_in_the_same_day_bring_the_break_back
 	assert!(
 		fixture.verify().first_break.is_some(),
 		"a rewrite after the acknowledgement was covered by it"
+	);
+}
+
+/// The day listings one verification makes with `breaks` acknowledged breaks:
+/// each break is a token that does not verify, acknowledged in turn.
+fn listings_of_a_verification_with(breaks: u64) -> usize {
+	let fixture = Fixture::new();
+	for offset in 0..breaks {
+		let path = crate::evidence::checkpoint::files(fixture.root(), Day(DAY + offset as i64)).tsr;
+		std::fs::write(path, b"not a token").expect("token");
+	}
+	for offset in 0..breaks {
+		let at_break = fixture.verify().first_break.expect("a break");
+		acknowledge_at(
+			fixture.root(),
+			&fixture.key,
+			&at_break,
+			"token lost in a disk failure",
+			&operator(),
+			at(DAY + 3, 13 + offset),
+		)
+		.expect("acknowledge");
+	}
+	let before = crate::evidence::chain::DAYS_LISTED.with(std::cell::Cell::get);
+	let report = fixture.verify();
+	assert_eq!(
+		report.acknowledged.len(),
+		breaks as usize,
+		"{:?}",
+		report.first_break
+	);
+	crate::evidence::chain::DAYS_LISTED.with(std::cell::Cell::get) - before
+}
+
+#[test]
+fn the_acknowledgements_are_read_once_per_verification() {
+	// Three acknowledged breaks list the days no more often than one does.
+	assert_eq!(
+		listings_of_a_verification_with(1),
+		listings_of_a_verification_with(3)
+	);
+}
+
+#[test]
+fn a_line_before_the_acknowledged_break_edited_later_brings_the_break_back() {
+	let fixture = Fixture::new();
+	let chain = Chain::open(fixture.root()).expect("chain");
+	for (n, hour) in [(7, 1), (8, 2), (9, 3)] {
+		chain
+			.append_at(at(DAY + 3, hour), accepted(n))
+			.expect("record");
+	}
+	edit(&fixture, 3, "Notice 7", "Notice X");
+	accept(&fixture, 13);
+	assert_eq!(fixture.verify().first_break, None);
+	// The line before the break is changed in place, with no checkpoint on the day.
+	edit(&fixture, 3, "Notice X", "Notice Y");
+	assert!(
+		fixture.verify().first_break.is_some(),
+		"an edit before the acknowledgement was covered by it"
 	);
 }

@@ -70,14 +70,15 @@ fn the_record_that_fits_the_signature_is_the_one_picked() {
 		"v=DKIM1; k=rsa; p=AAAA".to_string(),
 		format!("v=DKIM1; k=ed25519; p={ED}"),
 	];
-	let picked = select(&texts, Algorithm::Ed25519Sha256).expect("ed25519 record");
+	let picked =
+		select_for(&texts, Algorithm::Ed25519Sha256, Service::Mail).expect("ed25519 record");
 	assert_eq!(picked.key_type, KeyType::Ed25519);
 }
 
 #[test]
 fn no_record_fitting_the_signature_means_no_key() {
 	let texts = vec![format!("v=DKIM1; k=ed25519; p={ED}")];
-	assert!(select(&texts, Algorithm::RsaSha256).is_none());
+	assert!(select_for(&texts, Algorithm::RsaSha256, Service::Mail).is_none());
 }
 
 #[test]

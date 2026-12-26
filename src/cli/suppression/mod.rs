@@ -280,7 +280,7 @@ fn tenant(config: &Config, action: TenantCli, out: &mut impl std::io::Write) -> 
 			address,
 			json,
 		} => match list.remove_for_tenant(&tenant, &address) {
-			Ok(()) => {
+			Ok(_) => {
 				let mut report = super::json_out::Report::new(out, json);
 				report.line(format_args!("removed {address} for tenant {tenant}"));
 				let fields = serde_json::json!({ "address": address, "tenant": tenant });
@@ -371,7 +371,7 @@ pub(super) fn remove(
 		None => list.remove(address),
 	};
 	match result {
-		Ok(()) => {
+		Ok(_) => {
 			let mut report = super::json_out::Report::new(out, json);
 			report.line(format_args!("removed {address}"));
 			let fields = serde_json::json!({ "address": address, "account": account });

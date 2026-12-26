@@ -24,6 +24,27 @@ fn id_hash(id: &str) -> String {
 	crate::api::api_keys::sha256_hash(id)
 }
 
+/// Mark each of `revoked`, given as the key a token is kept under and its
+/// expiry, as revoked until that expiry, in one locked write. Entries that
+/// expired by `now` are dropped from the file.
+pub(super) fn record(dir: &Path, revoked: &[(String, u64)], now: u64) -> std::io::Result<()> {
+	crate::storage::locked::edit(
+		&dir.join(FILE),
+		|text| serde_json::from_str::<Revocations>(text).map_err(std::io::Error::other),
+		|store| serde_json::to_string(store).map_err(std::io::Error::other),
+		Revocations::default,
+		|store| -> std::io::Result<()> {
+			store.revoked.retain(|_, expiry| *expiry > now);
+			for (key, expiry) in revoked {
+				store.revoked.insert(key.clone(), *expiry);
+			}
+			Ok(())
+		},
+	)
+	.map(|_| ())
+	.map_err(|error| std::io::Error::other(format!("{error:?}")))
+}
+
 pub(super) fn is_live(dir: &Path, id: &str, now: u64) -> bool {
 	// The file is a fixed name under the data dir; resolving it keeps it inside
 	// that directory even when a link sits at the name.
@@ -80,18 +101,7 @@ pub(super) async fn revoke(
 	) else {
 		return StatusCode::OK.into_response();
 	};
-	let result = crate::storage::locked::edit(
-		&state.data_dir().join(FILE),
-		|text| serde_json::from_str::<Revocations>(text).map_err(std::io::Error::other),
-		|store| serde_json::to_string(store).map_err(std::io::Error::other),
-		Revocations::default,
-		|store| -> std::io::Result<()> {
-			store.revoked.retain(|_, expiry| *expiry > now);
-			store.revoked.insert(id_hash(id), expiry);
-			Ok(())
-		},
-	);
-	if result.is_err() {
+	if record(state.data_dir(), &[(id_hash(id), expiry)], now).is_err() {
 		return (
 			StatusCode::SERVICE_UNAVAILABLE,
 			axum::Json(serde_json::json!({"error": "temporarily_unavailable"})),

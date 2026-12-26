@@ -12,7 +12,7 @@ mod submission;
 #[cfg(test)]
 use std::time::SystemTime;
 
-pub(crate) use auth_results::{format_auth_results, spf_domain};
+pub(crate) use auth_results::{format_auth_results, is_helo_identity, spf_domain};
 use block::header_block_end;
 pub use block::{header_values, inject_spam_headers, prepend_header_block};
 use field::{field_name, same_name};

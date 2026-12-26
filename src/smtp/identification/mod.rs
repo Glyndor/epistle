@@ -190,8 +190,9 @@ pub fn apply(
 	}
 	// An empty reverse path says nothing about who to write back to, so the
 	// field is left out rather than written with an empty domain after the
-	// class. A domain outside ASCII is refused by the composer and said once
-	// an hour, never dropped without a word.
+	// class. The From domain arrives in its ASCII form; a sender domain
+	// outside ASCII is refused by the composer and said once an hour, never
+	// dropped without a word.
 	if policy.feedback_id && !sender.is_empty() && !carries(&message.data, "feedback-id") {
 		// The class and the domain, never the local part: the field exists
 		// to tie a feedback loop to the sender, not to name the account.
@@ -385,7 +386,7 @@ fn bulk(class: MailClass, recipients: usize, threshold: usize) -> bool {
 fn sending_domain(data: &[u8], sender: &str) -> String {
 	let from = match author_domain(data) {
 		AuthorDomain::One(domain) => Some(domain),
-		AuthorDomain::Missing | AuthorDomain::Multiple => None,
+		AuthorDomain::Missing | AuthorDomain::Unreadable | AuthorDomain::Multiple(_) => None,
 	};
 	from.or_else(|| {
 		sender

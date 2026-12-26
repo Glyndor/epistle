@@ -227,8 +227,9 @@ impl DnsLookup for Dns {
 	}
 }
 
-/// Serves the policy document for the mode under test.
-struct Fetcher(Sts);
+/// Serves the policy document for the mode under test, naming the MX list
+/// given as the second field.
+struct Fetcher(Sts, &'static str);
 
 impl crate::mtasts::PolicyFetcher for Fetcher {
 	fn fetch(
@@ -241,7 +242,10 @@ impl crate::mtasts::PolicyFetcher for Fetcher {
 			Sts::Testing => "testing",
 			_ => "enforce",
 		};
-		let body = format!("version: STSv1\nmode: {mode}\nmx: {MX}\nmax_age: 86400\n");
+		let body = format!(
+			"version: STSv1\nmode: {mode}\nmx: {}\nmax_age: 86400\n",
+			self.1
+		);
 		Box::pin(async move { Ok(body) })
 	}
 }
@@ -255,7 +259,7 @@ pub(in super::super) async fn attempt(
 	mx_dns: MxDns,
 ) -> Seen {
 	let dns: Arc<dyn DnsLookup> = Arc::new(Dns { sts, tlsa });
-	attempt_with(dns, Box::new(Fetcher(sts)), mx, mode, mx_dns).await
+	attempt_with(dns, Box::new(Fetcher(sts, MX)), mx, mode, mx_dns).await
 }
 
 /// One delivery attempt with the given DNS (MTA-STS discovery and TLSA)
@@ -285,8 +289,25 @@ pub(in super::super) async fn attempt_cell(
 	(sts, tlsa, mx, mode, mx_dns): (Sts, Tlsa, Mx, OutboundTls, MxDns),
 	message: &AcceptedMessage,
 ) -> Seen {
+	attempt_cell_with_mx_list((sts, tlsa, mx, mode, mx_dns), MX, message).await
+}
+
+/// [`attempt_cell`] for a policy whose `mx:` list is `mx_list`.
+pub(in super::super) async fn attempt_cell_with_mx_list(
+	(sts, tlsa, mx, mode, mx_dns): (Sts, Tlsa, Mx, OutboundTls, MxDns),
+	mx_list: &'static str,
+	message: &AcceptedMessage,
+) -> Seen {
 	let dns: Arc<dyn DnsLookup> = Arc::new(Dns { sts, tlsa });
-	attempt_message(dns, Box::new(Fetcher(sts)), mx, mode, mx_dns, message).await
+	attempt_message(
+		dns,
+		Box::new(Fetcher(sts, mx_list)),
+		mx,
+		mode,
+		mx_dns,
+		message,
+	)
+	.await
 }
 
 /// [`attempt_with`] for a given spooled `message`.
@@ -318,7 +339,7 @@ pub(in super::super) async fn attempt_reason(
 		sender_verified: false,
 		no_dsn: Vec::new(),
 	};
-	let fetcher = Box::new(Fetcher(sts));
+	let fetcher = Box::new(Fetcher(sts, MX));
 	let (_, reason) = attempt_traced(dns, fetcher, mx, mode, MxDns::Secure, &message).await;
 	reason
 }

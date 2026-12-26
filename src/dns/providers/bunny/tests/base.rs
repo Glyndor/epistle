@@ -24,6 +24,8 @@ struct MockState {
 	next_record_id: i64,
 	zones: serde_json::Value,
 	zone_detail: serde_json::Value,
+	/// The status of the zone detail answer; `None` answers 200.
+	detail_status: Option<axum::http::StatusCode>,
 }
 
 type Shared = Arc<Mutex<MockState>>;
@@ -50,7 +52,10 @@ async fn list_zones(
 	Json(s.zones.clone())
 }
 
-async fn zone_detail(State(state): State<Shared>, uri: Uri) -> Json<serde_json::Value> {
+async fn zone_detail(
+	State(state): State<Shared>,
+	uri: Uri,
+) -> (axum::http::StatusCode, Json<serde_json::Value>) {
 	let mut s = state.lock().unwrap();
 	s.calls.push(format!("GET {}", uri.path()));
 	let detail = if s.have_dmarc {
@@ -63,7 +68,8 @@ async fn zone_detail(State(state): State<Shared>, uri: Uri) -> Json<serde_json::
 	} else {
 		s.zone_detail.clone()
 	};
-	Json(detail)
+	let status = s.detail_status.unwrap_or(axum::http::StatusCode::OK);
+	(status, Json(detail))
 }
 
 async fn add_record(
@@ -280,3 +286,6 @@ mod zone_lookup;
 mod exact;
 
 mod guarded;
+
+mod status;
+mod zone_scope;
