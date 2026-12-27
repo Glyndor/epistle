@@ -269,6 +269,70 @@ pub const POP3_WITHDRAWN: &str = "-ERR account no longer available\r\n";
 /// The line that ends a submission session whose account was withdrawn.
 pub const SMTP_WITHDRAWN: &str = "421 4.7.0 account no longer available\r\n";
 
+#[derive(Clone, Copy)]
+pub enum Front {
+	Imap,
+	Pop3,
+	Submission,
+	Api,
+}
+
+impl Front {
+	pub fn name(self) -> &'static str {
+		match self {
+			Front::Imap => "IMAP",
+			Front::Pop3 => "POP3",
+			Front::Submission => "submission",
+			Front::Api => "API",
+		}
+	}
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Answer {
+	Admitted,
+	Refused,
+	Withdrawn,
+	Broken,
+}
+
+pub fn login_answer(front: Front, reply: &str) -> Answer {
+	let (ok, refused, withdrawn) = match front {
+		Front::Imap => (
+			reply == IMAP_OK,
+			reply == IMAP_REFUSED,
+			reply == IMAP_WITHDRAWN,
+		),
+		Front::Pop3 => (
+			reply.starts_with("+OK"),
+			reply == POP3_REFUSED,
+			reply == POP3_WITHDRAWN,
+		),
+		Front::Submission => (
+			reply == SMTP_OK,
+			reply == SMTP_REFUSED,
+			reply == SMTP_WITHDRAWN,
+		),
+		Front::Api => return Answer::Broken,
+	};
+	match (ok, refused, withdrawn) {
+		(true, _, _) => Answer::Admitted,
+		(_, true, _) => Answer::Refused,
+		(_, _, true) => Answer::Withdrawn,
+		_ => Answer::Broken,
+	}
+}
+
+pub fn api_answer(status: StatusCode, body: &[u8]) -> Answer {
+	if api_admitted(status, body) {
+		Answer::Admitted
+	} else if status != StatusCode::OK {
+		Answer::Refused
+	} else {
+		Answer::Broken
+	}
+}
+
 /// Send `command` on a session that signed in. The answer is `ok`, which keeps
 /// the session open, or `withdrawn` followed by the close. The withdrawn answer
 /// is only right when a change that withdraws this access has begun, which the

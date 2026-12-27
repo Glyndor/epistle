@@ -13,24 +13,23 @@
 //! returned changes is advanced just after each change returns, so a sign-in
 //! sent in that gap is not judged: the racing checks are a lower bound.
 //!
-//! A signed-in session may end with the withdrawal reply only when a change
-//! that withdraws its access has begun; the counter of begun changes is set
-//! before each change starts, because a change can end a session before it
-//! returns. Any other answer to a command after sign-in is a failure.
+//! A sign-in answered with the withdrawal reply, or a signed-in session ended
+//! by it, is right only when a change that withdraws that access had begun
+//! before the answer was read; the counter of begun changes is set before each
+//! change starts, because a change can end a session before it returns. Any
+//! other answer is a failure, and a withdrawal answer is never an admission.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use axum::http::StatusCode;
 use epistle::api::ApiKeyStore;
 use epistle::config::Protocol;
 use tokio::sync::Barrier;
 
 use super::revocation_wire::{
-	ACCOUNT, Fixture, IMAP_OK, IMAP_REFUSED, IMAP_WITHDRAWN, KEY_LABEL, POP3_REFUSED,
-	POP3_WITHDRAWN, SMTP_OK, SMTP_REFUSED, SMTP_WITHDRAWN, answer_after_sign_in, api_admitted,
-	api_call, app_secret, imap_login, imap_upgraded, key_secret, pop3_connect, pop3_login,
-	submission_login,
+	ACCOUNT, Answer, Fixture, Front, IMAP_OK, IMAP_WITHDRAWN, KEY_LABEL, POP3_WITHDRAWN, SMTP_OK,
+	SMTP_WITHDRAWN, answer_after_sign_in, api_answer, api_call, app_secret, imap_login,
+	imap_upgraded, key_secret, login_answer, pop3_connect, pop3_login, submission_login,
 };
 use super::support::{SEED, seed};
 use super::wire;
@@ -46,26 +45,7 @@ const CHANGES: [&str; 3] = [
 	"protocols narrowed",
 ];
 
-#[derive(Clone, Copy)]
-enum Front {
-	Imap,
-	Pop3,
-	Submission,
-	Api,
-}
-
 const FRONTS: [Front; 4] = [Front::Imap, Front::Pop3, Front::Submission, Front::Api];
-
-impl Front {
-	fn name(self) -> &'static str {
-		match self {
-			Front::Imap => "IMAP",
-			Front::Pop3 => "POP3",
-			Front::Submission => "submission",
-			Front::Api => "API",
-		}
-	}
-}
 
 /// Whether change `index` of [`CHANGES`] withdraws a sign-in made on `front`,
 /// with an app password when `app_password` is set. Narrowing the protocols
@@ -76,6 +56,11 @@ fn withdraws(index: usize, front: Front, app_password: bool) -> bool {
 		1 => matches!(front, Front::Api),
 		_ => true,
 	}
+}
+
+/// Whether one of the first `began` changes withdraws this access.
+fn withdrawal_begun(front: Front, app_password: bool, began: usize) -> bool {
+	(0..began).any(|index| withdraws(index, front, app_password))
 }
 
 /// How far the changes have got: `began` is set before each change starts and
@@ -91,11 +76,13 @@ struct Attempt {
 	app_password: bool,
 	/// How many of the changes had returned when this sign-in was sent.
 	changes: usize,
-	admitted: bool,
+	answer: Answer,
+	/// How many of the changes had begun when the sign-in's answer was read.
+	began: usize,
 	/// Whether an admitted session was ended by the withdrawal reply.
 	ended: bool,
-	/// How many of the changes had begun when the session's answer was read.
-	began: usize,
+	/// How many of the changes had begun when the withdrawal reply was read.
+	ended_began: usize,
 }
 
 /// Remove every app password of the account, on disk and in the running directory.
@@ -146,28 +133,20 @@ async fn control(fixture: &Fixture, password: &str) {
 	);
 }
 
-/// Record a sign-in that started after its change and was admitted. Any other
-/// reply must be the protocol's exact refusal.
-fn judge(
-	violations: &mut Vec<String>,
-	change: &str,
-	front: Front,
-	admitted: bool,
-	reply: &str,
-	refusal: &str,
-) {
-	if admitted {
-		violations.push(format!(
+/// Record a sign-in that started after its change returned. A refusal is
+/// whole, and so is a withdrawal: the change returned before the sign-in was
+/// sent, so it had begun. Any other answer is a failure.
+fn judge(violations: &mut Vec<String>, change: &str, front: Front, answer: Answer) {
+	match answer {
+		Answer::Admitted => violations.push(format!(
 			"{change}: {} sign-in admitted after the change returned",
 			front.name()
-		));
-	} else {
-		assert_eq!(
-			reply,
-			refusal,
-			"{change}: {} refusal is not whole",
+		)),
+		Answer::Refused | Answer::Withdrawn => {}
+		Answer::Broken => violations.push(format!(
+			"{change}: {} sign-in answer is neither whole success nor whole refusal",
 			front.name()
-		);
+		)),
 	}
 }
 
@@ -185,9 +164,7 @@ async fn fresh_sign_ins(
 		violations,
 		change,
 		Front::Imap,
-		reply == IMAP_OK,
-		&reply,
-		IMAP_REFUSED,
+		login_answer(Front::Imap, &reply),
 	);
 	let mut pop3 = pop3_connect(fixture.pop3, &fixture.mail.connector).await;
 	let reply = pop3_login(&mut pop3, password).await;
@@ -195,9 +172,7 @@ async fn fresh_sign_ins(
 		violations,
 		change,
 		Front::Pop3,
-		reply.starts_with("+OK"),
-		&reply,
-		POP3_REFUSED,
+		login_answer(Front::Pop3, &reply),
 	);
 	let mut submission = fixture.tls.connect(&fixture.smtp).await;
 	let reply = submission_login(&mut submission, password).await;
@@ -205,9 +180,7 @@ async fn fresh_sign_ins(
 		violations,
 		change,
 		Front::Submission,
-		reply == SMTP_OK,
-		&reply,
-		SMTP_REFUSED,
+		login_answer(Front::Submission, &reply),
 	);
 }
 
@@ -219,7 +192,10 @@ async fn sessions_opened_before_the_changes() -> Vec<String> {
 		control(&fixture, password).await;
 	}
 	let (status, body) = api_call(&fixture.api, key_secret()).await;
-	assert!(api_admitted(status, &body), "control: API");
+	assert!(
+		api_answer(status, &body) == Answer::Admitted,
+		"control: API"
+	);
 
 	let mut imap_app = imap_upgraded(fixture.imap, &fixture.mail.connector).await;
 	let mut pop3_app = pop3_connect(fixture.pop3, &fixture.mail.connector).await;
@@ -242,40 +218,31 @@ async fn sessions_opened_before_the_changes() -> Vec<String> {
 		&mut violations,
 		"app password removed",
 		Front::Imap,
-		reply == IMAP_OK,
-		&reply,
-		IMAP_REFUSED,
+		login_answer(Front::Imap, &reply),
 	);
 	let reply = pop3_login(&mut pop3_app, app_secret()).await;
 	judge(
 		&mut violations,
 		"app password removed",
 		Front::Pop3,
-		reply.starts_with("+OK"),
-		&reply,
-		POP3_REFUSED,
+		login_answer(Front::Pop3, &reply),
 	);
 	let reply = submission_login(&mut submission_app, app_secret()).await;
 	judge(
 		&mut violations,
 		"app password removed",
 		Front::Submission,
-		reply == SMTP_OK,
-		&reply,
-		SMTP_REFUSED,
+		login_answer(Front::Submission, &reply),
 	);
 
 	revoke_key(&fixture);
 	let (status, body) = api_call(&fixture.api, key_secret()).await;
-	if api_admitted(status, &body) {
-		violations.push("API key revoked: API admitted the key".to_string());
-	} else {
-		assert_ne!(
-			status,
-			StatusCode::OK,
-			"API key revoked: refusal is not whole"
-		);
-	}
+	judge(
+		&mut violations,
+		"API key revoked",
+		Front::Api,
+		api_answer(status, &body),
+	);
 
 	narrow_protocols(&fixture);
 	let password = &*wire::PASSWORD;
@@ -285,33 +252,28 @@ async fn sessions_opened_before_the_changes() -> Vec<String> {
 		&mut violations,
 		"protocols narrowed",
 		Front::Imap,
-		reply == IMAP_OK,
-		&reply,
-		IMAP_REFUSED,
+		login_answer(Front::Imap, &reply),
 	);
 	let reply = pop3_login(&mut pop3_primary, password).await;
 	judge(
 		&mut violations,
 		"protocols narrowed",
 		Front::Pop3,
-		reply.starts_with("+OK"),
-		&reply,
-		POP3_REFUSED,
+		login_answer(Front::Pop3, &reply),
 	);
 	let reply = submission_login(&mut submission_primary, password).await;
 	judge(
 		&mut violations,
 		"protocols narrowed",
 		Front::Submission,
-		reply == SMTP_OK,
-		&reply,
-		SMTP_REFUSED,
+		login_answer(Front::Submission, &reply),
 	);
 	violations
 }
 
 /// One sign-in on `front`. The counter of returned changes is read just before
-/// the sign-in is sent; the counter of begun changes is read after the answer.
+/// the sign-in is sent; the counter of begun changes is read as soon as the
+/// sign-in's answer, and then the withdrawal reply, have been read.
 async fn attempt(
 	fixture: &Fixture,
 	front: Front,
@@ -319,85 +281,82 @@ async fn attempt(
 	app_password: bool,
 	progress: &Progress,
 ) -> Attempt {
-	let (changes, admitted, ended) = match front {
+	let (changes, answer, began, ended, ended_began) = match front {
 		Front::Imap => {
 			let mut stream = imap_upgraded(fixture.imap, &fixture.mail.connector).await;
 			let changes = progress.returned.load(Ordering::SeqCst);
-			let reply = imap_login(&mut stream, password).await;
-			let admitted = reply == IMAP_OK;
-			let ended = if admitted {
-				answer_after_sign_in(
+			let answer = login_answer(front, &imap_login(&mut stream, password).await);
+			let began = progress.began.load(Ordering::SeqCst);
+			let mut ended = false;
+			let mut ended_began = 0;
+			if answer == Answer::Admitted {
+				ended = answer_after_sign_in(
 					&mut stream,
 					b"N NOOP\r\n",
 					"N OK NOOP completed\r\n",
 					IMAP_WITHDRAWN,
 				)
-				.await
-			} else {
-				assert_eq!(reply, IMAP_REFUSED, "IMAP refusal is not whole");
-				false
-			};
-			(changes, admitted, ended)
+				.await;
+				ended_began = progress.began.load(Ordering::SeqCst);
+			}
+			(changes, answer, began, ended, ended_began)
 		}
 		Front::Pop3 => {
 			let mut stream = pop3_connect(fixture.pop3, &fixture.mail.connector).await;
 			let changes = progress.returned.load(Ordering::SeqCst);
-			let reply = pop3_login(&mut stream, password).await;
-			let admitted = reply.starts_with("+OK");
-			let ended = if admitted {
-				let ended =
+			let answer = login_answer(front, &pop3_login(&mut stream, password).await);
+			let began = progress.began.load(Ordering::SeqCst);
+			let mut ended = false;
+			let mut ended_began = 0;
+			if answer == Answer::Admitted {
+				ended =
 					answer_after_sign_in(&mut stream, b"QUIT\r\n", "+OK bye\r\n", POP3_WITHDRAWN)
 						.await;
+				ended_began = progress.began.load(Ordering::SeqCst);
 				if !ended {
 					wire::closed(&mut stream).await;
 				}
-				ended
-			} else {
-				assert_eq!(reply, POP3_REFUSED, "POP3 refusal is not whole");
-				false
-			};
-			(changes, admitted, ended)
+			}
+			(changes, answer, began, ended, ended_began)
 		}
 		Front::Submission => {
 			let mut stream = fixture.tls.connect(&fixture.smtp).await;
 			let changes = progress.returned.load(Ordering::SeqCst);
-			let reply = submission_login(&mut stream, password).await;
-			let admitted = reply == SMTP_OK;
-			let ended = if admitted {
-				let ended = answer_after_sign_in(
+			let answer = login_answer(front, &submission_login(&mut stream, password).await);
+			let began = progress.began.load(Ordering::SeqCst);
+			let mut ended = false;
+			let mut ended_began = 0;
+			if answer == Answer::Admitted {
+				ended = answer_after_sign_in(
 					&mut stream,
 					b"QUIT\r\n",
 					"221 2.0.0 closing connection\r\n",
 					SMTP_WITHDRAWN,
 				)
 				.await;
+				ended_began = progress.began.load(Ordering::SeqCst);
 				if !ended {
 					wire::closed(&mut stream).await;
 				}
-				ended
-			} else {
-				assert_eq!(reply, SMTP_REFUSED, "submission refusal is not whole");
-				false
-			};
-			(changes, admitted, ended)
+			}
+			(changes, answer, began, ended, ended_began)
 		}
 		Front::Api => {
 			let changes = progress.returned.load(Ordering::SeqCst);
 			let (status, body) = api_call(&fixture.api, key_secret()).await;
-			let admitted = api_admitted(status, &body);
-			if !admitted {
-				assert_ne!(status, StatusCode::OK, "API refusal is not whole");
-			}
-			(changes, admitted, false)
+			let answer = api_answer(status, &body);
+			let began = progress.began.load(Ordering::SeqCst);
+			(changes, answer, began, false, 0)
 		}
 	};
 	Attempt {
 		front,
 		app_password,
 		changes,
-		admitted,
+		answer,
+		began,
 		ended,
-		began: progress.began.load(Ordering::SeqCst),
+		ended_began,
 	}
 }
 
@@ -461,41 +420,41 @@ async fn sign_ins_racing_the_changes() -> Vec<String> {
 		attempts.extend(done.expect("sign-in task"));
 	}
 	mutator.await.expect("change task");
-	let admitted = attempts
-		.iter()
-		.filter(|attempt| attempt.admitted)
-		.filter_map(|attempt| {
-			CHANGES
-				.iter()
-				.enumerate()
-				.take(attempt.changes)
-				.find(|(index, _)| withdraws(*index, attempt.front, attempt.app_password))
-				.map(|(_, change)| {
-					format!(
-						"{change}: {} sign-in begun after the change returned was admitted",
-						attempt.front.name()
-					)
-				})
-		});
-	// A session ended by the withdrawal reply is only right when a change that
-	// withdraws its access had begun before the reply was read.
-	let ended = attempts
-		.iter()
-		.filter(|attempt| attempt.ended)
-		.filter(|attempt| {
-			!CHANGES
-				.iter()
-				.enumerate()
-				.take(attempt.began)
-				.any(|(index, _)| withdraws(index, attempt.front, attempt.app_password))
-		})
-		.map(|attempt| {
-			format!(
-				"{} session ended by a withdrawal although no change withdrawing it had begun",
-				attempt.front.name()
-			)
-		});
-	admitted.chain(ended).collect()
+	let mut violations = Vec::new();
+	for attempt in &attempts {
+		let name = attempt.front.name();
+		match attempt.answer {
+			Answer::Admitted => {
+				let returned = (0..attempt.changes)
+					.find(|&index| withdraws(index, attempt.front, attempt.app_password));
+				if let Some(index) = returned {
+					violations.push(format!(
+						"{}: {name} sign-in begun after the change returned was admitted",
+						CHANGES[index]
+					));
+				}
+			}
+			Answer::Refused => {}
+			Answer::Withdrawn => {
+				if !withdrawal_begun(attempt.front, attempt.app_password, attempt.began) {
+					violations.push(format!(
+						"{name} sign-in answered with a withdrawal although no change withdrawing it had begun"
+					));
+				}
+			}
+			Answer::Broken => violations.push(format!(
+				"{name} sign-in answer is neither whole success nor whole refusal"
+			)),
+		}
+		if attempt.ended
+			&& !withdrawal_begun(attempt.front, attempt.app_password, attempt.ended_began)
+		{
+			violations.push(format!(
+				"{name} session ended by a withdrawal although no change withdrawing it had begun"
+			));
+		}
+	}
+	violations
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -12,6 +12,10 @@ use tokio::time::{Instant, sleep, timeout};
 use super::harness::*;
 use crate::common::BANNER_READ_DEADLINE;
 
+/// How long the test polls for the rejected body's reservation to be
+/// released. It is a measured wait, so it keeps its own bound.
+const RELEASE_POLL_DEADLINE: Duration = Duration::from_secs(15);
+
 /// Queue thousands of commands without reading even the first response.
 async fn flood(client: &mut tokio::net::TcpStream, command: &[u8]) {
 	let payload = command.repeat(5000);
@@ -203,7 +207,7 @@ async fn slowloris_data_gets_421_and_releases_message_memory() {
 	.await;
 	closed(&mut reader).await;
 	// EOF follows the session drop; allow its task to finish releasing guards.
-	let deadline = Instant::now() + BANNER_READ_DEADLINE;
+	let deadline = Instant::now() + RELEASE_POLL_DEADLINE;
 	while budget.used() != 0 && Instant::now() < deadline {
 		tokio::task::yield_now().await;
 	}
