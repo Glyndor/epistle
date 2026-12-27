@@ -225,7 +225,14 @@ fn replies_appended_at_once_end_in_one_thread() {
 			.map(|worker| worker.join().expect("worker"))
 			.collect()
 	});
-	let first = saved(dir.path(), ids[0], &crypto).expect("thread");
+	// A delivery that found the lock busy may leave its thread unsaved; the
+	// next reader answers with it and saves it (mod.rs). Read as a client
+	// does, over what the appends left.
+	let threads = Threads::current(dir.path(), "alice", &crypto).expect("threads");
+	let first = threads.of(ids[0]).expect("thread");
+	for id in &ids {
+		assert_eq!(threads.of(*id), Some(first));
+	}
 	for id in &ids {
 		assert_eq!(saved(dir.path(), *id, &crypto), Some(first));
 	}

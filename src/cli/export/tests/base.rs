@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::mailbox::stored_messages;
 
 /// Write a raw message into an account's INBOX (`new`).
 fn deliver(data_dir: &Path, account: &str, body: &[u8]) {
@@ -25,12 +26,12 @@ fn export_decrypts_encrypted_store_to_plaintext_mbox() {
 	.expect("append");
 	// The stored file is encrypted.
 	let new_dir = dir.path().join("accounts").join("alice").join("new");
-	let stored = std::fs::read_dir(&new_dir)
-		.expect("new dir")
-		.flatten()
-		.map(|e| std::fs::read(e.path()).expect("read"))
-		.next()
-		.expect("one file");
+	let stored = std::fs::read(
+		stored_messages(&new_dir)
+			.first()
+			.expect("one stored message"),
+	)
+	.expect("read");
 	assert!(
 		stored.starts_with(b"EPENC1\0"),
 		"stored message is encrypted"
