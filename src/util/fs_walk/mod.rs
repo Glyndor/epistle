@@ -8,7 +8,9 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::fs::{DirEntry, FileType, Metadata, ReadDir};
 use std::io;
+use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::util::path_containment::is_single_name;
 
@@ -89,16 +91,22 @@ pub(crate) fn absent(path: &Path, error: &io::Error) -> bool {
 /// The listing of one directory, skipping links and special files.
 pub(crate) struct Entries {
 	dir: PathBuf,
+	/// The listed folder, kept open. On some targets the standard library
+	/// reads an entry's data through the path it was listed under, which is
+	/// `/proc/self/fd/N/name` and is valid only while this descriptor is open.
+	_listed: Arc<OwnedFd>,
 	inner: ReadDir,
 	/// The links left out so far, in the order they were met.
 	links: Vec<PathBuf>,
 }
 
 impl Entries {
-	/// Wrap a listing whose entries lie in `dir`, the directory as checked.
-	pub(crate) fn new(dir: PathBuf, inner: ReadDir) -> Self {
+	/// Wrap a listing whose entries lie in `dir`, the directory as checked,
+	/// taken from the open folder `listed`.
+	pub(crate) fn new(dir: PathBuf, listed: Arc<OwnedFd>, inner: ReadDir) -> Self {
 		Self {
 			dir,
+			_listed: listed,
 			inner,
 			links: Vec::new(),
 		}
@@ -118,11 +126,22 @@ pub(crate) struct Entry {
 	entry: DirEntry,
 	path: PathBuf,
 	kind: FileType,
+	/// The listed folder, held here too, so that `metadata` can read through
+	/// the listing path for as long as this entry lives (see [`Entries`]).
+	/// `DirEntry::file_type` can fall back to that path as well, which is why
+	/// the folder is held before any entry is made.
+	_listed: Arc<OwnedFd>,
 }
 
 impl Entry {
 	pub(crate) fn path(&self) -> PathBuf {
 		self.path.clone()
+	}
+
+	/// The path the entry was listed under, as the standard library reads it.
+	#[cfg(test)]
+	pub(crate) fn listed_path(&self) -> PathBuf {
+		self.entry.path()
 	}
 
 	pub(crate) fn file_name(&self) -> std::ffi::OsString {
@@ -154,7 +173,12 @@ impl Iterator for Entries {
 			let path = self.dir.join(entry.file_name());
 			let plain = entry.file_name().to_str().is_some_and(is_single_name);
 			if (kind.is_file() || kind.is_dir()) && plain {
-				return Some(Ok(Entry { entry, path, kind }));
+				return Some(Ok(Entry {
+					entry,
+					path,
+					kind,
+					_listed: Arc::clone(&self._listed),
+				}));
 			}
 			// A name that is not plain is left out as a link or special file is.
 			if kind.is_symlink() {
