@@ -81,11 +81,12 @@ impl Backend for Store {
 			.map(|(_, d)| d.clone())
 	}
 
-	fn remove(&self, account: &str, uids: &[String]) {
+	fn remove(&self, account: &str, uids: &[String]) -> std::io::Result<()> {
 		self.log
 			.borrow_mut()
 			.removed
 			.push((account.to_string(), uids.to_vec()));
+		Ok(())
 	}
 }
 

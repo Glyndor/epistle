@@ -213,3 +213,68 @@ fn a_replace_removes_the_message_it_replaces_without_archiving_it() {
 	let fetched = text(&session.command_line("a4 FETCH 1 (BODY[])"));
 	assert!(fetched.contains("Subject: v2"), "{fetched}");
 }
+
+#[test]
+fn delete_of_a_folder_through_a_real_session_archives_its_messages() {
+	use crate::imap::session::tests::base::{logged_in, text};
+	let dir = tempfile::tempdir().expect("tempdir");
+	mailbox::create(dir.path(), "alice", "Work").expect("create");
+	let id = delivered(dir.path(), "alice", "Work", b"Subject: hi\r\n\r\nbody\r\n");
+
+	let mut session = logged_in(dir.path()).with_retention_days(30);
+	assert!(text(&session.command_line("a2 DELETE Work")).contains("a2 OK"));
+
+	let account = dir.path().join("accounts/alice");
+	assert!(
+		!account.join("folders").join("Work").exists(),
+		"the folder goes once it is empty",
+	);
+	assert!(
+		account.join(".archive").join(format!("{id}.eml")).exists(),
+		"a DELETE of a folder archives its messages under retention",
+	);
+}
+
+#[test]
+fn delete_of_a_folder_without_retention_deletes_its_messages_at_once() {
+	use crate::imap::session::tests::base::{logged_in, text};
+	let dir = tempfile::tempdir().expect("tempdir");
+	mailbox::create(dir.path(), "alice", "Work").expect("create");
+	delivered(dir.path(), "alice", "Work", b"Subject: hi\r\n\r\nbody\r\n");
+
+	let mut session = logged_in(dir.path());
+	assert!(text(&session.command_line("a2 DELETE Work")).contains("a2 OK"));
+
+	let account = dir.path().join("accounts/alice");
+	assert!(!account.join("folders").join("Work").exists());
+	assert!(
+		!account.join(".archive").exists(),
+		"retention 0 must not start archiving on its own",
+	);
+}
+
+#[test]
+fn delete_of_a_folder_keeps_its_messages_when_the_archive_cannot_be_written() {
+	use crate::imap::session::tests::base::{logged_in, text};
+	let dir = tempfile::tempdir().expect("tempdir");
+	mailbox::create(dir.path(), "alice", "Work").expect("create");
+	let id = delivered(dir.path(), "alice", "Work", b"Subject: hi\r\n\r\nbody\r\n");
+	let account = dir.path().join("accounts/alice");
+	// Occupy `.archive` with a plain file, as in the expunge test above.
+	std::fs::write(account.join(".archive"), b"not a directory").expect("block archive");
+
+	let mut session = logged_in(dir.path()).with_retention_days(30);
+	assert!(
+		text(&session.command_line("a2 DELETE Work")).contains("a2 NO"),
+		"a folder whose mail cannot be archived is not deleted",
+	);
+	assert!(
+		account
+			.join("folders")
+			.join("Work")
+			.join("new")
+			.join(format!("{id}.eml"))
+			.exists(),
+		"the message stays in its folder",
+	);
+}

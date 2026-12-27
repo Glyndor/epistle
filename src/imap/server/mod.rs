@@ -37,7 +37,8 @@ pub(crate) const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(1800);
 /// What a session gets when the server drains.
 const SHUTTING_DOWN: &[u8] = b"* BYE server shutting down\r\n";
 
-/// How often to poll for new messages during IDLE.
+/// How often to poll for new messages during IDLE, and how often an idle
+/// session re-checks its credentials, unless a test shortens it.
 const IDLE_POLL: Duration = Duration::from_secs(30);
 
 /// Consecutive `BAD` responses before the connection is dropped (abuse guard).
@@ -105,6 +106,9 @@ pub struct Server {
 	/// Deadline for the whole phase before authentication, counted from the
 	/// start of the connection. Never longer than `read_timeout`.
 	preauth_timeout: Duration,
+	/// How often an idle or waiting session asks whether its account still
+	/// holds the credentials it signed in with.
+	credential_tick: Duration,
 	/// The graceful stop this listener follows.
 	drain: Option<Arc<crate::shutdown::Drain>>,
 	/// Days to keep expunged messages in `<account>/.archive/` before the
@@ -158,6 +162,7 @@ impl Server {
 			crypto: crate::storage::MessageCrypto::disabled(),
 			read_timeout: DEFAULT_READ_TIMEOUT,
 			preauth_timeout: DEFAULT_PREAUTH_TIMEOUT,
+			credential_tick: IDLE_POLL,
 			drain: None,
 			retention_days: 0,
 			folders: Arc::default(),
@@ -217,7 +222,7 @@ impl Server {
 				}
 				Ok(None) => {
 					// With NOTIFY active (RFC 5465), poll the selected mailbox at
-					// IDLE_POLL intervals while waiting for the next command and
+					// `credential_tick` intervals while waiting for the next command and
 					// push unsolicited EXISTS/EXPUNGE, bounded by the line's
 					// deadline: absolute, so trickled bytes do not move it.
 					// A line that belongs to a rejected command shares the

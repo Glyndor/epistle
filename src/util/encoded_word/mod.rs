@@ -225,7 +225,7 @@ fn hex_value(byte: u8) -> Option<u8> {
 
 /// Interpret `bytes` in `charset`. `None` for a charset this decoder does
 /// not handle, or for bytes that are not valid in the declared charset.
-fn bytes_to_text(charset: &str, bytes: Vec<u8>) -> Option<String> {
+pub(crate) fn bytes_to_text(charset: &str, bytes: Vec<u8>) -> Option<String> {
 	// RFC 2231 section 5 allows `charset*language`; the language is not
 	// needed to decode.
 	let name = charset.split('*').next().unwrap_or(charset);

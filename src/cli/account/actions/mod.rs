@@ -510,5 +510,8 @@ pub(crate) fn parse_protocol_list_inner(raw: &str) -> Result<Option<Vec<Protocol
 	Ok(Some(out))
 }
 
+mod sign_out;
+pub(crate) use sign_out::sign_out_with_store;
+
 #[cfg(test)]
 mod tests;

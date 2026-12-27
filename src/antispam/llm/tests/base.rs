@@ -128,6 +128,7 @@ fn classifier(base: &str) -> LlmClassifier {
 		"gpt-4o-mini",
 		1,
 		16 * 1024,
+		false,
 	)
 	.expect("classifier")
 	.with_base(base)
@@ -226,6 +227,7 @@ async fn timeout_fails_open() {
 		"gpt-4o-mini",
 		1,
 		16 * 1024,
+		false,
 	)
 	.expect("classifier")
 	.with_base(&base);
@@ -285,10 +287,16 @@ async fn request_carries_no_inbound_authorization_or_received() {
 async fn body_caps_at_max_body_bytes() {
 	let (base, state, reply) = mock_server().await;
 	// Tight cap so the truncation is observable in the mock body.
-	let classifier =
-		LlmClassifier::new(&format!("{base}/ignored"), "sk-test", "gpt-4o-mini", 1, 32)
-			.expect("classifier")
-			.with_base(&base);
+	let classifier = LlmClassifier::new(
+		&format!("{base}/ignored"),
+		"sk-test",
+		"gpt-4o-mini",
+		1,
+		32,
+		false,
+	)
+	.expect("classifier")
+	.with_base(&base);
 	arm(&reply, 200, r#"{"spam":false,"confidence":0.1}"#);
 	let big = vec![b'X'; 4096];
 	let _ = classifier.consult(&big).await;
@@ -385,4 +393,37 @@ async fn a_redirect_is_not_followed_and_is_a_failed_call() {
 	let outcome = classifier(&base).consult(&sample_message()).await;
 	assert_eq!(outcome, ConsultOutcome::Failed);
 	assert_eq!(received.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_public_plain_address_is_refused_before_any_request() {
+	let (base, state, _reply) = mock_server().await;
+	for allow_private in [false, true] {
+		let classifier = LlmClassifier::new(
+			&format!("{base}/ignored"),
+			"sk-test",
+			"gpt-4o-mini",
+			1,
+			16 * 1024,
+			allow_private,
+		)
+		.expect("classifier")
+		.with_base("http://8.8.8.8:9");
+		let outcome = classifier.consult(&sample_message()).await;
+		assert_eq!(outcome, ConsultOutcome::Failed);
+	}
+	assert_eq!(state.lock().unwrap().requests, 0);
+}
+
+#[tokio::test]
+async fn a_loopback_plain_address_is_sent_to_as_a_control() {
+	let (base, state, reply) = mock_server().await;
+	arm(
+		&reply,
+		200,
+		&completion(r#"{"spam":true,"confidence":0.99}"#),
+	);
+	let outcome = classifier(&base).consult(&sample_message()).await;
+	assert_eq!(outcome, ConsultOutcome::Verdict(HookVerdict::Quarantine));
+	assert_eq!(state.lock().unwrap().requests, 1);
 }

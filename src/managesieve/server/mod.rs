@@ -6,7 +6,7 @@
 //! carried in non-synchronizing literals (`{n+}`), which is what real clients
 //! (Thunderbird, Roundcube) send.
 
-use crate::directory_store::AccountId;
+use crate::smtp::directory::SignedIn;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -74,26 +74,34 @@ impl Backend for DirectoryBackend {
 		authcid: &str,
 		password: &str,
 		peer_ip: Option<std::net::IpAddr>,
-	) -> Option<(String, Option<AccountId>)> {
+	) -> Option<(String, Option<SignedIn>)> {
 		let directory = self.directory.current();
-		let account = directory.authenticate_with_ip(
+		let (account, label) = directory.authenticate_with_ip_full(
 			authcid,
 			password,
 			peer_ip,
 			crate::config::Protocol::ManageSieve,
 		)?;
-		let id = directory.account_id(&account);
-		Some((account, id))
+		let signed_in = directory.signed_in_with(
+			&account,
+			crate::config::Protocol::ManageSieve,
+			label.as_deref(),
+		);
+		Some((account, Some(signed_in)))
 	}
 	#[cfg(test)]
-	fn held_id(&self, account: &str) -> Option<AccountId> {
-		self.directory.current().account_id(account)
+	fn held_id(&self, account: &str) -> Option<SignedIn> {
+		Some(
+			self.directory
+				.current()
+				.signed_in(account, crate::config::Protocol::ManageSieve),
+		)
 	}
 	fn store(&self, account: &str) -> ScriptStore {
 		ScriptStore::in_data_dir(&self.data_dir, account)
 	}
-	fn session_is_current(&self, account: &str, signed_in_as: Option<AccountId>) -> bool {
-		self.directory.session_is_current(account, signed_in_as)
+	fn session_is_current(&self, account: &str, signed_in: Option<SignedIn>) -> bool {
+		signed_in.is_some_and(|signed_in| self.directory.session_is_current(account, signed_in))
 	}
 }
 
@@ -106,6 +114,9 @@ pub struct Server {
 	max_per_ip: usize,
 	max_literal: usize,
 	preauth_timeout: Duration,
+	/// How often a session waiting for a line asks whether its account still
+	/// holds the credentials it signed in with.
+	credential_tick: Duration,
 }
 
 impl Server {
@@ -119,6 +130,7 @@ impl Server {
 			max_per_ip: crate::net::conn_limit::DEFAULT_MANAGESIEVE_CONNECTIONS_PER_IP,
 			max_literal: DEFAULT_MAX_LITERAL,
 			preauth_timeout: crate::net::deadline::DEFAULT_PREAUTH_TIMEOUT,
+			credential_tick: wire::CREDENTIAL_TICK,
 		}
 	}
 
@@ -146,6 +158,13 @@ impl Server {
 		if max > 0 {
 			self.max_literal = max;
 		}
+		self
+	}
+
+	/// Set how often a session waiting for a line asks whether its account
+	/// still holds the credentials it signed in with (30 seconds by default).
+	pub fn with_credential_tick(mut self, tick: Duration) -> Self {
+		self.credential_tick = tick;
 		self
 	}
 
@@ -237,6 +256,7 @@ impl Server {
 			self.max_literal,
 			SessionClock::start(self.preauth_timeout, TIMEOUT),
 			self.preauth_timeout,
+			self.credential_tick,
 			None,
 		)
 		.await
@@ -260,6 +280,7 @@ impl Server {
 			self.max_literal,
 			SessionClock::start(self.preauth_timeout, TIMEOUT),
 			self.preauth_timeout,
+			self.credential_tick,
 			None,
 		)
 		.await
@@ -281,6 +302,7 @@ impl Server {
 			self.max_literal,
 			SessionClock::start(self.preauth_timeout, TIMEOUT),
 			self.preauth_timeout,
+			self.credential_tick,
 			Some(&self.tls),
 		)
 		.await
@@ -296,6 +318,7 @@ async fn run_command_loop<S, B>(
 	max_literal: usize,
 	mut clock: SessionClock,
 	preauth_timeout: Duration,
+	credential_tick: Duration,
 	tls_acceptor: Option<&tokio_rustls::TlsAcceptor>,
 ) -> std::io::Result<()>
 where
@@ -326,15 +349,22 @@ where
 		}
 		was_signed_in = signed_in;
 		let line_deadline = clock.step(signed_in);
-		let Some(line) = read_line(&mut stream, &mut decoder, &mut buffer, line_deadline).await?
+		let Some(line) = read_line(
+			&mut stream,
+			&mut decoder,
+			&mut buffer,
+			line_deadline,
+			credential_tick,
+			|| session.account_withdrawn(),
+		)
+		.await?
 		else {
-			write_response(
-				&mut stream,
-				&Response::Bye("Pre-authentication timeout.".into()),
-				&clock,
-				session.account_is_some(),
-			)
-			.await?;
+			let reply = if session.account_withdrawn() {
+				Response::Bye("account no longer available".into())
+			} else {
+				Response::Bye("Pre-authentication timeout.".into())
+			};
+			write_response(&mut stream, &reply, &clock, session.account_is_some()).await?;
 			return Ok(());
 		};
 		let read_deadline = clock.step(session.account_is_some());

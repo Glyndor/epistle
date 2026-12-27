@@ -15,6 +15,7 @@ fn seeded(data_dir: &std::path::Path) -> Config {
 			.add(
 				account,
 				AppPassword {
+					number: 0,
 					label: label.to_string(),
 					hash: crate::smtp::auth::tests::base::hash(
 						crate::test_support::fixtures::password(),
@@ -81,6 +82,7 @@ fn the_expiry_is_an_rfc3339_instant_and_the_json_keeps_the_epoch() {
 		.add(
 			"bob",
 			AppPassword {
+				number: 0,
 				label: "phone".to_string(),
 				hash: crate::smtp::auth::tests::base::hash(
 					crate::test_support::fixtures::password(),

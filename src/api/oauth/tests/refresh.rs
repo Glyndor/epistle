@@ -154,12 +154,12 @@ async fn an_access_token_longer_lived_than_the_configured_lifetime_is_refused() 
 	// An identifier has the 43 characters of one this server draws.
 	let (long_id, short_id) = ("l".repeat(43), "s".repeat(43));
 	let token = long
-		.issue_token("alice", None, &scopes, &long_id, at)
+		.issue_token("alice", None, &scopes, &long_id, at, None)
 		.expect("token");
 	assert!(long.access_claims(&token, at).is_some());
 	assert!(short.access_claims(&token, at).is_none());
 	let own = short
-		.issue_token("alice", None, &scopes, &short_id, at)
+		.issue_token("alice", None, &scopes, &short_id, at, None)
 		.expect("token");
 	assert!(short.access_claims(&own, at).is_some());
 	assert!(short.access_claims(&own, at + 601).is_none());

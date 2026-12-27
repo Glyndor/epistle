@@ -193,6 +193,7 @@ impl Session {
 				self.auth_success(
 					tag,
 					account.to_string(),
+					None,
 					&format!(
 						"[SASL {}] AUTHENTICATE completed",
 						BASE64.encode(server_final)

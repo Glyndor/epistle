@@ -39,6 +39,12 @@ pub struct AppPassword {
 	pub label: String,
 	/// argon2id PHC hash of the secret. The secret is shown once at creation.
 	pub hash: String,
+	/// The number of this app password, which a session that signed in with
+	/// it holds: it moves when the secret is rotated and stays through the
+	/// rewrite of the hash after a sign-in. Absent (0) means the digest of the
+	/// hash, see [`AppPassword::current_number`].
+	#[serde(default, skip_serializing_if = "is_absent_number")]
+	pub number: u64,
 	/// Expiry as epoch seconds; `None` never expires.
 	#[serde(default)]
 	pub expires_at: Option<u64>,
@@ -66,6 +72,23 @@ pub struct AppPassword {
 		deserialize_with = "crate::directory_store::lenient_id"
 	)]
 	pub account_id: Option<crate::directory_store::AccountId>,
+}
+
+impl AppPassword {
+	/// The number this app password is known by: its stored number, or the
+	/// digest of its hash while none is stored.
+	pub fn current_number(&self) -> u64 {
+		match self.number {
+			0 => super::credential_reset::digest_mark(&self.hash),
+			stored => stored,
+		}
+	}
+}
+
+/// Whether a stored app password number is the absent one, which is not
+/// written.
+fn is_absent_number(number: &u64) -> bool {
+	*number == 0
 }
 
 impl AppPassword {
@@ -271,6 +294,7 @@ impl AppPasswordStore {
 		self.update(|state| {
 			let app = find_mut(state, &account, label)?;
 			app.hash = hash;
+			app.number = 0;
 			Ok(())
 		})
 	}
@@ -295,6 +319,9 @@ impl AppPasswordStore {
 				if app.hash != verified {
 					return Err(StoreError::Invalid("app password rehash: no change".into()));
 				}
+				// The number is fixed before the hash moves, so the session that
+				// signed in with this app password keeps it.
+				app.number = app.current_number();
 				app.hash = fresh;
 				Ok(())
 			},

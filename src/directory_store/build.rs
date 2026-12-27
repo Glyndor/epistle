@@ -326,3 +326,73 @@ pub(super) fn forwards<'a>(
 				.map(|account| (account.name.clone(), (account.forward.clone(), true))),
 		)
 }
+
+/// The credential mark of each account a session may hold (see
+/// `Directory::credential_mark`). A dynamic account's mark is its credential
+/// generation. A static or SQL account's is a digest of the password hash that
+/// sign-in uses for its name (see `password_hashes`), so a change made in the
+/// database moves it, and a passwordless static account does not hide a SQL
+/// hash of the same name. An LDAP account keeps
+/// no credential here, so its mark is a fixed digest that holds for as long as
+/// the account is listed: its removal is seen, its password change is not.
+/// Later entries win, as they do for the password hashes.
+pub(super) fn credential_marks(
+	ldap: &[LdapAccount],
+	sql: &[SqlAccount],
+	static_accounts: &[Account],
+	dynamic: &[DynamicAccount],
+) -> Vec<(String, u64)> {
+	// A name with a hash takes the mark of that hash only, as sign-in does, so
+	// a passwordless account of the same name adds no entry of its own.
+	let hashed = password_hashes(sql, static_accounts, &[]);
+	let hashed_names: HashSet<&str> = hashed.iter().map(|(name, _)| name.as_str()).collect();
+	let passwordless = sql
+		.iter()
+		.filter(|account| account.password_hash.is_none())
+		.map(|account| account.name.as_str())
+		.chain(
+			static_accounts
+				.iter()
+				.filter(|account| account.password_hash.is_none())
+				.map(|account| account.name.as_str()),
+		)
+		.filter(|name| !hashed_names.contains(name))
+		.map(|name| (name.to_string(), super::credential_reset::digest_mark("")))
+		.collect::<Vec<_>>();
+	ldap.iter()
+		.map(|account| {
+			(
+				account.name.clone(),
+				super::credential_reset::digest_mark("ldap"),
+			)
+		})
+		.chain(passwordless)
+		.chain(
+			hashed
+				.into_iter()
+				.map(|(name, hash)| (name, super::credential_reset::digest_mark(&hash))),
+		)
+		.chain(
+			dynamic
+				.iter()
+				.map(|account| (account.name.clone(), dynamic_mark(account))),
+		)
+		.collect()
+}
+
+/// The mark of a dynamic account: its generation joined to its identifier. A
+/// generation alone restarts at 0 when the account is removed and created
+/// again under the same name, so a session of the removed one would match the
+/// new one; the identifier is new for every creation.
+fn dynamic_mark(account: &DynamicAccount) -> u64 {
+	match account.id {
+		Some(id) => super::credential_reset::digest_mark(&format!(
+			"{id}\0{}",
+			account.credential_generation
+		)),
+		None => account.credential_generation,
+	}
+}
+
+#[cfg(test)]
+mod tests;

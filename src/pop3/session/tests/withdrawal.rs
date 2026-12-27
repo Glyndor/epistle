@@ -73,7 +73,7 @@ impl Backend for AlwaysStale {
 	fn verify(&self, user: &str, pass: &str, _: Option<std::net::IpAddr>) -> Option<String> {
 		(user == "alice" && pass == fixture_password()).then(|| "alice".into())
 	}
-	fn session_is_current(&self, _: &str, _: Option<AccountId>) -> bool {
+	fn session_is_current(&self, _: &str, _: Option<crate::smtp::directory::SignedIn>) -> bool {
 		false
 	}
 	fn list(&self, _: &str) -> Vec<(String, usize)> {
@@ -82,7 +82,9 @@ impl Backend for AlwaysStale {
 	fn fetch(&self, _: &str, _: &str) -> Option<Vec<u8>> {
 		None
 	}
-	fn remove(&self, _: &str, _: &[String]) {}
+	fn remove(&self, _: &str, _: &[String]) -> std::io::Result<()> {
+		Ok(())
+	}
 }
 
 #[test]
@@ -123,7 +125,11 @@ impl Backend for CanonicalName {
 	fn verify(&self, _: &str, _: &str, _: Option<std::net::IpAddr>) -> Option<String> {
 		Some("alice".into())
 	}
-	fn session_is_current(&self, account: &str, _: Option<AccountId>) -> bool {
+	fn session_is_current(
+		&self,
+		account: &str,
+		_: Option<crate::smtp::directory::SignedIn>,
+	) -> bool {
 		*self.seen.lock().expect("account name") = Some(account.into());
 		false
 	}
@@ -133,7 +139,9 @@ impl Backend for CanonicalName {
 	fn fetch(&self, _: &str, _: &str) -> Option<Vec<u8>> {
 		None
 	}
-	fn remove(&self, _: &str, _: &[String]) {}
+	fn remove(&self, _: &str, _: &[String]) -> std::io::Result<()> {
+		Ok(())
+	}
 }
 
 #[test]
@@ -179,7 +187,9 @@ impl Backend for DefaultBehavior {
 	fn fetch(&self, _: &str, _: &str) -> Option<Vec<u8>> {
 		None
 	}
-	fn remove(&self, _: &str, _: &[String]) {}
+	fn remove(&self, _: &str, _: &[String]) -> std::io::Result<()> {
+		Ok(())
+	}
 }
 
 #[test]
@@ -208,7 +218,9 @@ fn default_identity_passes_peer_and_checked_busy_answer() {
 		fn fetch(&self, _: &str, _: &str) -> Option<Vec<u8>> {
 			None
 		}
-		fn remove(&self, _: &str, _: &[String]) {}
+		fn remove(&self, _: &str, _: &[String]) -> std::io::Result<()> {
+			Ok(())
+		}
 	}
 	assert_eq!(
 		Busy.verify_identity("alice", "pass", Some(peer)).0,

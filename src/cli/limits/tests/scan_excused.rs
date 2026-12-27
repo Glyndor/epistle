@@ -316,4 +316,8 @@ pub(super) const NOT_A_ROW: &[(&str, &str)] = &[
 		"util::header::MAX_HEADER_VALUE_LEN",
 		"internal: caps a sanitised header value so one input cannot inflate a line",
 	),
+	(
+		"api::jmap::websocket::bounds::CLOSE_SEND_LIMIT",
+		"internal: how long a close frame may take to leave a socket that does not read",
+	),
 ];

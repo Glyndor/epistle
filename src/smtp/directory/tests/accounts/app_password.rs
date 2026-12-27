@@ -26,6 +26,7 @@ fn directory_with_primary() -> Directory {
 fn app_password(label: &str) -> (AppPassword, String) {
 	let secret = uuid::Uuid::now_v7().simple().to_string();
 	let password = AppPassword {
+		number: 0,
 		label: label.to_string(),
 		hash: crate::smtp::auth::tests::base::hash(&secret),
 		expires_at: None,

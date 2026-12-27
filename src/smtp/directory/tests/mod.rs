@@ -19,6 +19,7 @@ pub(super) mod reset;
 pub(super) mod switches;
 pub(super) mod timing;
 
+pub(super) mod access;
 pub(super) mod accounts;
 
 pub(super) mod send;

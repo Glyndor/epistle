@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use super::bounds::{MAX_MESSAGE_OCTETS, MAX_SESSION_MESSAGES};
 use super::command::Command;
-use crate::directory_store::AccountId;
+use crate::smtp::directory::SignedIn;
 use crate::smtp::directory::hash_gate::Verdict;
 
 /// What a refused login answers (RFC 3206 `[AUTH]`): the same text whichever
@@ -45,7 +45,7 @@ pub trait Backend {
 		user: &str,
 		pass: &str,
 		peer_ip: Option<std::net::IpAddr>,
-	) -> (Verdict, Option<AccountId>) {
+	) -> (Verdict, Option<SignedIn>) {
 		(self.verify_checked(user, pass, peer_ip), None)
 	}
 	/// The index of the account's inbox at login: `(unique-id, octets)` in
@@ -57,13 +57,14 @@ pub trait Backend {
 	/// `None` when it is gone, unreadable, or larger than
 	/// [`MAX_MESSAGE_OCTETS`].
 	fn fetch(&self, account: &str, uid: &str) -> Option<Vec<u8>>;
-	/// Permanently remove the given unique-ids (committed at QUIT).
-	fn remove(&self, account: &str, uids: &[String]);
+	/// Permanently remove the given unique-ids (committed at QUIT). An error
+	/// means some of them are still there, and QUIT answers `-ERR`.
+	fn remove(&self, account: &str, uids: &[String]) -> std::io::Result<()>;
 	/// Whether the signed-in `account` may still act: it is live and still
 	/// holds the identifier it signed in with. Asked before every command of
 	/// the TRANSACTION state. A backend with no directory to ask keeps the
 	/// default.
-	fn session_is_current(&self, _account: &str, _signed_in_as: Option<AccountId>) -> bool {
+	fn session_is_current(&self, _account: &str, _signed_in: Option<SignedIn>) -> bool {
 		true
 	}
 }
@@ -144,7 +145,7 @@ pub struct Session<B: Backend> {
 	user: Option<String>,
 	account: Option<String>,
 	/// The identifier the account held when it signed in.
-	account_id: Option<AccountId>,
+	signed_in: Option<SignedIn>,
 	messages: Vec<Message>,
 	/// The client peer IP, set by the network layer before the command
 	/// loop starts. Drives the per-IP ban store check on every
@@ -159,6 +160,15 @@ pub struct Session<B: Backend> {
 }
 
 impl<B: Backend> Session<B> {
+	/// Whether the account this session signed in as may no longer act. Asked
+	/// by the connection loop while it waits for a line.
+	pub fn account_withdrawn(&self) -> bool {
+		match &self.account {
+			Some(account) => !self.backend.session_is_current(account, self.signed_in),
+			None => false,
+		}
+	}
+
 	/// Whether the client has signed in (the TRANSACTION state).
 	pub fn is_authenticated(&self) -> bool {
 		self.state == State::Transaction
@@ -182,7 +192,7 @@ impl<B: Backend> Session<B> {
 			state: State::Authorization,
 			user: None,
 			account: None,
-			account_id: None,
+			signed_in: None,
 			messages: Vec::new(),
 			peer_ip: None,
 			per_account_counter: None,
@@ -231,7 +241,7 @@ impl<B: Backend> Session<B> {
 			// An account disabled, reset, removed or replaced since sign-in
 			// ends the session here, QUIT included: the deletions it marked are not committed.
 			State::Transaction => match &self.account {
-				Some(account) if !self.backend.session_is_current(account, self.account_id) => {
+				Some(account) if !self.backend.session_is_current(account, self.signed_in) => {
 					Response::Closing("account no longer available".to_string())
 				}
 				_ => self.transaction(command),
@@ -304,8 +314,13 @@ impl<B: Backend> Session<B> {
 					.collect();
 				if let Some(account) = &self.account
 					&& !removed.is_empty()
+					&& self.backend.remove(account, &removed).is_err()
 				{
-					self.backend.remove(account, &removed);
+					// RFC 1939 section 6: the session ends in the update state
+					// whether or not the removal succeeded. The messages that
+					// could not be removed stay in the maildrop for the next
+					// session, and the maildrop lock is released with the close.
+					return Response::Closing("some deleted messages not removed".to_string());
 				}
 				Response::Bye("bye".to_string())
 			}
@@ -357,10 +372,10 @@ impl<B: Backend> Session<B> {
 
 	/// End a login: open the mailbox, refuse with one message whatever was
 	/// wrong, or ask to try again when the server had no room to check.
-	fn finish_login(&mut self, verdict: Verdict, id: Option<AccountId>) -> Response {
+	fn finish_login(&mut self, verdict: Verdict, id: Option<SignedIn>) -> Response {
 		match verdict {
 			Verdict::Admitted { account, .. } => {
-				self.account_id = id;
+				self.signed_in = id;
 				self.complete_login(account)
 			}
 			Verdict::Refused => {
@@ -426,7 +441,7 @@ impl<B: Backend> Session<B> {
 	/// would open the mailbox of an account that is already gone, and a
 	/// check only after it would hand out the listing of a replaced account.
 	fn withdrawn_account(&mut self, account: &str) -> Option<Response> {
-		if self.backend.session_is_current(account, self.account_id) {
+		if self.backend.session_is_current(account, self.signed_in) {
 			return None;
 		}
 		self.per_account_slot = None;

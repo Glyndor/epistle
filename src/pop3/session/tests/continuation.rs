@@ -18,7 +18,9 @@ impl Backend for Login {
 	fn fetch(&self, _: &str, _: &str) -> Option<Vec<u8>> {
 		None
 	}
-	fn remove(&self, _: &str, _: &[String]) {}
+	fn remove(&self, _: &str, _: &[String]) -> std::io::Result<()> {
+		Ok(())
+	}
 }
 
 #[test]
@@ -138,19 +140,23 @@ impl Backend for Mailbox {
 		user: &str,
 		pass: &str,
 		peer_ip: Option<std::net::IpAddr>,
-	) -> (Verdict, Option<AccountId>) {
+	) -> (Verdict, Option<crate::smtp::directory::SignedIn>) {
 		match self.verify(user, pass, peer_ip) {
 			Some(account) => (
 				Verdict::Admitted {
 					account,
 					label: None,
 				},
-				Some(self.id),
+				Some(signed_as(self.id)),
 			),
 			None => (Verdict::Refused, None),
 		}
 	}
-	fn session_is_current(&self, _account: &str, _signed_in_as: Option<AccountId>) -> bool {
+	fn session_is_current(
+		&self,
+		_account: &str,
+		_signed_in_as: Option<crate::smtp::directory::SignedIn>,
+	) -> bool {
 		*self.shared.current.lock().expect("mailbox state")
 	}
 	fn list(&self, _: &str) -> Vec<(String, usize)> {
@@ -163,12 +169,13 @@ impl Backend for Mailbox {
 	fn fetch(&self, _: &str, _: &str) -> Option<Vec<u8>> {
 		None
 	}
-	fn remove(&self, _: &str, uids: &[String]) {
+	fn remove(&self, _: &str, uids: &[String]) -> std::io::Result<()> {
 		self.shared
 			.removed
 			.lock()
 			.expect("mailbox state")
 			.extend_from_slice(uids);
+		Ok(())
 	}
 }
 
@@ -269,4 +276,11 @@ fn a_replacement_between_dele_and_quit_closes_without_deleting() {
 		shared.removed().is_empty(),
 		"the closed session deleted a message"
 	);
+}
+
+/// What a sign-in as `id` holds, read from a directory that names it.
+fn signed_as(id: AccountId) -> crate::smtp::directory::SignedIn {
+	crate::smtp::directory::Directory::default()
+		.with_account_ids([("alice".to_string(), id)])
+		.signed_in("alice", crate::config::Protocol::Pop3s)
 }

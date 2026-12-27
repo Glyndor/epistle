@@ -51,6 +51,7 @@ impl MessageSink for ClassSink {
 
 fn app_password(label: &str, hash: &str) -> crate::directory_store::AppPassword {
 	crate::directory_store::AppPassword {
+		number: 0,
 		label: label.to_string(),
 		hash: hash.to_string(),
 		expires_at: None,

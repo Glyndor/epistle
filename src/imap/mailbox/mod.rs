@@ -9,6 +9,7 @@
 
 mod append;
 mod defaults;
+mod delete;
 mod flag;
 mod hierarchy;
 pub(crate) mod journal;
@@ -18,6 +19,7 @@ pub(crate) use append::FAIL_SYNC;
 pub(crate) use append::{Arrival, Filing, append_filed, append_filed_unsynced};
 pub use append::{append, append_dated, appenduid, appenduids, remove_appended, sync_mailbox};
 pub(crate) use defaults::{ensure_defaults, ensure_defaults_with};
+pub use delete::delete;
 
 pub use flag::{
 	Flag, count_keywords, dedup_flags, flag_key, flag_set_contains, keywords_in, render_flags,
@@ -161,46 +163,6 @@ pub fn create(data_dir: &Path, account: &str, mailbox: &str) -> std::io::Result<
 	Ok(())
 }
 
-/// Delete a mailbox and its messages. INBOX cannot be deleted, and neither
-/// can a mailbox with children: the answer carries `[HASCHILDREN]` (RFC 9051
-/// §6.3.5, §7.1).
-pub fn delete(data_dir: &Path, account: &str, mailbox: &str) -> std::io::Result<()> {
-	let mailbox = mailbox_path::canonical(mailbox);
-	let account_name = AccountName::new(account)?;
-	let dir = MailboxName::folder(&mailbox)
-		.ok()
-		.and_then(|folder| folder.folder_dir(&account_name, data_dir).ok().flatten())
-		.ok_or_else(|| {
-			std::io::Error::new(
-				std::io::ErrorKind::InvalidInput,
-				"cannot delete this mailbox",
-			)
-		})?;
-	if !dir.is_dir() {
-		return Err(std::io::Error::new(
-			std::io::ErrorKind::NotFound,
-			"no such mailbox",
-		));
-	}
-	if hierarchy::has_children(data_dir, account, &mailbox) {
-		return Err(std::io::Error::new(
-			std::io::ErrorKind::InvalidInput,
-			"[HASCHILDREN] delete the mailboxes under it first",
-		));
-	}
-	// The messages go with the mailbox: each one is destroyed for JMAP.
-	let ids = journal::message_ids(data_dir, &contained_child(&dir, "new")?);
-	std::fs::remove_dir_all(dir)?;
-	let mut changes: Vec<Change> = ids
-		.into_iter()
-		.map(|id| Change::email(Op::Destroyed, id))
-		.collect();
-	changes.push(Change::mailbox(Op::Destroyed, &mailbox));
-	journal::note(data_dir, &account_name, &changes);
-	super::special_use::roles::forget(data_dir, account_name.as_str(), &mailbox);
-	Ok(())
-}
-
 /// Whether the mailbox `mailbox` of `account` holds a message. A folder
 /// without a directory of its own is reported as holding none; the inbox is
 /// read from `<account_root>/new`.
@@ -222,7 +184,7 @@ pub fn holds_messages(data_dir: &Path, account: &str, mailbox: &str) -> std::io:
 			contained_child(&dir, "new")?
 		}
 	};
-	Ok(!journal::message_ids(data_dir, &messages).is_empty())
+	Ok(!journal::message_ids(data_dir, &messages)?.is_empty())
 }
 
 /// Rename a mailbox with every mailbox below it (RFC 9051 §6.3.6). INBOX

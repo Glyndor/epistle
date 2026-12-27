@@ -34,6 +34,8 @@
 //! the event source ([`super::event_source`]).
 
 use std::collections::HashMap;
+use std::future::Future;
+use std::time::Duration;
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
 use axum::extract::{Extension, State};
@@ -45,7 +47,7 @@ use super::Request;
 use super::caller_slots::{CallerSlot, Work};
 use super::event_source::{TYPES, changed_states, positions};
 use crate::api::state::{ApiState, MatchedAuth};
-use bounds::{recv_or_idle, take_slot};
+use bounds::{CLOSE_SEND_LIMIT, CREDENTIAL_REASON, close, recv_or_idle, take_slot};
 
 /// `GET /jmap/ws` (RFC 8887 §3): upgrade to a WebSocket. Auth is already enforced
 /// by the bearer-token middleware on the authenticated router; the captured
@@ -84,10 +86,17 @@ async fn serve(mut socket: WebSocket, state: ApiState, auth: MatchedAuth, _slot:
 	// it again, see `credential_still_valid`.
 	let principal = Principal::for_token(&state, &auth);
 	let mut push = PushState::default();
-	while let Some(message) = recv_or_idle(&mut socket).await {
+	while let Some(message) = recv_or_idle(&mut socket, state.credential_tick, || {
+		credential_still_valid(&state, &auth, &principal)
+	})
+	.await
+	{
 		let text = match message {
 			Message::Text(text) => text.to_string(),
 			Message::Binary(_) => {
+				if !credential_still_valid(&state, &auth, &principal) {
+					return refuse_and_close(socket, "").await;
+				}
 				let error = request_error("notJSON", "binary frames are not accepted").to_string();
 				if socket.send(Message::Text(error.into())).await.is_err() {
 					return;
@@ -95,7 +104,14 @@ async fn serve(mut socket: WebSocket, state: ApiState, auth: MatchedAuth, _slot:
 				continue;
 			}
 			Message::Close(_) => return,
-			Message::Ping(_) | Message::Pong(_) => continue,
+			Message::Ping(_) | Message::Pong(_) => {
+				// A frame of any kind after the credential stopped holding ends the socket.
+				if !credential_still_valid(&state, &auth, &principal) {
+					close(&mut socket, close_code::POLICY, CREDENTIAL_REASON).await;
+					return;
+				}
+				continue;
+			}
 		};
 		if !credential_still_valid(&state, &auth, &principal) {
 			return refuse_and_close(socket, &text).await;
@@ -114,17 +130,41 @@ async fn serve(mut socket: WebSocket, state: ApiState, auth: MatchedAuth, _slot:
 	}
 }
 
+/// Where a refusal goes: one frame out, reporting whether it left.
+trait FrameSink: Send {
+	fn send_frame(&mut self, frame: Message) -> impl Future<Output = bool> + Send;
+}
+
+impl FrameSink for WebSocket {
+	// `Send` is written out: the upgrade callback is spawned, and `refuse_within` awaits this through a generic sink.
+	#[allow(clippy::manual_async_fn)]
+	fn send_frame(&mut self, frame: Message) -> impl Future<Output = bool> + Send {
+		async move { self.send(frame).await.is_ok() }
+	}
+}
+
+/// Answer the frame `text` with the refusal of a credential that stopped being
+/// valid, then the policy close. The refusal and the close share one `limit`, so
+/// a peer that does not read cannot hold the task past it; the caller ends the
+/// socket either way.
+async fn refuse_within(sink: &mut impl FrameSink, text: &str, limit: Duration) {
+	let refusal = Message::Text(credential_refusal(text).into());
+	let send = async {
+		if sink.send_frame(refusal).await {
+			let close = CloseFrame {
+				code: close_code::POLICY,
+				reason: CREDENTIAL_REASON.into(),
+			};
+			sink.send_frame(Message::Close(Some(close))).await;
+		}
+	};
+	tokio::time::timeout(limit, send).await.ok();
+}
+
 /// Answer the frame `text` with the refusal of a credential that stopped being
 /// valid, and close the connection.
 async fn refuse_and_close(mut socket: WebSocket, text: &str) {
-	let refusal = Message::Text(credential_refusal(text).into());
-	if socket.send(refusal).await.is_ok() {
-		let close = CloseFrame {
-			code: close_code::POLICY,
-			reason: "credential no longer valid".into(),
-		};
-		socket.send(Message::Close(Some(close))).await.ok();
-	}
+	refuse_within(&mut socket, text, CLOSE_SEND_LIMIT).await;
 }
 
 /// Whether the credential that opened the socket still grants what it granted

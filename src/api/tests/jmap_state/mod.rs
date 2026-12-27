@@ -6,6 +6,7 @@ pub(super) mod jmap_limits;
 pub(super) mod jmap_limits_backref;
 pub(super) mod jmap_limits_concurrency;
 pub(super) mod jmap_limits_objects;
+pub(super) mod jmap_mailbox_destroy_retention;
 pub(super) mod jmap_mailbox_tree;
 pub(super) mod jmap_message_size;
 pub(super) mod jmap_partition;

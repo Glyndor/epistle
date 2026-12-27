@@ -11,6 +11,7 @@ impl Session {
 		&mut self,
 		tag: &str,
 		account: String,
+		label: Option<String>,
 		completion: &str,
 	) -> Output {
 		if let Err(error) = mailbox::ensure_defaults_with(&self.data_dir, &account, &self.folders) {
@@ -41,7 +42,11 @@ impl Session {
 			}
 		}
 		// From the directory that checked the credential.
-		self.auth_account_id = self.directory.account_id(&account);
+		self.signed_in = Some(self.directory.signed_in_with(
+			&account,
+			self.auth_protocol,
+			label.as_deref(),
+		));
 		self.state = State::Authenticated { account };
 		Output::text(format!("{tag} OK {completion}\r\n"))
 	}

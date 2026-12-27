@@ -80,6 +80,9 @@ mod scanning;
 mod limits;
 
 #[cfg(test)]
+mod credentials;
+
+#[cfg(test)]
 mod withdrawn;
 
 #[cfg(test)]

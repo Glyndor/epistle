@@ -101,6 +101,14 @@ impl Server {
 		self
 	}
 
+	/// Set how often a session re-checks its credentials (30 seconds by
+	/// default). Production callers leave it alone; the tests shorten it so a
+	/// withdrawn credential is seen within the test's deadline.
+	pub fn with_credential_tick(mut self, tick: Duration) -> Self {
+		self.credential_tick = tick;
+		self
+	}
+
 	/// Provide the `tls-server-end-point` certificate hash, enabling
 	/// AUTH=SCRAM-SHA-256-PLUS.
 	pub fn with_channel_binding(mut self, cert_hash: crate::tls::EndPoint) -> Self {

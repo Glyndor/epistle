@@ -42,6 +42,7 @@ impl AccountStore {
 		let mut disk_store = AppPasswordStore::open(data_dir)?;
 		let gate = self.gate_of(account);
 		let app = AppPassword {
+			number: 0,
 			account_id: self.account_id(account),
 			..app
 		};

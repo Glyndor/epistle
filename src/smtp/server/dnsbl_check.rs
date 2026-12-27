@@ -59,6 +59,26 @@ impl DnsblRejection {
 	}
 }
 
+/// The hosts of the URLs in `message`, read on the blocking pool because the
+/// walk is sized by the message. A failure of that task falls back to the raw
+/// reading and is marked incomplete, so no message goes unscreened.
+async fn message_url_hosts(message: &AcceptedMessage) -> crate::antispam::urls::MessageHosts {
+	let cap = crate::antispam::urls::DEFAULT_HOST_CAP;
+	let data = message.data.clone();
+	match tokio::task::spawn_blocking(move || crate::antispam::urls::message_hosts(&data, cap))
+		.await
+	{
+		Ok(read) => read,
+		Err(error) => {
+			tracing::error!(%error, "URL read failed; reading the raw message");
+			crate::antispam::urls::MessageHosts {
+				hosts: crate::antispam::urls::extract_hosts(&message.data, cap),
+				incomplete: true,
+			}
+		}
+	}
+}
+
 impl Server {
 	/// Screen `message` against the configured DNSBL lists. Returns the first
 	/// rejection (if any); the SMTP loop emits the matching 554 reply. All
@@ -102,10 +122,12 @@ impl Server {
 		}
 		// URIBL: hosts of every URL found in the body.
 		if self.dnsbl.has_url_zones() {
-			let hosts = crate::antispam::urls::extract_hosts(
-				&message.data,
-				crate::antispam::urls::DEFAULT_HOST_CAP,
-			);
+			let read = message_url_hosts(message).await;
+			let hosts = read.hosts;
+			if read.incomplete {
+				self.metrics.url_scan_incomplete();
+				tracing::info!("URL screen read part of the message: a limit was reached");
+			}
 			if let crate::dnsbl::DnsblOutcome::Listed { zone } =
 				self.dnsbl.check_url_hosts(&hosts, dns).await
 			{

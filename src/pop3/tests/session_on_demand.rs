@@ -24,7 +24,9 @@ impl Backend for Counting {
 		self.fetched.borrow_mut().push(uid.to_string());
 		Some(self.body.clone())
 	}
-	fn remove(&self, _: &str, _: &[String]) {}
+	fn remove(&self, _: &str, _: &[String]) -> std::io::Result<()> {
+		Ok(())
+	}
 }
 
 fn session_over(
@@ -141,7 +143,9 @@ fn an_unreadable_message_is_a_permanent_condition_and_not_a_client_error() {
 		fn fetch(&self, _: &str, _: &str) -> Option<Vec<u8>> {
 			None
 		}
-		fn remove(&self, _: &str, _: &[String]) {}
+		fn remove(&self, _: &str, _: &[String]) -> std::io::Result<()> {
+			Ok(())
+		}
 	}
 	let mut session = Session::new(Gone);
 	session.handle(Command::User("alice".into()));

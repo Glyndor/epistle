@@ -44,8 +44,9 @@ impl Backend for FakeBackend {
 			.find(|(id, _)| id == uid)
 			.map(|(_, data)| data.clone())
 	}
-	fn remove(&self, _account: &str, uids: &[String]) {
+	fn remove(&self, _account: &str, uids: &[String]) -> std::io::Result<()> {
 		self.removed.borrow_mut().extend_from_slice(uids);
+		Ok(())
 	}
 }
 

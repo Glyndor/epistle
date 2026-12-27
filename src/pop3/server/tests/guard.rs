@@ -33,7 +33,9 @@ impl Backend for Probe {
 	fn fetch(&self, _: &str, _: &str) -> Option<Vec<u8>> {
 		None
 	}
-	fn remove(&self, _: &str, _: &[String]) {}
+	fn remove(&self, _: &str, _: &[String]) -> std::io::Result<()> {
+		Ok(())
+	}
 }
 
 /// A backend that refuses every password, so a sign-in never completes.
@@ -49,11 +51,13 @@ impl Backend for Refusing {
 	fn fetch(&self, _: &str, _: &str) -> Option<Vec<u8>> {
 		None
 	}
-	fn remove(&self, _: &str, _: &[String]) {}
+	fn remove(&self, _: &str, _: &[String]) -> std::io::Result<()> {
+		Ok(())
+	}
 }
 
 /// Send `input`, read everything the server says until it closes.
-async fn exchange<B: Backend + Send + 'static>(backend: B, input: String) -> String {
+pub(super) async fn exchange<B: Backend + Send + 'static>(backend: B, input: String) -> String {
 	let (mut client, server) = duplex(1 << 20);
 	let task = tokio::spawn(run(
 		server,
@@ -61,6 +65,7 @@ async fn exchange<B: Backend + Send + 'static>(backend: B, input: String) -> Str
 		None,
 		SessionClock::start(DEFAULT_PREAUTH_TIMEOUT, TIMEOUT),
 		None,
+		CREDENTIAL_TICK,
 	));
 	client.write_all(input.as_bytes()).await.expect("write");
 	let mut out = Vec::new();

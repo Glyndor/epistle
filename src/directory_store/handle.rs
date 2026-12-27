@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, RwLock};
 
-use crate::smtp::directory::Directory;
+use crate::smtp::directory::{Directory, SignedIn};
 
 /// Hot-swappable view of the directory. Cheap to clone; readers snapshot.
 #[derive(Clone)]
@@ -32,15 +32,11 @@ impl DirectoryHandle {
 	/// [`Directory::session_is_current`] on the current directory, without
 	/// taking a snapshot: the check a signed-in session runs before each
 	/// command.
-	pub fn session_is_current(
-		&self,
-		account: &str,
-		signed_in_as: Option<super::AccountId>,
-	) -> bool {
+	pub fn session_is_current(&self, account: &str, signed_in: SignedIn) -> bool {
 		self.inner
 			.read()
 			.expect("directory lock")
-			.session_is_current(account, signed_in_as)
+			.session_is_current(account, signed_in)
 	}
 
 	/// Replace the directory.

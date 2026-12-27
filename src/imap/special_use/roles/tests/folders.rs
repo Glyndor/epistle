@@ -47,12 +47,26 @@ fn deleting_a_folder_drops_its_role_and_a_delivery_does_not_bring_it_back() {
 	let (_dir, data) = account();
 	mailbox::create(&data, ACCOUNT, "Basura").expect("create");
 	set(&data, ACCOUNT, Role::Junk, "Basura").expect("set");
-	mailbox::delete(&data, ACCOUNT, "Basura").expect("delete");
+	mailbox::delete(&data, ACCOUNT, "Basura", 0).expect("delete");
 	let roles = Roles::load(&data, ACCOUNT);
 	assert_eq!(roles.recorded(Role::Junk), None);
 	let single = single_spam_policy();
 	assert_eq!(single.delivery_target(&data, ACCOUNT, "Rejects"), "Junk");
 	assert!(!mailbox::exists(&data, ACCOUNT, "Basura"));
+}
+
+#[test]
+fn a_trash_folder_created_again_under_the_same_name_is_not_the_trash_role() {
+	let (_dir, data) = account();
+	mailbox::create(&data, ACCOUNT, "Corbeille").expect("create");
+	set(&data, ACCOUNT, Role::Trash, "Corbeille").expect("set");
+	mailbox::delete(&data, ACCOUNT, "Corbeille", 0).expect("delete");
+	mailbox::create(&data, ACCOUNT, "Corbeille").expect("create again");
+	let roles = Roles::load(&data, ACCOUNT);
+	assert_eq!(roles.recorded(Role::Trash), None);
+	assert_eq!(roles.attribute("Corbeille"), "");
+	// With no recorded trash the English name is the trash again.
+	assert_eq!(roles.attribute("Trash"), "\\Trash");
 }
 
 #[test]

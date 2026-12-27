@@ -6,6 +6,7 @@
 //! advisory lock on `.modseq_lock`: two STOREs at the same time must never
 //! hand out the same mod-sequence.
 
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use crate::util::fs_walk::rooted_write::{self, Durability};
@@ -121,10 +122,37 @@ pub(crate) fn publish_new(
 ///
 /// The name cannot be a message file: a message's files are `<id><ext>`, and
 /// this one starts with a dot.
+///
+/// A lock file removed or replaced while it was waited for is not the lock any
+/// more: the file taken is checked against the name once held, and taken again
+/// when they differ. A folder that does not exist is NotFound.
 pub(super) fn lock(root: &Path, account_dir: &Path) -> std::io::Result<std::fs::File> {
-	let file = rooted_write::open_lock(root, &state_file(account_dir, StateFile::ModseqLock)?)?;
-	file.lock()?;
-	Ok(file)
+	let path = state_file(account_dir, StateFile::ModseqLock)?;
+	for _ in 0..LOCK_ATTEMPTS {
+		let file = rooted_write::open_lock(root, &path)?;
+		file.lock()?;
+		if is_at(root, &path, &file)? {
+			return Ok(file);
+		}
+	}
+	Err(std::io::Error::new(
+		std::io::ErrorKind::WouldBlock,
+		"the mod-sequence lock file was replaced again and again while it was waited for",
+	))
+}
+
+/// How many times [`lock`] opens and locks the file again before it gives up.
+const LOCK_ATTEMPTS: usize = 8;
+
+/// Whether `path` under `root` still names the file `held`, by device and
+/// inode, without following a link at the name.
+fn is_at(root: &Path, path: &Path, held: &std::fs::File) -> std::io::Result<bool> {
+	let held = held.metadata()?;
+	match rooted_write::metadata(root, path) {
+		Ok(now) => Ok(now.dev() == held.dev() && now.ino() == held.ino()),
+		Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+		Err(error) => Err(error),
+	}
 }
 
 #[cfg(test)]

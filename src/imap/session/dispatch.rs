@@ -102,9 +102,12 @@ impl Session {
 			Command::Create { mailbox } => self.mailbox_op(&tag, "CREATE", |dir, account| {
 				super::mailbox::create(dir, account, &mailbox)
 			}),
-			Command::Delete { mailbox } => self.mailbox_op(&tag, "DELETE", |dir, account| {
-				super::mailbox::delete(dir, account, &mailbox)
-			}),
+			Command::Delete { mailbox } => {
+				let retention_days = self.retention_days;
+				self.mailbox_op(&tag, "DELETE", |dir, account| {
+					super::mailbox::delete(dir, account, &mailbox, retention_days)
+				})
+			}
 			Command::Rename { from, to } => self.mailbox_op(&tag, "RENAME", |dir, account| {
 				super::mailbox::rename(dir, account, &from, &to)
 			}),

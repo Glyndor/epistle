@@ -103,6 +103,19 @@ impl ApiState {
 		if self.store().account_id(account) != bound {
 			return None;
 		}
+		// A token issued with a directory carries the credential mark its
+		// account had then. A password or second-factor change, a sign-out or
+		// a removal moves the mark and ends the token. The mark is read from
+		// the directory in memory, never from disk.
+		if let Some(value) = claims.raw.get("cg") {
+			let mark = value.as_str()?.parse::<u64>().ok()?;
+			if self
+				.directory_snapshot()
+				.is_some_and(|directory| directory.credential_mark(account) != Some(mark))
+			{
+				return None;
+			}
+		}
 		let scopes = super::scopes::Scopes::parse(claims.string("scope")?)?.into_vec();
 		Some(Principal::of_oauth(
 			account.to_owned(),

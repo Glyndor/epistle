@@ -92,10 +92,12 @@ fn remove_deletes_named_messages() {
 	assert_eq!(messages.len(), 1);
 	let uid = messages[0].0.clone();
 
-	backend.remove("alice", &[uid]);
+	backend.remove("alice", &[uid]).expect("remove");
 	assert!(backend.list("alice").is_empty());
 	// Removing from a missing account is a harmless no-op.
-	backend.remove("nobody", &["whatever".to_string()]);
+	backend
+		.remove("nobody", &["whatever".to_string()])
+		.expect("removing from a missing account is a no-op");
 }
 
 #[test]
@@ -116,7 +118,9 @@ fn remove_ignores_a_uid_that_is_not_a_uuid_and_removes_the_valid_one() {
 	let messages = backend.list("alice");
 	assert_eq!(messages.len(), 2);
 	let uid = messages[0].0.clone();
-	backend.remove("alice", &["not-a-uuid".to_string(), uid.clone()]);
+	backend
+		.remove("alice", &["not-a-uuid".to_string(), uid.clone()])
+		.expect("remove");
 	let left = backend.list("alice");
 	assert_eq!(left.len(), 1, "only the valid uid is removed");
 	assert_ne!(left[0].0, uid);
@@ -139,7 +143,7 @@ fn remove_records_the_destroyed_message_for_jmap() {
 	.expect("append");
 	let root = dir.path().join("accounts").join("alice");
 	let before = crate::imap::changelog::current(&root).expect("current");
-	backend.remove("alice", &[id.to_string()]);
+	backend.remove("alice", &[id.to_string()]).expect("remove");
 	let (_, entries) =
 		crate::imap::changelog::since(&root, before.epoch, before.current).expect("since");
 	let changes: Vec<Change> = entries.into_iter().map(|e| e.change).collect();
@@ -282,7 +286,7 @@ fn a_dele_archives_the_message_under_retention() {
 		&MessageCrypto::disabled(),
 	)
 	.expect("append");
-	backend.remove("alice", &[id.to_string()]);
+	backend.remove("alice", &[id.to_string()]).expect("remove");
 
 	let account = dir.path().join("accounts").join("alice");
 	assert!(files_named_after(&account.join("new"), id).is_empty());
@@ -305,13 +309,40 @@ fn a_dele_without_retention_deletes_the_message_at_once() {
 		&MessageCrypto::disabled(),
 	)
 	.expect("append");
-	backend.remove("alice", &[id.to_string()]);
+	backend.remove("alice", &[id.to_string()]).expect("remove");
 
 	let account = dir.path().join("accounts").join("alice");
 	assert!(files_named_after(&account.join("new"), id).is_empty());
 	assert!(
 		!account.join(".archive").exists(),
 		"retention 0 must not start archiving on its own",
+	);
+}
+
+#[test]
+fn a_dele_whose_archive_fails_keeps_the_message_and_reports_it() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let backend = backend(dir.path()).with_retention_days(30);
+	let id = crate::imap::mailbox::append(
+		dir.path(),
+		"alice",
+		"INBOX",
+		&[],
+		b"x\r\n",
+		&MessageCrypto::disabled(),
+	)
+	.expect("append");
+	let account = dir.path().join("accounts").join("alice");
+	// The archive directory is a file, so the message cannot be moved into it.
+	std::fs::write(account.join(".archive"), b"not a directory").expect("block archive");
+
+	assert!(
+		backend.remove("alice", &[id.to_string()]).is_err(),
+		"a failed archive is reported, so QUIT answers -ERR",
+	);
+	assert!(
+		!files_named_after(&account.join("new"), id).is_empty(),
+		"the message stays in the inbox",
 	);
 }
 
@@ -335,7 +366,7 @@ fn a_dele_leaves_no_sidecar_and_logs_the_vanish_for_qresync() {
 	let uid = snapshot.messages().next().expect("message").uid;
 	let before = snapshot.highest_modseq();
 
-	backend.remove("alice", &[id.to_string()]);
+	backend.remove("alice", &[id.to_string()]).expect("remove");
 
 	let account = dir.path().join("accounts").join("alice");
 	assert!(files_named_after(&account.join("new"), id).is_empty());

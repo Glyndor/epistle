@@ -32,6 +32,7 @@ fn token_for(state: &ApiState, account: &str, id: Option<AccountId>) -> String {
 			&scopes,
 			&authz.random_code().expect("jti"),
 			now(),
+			None,
 		)
 		.expect("token")
 }

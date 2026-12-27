@@ -22,6 +22,9 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use super::hook::HookVerdict;
+use crate::config::{EndpointClass, classify_endpoint};
+
+mod plain;
 
 /// What [`LlmClassifier::consult`] returned, separating a clean verdict from
 /// a failure that the caller may want to count (the classifier itself does
@@ -297,6 +300,7 @@ impl LlmHook {
 			&cfg.model,
 			cfg.timeout_secs,
 			cfg.max_body_bytes,
+			cfg.allow_private_endpoint,
 		)
 		.map_err(|e| std::io::Error::other(format!("llm hook: {e}")))?;
 		Ok(Some(Self {
@@ -315,6 +319,26 @@ impl LlmHook {
 	}
 }
 
+/// The HTTP client for an endpoint. A plain `http` endpoint gets the address
+/// check of [`plain::PlainResolver`], and no proxy and no kept connection,
+/// since a proxy would see the key and a kept connection would skip the check.
+fn build_client(
+	class: Option<EndpointClass>,
+	allow_private: bool,
+	timeout_secs: u64,
+) -> Result<reqwest::Client, reqwest::Error> {
+	let mut builder = reqwest::Client::builder()
+		.timeout(Duration::from_secs(timeout_secs))
+		.redirect(reqwest::redirect::Policy::none());
+	if class.is_some_and(EndpointClass::is_plain) {
+		builder = builder
+			.no_proxy()
+			.pool_max_idle_per_host(0)
+			.dns_resolver(Arc::new(plain::PlainResolver { allow_private }));
+	}
+	builder.build()
+}
+
 /// LLM-backed spam classifier. POSTs a minimal message excerpt to a chat-
 /// completions endpoint and parses its reply into a [`HookVerdict`].
 pub struct LlmClassifier {
@@ -323,31 +347,34 @@ pub struct LlmClassifier {
 	api_key: String,
 	model: String,
 	max_body_bytes: usize,
+	/// How the endpoint may be reached; `None` when it cannot be classified.
+	class: Option<EndpointClass>,
+	allow_private: bool,
 }
 
 impl LlmClassifier {
 	/// Build a classifier that POSTs to `endpoint` with `api_key` as bearer
 	/// token, using `model` for every request, with a per-request timeout of
-	/// `timeout_secs` and a per-message body cap of `max_body_bytes`.
+	/// `timeout_secs` and a per-message body cap of `max_body_bytes`. A plain
+	/// `http` endpoint is used only where [`classify_endpoint`] allows it, with
+	/// `allow_private` deciding private addresses.
 	pub fn new(
 		endpoint: &str,
 		api_key: &str,
 		model: &str,
 		timeout_secs: u64,
 		max_body_bytes: usize,
+		allow_private: bool,
 	) -> Result<Self, reqwest::Error> {
-		// No redirects: the key and the excerpt go to the configured endpoint
-		// only, and a 3xx is a failed answer.
-		let client = reqwest::Client::builder()
-			.timeout(Duration::from_secs(timeout_secs))
-			.redirect(reqwest::redirect::Policy::none())
-			.build()?;
+		let class = classify_endpoint(endpoint, allow_private).ok();
 		Ok(LlmClassifier {
-			client,
+			client: build_client(class, allow_private, timeout_secs)?,
 			endpoint: endpoint.to_string(),
 			api_key: api_key.to_string(),
 			model: model.to_string(),
 			max_body_bytes,
+			class,
+			allow_private,
 		})
 	}
 
@@ -357,6 +384,7 @@ impl LlmClassifier {
 	#[doc(hidden)]
 	pub fn with_base(mut self, base: &str) -> Self {
 		self.endpoint = format!("{base}/chat/completions");
+		self.class = classify_endpoint(&self.endpoint, self.allow_private).ok();
 		self
 	}
 
@@ -364,6 +392,14 @@ impl LlmClassifier {
 	/// outcome distinguishing a clean verdict from a failure (which the caller
 	/// counts as `llm_failed`).
 	pub async fn consult(&self, raw: &[u8]) -> ConsultOutcome {
+		// The key and the text are not sent to a plain endpoint that is not
+		// allowed: the answer is the one for a provider that does not respond.
+		if !self.class.is_some_and(EndpointClass::may_send) {
+			tracing::warn!(
+				"llm endpoint is plain http to an address it may not use; not sent, accepting"
+			);
+			return ConsultOutcome::Failed;
+		}
 		// Parsing the whole message takes time in proportion to its size, so the
 		// excerpt is built off the runtime and the request waits for it.
 		let max_body_bytes = self.max_body_bytes;

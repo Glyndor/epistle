@@ -1437,7 +1437,8 @@ paths:
       summary: Replace the password of an API-managed account
       description: |-
         The same password policy as account creation. The SCRAM verifier is
-        replaced too (or dropped when `[auth] scram = false`).
+        replaced too (or dropped when `[auth] scram = false`). Sessions and
+        access tokens obtained with the former password end.
       x-epistle-scope: [manage:write]
       parameters:
         - $ref: "#/components/parameters/AccountName"

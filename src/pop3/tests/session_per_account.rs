@@ -21,7 +21,9 @@ impl Backend for Inbox {
 	fn fetch(&self, _: &str, _: &str) -> Option<Vec<u8>> {
 		None
 	}
-	fn remove(&self, _: &str, _: &[String]) {}
+	fn remove(&self, _: &str, _: &[String]) -> std::io::Result<()> {
+		Ok(())
+	}
 }
 
 fn session_in(peer: std::net::IpAddr, counter: Arc<PerAccountCounter>) -> Session<Inbox> {

@@ -38,17 +38,12 @@ impl HeldAccounts<'_> {
 			})
 	}
 
-	/// The identifier of the account `name`, static or dynamic, as
-	/// `accounts.toml` has it now; `None` when the account has none yet.
+	/// The identifier of the account `name` as the store has it now, for a
+	/// static, dynamic, SQL or LDAP account alike, read from `accounts.toml`
+	/// and the external identifiers kept beside it; `None` when the account
+	/// has none (an external account whose identifier could not be registered).
 	pub fn id_of(&self, name: &str) -> Option<super::AccountId> {
-		if self.store.is_static(name) {
-			return self.store.account_id(name);
-		}
-		self.file
-			.accounts
-			.iter()
-			.find(|account| account.name == name)
-			.and_then(|account| account.id)
+		self.store.account_id_in(&self.file.accounts, name)
 	}
 
 	/// Whether a removal of the account `name` has reserved it and has not

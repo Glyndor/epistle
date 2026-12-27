@@ -47,6 +47,7 @@ pub(super) fn ws_state(
 	);
 	store
 		.add(crate::directory_store::DynamicAccount {
+			credential_generation: 0,
 			rules: Default::default(),
 			id: None,
 			reset: None,
@@ -98,7 +99,7 @@ pub(super) fn ws_state(
 }
 
 /// Serve the API of `state` on a loopback port and return its address.
-pub(in super::super) async fn serve(state: ApiState) -> std::net::SocketAddr {
+pub(in crate::api) async fn serve(state: ApiState) -> std::net::SocketAddr {
 	let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
 		.await
 		.expect("bind loopback");
@@ -111,12 +112,12 @@ pub(in super::super) async fn serve(state: ApiState) -> std::net::SocketAddr {
 
 /// A minimal RFC 6455 client: enough to send masked text frames and read the
 /// server's unmasked frames, so the test needs no WebSocket dependency.
-pub(in super::super) struct Client {
+pub(in crate::api) struct Client {
 	stream: TcpStream,
 }
 
 impl Client {
-	pub(in super::super) async fn open(state: ApiState, token: &str) -> Client {
+	pub(in crate::api) async fn open(state: ApiState, token: &str) -> Client {
 		let addr = serve(state).await;
 		match Client::connect(addr, token).await {
 			Ok(client) => client,
@@ -125,7 +126,7 @@ impl Client {
 	}
 
 	/// Upgrade to a socket on `addr` as `token`, or the refusal's head.
-	pub(in super::super) async fn connect(
+	pub(in crate::api) async fn connect(
 		addr: std::net::SocketAddr,
 		token: &str,
 	) -> Result<Client, String> {
@@ -151,13 +152,13 @@ impl Client {
 		Ok(Client { stream })
 	}
 
-	pub(in super::super) async fn send(&mut self, frame: &Value) {
+	pub(in crate::api) async fn send(&mut self, frame: &Value) {
 		self.send_frame(0x1, frame.to_string().as_bytes()).await;
 	}
 
 	/// One masked frame with `opcode` (1 text, 2 binary) and `payload`, which
 	/// must fit a 16-bit length.
-	pub(in super::super) async fn send_frame(&mut self, opcode: u8, payload: &[u8]) {
+	pub(in crate::api) async fn send_frame(&mut self, opcode: u8, payload: &[u8]) {
 		let mask = [0x11u8, 0x22, 0x33, 0x44];
 		let mut out = vec![0x80 | opcode];
 		match payload.len() {
@@ -174,7 +175,7 @@ impl Client {
 
 	/// One masked text frame of `len` octets of filler, written as a single
 	/// frame with a 64-bit length, in the pieces a real peer would send.
-	pub(in super::super) async fn send_text_of(&mut self, len: usize) {
+	pub(in crate::api) async fn send_text_of(&mut self, len: usize) {
 		let mask = [0x11u8, 0x22, 0x33, 0x44];
 		let mut head = vec![0x81u8, 0x80 | 127];
 		head.extend_from_slice(&(len as u64).to_be_bytes());
@@ -195,13 +196,13 @@ impl Client {
 
 	/// The next frame's opcode and payload; opcode 0 (a continuation, which
 	/// this server never sends) when the connection ended without one.
-	pub(in super::super) async fn next(&mut self) -> (u8, Vec<u8>) {
+	pub(in crate::api) async fn next(&mut self) -> (u8, Vec<u8>) {
 		self.next_within(Duration::from_secs(5)).await
 	}
 
 	/// [`Self::next`] with `wait` as the limit, for a test that runs on the
 	/// paused runtime clock and waits out a long server timer.
-	pub(in super::super) async fn next_within(&mut self, wait: Duration) -> (u8, Vec<u8>) {
+	pub(in crate::api) async fn next_within(&mut self, wait: Duration) -> (u8, Vec<u8>) {
 		tokio::time::timeout(wait, async {
 			let Ok(first) = self.stream.read_u8().await else {
 				return (0, Vec::new());
@@ -222,7 +223,7 @@ impl Client {
 		.expect("no frame within the wait")
 	}
 
-	pub(in super::super) async fn next_json(&mut self) -> Value {
+	pub(in crate::api) async fn next_json(&mut self) -> Value {
 		let (opcode, payload) = self.next().await;
 		assert_eq!(opcode, 1, "expected a text frame");
 		serde_json::from_slice(&payload).expect("frame is JSON")
@@ -251,6 +252,11 @@ async fn assert_refused_and_closed(client: &mut Client, account: &str) {
 	assert_eq!(reply["type"], "urn:ietf:params:jmap:error:forbidden");
 	assert_eq!(reply["requestId"], "after");
 	assert!(reply.get("methodResponses").is_none());
+	assert_policy_close(client).await;
+}
+
+/// The next frame is a close frame with code 1008.
+async fn assert_policy_close(client: &mut Client) {
 	let (opcode, payload) = client.next().await;
 	assert_eq!(opcode, 8, "expected a close frame");
 	assert_eq!(
@@ -258,6 +264,41 @@ async fn assert_refused_and_closed(client: &mut Client, account: &str) {
 		Some(&1008u16.to_be_bytes()[..]),
 		"close code"
 	);
+}
+
+/// Reread the key file and reload the set the server checks against.
+fn reload_keys(dir: &std::path::Path, state: &ApiState) {
+	let text = std::fs::read_to_string(dir.join("api_keys.toml")).expect("key file");
+	state.api_keys().reload_from(&text).expect("reload keys");
+}
+
+/// Add a read/write key for `account` and load it.
+fn add_key(dir: &std::path::Path, state: &ApiState, label: &str, secret: &str, account: &str) {
+	let mut key_store = crate::api::ApiKeyStore::open(dir).expect("open key store");
+	key_store
+		.add(crate::api::api_keys::ApiKey {
+			grants: Vec::new(),
+			label: label.to_string(),
+			hash: crate::api::api_keys::sha256_hash(secret),
+			expires_at: None,
+			ip_cidr: None,
+			scopes: vec!["read".to_string(), "write".to_string()],
+			domains: Vec::new(),
+			account: Some(account.to_string()),
+			auto_submitted: false,
+			account_id: None,
+		})
+		.expect("add key");
+	drop(key_store);
+	reload_keys(dir, state);
+}
+
+/// Remove a key, as the CLI does, and load the new set.
+fn revoke_key(dir: &std::path::Path, state: &ApiState, label: &str) {
+	let mut key_store = crate::api::ApiKeyStore::open(dir).expect("open key store");
+	key_store.remove(label).expect("remove key");
+	drop(key_store);
+	reload_keys(dir, state);
 }
 
 /// Open a socket as `token` and check a first request on `account` is served.
@@ -276,13 +317,59 @@ async fn revoking_the_key_closes_an_open_socket() {
 	let (state, _store) = ws_state(dir.path());
 	let mut client = open_and_check(state.clone(), ANN, "ann").await;
 
-	// The CLI removes the key from the file and the watcher reloads the set.
-	let mut key_store = crate::api::ApiKeyStore::open(dir.path()).expect("key store");
-	key_store.remove("ann-key").expect("remove key");
-	let text = std::fs::read_to_string(dir.path().join("api_keys.toml")).expect("key file");
-	state.api_keys().reload_from(&text).expect("reload keys");
+	revoke_key(dir.path(), &state, "ann-key");
 
 	assert_refused_and_closed(&mut client, "ann").await;
+}
+
+/// A socket whose key was revoked ends on the next frame of any kind, and its
+/// slot is released: with the cap full, a socket of the same account opened
+/// with another key is refused, and admitted once the first one has ended.
+async fn a_frame_of_any_kind_after_revocation_ends_the_socket_and_frees_its_slot(opcode: u8) {
+	const ANN_SECOND: &str = "ann-ws-second-secret";
+	let dir = tempfile::tempdir().expect("tempdir");
+	let (state, _store) = ws_state(dir.path());
+	add_key(dir.path(), &state, "ann-key-2", ANN_SECOND, "ann");
+	let addr = serve(state.clone()).await;
+	let mut first = Client::connect(addr, ANN).await.expect("first socket");
+	let mut others = Vec::new();
+	for _ in 1..crate::api::jmap::websocket::bounds::MAX_SOCKETS_PER_CALLER {
+		others.push(
+			Client::connect(addr, ANN)
+				.await
+				.expect("socket within the cap"),
+		);
+	}
+	let Err(head) = Client::connect(addr, ANN_SECOND).await else {
+		panic!("the cap must be full before the revocation");
+	};
+	assert!(head.starts_with("HTTP/1.1 429"), "{head}");
+
+	revoke_key(dir.path(), &state, "ann-key");
+	first.send_frame(opcode, &[]).await;
+
+	assert_policy_close(&mut first).await;
+	// A Ping is answered with a Pong (RFC 6455 section 5.5.2), which the
+	// protocol layer may send after the close frame; nothing else may follow.
+	let (mut end, payload) = first.next().await;
+	if opcode == 0x9 && end == 0xA {
+		assert!(payload.is_empty(), "the pong echoes the empty ping payload");
+		(end, _) = first.next().await;
+	}
+	assert_eq!(end, 0, "the connection should end after the close frame");
+	let admitted = Client::connect(addr, ANN_SECOND).await;
+	assert!(admitted.is_ok(), "a freed slot should admit a socket");
+	drop(others);
+}
+
+#[tokio::test]
+async fn an_unsolicited_pong_after_revocation_ends_the_socket_and_frees_its_slot() {
+	a_frame_of_any_kind_after_revocation_ends_the_socket_and_frees_its_slot(0xA).await;
+}
+
+#[tokio::test]
+async fn a_ping_after_revocation_ends_the_socket_and_frees_its_slot() {
+	a_frame_of_any_kind_after_revocation_ends_the_socket_and_frees_its_slot(0x9).await;
 }
 
 #[tokio::test]

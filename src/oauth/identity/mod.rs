@@ -48,6 +48,9 @@ pub enum Verified {
 		/// The identifier the account held when the token was issued, when it
 		/// held one.
 		id: Option<AccountId>,
+		/// The credential mark the account had when the token was issued,
+		/// when the token carries one.
+		mark: Option<u64>,
 	},
 }
 
@@ -72,9 +75,11 @@ impl Verified {
 				let address = crate::smtp::address::Address::parse(text).ok()?;
 				directory.resolve_exact(&address)
 			}
-			Verified::Account { name, id } => {
+			Verified::Account { name, id, mark } => {
 				let account = directory.named_account(name)?;
-				directory.holds_identity(&account, *id).then_some(account)
+				let current =
+					mark.is_none_or(|mark| directory.credential_mark(&account) == Some(mark));
+				(directory.holds_identity(&account, *id) && current).then_some(account)
 			}
 		}
 	}
@@ -124,9 +129,19 @@ impl IdentityPolicy {
 						.ok_or(Refusal::BadAccountId)?,
 				),
 			};
+			let mark = match claims.raw.get("cg") {
+				None => None,
+				Some(value) => Some(
+					value
+						.as_str()
+						.and_then(|text| text.parse::<u64>().ok())
+						.ok_or(Refusal::BadAccountId)?,
+				),
+			};
 			return Ok(Verified::Account {
 				name: name.to_string(),
 				id,
+				mark,
 			});
 		}
 		let email = claims.string("email").ok_or(Refusal::NoEmail)?;

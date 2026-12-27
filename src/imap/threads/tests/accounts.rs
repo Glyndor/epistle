@@ -386,3 +386,50 @@ fn a_folder_with_the_same_inode_and_another_creation_time_is_not_finished() {
 	);
 	assert!(!is_finished(&finished, "alice", None));
 }
+
+#[test]
+fn a_message_threaded_by_its_delivery_keeps_that_thread_in_the_background_pass() {
+	let (dir, crypto) = plain();
+	let stop = std::sync::atomic::AtomicBool::new(false);
+	let parent = append(dir.path(), &message("1", "Plan", ""), &crypto);
+	let reply = append(dir.path(), &message("2", "Re: Plan", "<1@x>"), &crypto);
+	let before = saved(dir.path(), reply, &crypto);
+	assert!(before.is_some(), "the delivery did not thread the reply");
+	assert_eq!(before, saved(dir.path(), parent, &crypto));
+
+	upgrade(dir.path(), &["alice".to_string()], &crypto, &stop);
+
+	assert_eq!(saved(dir.path(), reply, &crypto), before);
+	forget_cache();
+	let records = store::with(dir.path(), "alice", &crypto, &Wait::default(), |store| {
+		Ok(store.all().len())
+	})
+	.expect("threads");
+	assert_eq!(records, 2, "the pass made a second record for a message");
+}
+
+#[test]
+fn a_ledger_line_that_is_not_understood_is_ignored_and_the_account_is_read_again() {
+	let (dir, crypto) = plain();
+	let stop = std::sync::atomic::AtomicBool::new(false);
+	let first = append(dir.path(), &message("1", "Plan", ""), &crypto);
+	let second = append(dir.path(), &message("2", "Re: Plan", "<1@x>"), &crypto);
+	forget_threads(dir.path());
+	std::fs::write(
+		dir.path().join("threads-upgraded"),
+		"not-a-number alice\n12345\n",
+	)
+	.expect("write");
+	assert_eq!(
+		threadless(dir.path(), "alice", &[first, second], &crypto),
+		2
+	);
+
+	upgrade(dir.path(), &["alice".to_string()], &crypto, &stop);
+
+	assert_eq!(
+		threadless(dir.path(), "alice", &[first, second], &crypto),
+		0
+	);
+	assert!(finished_names(dir.path()).contains(&"alice".to_string()));
+}

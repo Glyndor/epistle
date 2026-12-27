@@ -30,6 +30,7 @@ async fn a_recreated_account_does_not_inherit_the_previous_app_passwords() {
 		.add_app_password(
 			"alice",
 			crate::directory_store::AppPassword {
+				number: 0,
 				label: "phone".to_string(),
 				hash: app_hash,
 				expires_at: None,

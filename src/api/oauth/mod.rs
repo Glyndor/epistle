@@ -106,6 +106,11 @@ struct DeviceGrant {
 	/// held one. A grant redeemed after the account was removed and the name
 	/// taken again is refused, not issued to the new account.
 	approved_id: Option<crate::directory_store::AccountId>,
+	/// The credential marker of the approving account, read from the same
+	/// directory snapshot that checked its password. A grant redeemed after
+	/// that credential changed is refused. `None` only for receive-only
+	/// accounts, which carry no marker; LDAP accounts carry a fixed one.
+	credential_mark: Option<u64>,
 	/// Unix seconds after which this grant is expired.
 	expires_at: u64,
 	/// Earliest Unix second the client may poll the token endpoint again.
@@ -123,6 +128,11 @@ struct AuthCode {
 	/// The identifier that account held when the code was issued, when it
 	/// held one (see [`DeviceGrant::approved_id`]).
 	account_id: Option<crate::directory_store::AccountId>,
+	/// The credential marker the account had when its password was checked,
+	/// read from that same directory snapshot. A code redeemed after the
+	/// credential changed is refused. `None` only for receive-only accounts,
+	/// which carry no marker; LDAP accounts carry a fixed one.
+	credential_mark: Option<u64>,
 	/// The S256 `code_challenge` the redeeming `code_verifier` must match.
 	code_challenge: String,
 	/// Unix seconds after which this code is expired.
@@ -142,6 +152,9 @@ struct AuthCode {
 struct Authorized {
 	account: String,
 	account_id: Option<crate::directory_store::AccountId>,
+	/// The credential marker recorded at authorization; `None` only for
+	/// receive-only accounts (see [`AuthCode::credential_mark`]).
+	credential_mark: Option<u64>,
 	scopes: scopes::Scopes,
 }
 
@@ -202,6 +215,7 @@ impl AuthzServer {
 		scopes: &scopes::Scopes,
 		jti: &str,
 		now: u64,
+		mark: Option<u64>,
 	) -> Option<String> {
 		let mut claims = serde_json::json!({
 			"sub": account,
@@ -214,6 +228,9 @@ impl AuthzServer {
 		});
 		if let Some(id) = account_id {
 			claims["aid"] = serde_json::Value::String(id.to_string());
+		}
+		if let Some(mark) = mark {
+			claims["cg"] = serde_json::Value::String(mark.to_string());
 		}
 		jwt::sign(&claims, Algorithm::Es256, &self.signing_key).ok()
 	}

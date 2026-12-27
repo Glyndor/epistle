@@ -171,6 +171,24 @@ control, its test and the residual risks, see the [threat model](threat-model.md
   A right password, or a right app password, for an account whose
   `allowed_protocols` leaves this protocol out is refused after the same hashes
   as a wrong one.
+- **A credential change ends the sessions it replaces.** A password change or reset, a
+  second-factor change, the revocation or rotation of an app password, the suspension of an
+  account and its removal from its directory end the sessions opened with the former
+  credential, on IMAP, POP3, ManageSieve, SMTP, JMAP push and the API, within 60 seconds
+  also when the connection is idle. Access tokens are checked against the credential they
+  were issued with. An API key is a credential of its own: a password change does not revoke
+  it, and a key bound to an account stops working when that account is suspended or removed.
+  Narrowing `allowed_protocols` ends the sessions of the protocol removed. Authorization
+  codes and device approvals not yet redeemed end with the credential they were given
+  under: redeeming one after a password or second-factor change, a sign-out, or the
+  suspension of the account yields `invalid_grant`. The rewrite of a
+  password hash after a sign-in ends nothing.
+- **A password changed in LDAP is not seen.** The server keeps no credential for an account
+  that comes only from LDAP, so sessions and access tokens obtained with the former password
+  stay valid after it is changed in the directory. They end when the account leaves the
+  result of the directory search (removed, or excluded by `user_filter`), at the next
+  refresh (`[ldap] refresh_secs`, one hour by default) plus the 60 seconds above, or when
+  the server restarts. No command ends the sessions of one such account at once.
 - **Password checks are bounded.** The sessions run the argon2id check on the
   async worker that drives them, so a burst of sign-in attempts could hold every
   worker and keep a hash in memory per connection. Every password check now

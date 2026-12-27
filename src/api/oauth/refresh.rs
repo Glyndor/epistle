@@ -14,9 +14,12 @@
 //! `invalid_grant` as for an unknown token and the user signs in again.
 //!
 //! A family also ends when the account is disabled, removed or locked, and
-//! when its password was changed or reset since the grant: each record keeps a
-//! digest of the password hash the account held at issue time, and a refresh
-//! compares it with the one it holds now, whichever path changed the password.
+//! when its credentials were changed or reset since the grant. Each record keeps
+//! the credential mark the account held when the code or device approval was
+//! given (`cg:` and the mark, in decimal), so a refresh compares it with the mark
+//! the account holds now, whichever path changed the password. A record written
+//! before that kept a digest of the password hash instead, and is still compared
+//! that way.
 //!
 //! The identifier the account held when a family began ([`AccountId`]), when it
 //! held one, is kept apart, in `oauth_refresh_ids.json` next to the store: a map
@@ -105,7 +108,8 @@ struct Record {
 	account: String,
 	/// The scope the grant carried, space separated.
 	scope: String,
-	/// Digest of the account's password hash at issue time; empty when it has none.
+	/// The credential the family was begun with: `cg:` and the credential mark, or
+	/// an older digest of the password hash; empty when none was kept.
 	credential: String,
 	expires_at: u64,
 	/// Already exchanged for a newer token. Kept until its own expiry so that
@@ -293,7 +297,7 @@ pub(super) struct FirstToken<'a> {
 	/// The identifier the account holds now, when it holds one.
 	pub(super) account_id: Option<AccountId>,
 	pub(super) scope: &'a str,
-	/// Digest of the account's password hash right now.
+	/// What the family is bound to, as made by [`mark_record`].
 	pub(super) credential: &'a str,
 	/// The access token that goes with this refresh token.
 	pub(super) access: &'a Issued,
@@ -479,20 +483,58 @@ pub(super) fn revoke(dir: &Path, presented: &str, now: u64) -> std::io::Result<(
 	})?
 }
 
-/// Whether the account behind a record may still use it: it exists, is not
-/// disabled or locked, and holds the credentials it held at issue time. An
-/// account that gives no marker, or a record that kept none, never matches:
-/// when the change cannot be told, the token is refused.
-pub(super) fn account_unchanged(state: &ApiState, account: &str, credential: &str) -> bool {
-	if state.store().is_locked(account) || !state.accounts().iter().any(|a| a.name == account) {
+/// Whether the account may still be used through the `api` protocol: it exists,
+/// is not disabled, locked or in reset, and is open to `api`. Every account is
+/// checked this way, with or without a credential marker.
+pub(super) fn account_usable(state: &ApiState, account: &str) -> bool {
+	// `accounts()` lists the static and dynamic accounts only; an LDAP account
+	// is known to the directory through its fixed credential mark.
+	let directory = state.store().handle().current();
+	let exists = directory.credential_mark(account).is_some()
+		|| state.accounts().iter().any(|a| a.name == account);
+	if state.store().is_locked(account) || !exists {
 		return false;
 	}
 	// The same rule as for an access token: an account closed to the `api`
 	// protocol may not keep a refresh family that mints one.
-	if !super::access::api_protocol_allowed(state, account) {
-		return false;
+	super::access::api_protocol_allowed(state, account)
+}
+
+/// The prefix of a record's credential when it holds a credential mark rather
+/// than an older digest of the password hash.
+const MARK_PREFIX: &str = "cg:";
+
+/// The credential a new family is bound to: the credential mark `mark` the
+/// account held when the code or device approval was given.
+pub(super) fn mark_record(mark: u64) -> String {
+	format!("{MARK_PREFIX}{mark}")
+}
+
+/// Whether the credential a record kept still holds. A `cg:` credential holds
+/// only when its digits are exactly the mark the account holds now (`mark`), so
+/// a malformed one, or a record of an account with no mark, is refused. Any
+/// other credential is an older fingerprint, compared with the account's
+/// fingerprint now.
+fn credential_holds(state: &ApiState, account: &str, credential: &str, mark: Option<u64>) -> bool {
+	match credential.strip_prefix(MARK_PREFIX) {
+		Some(digits) => mark.is_some_and(|mark| mark.to_string() == digits),
+		None => matches_marker(state.store().credential_fingerprint(account), credential),
 	}
-	matches_marker(state.store().credential_fingerprint(account), credential)
+}
+
+/// Whether the account behind a record may still use it: it is usable (see
+/// [`account_usable`]) and the credential the record kept still holds (see
+/// [`credential_holds`]). `mark` is the account's credential mark as read from
+/// the directory snapshot the caller holds. An older record of an account with
+/// no fingerprint (LDAP, receive-only) never matches: when the change cannot be
+/// told, the token is refused.
+pub(super) fn account_unchanged(
+	state: &ApiState,
+	account: &str,
+	credential: &str,
+	mark: Option<u64>,
+) -> bool {
+	account_usable(state, account) && credential_holds(state, account, credential, mark)
 }
 
 /// The identifier a family is bound to after a check, given the one it was

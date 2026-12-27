@@ -47,7 +47,7 @@ pub(super) use actions::{
 	address_add_with_store, address_remove_with_store, disable_with_store, enable_with_store,
 	handle_error, password_with_store, protocols_changed, protocols_with_store, quota_changed,
 	quota_with_store, render, render_protocols, save_sent_with_store, set_name_with_store,
-	show_with_store,
+	show_with_store, sign_out_with_store,
 };
 pub use args::{
 	AddressArgs, AddressSubcommand, CatchAllArgs, CatchAllSubcommand, ForwardArgs,
@@ -172,6 +172,13 @@ pub(super) fn run(
 				Err(code) => return code,
 			};
 			enable_with_store(&store, &name, out, json)
+		}
+		Subcommand::SignOut { name } => {
+			let store = match prepare(config_path, &name) {
+				Ok(store) => store,
+				Err(code) => return code,
+			};
+			sign_out_with_store(&store, &name, out, json)
 		}
 		Subcommand::Address(args) => match args.action {
 			AddressSubcommand::Add { name, address } => {

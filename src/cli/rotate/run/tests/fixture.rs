@@ -78,6 +78,7 @@ pub(super) fn server() -> Server {
 		.add(
 			APP.0,
 			AppPassword {
+				number: 0,
 				label: APP.1.to_string(),
 				hash: app_hash.clone(),
 				expires_at: None,
