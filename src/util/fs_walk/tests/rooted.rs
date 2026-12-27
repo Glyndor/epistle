@@ -6,13 +6,13 @@ use crate::util::fs_walk::rooted::{check_directories, read, read_dir, read_to_st
 
 /// A `root` directory with a sibling `outside` one that holds a file the
 /// walk must never reach.
-struct Layout {
+pub(super) struct Layout {
 	_guard: tempfile::TempDir,
-	root: std::path::PathBuf,
+	pub(super) root: std::path::PathBuf,
 	outside: std::path::PathBuf,
 }
 
-fn layout() -> Layout {
+pub(super) fn layout() -> Layout {
 	let guard = tempfile::tempdir().expect("tempdir");
 	let root = guard.path().join("root");
 	let outside = guard.path().join("outside");

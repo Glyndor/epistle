@@ -59,6 +59,7 @@ use std::fs::Metadata;
 use std::io;
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use super::{Entries, warn_skipped};
 use crate::util::dir_fd::{self, Probe};
@@ -324,7 +325,7 @@ pub(crate) fn read_dir(root: &Path, path: impl AsRef<Path>) -> io::Result<Entrie
 	#[cfg(test)]
 	hook::run_after_walk();
 	let listing = std::fs::read_dir(dir_fd::listing_path(dir.as_fd()))?;
-	Ok(Entries::new(checked, listing))
+	Ok(Entries::new(checked, Arc::new(dir), listing))
 }
 
 /// Read the regular file `path` under `root`.

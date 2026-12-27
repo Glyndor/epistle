@@ -178,6 +178,22 @@ async fn probe_through_stub(ps_output: &str) -> Vec<ProbeLine> {
 	// Paths are passed as argv, never interpolated into the script.
 	std::fs::write(&stub, "#!/bin/sh\n[ \"$1\" = -f ] && [ \"$3\" = -f ] && [ \"$5\" = ps ] && [ \"$6\" = --format ] && [ \"$7\" = json ] || exit 1\nexec cat \"$(dirname \"$0\")/ps.json\"\n").unwrap();
 	std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o700)).unwrap();
+	// A stub written a moment ago can still be open for writing in a thread
+	// that forked, and the kernel then refuses to exec it with ETXTBSY: ask again.
+	for _ in 0..49 {
+		let lines = probe_in(&config, None, stub.to_str().unwrap(), false)
+			.await
+			.unwrap();
+		let busy = lines.iter().any(|line| {
+			line.warning
+				.as_deref()
+				.is_some_and(|warning| warning.contains("Text file busy"))
+		});
+		if !busy {
+			return lines;
+		}
+		tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+	}
 	probe_in(&config, None, stub.to_str().unwrap(), false)
 		.await
 		.unwrap()
