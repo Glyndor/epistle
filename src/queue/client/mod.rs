@@ -129,6 +129,7 @@ where
 		recipients,
 		data,
 		require_tls,
+		false,
 		auth,
 		tlsa,
 		mode,
@@ -153,6 +154,12 @@ pub struct Trace {
 	/// was sent). A failure before that is about this exchanger, not the
 	/// message, and the next exchanger may do better (RFC 5321 section 5.1).
 	pub transaction: bool,
+	/// The recipients the remote refused for themselves: each one whose
+	/// `RCPT TO` got a refusal, and the lone recipient the reply to the final
+	/// dot was about, when it was the only one accepted. Only such an answer
+	/// is about the address; a reply to the greeting, EHLO, STARTTLS or
+	/// `MAIL FROM` is about the sender or the session.
+	pub answered: Vec<String>,
 	/// Set as soon as the whole message, final dot included, is written:
 	/// from then on the remote may have accepted it, and giving up on its
 	/// reply would send it again on the next attempt (RFC 5321 section
@@ -192,6 +199,12 @@ pub type RecipientResult = (String, Result<(), DeliveryError>);
 /// connection dropping mid-`RCPT`); it applies to every recipient. `trace`
 /// receives the TLS outcome and how far the session got; the other
 /// arguments are those of [`deliver`].
+///
+/// `reqtls` asks for REQUIRETLS (RFC 8689): TLS is mandatory and its
+/// certificate is checked by PKIX unless usable TLSA records authenticate it,
+/// as for `require_tls`; the server must offer
+/// REQUIRETLS after STARTTLS, or the conversation fails before `MAIL FROM`
+/// with a retryable `X.7.30`, and `MAIL FROM` then carries the parameter.
 #[allow(clippy::too_many_arguments)]
 pub async fn deliver_each<S>(
 	stream: S,
@@ -201,6 +214,7 @@ pub async fn deliver_each<S>(
 	recipients: &[String],
 	data: &[u8],
 	require_tls: bool,
+	reqtls: bool,
 	auth: Option<(&str, &str)>,
 	tlsa: &TlsaRrset,
 	mode: OutboundTls,
@@ -211,7 +225,7 @@ where
 {
 	// Any secure TLSA RRset makes TLS mandatory, even when none of its
 	// records can authenticate the server (RFC 7672 section 2.2).
-	let tls_mandatory = require_tls || *tlsa != TlsaRrset::Absent;
+	let tls_mandatory = require_tls || reqtls || *tlsa != TlsaRrset::Absent;
 	let tlsa = tlsa.records();
 	let mut conn = Conn::new(Box::new(stream));
 	conn.expect(220, Phase::Greeting).await?;
@@ -245,7 +259,7 @@ where
 		// Authenticate the certificate via PKIX (webpki + hostname) unless usable
 		// TLSA records do it (DANE, below), when TLS is mandated or strict mode
 		// is set; a DANE-EE leaf is normally self-signed.
-		let authenticate_pkix = pkix_required(require_tls, !tlsa.is_empty(), mode);
+		let authenticate_pkix = pkix_required(require_tls || reqtls, !tlsa.is_empty(), mode);
 		let (stream, peer_chain) = tls_connect(inner, server_name, authenticate_pkix)
 			.await
 			.map_err(|(error, result_type)| {
@@ -284,6 +298,13 @@ where
 		conn.command(&format!("EHLO {ehlo_hostname}"), 250, Phase::Command)
 			.await?;
 		offers_8bitmime = conn.last_reply().to_ascii_uppercase().contains("8BITMIME");
+		// REQUIRETLS is offered only over an encrypted session (RFC 8689
+		// section 4.2): a server that does not offer it gets no message.
+		if reqtls && !conn.offers_keyword("REQUIRETLS") {
+			return Err(
+				LocalFailure::RequireTlsUnoffered.transient(server_name, "no REQUIRETLS in EHLO")
+			);
+		}
 		tls_active = true;
 	}
 
@@ -307,11 +328,13 @@ where
 			"remote does not support 8BITMIME for 8-bit message".into(),
 		));
 	}
-	let mail_from = if has_8bit {
-		format!("MAIL FROM:<{reverse_path}> BODY=8BITMIME")
-	} else {
-		format!("MAIL FROM:<{reverse_path}>")
-	};
+	let mut mail_from = format!("MAIL FROM:<{reverse_path}>");
+	if has_8bit {
+		mail_from.push_str(" BODY=8BITMIME");
+	}
+	if reqtls {
+		mail_from.push_str(" REQUIRETLS");
+	}
 	trace.transaction = true;
 	conn.command(&mail_from, 250, Phase::Command).await?;
 	let mut results = Vec::with_capacity(recipients.len());
@@ -330,7 +353,10 @@ where
 		let (code, text) = conn.reply(Phase::Rcpt).await?;
 		let outcome = match code / 100 {
 			2 => Ok(()),
-			_ => Err(DeliveryError::from_reply(code, &text)),
+			_ => {
+				trace.answered.push(recipient.clone());
+				Err(DeliveryError::from_reply(code, &text))
+			}
 		};
 		if let Err(DeliveryError::Transient(reason)) = &outcome
 			&& super::backoff::too_many_recipients(reason)
@@ -341,10 +367,19 @@ where
 	}
 	if results.iter().any(|(_, outcome)| outcome.is_ok()) {
 		let message_sent = std::sync::Arc::clone(&trace.sent);
+		// The reply to the final dot is about a recipient only when it was the
+		// only one accepted.
+		let mut accepted = results.iter().filter(|(_, outcome)| outcome.is_ok());
+		let lone = match (accepted.next(), accepted.next()) {
+			(Some((recipient, _)), None) => Some(recipient.clone()),
+			_ => None,
+		};
+		let mut at_end = false;
 		let sent = async {
 			conn.command("DATA", 354, Phase::DataInit).await?;
 			conn.send_data(data).await?;
 			message_sent.store(true, std::sync::atomic::Ordering::SeqCst);
+			at_end = true;
 			conn.expect(250, Phase::DataEnd).await
 		}
 		.await;
@@ -358,6 +393,11 @@ where
 			// and the recipients are retried. A possible second copy is the lesser
 			// harm than a message lost (RFC 5321 section 4.5.3.2.6).
 			Err(error) => {
+				// A reply to the final dot is about the lone recipient. A broken
+				// connection (no reply at all) is not.
+				if at_end && !conn.is_broken() {
+					trace.answered.extend(lone);
+				}
 				for (_, outcome) in results.iter_mut().filter(|(_, outcome)| outcome.is_ok()) {
 					*outcome = Err(error.clone());
 				}

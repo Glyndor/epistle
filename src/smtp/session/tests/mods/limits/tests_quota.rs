@@ -195,3 +195,192 @@ fn the_sink_answers_a_full_mailbox_as_the_session_does() {
 	let reply = crate::smtp::sink::SinkError::MailboxFull("bob@example.org".into()).smtp_reply();
 	assert_eq!(reply.to_string(), "452 4.2.2 mailbox full\r\n");
 }
+
+/// bob and carol each have a 100-byte quota; the usage probe counts its
+/// calls and reports that nothing is stored.
+fn counted_session() -> (Session, Arc<std::sync::atomic::AtomicUsize>) {
+	use std::sync::atomic::{AtomicUsize, Ordering};
+	let directory = Directory::new(
+		["example.org".to_string()],
+		[
+			("bob@example.org".to_string(), "bob".to_string()),
+			("carol@example.org".to_string(), "carol".to_string()),
+		],
+	)
+	.with_account_quotas([("bob".to_string(), 100), ("carol".to_string(), 100)]);
+	let probes = Arc::new(AtomicUsize::new(0));
+	let counter = Arc::clone(&probes);
+	let quota = crate::smtp::quota::MailboxQuota::new(
+		move |_account| {
+			counter.fetch_add(1, Ordering::SeqCst);
+			0
+		},
+		1 << 30,
+	);
+	let mut session = Session::new("mx.example.org")
+		.with_directory(Arc::new(directory))
+		.with_quota(Arc::new(quota));
+	session.command_line("EHLO client.example.net");
+	(session, probes)
+}
+
+#[test]
+fn a_repeated_recipient_reads_the_mailbox_usage_at_most_once() {
+	use std::sync::atomic::Ordering;
+	let (mut session, probes) = counted_session();
+	session.command_line("MAIL FROM:<alice@sender.example>");
+	// The first RCPT is accepted. Each repeat is answered 250 and counts as
+	// junk, so the junk limit closes the session before 1000 repeats.
+	let mut closed = false;
+	for _ in 0..1000 {
+		match reply_code(&session.command_line("RCPT TO:<bob@example.org>")) {
+			250 => {}
+			421 => {
+				closed = true;
+				break;
+			}
+			other => panic!("unexpected reply {other}"),
+		}
+	}
+	assert!(
+		closed,
+		"the junk limit closes a client that repeats one recipient"
+	);
+	let reads = probes.load(Ordering::SeqCst);
+	assert!(reads <= 1, "the usage of bob was read {reads} times");
+}
+
+#[test]
+fn each_mailbox_of_a_transaction_is_read_once_for_all_its_recipients() {
+	use std::sync::atomic::Ordering;
+	let (mut session, probes) = counted_session();
+	session.command_line("MAIL FROM:<alice@sender.example>");
+	for recipient in [
+		"bob@example.org",
+		"carol@example.org",
+		"bob@example.org",
+		"carol@example.org",
+	] {
+		assert_eq!(
+			reply_code(&session.command_line(&format!("RCPT TO:<{recipient}>"))),
+			250
+		);
+	}
+	assert_eq!(probes.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn the_end_of_data_check_reads_each_mailbox_once() {
+	use std::sync::atomic::Ordering;
+	let (mut session, probes) = counted_session();
+	let action = transaction(
+		&mut session,
+		&["bob@example.org", "carol@example.org"],
+		&[b'x'; 40],
+	);
+	assert!(
+		matches!(action, Action::Deliver(..)),
+		"{}",
+		reply_line(&action)
+	);
+	assert_eq!(probes.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn a_read_of_the_usage_serves_the_sessions_that_follow_it() {
+	use std::sync::atomic::{AtomicUsize, Ordering};
+	let directory = Arc::new(
+		Directory::new(
+			["example.org".to_string()],
+			[("bob@example.org".to_string(), "bob".to_string())],
+		)
+		.with_account_quotas([("bob".to_string(), 100)]),
+	);
+	let probes = Arc::new(AtomicUsize::new(0));
+	let counter = Arc::clone(&probes);
+	let quota = Arc::new(crate::smtp::quota::MailboxQuota::new(
+		move |_account| {
+			counter.fetch_add(1, Ordering::SeqCst);
+			0
+		},
+		1 << 30,
+	));
+	// Two connections of this process check bob within the window of the
+	// kept read: the second one is answered from it, without a scan.
+	for _ in 0..2 {
+		let mut session = Session::new("mx.example.org")
+			.with_directory(Arc::clone(&directory))
+			.with_quota(Arc::clone(&quota));
+		session.command_line("EHLO client.example.net");
+		session.command_line("MAIL FROM:<alice@sender.example>");
+		assert_eq!(
+			reply_code(&session.command_line("RCPT TO:<bob@example.org>")),
+			250
+		);
+	}
+	assert_eq!(probes.load(Ordering::SeqCst), 1);
+}
+
+/// bob's usage is read from `usage`, which the test changes between the
+/// transactions of one session.
+fn shared_usage_session(usage: Arc<Mutex<HashMap<&'static str, u64>>>, cap: usize) -> Session {
+	let directory = Directory::new(
+		["example.org".to_string()],
+		[
+			("bob@example.org".to_string(), "bob".to_string()),
+			("carol@example.org".to_string(), "carol".to_string()),
+		],
+	)
+	.with_account_quotas([("bob".to_string(), 100), ("carol".to_string(), 100)]);
+	let quota = crate::smtp::quota::MailboxQuota::new(
+		move |account| {
+			usage
+				.lock()
+				.expect("usage")
+				.get(account)
+				.copied()
+				.unwrap_or(0)
+		},
+		1 << 30,
+	)
+	.without_kept_reads();
+	let mut session = Session::new("mx.example.org")
+		.with_directory(Arc::new(directory))
+		.with_quota(Arc::new(quota))
+		.with_max_recipients(cap);
+	session.command_line("EHLO client.example.net");
+	session
+}
+
+/// A transaction that is still under the recipient cap is refused for a full
+/// mailbox after the cap: the cap answer comes first, as the order says.
+#[test]
+fn the_recipient_cap_is_answered_before_a_full_mailbox() {
+	let usage = Arc::new(Mutex::new(HashMap::from([("bob", 100)])));
+	let mut session = shared_usage_session(usage, 1);
+	session.command_line("MAIL FROM:<alice@sender.example>");
+	assert_eq!(
+		reply_code(&session.command_line("RCPT TO:<carol@example.org>")),
+		250
+	);
+	let refusal = reply_line(&session.command_line("RCPT TO:<bob@example.org>"));
+	assert!(refusal.starts_with("452 4.5.3 "), "{refusal}");
+}
+
+/// With no kept read, a new transaction reads the usage again, so a store made
+/// after the previous transaction's RCPT is seen at its DATA.
+#[test]
+fn a_new_transaction_reads_the_usage_again_after_a_store() {
+	let usage = Arc::new(Mutex::new(HashMap::new()));
+	let mut session = shared_usage_session(Arc::clone(&usage), 100);
+	session.command_line("MAIL FROM:<alice@sender.example>");
+	assert_eq!(
+		reply_code(&session.command_line("RCPT TO:<bob@example.org>")),
+		250
+	);
+	session.command_line("RSET");
+	usage.lock().expect("usage").insert("bob", 60);
+
+	let action = transaction(&mut session, &["bob@example.org"], &[b'x'; 60]);
+	assert_eq!(reply_line(&action), "452 4.2.2 mailbox full\r\n");
+}

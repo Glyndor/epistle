@@ -93,9 +93,8 @@ pub(crate) const STAGED: &[Staged] = &[
 	Staged {
 		command: &["migrate", "stalwart"],
 		arg: "from",
-		kind: Kind::ReadFile {
-			limit: FILE_LIMIT,
-			secret: false,
+		kind: Kind::ReadDirOfFile {
+			limit: CONFIG_DIR_LIMIT,
 		},
 	},
 	Staged {

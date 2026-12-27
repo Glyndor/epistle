@@ -54,8 +54,7 @@ fn two_recipients() -> Fixture {
 /// The bundle of message 4 with the manifest of a bundle for `address`, the
 /// outcome of every other recipient taken out.
 fn narrowed_to(fixture: &Fixture, address: &str) -> (tempfile::TempDir, std::path::PathBuf) {
-	let (out, bundle) =
-		super::base::exported(fixture, &Selector::MessageId("<4@example.org>".into()));
+	let (out, bundle) = super::base::exported(fixture, &super::base::of_message("<4@example.org>"));
 	std::fs::write(
 		bundle.join("manifest.json"),
 		format!(
@@ -137,7 +136,7 @@ fn the_scope_must_name_the_message_and_the_recipient_the_records_are_about() {
 	);
 	// A message id that is not the message's.
 	let (_out, whole) =
-		super::base::exported(&fixture, &Selector::MessageId("<4@example.org>".into()));
+		super::base::exported(&fixture, &super::base::of_message("<4@example.org>"));
 	std::fs::write(
 		whole.join("manifest.json"),
 		"{\"v\":1,\"scope\":\"message\",\"message_id\":\"<other@example.org>\"}",
@@ -157,7 +156,7 @@ fn the_scope_must_name_the_message_and_the_recipient_the_records_are_about() {
 fn the_expected_scope_is_checked_and_the_report_lists_the_scope() {
 	let fixture = two_recipients();
 	let (_out, bundle) =
-		super::base::exported(&fixture, &Selector::MessageId("<4@example.org>".into()));
+		super::base::exported(&fixture, &super::base::of_message("<4@example.org>"));
 	let (failed, notes) = expecting(
 		&fixture,
 		&bundle,

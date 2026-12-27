@@ -26,6 +26,7 @@ mod domain;
 mod evidence;
 mod exit;
 mod export;
+mod failures;
 mod import;
 mod init;
 pub(crate) mod json_out;

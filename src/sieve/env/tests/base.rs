@@ -3,6 +3,15 @@
 use super::*;
 
 #[test]
+fn variable_names_are_compared_without_letter_case() {
+	let mut env = Env::default();
+	env.set("Box", "Work");
+	assert_eq!(env.get("box"), Some("Work"));
+	env.set("BOX", "Home");
+	assert_eq!(env.get("Box"), Some("Home"));
+}
+
+#[test]
 fn a_value_is_cut_to_the_limit_at_a_character_boundary() {
 	let mut env = Env::default();
 	env.set("a", &"x".repeat(MAX_VAR_BYTES + 100));

@@ -112,11 +112,12 @@ fn many_series_in_one_object_stay_inside_the_work_bound() {
 /// inside the bound each do not fit inside it together.
 #[test]
 fn the_work_of_one_object_is_shared_by_its_components() {
-	// A counted series walks its periods from the start, sixty thousand of
-	// them, and ends before the window: one component fits inside the bound.
+	// A counted series walks its periods from the start, twelve thousand of
+	// them at eight steps each, and ends before the window: one component fits
+	// inside the bound.
 	let series = event(
 		"20260101T000000Z",
-		"FREQ=DAILY;COUNT=60000;BYDAY=MO,TU,WE,TH,FR,SA,SU",
+		"FREQ=DAILY;COUNT=12000;BYDAY=MO,TU,WE,TH,FR,SA,SU",
 		"decoy",
 	);
 	let f = filter("90000101T000000Z", "90010101T000000Z");

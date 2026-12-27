@@ -30,7 +30,7 @@ const DEFAULT_MAX_BODY_BYTES: usize = 16 * 1024;
 /// uncertain band; the default `false` keeps the historical behaviour (the
 /// band is consulted only when an LLM hook is configured, and quarantine is
 /// the only outcome).
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SubjectPass {
 	/// Whether to issue and verify SubjectPass tokens on the uncertain
@@ -39,6 +39,50 @@ pub struct SubjectPass {
 	/// change for any sender.
 	#[serde(default)]
 	pub enabled: bool,
+	/// Inclusive lower bound of the band SubjectPass challenges when no
+	/// `[antispam_llm]` decides. Defaults to `0.35`.
+	#[serde(default = "default_low")]
+	pub uncertain_low: f64,
+	/// Inclusive upper bound of the band SubjectPass challenges when no
+	/// `[antispam_llm]` decides. Defaults to `0.65`.
+	#[serde(default = "default_high")]
+	pub uncertain_high: f64,
+}
+
+impl Default for SubjectPass {
+	fn default() -> Self {
+		Self {
+			enabled: false,
+			uncertain_low: DEFAULT_LOW,
+			uncertain_high: DEFAULT_HIGH,
+		}
+	}
+}
+
+impl SubjectPass {
+	/// The band must lie within `[0, 1]`, and its lower bound must be below
+	/// its upper bound.
+	pub(super) fn validate(&self) -> Result<(), super::ConfigError> {
+		if !(0.0..=1.0).contains(&self.uncertain_low) {
+			return Err(super::ConfigError::Invalid(format!(
+				"[subjectpass] uncertain_low must be in [0.0, 1.0]: {}",
+				self.uncertain_low
+			)));
+		}
+		if !(0.0..=1.0).contains(&self.uncertain_high) {
+			return Err(super::ConfigError::Invalid(format!(
+				"[subjectpass] uncertain_high must be in [0.0, 1.0]: {}",
+				self.uncertain_high
+			)));
+		}
+		if self.uncertain_low >= self.uncertain_high {
+			return Err(super::ConfigError::Invalid(format!(
+				"[subjectpass] uncertain_low ({}) must be < uncertain_high ({})",
+				self.uncertain_low, self.uncertain_high
+			)));
+		}
+		Ok(())
+	}
 }
 
 /// LLM-assisted antispam hook configuration. Present enables the hook; the

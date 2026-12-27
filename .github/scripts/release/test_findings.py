@@ -25,6 +25,7 @@ SCRIPTS = HERE.parent
 IMAGE = "ghcr.io/glyndor/epistle"
 TAG = "v1.2.3"
 COMMIT = "a" * 40
+REVISION_LABEL = "org.opencontainers.image.revision"
 D1, D2, D3 = ("sha256:" + c * 64 for c in "123")
 
 
@@ -76,10 +77,20 @@ class AttestedPackagesAreTheBuildersOwn(unittest.TestCase):
         del own["rpm-aarch64"]
         self.assertIn("rpm-aarch64: the digest handed over is not a SHA-256: ''", release_files.same_packages(self.dist, TAG, own))
 
-    def test_a_stable_tag_has_both_rpm_packages_and_a_prerelease_has_none(self):
-        self.assertEqual(sorted(release_files.packages(TAG)), ["amd64", "arm64", "rpm-aarch64", "rpm-x86_64"])
+    def test_a_pacman_package_swapped_by_the_gathering_job_is_refused(self):
+        own = self.digests()
+        name = "epistle-1.2.3-1-x86_64.pkg.tar.zst"
+        (self.dist / name).write_bytes(b"a different package")
+        self.sums()
+        self.assertEqual(release_files.check(self.dist, TAG, "built"), [])
+        self.assertEqual(release_files.same_packages(self.dist, TAG, own), [f"{name} is not the package its builder produced"])
+
+    def test_a_stable_tag_has_the_rpm_and_pacman_packages_and_a_prerelease_has_none(self):
+        self.assertEqual(sorted(release_files.packages(TAG)), ["amd64", "arm64", "pacman-x86_64", "rpm-aarch64", "rpm-x86_64"])
         self.assertEqual(sorted(release_files.packages("v1.2.3-rc.1")), ["amd64", "arm64"])
-        self.assertFalse([n for n in release_files.names("v1.2.3-rc.1", "signed") if n.endswith((".rpm", ".rpm.sig"))])
+        self.assertFalse([n for n in release_files.names("v1.2.3-rc.1", "signed")
+                          if n.endswith((".rpm", ".rpm.sig", ".pkg.tar.zst", ".pkg.tar.zst.sig"))])
+        self.assertIn("epistle-1.2.3-1-x86_64.pkg.tar.zst.sig", release_files.names(TAG, "signed"))
         for name in ("epistle-1.2.3-1.glyndor.any.x86_64.rpm", "epistle-1.2.3-1.glyndor.any.x86_64.rpm.sig"):
             self.assertIn(name, release_files.names(TAG, "signed"))
 
@@ -112,16 +123,19 @@ class AttestedPackagesAreTheBuildersOwn(unittest.TestCase):
         steps = jobs()["attest"]["steps"]
         names = [s.get("name", "") for s in steps]
         downloads = [s["with"]["name"] for s in steps if "download-artifact" in s.get("uses", "")]
-        self.assertEqual(sorted(downloads), ["epistle-deb-amd64", "epistle-deb-arm64", "epistle-rpm-aarch64", "epistle-rpm-x86_64", "release-dist"])
+        self.assertEqual(sorted(downloads), ["epistle-deb-amd64", "epistle-deb-arm64", "epistle-pacman-x86_64", "epistle-rpm-aarch64",
+                                              "epistle-rpm-x86_64", "release-dist"])
         subject = next(s for s in steps if "attest-build-provenance" in s.get("uses", ""))["with"]["subject-path"]
         self.assertIn("/own/amd64/", subject)
         self.assertIn("/own/arm64/", subject)
         self.assertNotIn("/dist/epistle_", subject)
         self.assertIn("/own/rpm-x86_64/", subject)
         self.assertIn("/own/rpm-aarch64/", subject)
+        self.assertIn("/own/pacman-x86_64/", subject)
         self.assertEqual(jobs()["attest"]["outputs"], {
             "deb-amd64": "${{ steps.digests.outputs.amd64 }}", "deb-arm64": "${{ steps.digests.outputs.arm64 }}",
             "rpm-x86_64": "${{ steps.digests.outputs.rpm-x86_64 }}", "rpm-aarch64": "${{ steps.digests.outputs.rpm-aarch64 }}",
+            "pacman-x86_64": "${{ steps.digests.outputs.pacman-x86_64 }}",
         })
         self.assertIn("sign", jobs())
         self.assertIn("attest", jobs()["sign"]["needs"])
@@ -135,7 +149,8 @@ class AttestedPackagesAreTheBuildersOwn(unittest.TestCase):
 class PublishComparesThePackages(unittest.TestCase):
     """Finding 1, at the last job before the release exists: the step as written, with real files."""
 
-    def run_step(self, amd64_bytes, arm64_bytes, want_amd64, want_arm64, tag=TAG, rpm=b"rpm", want_rpm=None):
+    def run_step(self, amd64_bytes, arm64_bytes, want_amd64, want_arm64, tag=TAG, rpm=b"rpm", want_rpm=None,
+                 pacman=b"pacman", want_pacman=None):
         step = next(s for s in jobs()["publish"]["steps"] if s.get("name") == "The packages are the ones that were attested")["run"]
         with tempfile.TemporaryDirectory() as tmp:
             dist = Path(tmp) / "dist"
@@ -145,14 +160,16 @@ class PublishComparesThePackages(unittest.TestCase):
             if "-" not in tag:
                 for arch in ("x86_64", "aarch64"):
                     (dist / f"epistle-1.2.3-1.glyndor.any.{arch}.rpm").write_bytes(rpm)
+                (dist / "epistle-1.2.3-1-x86_64.pkg.tar.zst").write_bytes(pacman)
             else:
                 version = tag[1:]
                 (dist / f"epistle_{version}_amd64.deb").write_bytes(amd64_bytes)
                 (dist / f"epistle_{version}_arm64.deb").write_bytes(arm64_bytes)
             want_rpm = hashlib.sha256(b"rpm").hexdigest() if want_rpm is None else want_rpm
+            want_pacman = hashlib.sha256(b"pacman").hexdigest() if want_pacman is None else want_pacman
             done = subprocess.run(["bash", "-e", "-c", step], capture_output=True, text=True, check=False,
                                   env={**os.environ, "RUNNER_TEMP": tmp, "TAG": tag, "DEB_AMD64": want_amd64, "DEB_ARM64": want_arm64,
-                                       "RPM_X86_64": want_rpm, "RPM_AARCH64": want_rpm})
+                                       "RPM_X86_64": want_rpm, "RPM_AARCH64": want_rpm, "PACMAN_X86_64": want_pacman})
             return done.returncode, done.stdout + done.stderr
 
     def test_the_attested_packages_pass_and_a_swapped_one_does_not(self):
@@ -164,13 +181,20 @@ class PublishComparesThePackages(unittest.TestCase):
         self.assertEqual(self.run_step(b"a", b"swapped", sha(b"a"), sha(b"b"))[0], 1)
         self.assertEqual(self.run_step(b"a", b"b", "", sha(b"b"))[0], 1, "a digest that never arrived is not a match")
 
+    def test_a_swapped_pacman_package_or_one_with_no_digest_stops_the_publication(self):
+        sha = lambda data: hashlib.sha256(data).hexdigest()  # noqa: E731
+        code, out = self.run_step(b"a", b"b", sha(b"a"), sha(b"b"), pacman=b"swapped")
+        self.assertEqual(code, 1)
+        self.assertIn("pacman package is not the one that was attested", out)
+        self.assertEqual(self.run_step(b"a", b"b", sha(b"a"), sha(b"b"), want_pacman="")[0], 1)
+
     def test_a_swapped_rpm_or_one_with_no_digest_stops_the_publication_and_a_prerelease_has_none_to_check(self):
         sha = lambda data: hashlib.sha256(data).hexdigest()  # noqa: E731
         code, out = self.run_step(b"a", b"b", sha(b"a"), sha(b"b"), rpm=b"swapped")
         self.assertEqual(code, 1)
         self.assertIn("x86_64 rpm is not the one that was attested", out)
         self.assertEqual(self.run_step(b"a", b"b", sha(b"a"), sha(b"b"), want_rpm="")[0], 1)
-        self.assertEqual(self.run_step(b"a", b"b", sha(b"a"), sha(b"b"), tag="v1.2.3-rc.1", want_rpm="")[0], 0)
+        self.assertEqual(self.run_step(b"a", b"b", sha(b"a"), sha(b"b"), tag="v1.2.3-rc.1", want_rpm="", want_pacman="")[0], 0)
 
 
 @unittest.skipUnless(shutil.which("dpkg-deb"), "dpkg-deb is not installed")
@@ -295,38 +319,68 @@ PY
         self.state.write_text(json.dumps({"images": images or {}, "tags": list(tags), "down": down}))
 
     def published(self, tag, digest, revision):
-        return {f"{IMAGE}:{tag}": {"digest": digest, "raw": {}, "labels": {images.REVISION: revision}}}
+        return {f"{IMAGE}:{tag}": {"digest": digest, "raw": {}, "labels": {REVISION_LABEL: revision}}}
 
-    # Finding 3: images-only must not publish a version again with another commit
-    def test_a_tag_that_exists_is_never_replaced_by_a_normal_release(self):
-        self.registry(self.published("1.2.3-amd64", D1, COMMIT))
+    # Finding 3: an image is never built under a tag that exists, and no image is reused
+    def test_a_tag_of_this_run_that_exists_is_refused_and_never_replaced(self):
+        self.registry(self.published("1.2.3-amd64-7-1", D1, COMMIT))
         with self.assertRaises(images.Refusal) as caught:
-            images.decide(IMAGE, "1.2.3-amd64", COMMIT, False)
+            images.decide(IMAGE, "1.2.3-amd64-7-1")
         self.assertIn("never replaced", str(caught.exception))
 
-    def test_images_only_reuses_an_image_built_from_the_verified_commit_and_refuses_another(self):
-        self.registry(self.published("1.2.3-amd64", D1, COMMIT))
-        self.assertEqual(images.decide(IMAGE, "1.2.3-amd64", COMMIT, True), ("reuse", D1))
-        self.registry(self.published("1.2.3-amd64", D1, "b" * 40))
+    def test_the_revision_label_of_an_existing_tag_decides_nothing(self):
+        self.registry(self.published("1.2.3-amd64-7-1", D1, COMMIT))
         with self.assertRaises(images.Refusal):
-            images.decide(IMAGE, "1.2.3-amd64", COMMIT, True)
+            images.decide(IMAGE, "1.2.3-amd64-7-1")
+        self.registry(self.published("1.2.3-amd64-7-1", D1, "b" * 40))
+        with self.assertRaises(images.Refusal):
+            images.decide(IMAGE, "1.2.3-amd64-7-1")
+
+    def test_a_run_builds_both_architectures_although_the_tags_of_older_runs_exist(self):
+        self.registry({**self.published("1.2.3-amd64", D1, COMMIT), **self.published("1.2.3-arm64", D2, COMMIT)},
+                      tags=["1.2.3-amd64", "1.2.3-arm64"])
+        self.assertIsNone(images.decide(IMAGE, "1.2.3-amd64-7-1"))
+        self.assertIsNone(images.decide(IMAGE, "1.2.3-arm64-7-1"))
+
+    # The command line takes the image and the tag, and nothing else: the old
+    # six-argument form is refused for its usage, and the four-argument form decides.
+    def test_the_command_line_takes_exactly_the_image_and_the_tag(self):
+        self.registry()
+        self.assertEqual(images.main(["images.py", "decide", IMAGE, "1.2.3-amd64-7-1"]), 0)
+        self.assertNotEqual(
+            images.main(["images.py", "decide", IMAGE, "1.2.3-amd64-7-1", COMMIT, "true"]), 0
+        )
 
     def test_a_missing_tag_is_built_and_a_registry_that_cannot_answer_builds_nothing(self):
         self.registry()
-        self.assertEqual(images.decide(IMAGE, "1.2.3-arm64", COMMIT, False), ("build", ""))
+        self.assertIsNone(images.decide(IMAGE, "1.2.3-arm64-7-1"))
         self.registry(down=True)
         with self.assertRaises(images.Refusal):
-            images.decide(IMAGE, "1.2.3-arm64", COMMIT, True)
+            images.decide(IMAGE, "1.2.3-arm64-7-1")
 
-    def test_hostile_names_and_commits_are_refused_before_the_registry_is_asked(self):
+    def test_hostile_names_are_refused_before_the_registry_is_asked(self):
         self.registry()
         for tag in ("1.2.3 -x", "../x", "a;b", ""):
             with self.assertRaises(images.Refusal):
-                images.decide(IMAGE, tag, COMMIT, False)
+                images.decide(IMAGE, tag)
         with self.assertRaises(images.Refusal):
-            images.decide(IMAGE, "1.2.3-amd64", "main", False)
-        with self.assertRaises(images.Refusal):
-            images.decide("--help", "1.2.3-amd64", COMMIT, False)
+            images.decide("--help", "1.2.3-amd64-7-1")
+
+    # Finding 3, in the workflow: each architecture's image is pushed under a tag of its run
+    def test_each_architecture_is_pushed_under_a_tag_of_its_run_and_no_step_reuses_an_image(self):
+        job = jobs()["image-build"]
+        self.assertEqual(job["env"]["RUN_IDENTITY"], "${{ github.run_id }}-${{ github.run_attempt }}")
+        self.assertNotIn("IMAGES_ONLY", job["env"])
+        steps = job["steps"]
+        for step in steps:
+            self.assertNotIn("reuse", str(step), step.get("name"))
+            self.assertNotIn("if", step, step.get("name"))
+        decide = next(s for s in steps if s.get("name") == "Refuse an image tag of this run that already exists")["run"]
+        self.assertIn('images.py decide "$REGISTRY_IMAGE" "${VERSION#v}-${ARCH}-${RUN_IDENTITY}"', decide)
+        build = next(s for s in steps if s.get("name") == "Build the image")["run"]
+        self.assertIn('-t "${REGISTRY_IMAGE}:${crate_version}-${ARCH}-${RUN_IDENTITY}"', build)
+        push = next(s for s in steps if s.get("name") == "Push the image and take its digest")["run"]
+        self.assertIn('podman push --digestfile "$RUNNER_TEMP/digest" "${REGISTRY_IMAGE}:${crate_version}-${ARCH}-${RUN_IDENTITY}"', push)
 
     # Finding 4: the list holds the digests the builders produced, nothing resolved again by tag
     def test_a_manifest_list_that_holds_another_image_is_refused(self):

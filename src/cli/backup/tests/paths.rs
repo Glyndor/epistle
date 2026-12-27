@@ -1,4 +1,5 @@
 use super::*;
+use crate::cli::backup::restore_stage::STAGING_DIR;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 
 fn config_for(data_dir: &Path) -> Config {
@@ -154,4 +155,23 @@ fn restore_replaces_files_without_writing_through_hardlinks() {
 	);
 	assert!(std::fs::read(data_dir.join("x")).expect("restored") == b"replacement");
 	assert_eq!(std::fs::read_dir(data_dir).expect("entries").count(), 2);
+}
+
+/// The folder a restore keeps its copy of the archive in is not data: a backup
+/// leaves it out, and archives the files beside it.
+#[test]
+fn backup_leaves_the_restore_staging_folder_out() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let data_dir = dir.path().join("data");
+	let staging = data_dir.join(STAGING_DIR);
+	std::fs::create_dir_all(&staging).expect("staging folder");
+	std::fs::write(staging.join(".epistle-restore-1-0"), b"credentials").expect("copy");
+	std::fs::create_dir_all(data_dir.join("accounts")).expect("accounts");
+	std::fs::write(data_dir.join("accounts/kept"), b"kept").expect("kept");
+	let names: Vec<String> = collect_files(&data_dir)
+		.expect("collect")
+		.into_iter()
+		.map(|(name, _, _)| name)
+		.collect();
+	assert_eq!(names, vec!["data/accounts/kept".to_string()]);
 }

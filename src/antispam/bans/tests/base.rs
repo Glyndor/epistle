@@ -54,6 +54,9 @@ pub struct FakeBanStore {
 	/// mirroring `next_is_banned_fails` for the ban check. Used by the
 	/// fail-closed tests.
 	next_is_known_network_fails: Arc<Mutex<bool>>,
+	/// How long each `is_banned` call takes, so a test can widen the gap
+	/// between a ban question and the strike that follows it.
+	delay: std::time::Duration,
 }
 
 impl std::fmt::Debug for FakeBanStore {
@@ -94,7 +97,14 @@ impl FakeBanStore {
 			allowed: Arc::new(Mutex::new(Vec::new())),
 			known_networks: Arc::new(Mutex::new(HashMap::new())),
 			next_is_known_network_fails: Arc::new(Mutex::new(false)),
+			delay: std::time::Duration::ZERO,
 		}
+	}
+
+	/// Make every `is_banned` call take `delay` before it answers.
+	pub fn with_delay(mut self, delay: std::time::Duration) -> Self {
+		self.delay = delay;
+		self
 	}
 
 	/// Put an address or network on the fake's allow list.
@@ -244,6 +254,9 @@ impl BanStore for FakeBanStore {
 		let subject = subject.to_string();
 		self.record_call("is_banned");
 		Box::pin(async move {
+			if !self.delay.is_zero() {
+				std::thread::sleep(self.delay);
+			}
 			if std::mem::take(&mut *self.next_is_banned_fails.lock().expect("lock")) {
 				return None;
 			}

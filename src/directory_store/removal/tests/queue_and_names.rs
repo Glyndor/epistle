@@ -181,7 +181,7 @@ async fn queue_tenant_owner_removal_discards_what_the_account_submitted_and_only
 
 /// A held submission as undo send keeps it: `account` made it, and it waits
 /// for the releaser.
-fn hold(undo: &crate::storage::undo::UndoStore, account: &str) -> uuid::Uuid {
+pub(super) fn hold(undo: &crate::storage::undo::UndoStore, account: &str) -> uuid::Uuid {
 	hold_as(undo, account, None)
 }
 
@@ -209,6 +209,8 @@ fn hold_as(
 			no_dsn: Vec::new(),
 		},
 		submission: crate::smtp::sink::Submission::default(),
+		served: Vec::new(),
+		attempts: 0,
 	})
 	.expect("hold");
 	id
@@ -216,7 +218,7 @@ fn hold_as(
 
 /// The undo store under `dir`, as the removal opens it: the same directory
 /// and the same (disabled) crypto the spool there carries.
-fn undo_store(dir: &std::path::Path) -> crate::storage::undo::UndoStore {
+pub(super) fn undo_store(dir: &std::path::Path) -> crate::storage::undo::UndoStore {
 	crate::storage::undo::UndoStore::open(dir, crate::storage::MessageCrypto::disabled())
 		.expect("undo store")
 }
@@ -248,6 +250,30 @@ async fn discard_takes_back_what_the_account_held_and_only_that() {
 	let left: Vec<_> = undo.pending().expect("pending");
 	assert_eq!(left.len(), 1, "another account's submission stays");
 	assert_eq!(left[0].0.id, carols);
+}
+
+#[tokio::test]
+async fn discarding_the_held_submissions_of_alice_leaves_the_held_entry_of_bob() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let (store, spool) = store_and_spool(dir.path());
+	seed(dir.path(), &store, &spool, "alice");
+	add_account(&store, "bob", "bob@example.org");
+	let undo = undo_store(dir.path());
+	hold(&undo, "alice");
+	let bobs = hold(&undo, "bob");
+	remove_account(
+		&store,
+		&spool,
+		dir.path(),
+		"alice",
+		QueuePolicy::Discard,
+		None,
+	)
+	.await
+	.expect("remove");
+	let left: Vec<_> = undo.pending().expect("pending");
+	assert_eq!(left.len(), 1, "bob's held submission stays");
+	assert_eq!(left[0].0.id, bobs);
 }
 
 #[tokio::test]

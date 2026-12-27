@@ -5,10 +5,14 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use super::mover::{Host, UNITS};
+use super::journal;
+use super::mover::{Host, Limits, UNITS};
 use super::retry::{self, Failed};
 use super::shift::{self, Shift, Tally};
 use super::table::{ACCOUNT, Block};
+
+mod limits;
+mod trees;
 
 /// The host as `epistle move-subids` sees it when run as root.
 pub(super) struct System {
@@ -20,6 +24,8 @@ pub(super) struct System {
 	identity: super::super::rootless::identity::Identity,
 	/// Every tree whose files may carry ids of the account's block.
 	roots: Vec<PathBuf>,
+	/// The directory the move journal lives in, which only root enters.
+	journal_dir: PathBuf,
 }
 
 impl System {
@@ -36,6 +42,7 @@ impl System {
 			home: user.home,
 			identity,
 			roots: Vec::new(),
+			journal_dir: PathBuf::from(journal::DIR),
 		};
 		system.roots.push(system.home.clone());
 		system.roots.push(system.runtime().join("containers"));
@@ -53,6 +60,19 @@ impl System {
 
 	fn runtime(&self) -> PathBuf {
 		PathBuf::from(format!("/run/user/{}", self.uid))
+	}
+
+	/// The trees that exist, once every one of them has passed
+	/// [`trees::check`] for a move that touches `blocks`: a refusal of any of
+	/// them is reported before any tree is walked.
+	fn checked_trees(&self, blocks: &[Block]) -> Result<Vec<&Path>, String> {
+		let mut found = Vec::new();
+		for root in &self.roots {
+			if trees::check(root, self.uid, blocks)? {
+				found.push(root.as_path());
+			}
+		}
+		Ok(found)
 	}
 
 	/// A command run as the account, with the environment its user manager
@@ -191,6 +211,10 @@ fn read_table(path: &str) -> Result<String, String> {
 }
 
 impl Host for System {
+	fn limits(&mut self) -> Result<Limits, String> {
+		limits::read()
+	}
+
 	fn tables(&mut self) -> Result<(String, String), String> {
 		Ok((read_table("/etc/subuid")?, read_table("/etc/subgid")?))
 	}
@@ -321,9 +345,16 @@ impl Host for System {
 		checked(command, "podman system migrate")
 	}
 
-	fn shift(&mut self, shift: Shift) -> Result<Tally, String> {
+	fn shift(&mut self, shift: Shift, kept: &[Block]) -> Result<Tally, String> {
+		let moving = [shift.uid, shift.gid].into_iter().flatten().flat_map(|id| {
+			[id.from, id.to].map(|start| Block {
+				start: u64::from(start),
+				count: u64::from(id.count),
+			})
+		});
+		let blocks: Vec<Block> = kept.iter().copied().chain(moving).collect();
 		let mut total = Tally::default();
-		for root in &self.roots {
+		for root in self.checked_trees(&blocks)? {
 			let tally = shift::shift_tree(root, shift)
 				.map_err(|error| format!("shifting owners under {}: {error}", root.display()))?;
 			total.scanned += tally.scanned;
@@ -332,7 +363,13 @@ impl Host for System {
 		Ok(total)
 	}
 
-	fn owned(&mut self, uid: Option<Block>, gid: Option<Block>) -> Result<u64, String> {
+	fn owned(
+		&mut self,
+		uid: Option<Block>,
+		gid: Option<Block>,
+		kept: &[Block],
+	) -> Result<u64, String> {
+		let blocks: Vec<Block> = kept.iter().copied().chain(uid).chain(gid).collect();
 		let narrow = |block: Option<Block>| -> Result<Option<(u32, u32)>, String> {
 			block
 				.map(|block| {
@@ -346,7 +383,7 @@ impl Host for System {
 		};
 		let (uid, gid) = (narrow(uid)?, narrow(gid)?);
 		let mut total = 0;
-		for root in &self.roots {
+		for root in self.checked_trees(&blocks)? {
 			total += shift::count_owned(root, uid, gid)
 				.map_err(|error| format!("reading owners under {}: {error}", root.display()))?;
 		}
@@ -354,23 +391,11 @@ impl Host for System {
 	}
 
 	fn journal(&mut self) -> Result<Option<String>, String> {
-		match std::fs::read_to_string(self.journal_path()) {
-			Ok(text) => Ok(Some(text)),
-			Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-			Err(error) => Err(format!("cannot read the move journal: {error}")),
-		}
+		journal::store::read(&self.journal_dir)
 	}
 
 	fn set_journal(&mut self, text: Option<&str>) -> Result<(), String> {
-		let path = self.journal_path();
-		let result = match text {
-			Some(text) => write_synced(&path, text),
-			None => match std::fs::remove_file(&path) {
-				Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-				other => other,
-			},
-		};
-		result.map_err(|error| format!("cannot update {}: {error}", path.display()))
+		journal::store::write(&self.journal_dir, text)
 	}
 
 	fn log(&mut self, line: &str) {
@@ -379,10 +404,6 @@ impl Host for System {
 }
 
 impl System {
-	fn journal_path(&self) -> PathBuf {
-		self.home.join(".subid-move")
-	}
-
 	/// Poll until the account has no process, at most `limit`.
 	fn wait_for_no_processes(&self, limit: std::time::Duration) -> bool {
 		let deadline = std::time::Instant::now() + limit;
@@ -439,17 +460,6 @@ pub(super) fn owned_by(status: &str, uid: u32) -> bool {
 				.take(2)
 				.any(|id| id.parse::<u32>() == Ok(uid))
 		})
-}
-
-/// Write `text` to `path` through a temporary file, synced before the rename,
-/// so a crash leaves either the old journal or the new one.
-fn write_synced(path: &Path, text: &str) -> io::Result<()> {
-	use std::io::Write;
-	let partial = path.with_extension("partial");
-	let mut file = std::fs::File::create(&partial)?;
-	file.write_all(text.as_bytes())?;
-	file.sync_all()?;
-	std::fs::rename(&partial, path)
 }
 
 #[cfg(test)]

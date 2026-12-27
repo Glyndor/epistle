@@ -44,8 +44,9 @@ pub(super) struct Walker {
 /// The most purge records one verification checks.
 const MAX_PURGES: usize = 10_000;
 
-/// The most breaks of one day a verification goes past, acknowledged.
-pub(super) const MAX_ACKNOWLEDGED_PER_DAY: usize = 64;
+/// The most breaks of one day a verification goes past, acknowledged: the
+/// limit the sealing shares.
+pub(super) use crate::evidence::ack::MAX_ACKNOWLEDGED_PER_DAY;
 
 /// Where a day stopped verifying.
 pub(super) enum Stop {
@@ -132,14 +133,15 @@ pub(super) fn walk_and_check(
 		return Ok(());
 	}
 	let (root, _) = tree.finish(&[]);
-	let stamped =
+	let judged =
 		check_day(evidence_root, day, &walk, &root, walker, options).map_err(Stop::Seal)?;
 	report.sealed += 1;
 	walker
 		.signers
-		.push((day, stamped.2.clone(), stamped.0.clone()));
-	report.stamped += u32::from(stamped.1);
-	walker.previous_checkpoint = Some(stamped.0);
-	walker.previous_key = Some(stamped.2);
+		.push((day, judged.key.clone(), judged.hash.clone()));
+	report.stamped += u32::from(judged.stamped);
+	report.pending.extend(judged.pending);
+	walker.previous_checkpoint = Some(judged.hash);
+	walker.previous_key = Some(judged.key);
 	Ok(())
 }

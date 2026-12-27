@@ -72,7 +72,7 @@ pub fn parse(text: &str) -> Result<Record, RecordError> {
 				if record.redirect.is_some() {
 					return Err(RecordError("duplicate redirect modifier".into()));
 				}
-				record.redirect = Some(value.to_ascii_lowercase());
+				record.redirect = Some(value.to_string());
 			} else if name.eq_ignore_ascii_case("exp") || !name.contains(':') {
 				// Ignored modifier.
 			}
@@ -91,26 +91,35 @@ pub fn parse(text: &str) -> Result<Record, RecordError> {
 	Ok(record)
 }
 
+/// The rest of `text` after `prefix`, when `text` starts with it without
+/// regard to case. Mechanism names and their values are matched this way, so
+/// a domain-spec keeps the case it was written with: its macro letters decide
+/// what an upper case letter means (RFC 7208 section 7.3).
+fn strip_prefix_ci<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+	let head = text.get(..prefix.len())?;
+	head.eq_ignore_ascii_case(prefix)
+		.then(|| &text[prefix.len()..])
+}
+
 fn parse_mechanism(body: &str) -> Result<Mechanism, RecordError> {
-	let lower = body.to_ascii_lowercase();
-	if lower == "all" {
+	if body.eq_ignore_ascii_case("all") {
 		return Ok(Mechanism::All);
 	}
-	if let Some(value) = lower.strip_prefix("ip4:") {
+	if let Some(value) = strip_prefix_ci(body, "ip4:") {
 		let (addr, prefix) = split_cidr(value, 32)?;
 		let network: std::net::Ipv4Addr = addr
 			.parse()
 			.map_err(|_| RecordError(format!("invalid ip4 address {addr}")))?;
 		return Ok(Mechanism::Ip4 { network, prefix });
 	}
-	if let Some(value) = lower.strip_prefix("ip6:") {
+	if let Some(value) = strip_prefix_ci(body, "ip6:") {
 		let (addr, prefix) = split_cidr(value, 128)?;
 		let network: std::net::Ipv6Addr = addr
 			.parse()
 			.map_err(|_| RecordError(format!("invalid ip6 address {addr}")))?;
 		return Ok(Mechanism::Ip6 { network, prefix });
 	}
-	if let Some(value) = lower.strip_prefix("include:") {
+	if let Some(value) = strip_prefix_ci(body, "include:") {
 		if value.is_empty() {
 			return Err(RecordError("include without domain".into()));
 		}
@@ -118,23 +127,27 @@ fn parse_mechanism(body: &str) -> Result<Mechanism, RecordError> {
 			domain: value.to_string(),
 		});
 	}
-	if lower == "a" || lower.starts_with("a:") || lower.starts_with("a/") {
-		let (domain, prefix4, prefix6) = parse_domain_spec(&lower[1..])?;
+	if let Some(tail) = strip_prefix_ci(body, "a")
+		&& (tail.is_empty() || tail.starts_with([':', '/']))
+	{
+		let (domain, prefix4, prefix6) = parse_domain_spec(tail)?;
 		return Ok(Mechanism::A {
 			domain,
 			prefix4,
 			prefix6,
 		});
 	}
-	if lower == "mx" || lower.starts_with("mx:") || lower.starts_with("mx/") {
-		let (domain, prefix4, prefix6) = parse_domain_spec(&lower[2..])?;
+	if let Some(tail) = strip_prefix_ci(body, "mx")
+		&& (tail.is_empty() || tail.starts_with([':', '/']))
+	{
+		let (domain, prefix4, prefix6) = parse_domain_spec(tail)?;
 		return Ok(Mechanism::Mx {
 			domain,
 			prefix4,
 			prefix6,
 		});
 	}
-	if let Some(value) = lower.strip_prefix("exists:") {
+	if let Some(value) = strip_prefix_ci(body, "exists:") {
 		if value.is_empty() {
 			return Err(RecordError("exists without domain".into()));
 		}
@@ -142,9 +155,8 @@ fn parse_mechanism(body: &str) -> Result<Mechanism, RecordError> {
 			domain: value.to_string(),
 		});
 	}
-	if lower == "ptr" || lower.starts_with("ptr:") {
-		let domain = lower
-			.strip_prefix("ptr:")
+	if body.eq_ignore_ascii_case("ptr") || strip_prefix_ci(body, "ptr:").is_some() {
+		let domain = strip_prefix_ci(body, "ptr:")
 			.filter(|d| !d.is_empty())
 			.map(str::to_string);
 		return Ok(Mechanism::Ptr { domain });

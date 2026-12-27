@@ -94,3 +94,17 @@ fn errors_on_unterminated_string_and_comment() {
 fn errors_on_unexpected_character() {
 	assert_eq!(tokenize("@"), Err(LexError::Unexpected('@')));
 }
+
+#[test]
+fn identifiers_and_tags_are_folded_to_lower_case() {
+	let tokens = tokenize("FILEINTO :Create \"Box\";").expect("ok");
+	assert_eq!(
+		tokens,
+		vec![
+			Token::Identifier("fileinto".into()),
+			Token::Tag("create".into()),
+			Token::QuotedString("Box".into()),
+			Token::Semicolon,
+		]
+	);
+}

@@ -3,10 +3,12 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use std::sync::Arc;
 
 use crate::smtp::directory::bans::BanOutcome;
-use crate::smtp::directory::{ScramPlan, ScramRefusal};
+use crate::smtp::directory::{Proof, ScramPlan, ScramRefusal};
 use crate::smtp::scram::{ChannelBinding, ScramCredentials, ScramServer, username_of};
+use crate::util::constant_time::eq;
 
 use super::super::{Output, Session};
 use super::PendingAuth;
@@ -125,6 +127,21 @@ impl Session {
 		account: &str,
 		refusal: Option<ScramRefusal>,
 	) -> Output {
+		// The strike locks of the exchange are taken before any answer, a
+		// refused one included, as a password sign-in's are: a refused login
+		// waits in the same line as a real one and gets the same answer. The
+		// handle is a local clone, so the session stays free to answer while
+		// the locks are held.
+		let holder = Arc::clone(&self.directory);
+		let _held = match holder.hold_scram_strikes(
+			account,
+			refusal.as_ref(),
+			self.peer_ip,
+			self.auth_protocol,
+		) {
+			Ok(held) => held,
+			Err(_) => return Output::text(format!("{tag} NO [UNAVAILABLE] Try again later\r\n")),
+		};
 		// A refused exchange stays refused at client-final. A ban that was in
 		// force at client-first holds even if it has since expired: a banned
 		// subject must not clear the row with a valid proof (the credentials
@@ -162,7 +179,10 @@ impl Session {
 			return self.auth_failure(tag);
 		};
 		match server.finish(&client_final, &credentials) {
-			Ok(server_final) => {
+			// A right proof admits only while the verifier it was checked
+			// against is still the account's and the account may still
+			// sign in; otherwise it is a wrong password.
+			Ok(server_final) if self.scram_credential_held(account, &credentials) => {
 				// Clear the ban store for both subjects on a successful
 				// proof; the ban check at client-first already consulted
 				// the store with the same keys, so the success here undoes
@@ -179,11 +199,29 @@ impl Session {
 					),
 				)
 			}
-			Err(_) => {
+			_ => {
 				self.record_scram_outcome(account, Some(account), false, false);
 				self.auth_failure(tag)
 			}
 		}
+	}
+
+	/// Whether the verifier the exchange was planned with is still the one
+	/// the current directory holds for `account`, and whether the account
+	/// may still sign in over SCRAM on this listener. Read from the
+	/// directory the session holds for the line that carries the last step.
+	fn scram_credential_held(&self, account: &str, planned: &ScramCredentials) -> bool {
+		let Some(current) = self.directory.scram_credentials(account) else {
+			return false;
+		};
+		let same_verifier = eq(&planned.salt, &current.salt)
+			& eq(&planned.stored_key, &current.stored_key)
+			& eq(&planned.server_key, &current.server_key)
+			& (planned.iterations == current.iterations);
+		same_verifier
+			&& self
+				.directory
+				.admit_login(account, self.auth_protocol, Proof::Scram)
 	}
 
 	/// Write the outcome of a SCRAM authentication attempt back to the

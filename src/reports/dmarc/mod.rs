@@ -248,7 +248,7 @@ pub fn parse(xml: &[u8]) -> Result<DmarcReport, ParseError> {
 			.unwrap_or(RawIdentifiers { header_from: None });
 		records.push(Row {
 			source_ip: keyword(row.source_ip),
-			count: row.count.unwrap_or(0),
+			count: row.count.unwrap_or(0).min(bounds::MAX_COUNT),
 			disposition: keyword(eval.disposition),
 			dkim: keyword(eval.dkim),
 			spf: keyword(eval.spf),

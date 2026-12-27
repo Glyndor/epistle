@@ -154,6 +154,41 @@ async fn a_token_still_being_requested_is_reported_not_held() {
 }
 
 #[tokio::test]
+async fn a_break_after_a_token_still_being_requested_holds_mail() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let service = service(dir.path());
+	let _tsa = with_tsa(dir.path(), at(DAY + 1, 1)).await;
+	// An authority that refuses: each day is sealed, and its token is missing.
+	let refusing = Arc::new({
+		let mut tsa = FakeTsa::new(at(DAY + 1, 1));
+		tsa.faults.refuse = Some(2);
+		tsa
+	});
+	let url = Arc::clone(&refusing).serve().await;
+	let mut current = settings::load(service.root()).expect("settings");
+	current.authorities[0].url = url;
+	settings::save(service.root(), &current).expect("save");
+	let chain = Chain::open(service.root()).expect("chain");
+	chain.append_at(at(DAY, 1), accepted(1)).expect("append");
+	chain
+		.append_at(at(DAY + 1, 1), accepted(2))
+		.expect("append");
+	let tasks = Tasks::new(Arc::clone(&service)).expect("tasks");
+	// Both days are closed and sealed; their tokens are still being requested.
+	let status = tasks.tick_following(at(DAY + 3, 1)).await;
+	assert_eq!(status.held, None, "{:?}", status.errors);
+	assert!(status.pending.expect("pending").contains("not timestamped"));
+	// The second day is then altered: the walk goes on past the first day's
+	// pending token and finds it.
+	let path = chain.day_file(Day(DAY + 1));
+	let text = std::fs::read_to_string(&path).expect("read");
+	std::fs::write(&path, text.replacen("Notice 2", "Notice X", 1)).expect("tamper");
+	let status = tasks.tick_following(at(DAY + 3, 2)).await;
+	assert!(status.held.is_some(), "{:?}", status.errors);
+	assert!(status.pending.expect("pending").contains("not timestamped"));
+}
+
+#[tokio::test]
 async fn settings_that_turn_untrustworthy_keep_the_last_good_ones() {
 	let dir = tempfile::tempdir().expect("tempdir");
 	let service = service(dir.path());

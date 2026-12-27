@@ -18,6 +18,9 @@ fn record(published_policy: &str, published_subdomain_policy: &str, pct: u8) -> 
 		published_policy: published_policy.to_string(),
 		published_subdomain_policy: published_subdomain_policy.to_string(),
 		pct,
+		spf_aligned: Some(true),
+		dkim_aligned: Some(true),
+		dkim_results: Vec::new(),
 	}
 }
 

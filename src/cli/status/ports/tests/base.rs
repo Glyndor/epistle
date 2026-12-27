@@ -152,6 +152,7 @@ fn unchecked_publications_warn_and_do_not_fail_the_restart_check() {
 		ok,
 		warning,
 		error,
+		at_limit: false,
 	};
 	let report = super::report(
 		vec![line(

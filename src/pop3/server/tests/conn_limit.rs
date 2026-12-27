@@ -3,6 +3,7 @@
 //! first, so an admitted connection stays silent until the client hellos.
 
 use super::*;
+use crate::net::conn_limit::LOOPBACK_RESERVE;
 use crate::net::conn_limit::test_support::{connect, connect_when_a_place_frees};
 
 async fn listening(per_ip: usize, listener_cap: usize) -> std::net::SocketAddr {
@@ -45,8 +46,15 @@ async fn a_place_is_given_back_when_the_connection_ends() {
 
 #[tokio::test]
 async fn a_full_listener_says_so_even_to_a_new_client() {
+	// Loopback clients take the cap of one and then the places kept for
+	// loopback peers; the next connection finds the listener full.
 	let addr = listening(10, 1).await;
-	let _held = connect(addr).await;
+	let mut held = Vec::new();
+	for _ in 0..=LOOPBACK_RESERVE {
+		let outcome = connect(addr).await;
+		assert!(outcome.refusal().is_none());
+		held.push(outcome);
+	}
 	assert_eq!(
 		connect(addr).await.refusal(),
 		Some("-ERR [SYS/TEMP] too many connections, try again later\r\n")

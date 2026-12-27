@@ -7,6 +7,19 @@ use crate::smtp::sink::MessageSink;
 use crate::storage::LocalDelivery;
 use base64::Engine;
 
+/// The messages (`.eml` files) in a mailbox's `new/` directory, which also
+/// holds their sidecars.
+fn messages(new_dir: &std::path::Path) -> usize {
+	std::fs::read_dir(new_dir)
+		.map(|entries| {
+			entries
+				.flatten()
+				.filter(|entry| entry.path().extension().is_some_and(|ext| ext == "eml"))
+				.count()
+		})
+		.unwrap_or(0)
+}
+
 fn directory() -> DirectoryHandle {
 	DirectoryHandle::new(crate::smtp::directory::Directory::new(
 		["example.org".to_string()],
@@ -117,10 +130,7 @@ fn a_report_to_postmaster_is_ingested_and_still_delivered() {
 		.expect("deliver");
 	// Mailbox still has the report copy (the operator can read raw).
 	let new_dir = dir.path().join("accounts").join("postmaster").join("new");
-	assert_eq!(
-		std::fs::read_dir(&new_dir).map(|e| e.count()).unwrap_or(0),
-		1
-	);
+	assert_eq!(messages(&new_dir), 1);
 	// JSONL report lands under reports/dmarc/{YYYYMMDD}/.
 	let reports_root = dir.path().join("reports").join("dmarc");
 	let mut found = false;
@@ -194,7 +204,7 @@ fn an_oversized_report_is_dropped_and_counted() {
 		.expect("deliver");
 	let new_dir = dir.path().join("accounts").join("postmaster").join("new");
 	assert_eq!(
-		std::fs::read_dir(&new_dir).map(|e| e.count()).unwrap_or(0),
+		messages(&new_dir),
 		1,
 		"mailbox still receives the oversized report"
 	);
@@ -296,9 +306,7 @@ fn unsigned_tlsrpt_still_reaches_mailbox_without_ingest() {
 	delivery
 		.deliver(message(&["tlsrpt@example.org"], payload))
 		.expect("mailbox delivery");
-	let copies = std::fs::read_dir(dir.path().join("accounts/tlsrpt/new"))
-		.expect("mailbox")
-		.count();
+	let copies = messages(&dir.path().join("accounts/tlsrpt/new"));
 	let snapshot = metrics.snapshot();
 	assert_eq!(
 		(
@@ -346,10 +354,7 @@ fn a_report_to_postmaster_at_the_server_name_is_ingested_and_delivered() {
 		.deliver(message(&["postmaster@mail.example.org"], &payload))
 		.expect("deliver");
 	let new_dir = dir.path().join("accounts").join("postmaster").join("new");
-	assert_eq!(
-		std::fs::read_dir(&new_dir).map(|e| e.count()).unwrap_or(0),
-		1
-	);
+	assert_eq!(messages(&new_dir), 1);
 	assert_eq!(metrics.snapshot().get("dmarc_reports_ingested"), Some(&1));
 }
 

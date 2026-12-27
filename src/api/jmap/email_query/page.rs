@@ -12,6 +12,7 @@ pub(super) struct Page {
 	limit: usize,
 	server_adjusted_limit: bool,
 	calculate_total: Option<bool>,
+	collapse_threads: bool,
 }
 
 impl Page {
@@ -36,10 +37,11 @@ impl Page {
 			Some(serde_json::Value::Bool(value)) => Some(*value),
 			Some(_) => return Err(InputError::invalid("calculateTotal must be a boolean")),
 		};
-		match args.get("collapseThreads") {
-			None | Some(serde_json::Value::Bool(_)) => {}
+		let collapse_threads = match args.get("collapseThreads") {
+			None => false,
+			Some(serde_json::Value::Bool(value)) => *value,
 			Some(_) => return Err(InputError::invalid("collapseThreads must be a boolean")),
-		}
+		};
 		Ok(Self {
 			position,
 			anchor,
@@ -47,7 +49,12 @@ impl Page {
 			limit,
 			server_adjusted_limit,
 			calculate_total,
+			collapse_threads,
 		})
+	}
+
+	pub(super) fn collapse_threads(&self) -> bool {
+		self.collapse_threads
 	}
 
 	pub(super) fn position(&self) -> i64 {

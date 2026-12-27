@@ -8,7 +8,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64URL;
 use tower::ServiceExt;
 
-use super::super::refresh::{Outcome, rotate};
+use super::super::refresh::{Issued, Next, Outcome, rotate};
 use super::base::{keys, state_with_authz, state_with_lifetimes};
 use crate::api::{ApiState, router};
 use crate::test_support::fixtures;
@@ -20,10 +20,14 @@ pub(super) const MONTH: u64 = 30 * 24 * 3600;
 
 /// Exchange `token` at the store with a record that every check admits.
 fn rotate_any(dir: &std::path::Path, token: &str, at: u64) -> Outcome {
+	let access = Issued::new("jti-next", at + 900);
 	rotate(
 		dir,
 		token,
-		"next",
+		Next {
+			token: "next",
+			access: &access,
+		},
 		10,
 		at,
 		|_, kept, _| Some(kept),
@@ -147,11 +151,15 @@ async fn an_access_token_longer_lived_than_the_configured_lifetime_is_refused() 
 			.with_lifetimes(600, None);
 	let scopes = crate::api::oauth::scopes::Scopes::requested(None).expect("scopes");
 	let at = now();
-	let token = long.issue_token("alice", None, &scopes, at).expect("token");
+	// An identifier has the 43 characters of one this server draws.
+	let (long_id, short_id) = ("l".repeat(43), "s".repeat(43));
+	let token = long
+		.issue_token("alice", None, &scopes, &long_id, at)
+		.expect("token");
 	assert!(long.access_claims(&token, at).is_some());
 	assert!(short.access_claims(&token, at).is_none());
 	let own = short
-		.issue_token("alice", None, &scopes, at)
+		.issue_token("alice", None, &scopes, &short_id, at)
 		.expect("token");
 	assert!(short.access_claims(&own, at).is_some());
 	assert!(short.access_claims(&own, at + 601).is_none());
@@ -384,6 +392,7 @@ fn an_account_keeps_a_bounded_number_of_families() {
 	for index in 0..51u64 {
 		let token = format!("token-{index}");
 		let family = format!("family-{index}");
+		let access = Issued::new(&format!("jti-{index}"), at + 900);
 		let first = super::super::refresh::FirstToken {
 			token: &token,
 			family: &family,
@@ -391,6 +400,7 @@ fn an_account_keeps_a_bounded_number_of_families() {
 			account_id: None,
 			scope: "read",
 			credential: "",
+			access: &access,
 		};
 		super::super::refresh::start_family(
 			dir.path(),

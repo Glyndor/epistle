@@ -1,6 +1,7 @@
 //! The `config` check: the configuration file loads, as `config-check` does,
 //! and the running server is not older than the file ("restart pending").
 
+mod certs_file;
 mod orphans;
 
 use super::Ctx;
@@ -102,7 +103,27 @@ pub(super) async fn check(ctx: &Ctx) -> AreaReport {
 		summary.push_str("; ");
 		summary.push_str(&line);
 	}
+	let data_dir = config.data_dir.clone();
+	let certs = certs_outcome(ctx.blocking(move || certs_file::item(&data_dir)).await);
+	if let Some(item) = certs {
+		summary.push_str("; ");
+		summary.push_str(&item.detail);
+		items.push(item);
+	}
 	AreaReport::from_items(items, summary)
+}
+
+/// The certificates item of a check whose blocking task may not have
+/// finished: a task that did not finish is a warning, not silence.
+fn certs_outcome<E>(result: Result<Option<Item>, E>) -> Option<Item> {
+	match result {
+		Ok(item) => item,
+		Err(_) => Some(Item::new(
+			"certificates configuration",
+			Level::Warn,
+			"the certificates configuration check did not run".to_string(),
+		)),
+	}
 }
 
 /// The DKIM keys that more than one domain signs with. Two owners that

@@ -19,6 +19,10 @@ use crate::dns::provider::{
 	DnsProvider, DnsRecord, ProviderError, RecordKind, ScopedSecret, parse_srv, record_description,
 	same_txt_purpose,
 };
+// Bunny reads its JSON bodies with the Cloudflare `decode`, so a status that is
+// not a success is refused here too: a change to that function changes Bunny's
+// reads as well.
+use crate::dns::providers::cloudflare::decode;
 use crate::dns::providers::transport;
 use crate::dns::publish::provider::{Change, ReceiptOp, SnapshotOp};
 use crate::dns::txt::{TxtForm, txt_decode, txt_encode};
@@ -45,7 +49,7 @@ pub struct BunnyProvider {
 /// `GET /dnszone?search=...` response body.
 #[derive(Deserialize)]
 struct ListZones {
-	#[serde(rename = "Items", default)]
+	#[serde(rename = "Items")]
 	items: Vec<ZoneRef>,
 }
 
@@ -60,7 +64,7 @@ struct ZoneRef {
 /// `GET /dnszone/{id}` response body (full view — `Records` is included).
 #[derive(Deserialize)]
 struct ZoneDetail {
-	#[serde(rename = "Records", default)]
+	#[serde(rename = "Records")]
 	records: Vec<DnsRecordRef>,
 }
 
@@ -385,10 +389,7 @@ impl DnsProvider for BunnyProvider {
 		}))
 	}
 	fn list(&self, zone: &str) -> ListOp<'_> {
-		let zone_name = zone.to_string();
-		Box::pin(crate::dns::providers::listing(zone_name, async move {
-			self.list_inner().await
-		}))
+		crate::dns::providers::own_listing(self.secret.zone(), zone, self.list_inner())
 	}
 	fn publish_snapshot<'a>(&'a self, zone: &'a str) -> SnapshotOp<'a> {
 		Box::pin(crate::dns::providers::within(self.snapshot_inner(zone)))
@@ -396,18 +397,6 @@ impl DnsProvider for BunnyProvider {
 	fn apply_guarded<'a>(&'a self, zone: &'a str, change: Change) -> ReceiptOp<'a> {
 		Box::pin(crate::dns::providers::guarded::apply(self, zone, change))
 	}
-}
-
-/// Decode a JSON body, mapping 401/403 to an auth error.
-async fn decode<T: serde::de::DeserializeOwned>(
-	response: reqwest::Response,
-) -> Result<T, ProviderError> {
-	let status = response.status();
-	if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
-		return Err(ProviderError::Auth);
-	}
-	let text = crate::dns::providers::read_body(response).await?;
-	serde_json::from_str(&text).map_err(|e| ProviderError::Remote(e.to_string()))
 }
 
 /// Confirm a write succeeded (2xx), mapping auth failures distinctly.

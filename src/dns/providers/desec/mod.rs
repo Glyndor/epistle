@@ -159,33 +159,76 @@ impl DesecProvider {
 		check(response)
 	}
 
-	/// `GET /domains/{zone}/rrsets/` filtered to the rrset at
-	/// `(name, kind)`. Returns the records as deSEC lists them
-	/// (presentation form for TXT); the value-bearing delete compares
-	/// them with the caller's value through `same_txt_value`.
+	/// Every rrset of the zone, page by page. deSEC answers 400 to a list
+	/// past 500 rrsets unless the request asks for a page; an empty `cursor`
+	/// asks for the first, and the `Link` header of each page names the next.
+	async fn all_rrsets(&self) -> Result<Vec<Rrset>, ProviderError> {
+		let mut url = self.rrsets_url()?.with_query("cursor", "");
+		let mut rrsets: Vec<Rrset> = Vec::new();
+		let mut pages = 0;
+		let mut records = 0;
+		loop {
+			let response = self
+				.client
+				.get(url.clone().into_url())
+				.header(
+					reqwest::header::AUTHORIZATION,
+					format!("Token {}", self.secret.token()),
+				)
+				.send()
+				.await
+				.map_err(transport)?;
+			let status = response.status();
+			if status == reqwest::StatusCode::UNAUTHORIZED
+				|| status == reqwest::StatusCode::FORBIDDEN
+			{
+				return Err(ProviderError::Auth);
+			}
+			if !status.is_success() {
+				return Err(ProviderError::Remote(format!("HTTP {status}")));
+			}
+			let links: Vec<&str> = response
+				.headers()
+				.get_all(reqwest::header::LINK)
+				.iter()
+				.filter_map(|value| value.to_str().ok())
+				.collect();
+			let next = links.iter().find_map(|value| next_link(value));
+			// A Link that mentions a next page nobody could read is a
+			// listing cut short, not a listing that ended.
+			if next.is_none()
+				&& links
+					.iter()
+					.any(|value| value.to_ascii_lowercase().contains("next"))
+			{
+				return Err(inconsistent_pages(self.secret.zone()));
+			}
+			let text = crate::dns::providers::read_body(response).await?;
+			let page: Vec<Rrset> =
+				serde_json::from_str(&text).map_err(|e| ProviderError::Remote(e.to_string()))?;
+			// An rrset with no records still costs memory: it counts as one.
+			records += page.iter().map(|r| r.records.len().max(1)).sum::<usize>();
+			rrsets.extend(page);
+			if records > LIST_MAX_RECORDS {
+				return Err(listing_too_long(self.secret.zone()));
+			}
+			let Some(next) = next else { break };
+			pages += 1;
+			if pages >= LIST_MAX_PAGES {
+				return Err(listing_too_long(self.secret.zone()));
+			}
+			url = self.base.follow(&next)?;
+		}
+		Ok(rrsets)
+	}
+
+	/// The rrset at `(name, kind)`, read from every page of the zone. Returns
+	/// the records as deSEC lists them (presentation form for TXT); the
+	/// value-bearing delete compares them with the caller's value through
+	/// `same_txt_value`.
 	async fn fetch_rrset(&self, name: &str, kind: &str) -> Result<Option<Rrset>, ProviderError> {
 		self.authorize_for(name)?;
-		let url = self.rrsets_url()?;
-		let response = self
-			.client
-			.get(url.into_url())
-			.header(
-				reqwest::header::AUTHORIZATION,
-				format!("Token {}", self.secret.token()),
-			)
-			.send()
-			.await
-			.map_err(transport)?;
-		let status = response.status();
-		if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
-			return Err(ProviderError::Auth);
-		}
-		if !status.is_success() {
-			return Err(ProviderError::Remote(format!("HTTP {status}")));
-		}
-		let text = crate::dns::providers::read_body(response).await?;
-		let rrsets: Vec<Rrset> =
-			serde_json::from_str(&text).map_err(|e| ProviderError::Remote(e.to_string()))?;
+		let rrsets = self.all_rrsets().await?;
 		let sub = self.subname(name);
 		Ok(rrsets
 			.into_iter()
@@ -264,93 +307,39 @@ impl DnsProvider for DesecProvider {
 	}
 	fn list(&self, zone: &str) -> ListOp<'_> {
 		let zone_name = zone.to_string();
-		Box::pin(crate::dns::providers::listing(zone_name, async move {
-			// deSEC answers 400 to a list past 500 rrsets unless the request
-			// asks for a page; an empty `cursor` asks for the first, and the
-			// `Link` header of each page names the next one.
-			let mut url = self.rrsets_url()?.with_query("cursor", "");
-			let mut rrsets: Vec<Rrset> = Vec::new();
-			let mut pages = 0;
-			let mut records = 0;
-			loop {
-				let response = self
-					.client
-					.get(url.clone().into_url())
-					.header(
-						reqwest::header::AUTHORIZATION,
-						format!("Token {}", self.secret.token()),
-					)
-					.send()
-					.await
-					.map_err(transport)?;
-				let status = response.status();
-				if status == reqwest::StatusCode::UNAUTHORIZED
-					|| status == reqwest::StatusCode::FORBIDDEN
-				{
-					return Err(ProviderError::Auth);
-				}
-				if !status.is_success() {
-					return Err(ProviderError::Remote(format!("HTTP {status}")));
-				}
-				let links: Vec<&str> = response
-					.headers()
-					.get_all(reqwest::header::LINK)
-					.iter()
-					.filter_map(|value| value.to_str().ok())
-					.collect();
-				let next = links.iter().find_map(|value| next_link(value));
-				// A Link that mentions a next page nobody could read is a
-				// listing cut short, not a listing that ended.
-				if next.is_none()
-					&& links
-						.iter()
-						.any(|value| value.to_ascii_lowercase().contains("next"))
-				{
-					return Err(inconsistent_pages(self.secret.zone()));
-				}
-				let text = crate::dns::providers::read_body(response).await?;
-				let page: Vec<Rrset> = serde_json::from_str(&text)
-					.map_err(|e| ProviderError::Remote(e.to_string()))?;
-				// An rrset with no records still costs memory: it counts as one.
-				records += page.iter().map(|r| r.records.len().max(1)).sum::<usize>();
-				rrsets.extend(page);
-				if records > LIST_MAX_RECORDS {
-					return Err(listing_too_long(self.secret.zone()));
-				}
-				let Some(next) = next else { break };
-				pages += 1;
-				if pages >= LIST_MAX_PAGES {
-					return Err(listing_too_long(self.secret.zone()));
-				}
-				url = self.base.follow(&next)?;
-			}
-			Ok(rrsets
-				.into_iter()
-				.flat_map(|r| {
-					let zone = self.secret.zone().to_string();
-					let name = if r.subname.is_empty() {
-						zone.clone()
-					} else {
-						format!("{}.{}", r.subname, zone)
-					};
-					let kind = RecordKind::from_token(&r.kind);
-					r.records.into_iter().map(move |value| {
-						let kind_for_value = &kind;
-						DnsRecord {
-							name: name.clone(),
-							kind: kind.clone(),
-							value: if kind_for_value == &RecordKind::Txt {
-								txt_decode(&value, TXT_FORM)
-							} else {
-								value
-							},
-							ttl: r.ttl,
-							proxied: None,
-						}
+		Box::pin(crate::dns::providers::listing(
+			zone_name.clone(),
+			async move {
+				crate::dns::providers::own_zone(self.secret.zone(), &zone_name)?;
+				let rrsets = self.all_rrsets().await?;
+				Ok(rrsets
+					.into_iter()
+					.flat_map(|r| {
+						let zone = self.secret.zone().to_string();
+						let name = if r.subname.is_empty() {
+							zone.clone()
+						} else {
+							format!("{}.{}", r.subname, zone)
+						};
+						let kind = RecordKind::from_token(&r.kind);
+						r.records.into_iter().map(move |value| {
+							let kind_for_value = &kind;
+							DnsRecord {
+								name: name.clone(),
+								kind: kind.clone(),
+								value: if kind_for_value == &RecordKind::Txt {
+									txt_decode(&value, TXT_FORM)
+								} else {
+									value
+								},
+								ttl: r.ttl,
+								proxied: None,
+							}
+						})
 					})
-				})
-				.collect())
-		}))
+					.collect())
+			},
+		))
 	}
 }
 

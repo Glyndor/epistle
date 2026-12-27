@@ -53,6 +53,24 @@ impl Worker {
 		connection: Connection,
 	) -> (Conversation, bool) {
 		let server_name = connection.host;
+		// REQUIRETLS (RFC 8689 section 4.2.1) needs a verified mail server: a
+		// DNSSEC-secure MX answer, or an MTA-STS enforce policy that permits
+		// the host. Another exchanger may be verified, so the next one is tried.
+		// The connector opens the connection while it looks the exchanger up, so
+		// an exchanger that is not verified is connected to and turned away here,
+		// before any command is sent.
+		let verified = connection.mx == MxSecurity::Secure
+			|| route.fetched.is_some_and(|policy| {
+				policy.mode == crate::mtasts::Mode::Enforce && policy.permits_mx(&server_name)
+			});
+		if route.entry.envelope.require_tls && !verified {
+			let error = LocalFailure::RequireTlsUnverified
+				.transient(&server_name, "the MX answer is not DNSSEC-validated");
+			return (
+				Conversation::all(route.recipients, Some(server_name), error),
+				true,
+			);
+		}
 		// DANE: TLSA is published under the MX hostname. A transient TLSA
 		// lookup failure defers delivery through this host rather than
 		// downgrading to opportunistic TLS (RFC 7672 §2.1). Only a secure MX
@@ -114,6 +132,7 @@ impl Worker {
 			route.recipients,
 			&route.entry.data,
 			tls_required,
+			route.entry.envelope.require_tls,
 			auth.as_ref().map(|(u, p)| (u.as_str(), p.as_str())),
 			&dane,
 			// Any certificate will do when the sender made TLS optional:
@@ -147,6 +166,7 @@ impl Worker {
 			}
 		}
 		let mut facts = std::mem::take(&mut trace.facts);
+		let answered = std::mem::take(&mut trace.answered);
 		facts.mta_sts = route.fetched.map(|policy| {
 			match policy.mode {
 				crate::mtasts::Mode::Enforce => "enforce",
@@ -164,6 +184,7 @@ impl Worker {
 					held_until: None,
 					capped: None,
 					facts,
+					answered,
 				},
 				false,
 			),

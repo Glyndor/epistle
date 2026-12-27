@@ -12,6 +12,9 @@ use std::sync::Arc;
 use crate::cli::serve::ServeRole;
 use crate::config::Config;
 
+/// A rotation that is ready to run and has not been started.
+pub type Rotation = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+
 /// Where the rotations write their records.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::cli) enum DnsWrite {
@@ -67,28 +70,38 @@ pub(in crate::cli::serve) fn dns_write_for_role(
 	}
 }
 
-/// Start the shared-key and domain-key rotations for this server role.
-pub(in crate::cli::serve) fn spawn_rotations(
+/// Make the shared-key and domain-key rotations of this server role, without
+/// starting them. `serve` calls it before the privileges are dropped, so a
+/// `[dns]` credential only root can read is read, as the other secrets are;
+/// the rotations are started after the drop.
+pub(in crate::cli::serve) fn prepare_rotations(
 	config: &Config,
 	role: ServeRole,
 	dkim_signer: &Option<crate::dkim::ReloadableSigner>,
 	domain_signers: &[crate::dkim::DomainSigner],
 	webhook: Option<&Arc<crate::webhook::Webhook>>,
 	live: &Arc<crate::editable::LiveConfig>,
-) {
+) -> Vec<Rotation> {
+	let mut rotations = Vec::new();
 	if role.writes_dns() || config.dkim.is_some() {
 		// The rotations publish their records through the provider this
 		// process holds, or, with the certificates container on, through
 		// the hand-off the other container serves: that one holds the DNS
 		// credential, and this one holds the keys.
 		let write = dns_write_for_role(role, &config.data_dir);
-		super::spawn_dkim_rotation(config, dkim_signer, webhook.map(Arc::clone), &write);
-		super::spawn_domain_rotations(
+		rotations.extend(super::prepare_dkim_rotation(
+			config,
+			dkim_signer,
+			webhook.map(Arc::clone),
+			&write,
+		));
+		rotations.extend(super::prepare_domain_rotations(
 			config,
 			domain_signers,
 			webhook.map(Arc::clone),
 			&write,
 			live,
-		);
+		));
 	}
+	rotations
 }

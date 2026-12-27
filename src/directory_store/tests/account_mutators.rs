@@ -431,6 +431,21 @@ fn alias_address_cannot_be_given_to_an_account() {
 	);
 }
 
+/// The refusal names what holds the address: an alias, by its address.
+#[test]
+fn a_refused_alias_address_names_the_alias() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let alias = crate::config::Alias {
+		address: "bob@example.org".to_string(),
+		..team_alias()
+	};
+	let store = open_store(dir.path()).with_aliases(vec![alias]);
+	let Err(StoreError::Duplicate(holder)) = store.add(dynamic_with("bob@example.org")) else {
+		panic!("an alias address is a duplicate");
+	};
+	assert_eq!(holder, "alias address bob@example.org");
+}
+
 /// Same rule for a masked address another account owns.
 #[test]
 fn masked_address_cannot_be_given_to_an_account() {
@@ -504,4 +519,28 @@ fn add_refuses_a_name_the_shared_rule_refuses_and_names_the_character() {
 	);
 	let long = "a".repeat(65);
 	assert!(store.validate_for_add(&long, &addresses).is_err());
+}
+
+/// A catch-all is accepted only for a domain `domains.toml` hosts now, not one
+/// the running snapshot still lists after a removal wrote the file.
+#[test]
+fn add_catch_all_follows_the_domains_file_on_disk() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let store = open_store(dir.path());
+	add_bob(&store);
+	let domains = crate::domain::state::path(dir.path());
+	std::fs::write(&domains, "[[domain]]\nname = \"other.example\"\n").expect("file");
+	assert!(matches!(
+		store.add_catch_all("bob", "example.org"),
+		Err(StoreError::Invalid(_))
+	));
+	assert!(store.dynamic("bob").expect("bob").catch_all.is_empty());
+	std::fs::write(&domains, "[[domain]]\nname = \"example.org\"\n").expect("file");
+	store
+		.add_catch_all("bob", "example.org")
+		.expect("a hosted domain takes a catch-all");
+	assert_eq!(
+		store.dynamic("bob").expect("bob").catch_all,
+		vec!["example.org"]
+	);
 }

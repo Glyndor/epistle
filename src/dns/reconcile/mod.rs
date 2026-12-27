@@ -30,6 +30,7 @@ use std::collections::BTreeSet;
 
 use serde::Serialize;
 
+use crate::dns::lockdown::{NULL_MX, NULL_SPF};
 use crate::dns::names::{canonical_name, in_domain, is_valid_name};
 use crate::dns::provider::{DnsRecord, RecordKind, txt_purpose};
 use crate::dns::rrset::{Cuts, same_record};
@@ -500,6 +501,20 @@ fn retire(record: &DnsRecord, existing: &[DnsRecord], cuts: &Cuts, skip: &SkipSe
 			vec![],
 		);
 	}
+	if is_null(record) {
+		// The operator's own record shares the name: only the null value
+		// goes, by its value. A provider that cannot remove one value leaves
+		// it in place, and the reason names the value to delete by hand.
+		return entry(
+			Action::Remove,
+			record,
+			format!(
+				"{name} {kind} `{}` is withdrawn by its value, as the name has a {kind} record of its own; where the provider cannot remove one value, delete `{}` at {name} by hand",
+				record.value, record.value
+			),
+			values(&slot),
+		);
+	}
 	let what = if whole_set(record) {
 		"a provider delete removes the whole set"
 	} else {
@@ -511,6 +526,16 @@ fn retire(record: &DnsRecord, existing: &[DnsRecord], cuts: &Cuts, skip: &SkipSe
 		format!("{name} {kind} is no longer needed but {what}; left as is"),
 		values(&slot),
 	)
+}
+
+/// Whether `record` is the null SPF or the null MX that `dns lockdown` and
+/// the null records publish.
+fn is_null(record: &DnsRecord) -> bool {
+	match record.kind {
+		RecordKind::Txt => record.value == NULL_SPF,
+		RecordKind::Mx => record.value == NULL_MX,
+		_ => false,
+	}
 }
 
 #[cfg(test)]

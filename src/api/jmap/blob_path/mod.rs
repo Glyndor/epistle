@@ -150,12 +150,14 @@ pub(crate) fn claim_partition(data_dir: &Path, account: &BlobAccount) -> std::io
 		return Ok(());
 	};
 	let dir = account_dir(data_dir, account)?;
+	// The partition is made here, and its mode pinned, whether or not it
+	// already carries its marker: a partition an older version left at a
+	// looser mode is tightened to `0700` by this call.
+	crate::storage::create_private_dir(&private_root(data_dir)?, &dir)?;
 	if partition_id(data_dir, account).is_some() {
 		return Ok(());
 	}
-	// The partition is made here: the marker and the blobs it holds live in
-	// the same directory.
-	crate::storage::create_private_dir(&private_root(data_dir)?, &dir)?;
+	// The marker and the blobs it holds live in the same directory.
 	crate::storage::write_secret(&dir.join(PARTITION_ID), format!("{id}\n").as_bytes())
 }
 

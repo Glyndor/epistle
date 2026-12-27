@@ -242,6 +242,7 @@ fn probe_marks_each_listener_and_keeps_the_plain_lines_off_a_terminal() {
 			ok: true,
 			error: None,
 			warning: None,
+			at_limit: false,
 		},
 		ProbeLine {
 			kind: "imaps",
@@ -249,6 +250,7 @@ fn probe_marks_each_listener_and_keeps_the_plain_lines_off_a_terminal() {
 			ok: false,
 			error: Some("connect: connection refused".into()),
 			warning: None,
+			at_limit: false,
 		},
 	];
 	let mut plain = Vec::new();
@@ -279,6 +281,7 @@ fn probe_draws_an_uncheckable_listener_as_a_warning() {
 		ok: false,
 		error: None,
 		warning: Some("not checkable from here".into()),
+		at_limit: false,
 	}];
 	let drawn = on_terminal(120, |out| crate::cli::probe::render(&lines, false, out));
 	assert!(visible(&drawn[1]).contains("warn"), "{drawn:?}");

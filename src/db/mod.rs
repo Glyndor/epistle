@@ -310,11 +310,12 @@ fn read_password_file(path: &Path) -> Result<String, DbError> {
 pub(crate) fn open_password_file(path: &Path) -> Result<std::fs::File, PasswordFileError> {
 	#[cfg(unix)]
 	{
-		let file = std::fs::OpenOptions::new()
+		let mut options = std::fs::OpenOptions::new();
+		options
 			.read(true)
-			.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-			.open(path)
-			.map_err(PasswordFileError::Io)?;
+			.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+		let file =
+			crate::privdrop::identity::open_with(&options, path).map_err(PasswordFileError::Io)?;
 		// `fstat` on the open descriptor, not `metadata` on the path: a
 		// race that swaps the entry between the open and the stat cannot
 		// change what the descriptor already points at.

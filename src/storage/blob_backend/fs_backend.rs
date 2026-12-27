@@ -119,11 +119,13 @@ impl BlobBackend for FsBackend {
 			// pool would put the blob back where every account's name can
 			// reach it, held back only by its sidecar.
 			let path = blob_path::account_path(&inner.data_dir, &account, id, &suffix)?;
-			if let Some(parent) = path.parent() {
-				crate::storage::create_private_dir(
-					&blob_path::private_root(&inner.data_dir)?,
-					parent,
-				)?;
+			// The partition and the two shards above the file, outermost
+			// first: each call pins the mode of the last directory it names,
+			// so one an older version left looser is tightened too.
+			let root = blob_path::private_root(&inner.data_dir)?;
+			let above: Vec<_> = path.ancestors().skip(1).take(3).collect();
+			for directory in above.into_iter().rev() {
+				crate::storage::create_private_dir(&root, directory)?;
 			}
 			crate::storage::write_secret(&path, &payload)?;
 			Ok(())

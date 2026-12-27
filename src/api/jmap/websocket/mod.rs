@@ -195,7 +195,10 @@ async fn read_ahead(state: &ApiState, principal: &Principal, text: &str) -> supe
 		return super::Uploads::default();
 	}
 	match serde_json::from_str::<Request>(text) {
-		Ok(request) => super::Uploads::prefetch(state, principal, &request).await,
+		Ok(request) => {
+			super::remote_usage::await_listings(state, principal, &request).await;
+			super::Uploads::prefetch(state, principal, &request).await
+		}
 		Err(_) => super::Uploads::default(),
 	}
 }

@@ -6,9 +6,13 @@
 
 use std::cell::RefCell;
 use std::collections::HashSet;
-use std::fs::{DirEntry, FileType, ReadDir};
+use std::fs::{DirEntry, FileType, Metadata, ReadDir};
 use std::io;
+use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use crate::util::path_containment::is_single_name;
 
 pub(crate) mod rooted;
 pub(crate) mod rooted_write;
@@ -75,24 +79,112 @@ pub(crate) fn allowed(path: &Path, kind: FileType) -> bool {
 	}
 }
 
-pub(crate) struct Entries(ReadDir);
+/// Whether `error`, from reading `path`, means that `path` is not there. The
+/// walks report a link or a special file as not found too, so a path that
+/// exists is refused rather than taken for an absent one.
+pub(crate) fn absent(path: &Path, error: &io::Error) -> bool {
+	error.kind() == io::ErrorKind::NotFound
+		&& std::fs::symlink_metadata(path)
+			.is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+}
+
+/// The listing of one directory, skipping links and special files.
+pub(crate) struct Entries {
+	dir: PathBuf,
+	/// The listed folder, kept open. On some targets the standard library
+	/// reads an entry's data through the path it was listed under, which is
+	/// `/proc/self/fd/N/name` and is valid only while this descriptor is open.
+	_listed: Arc<OwnedFd>,
+	inner: ReadDir,
+	/// The links left out so far, in the order they were met.
+	links: Vec<PathBuf>,
+}
+
+impl Entries {
+	/// Wrap a listing whose entries lie in `dir`, the directory as checked,
+	/// taken from the open folder `listed`.
+	pub(crate) fn new(dir: PathBuf, listed: Arc<OwnedFd>, inner: ReadDir) -> Self {
+		Self {
+			dir,
+			_listed: listed,
+			inner,
+			links: Vec::new(),
+		}
+	}
+
+	/// The links this listing left out. A link is not followed, so what it
+	/// points to is not listed. The list is complete once the listing has been
+	/// read to its end.
+	pub(crate) fn links(&self) -> &[PathBuf] {
+		&self.links
+	}
+}
+
+/// One entry of a listing: a regular file or a directory. Its metadata is
+/// read from the listed directory, so it is that directory's entry too.
+pub(crate) struct Entry {
+	entry: DirEntry,
+	path: PathBuf,
+	kind: FileType,
+	/// The listed folder, held here too, so that `metadata` can read through
+	/// the listing path for as long as this entry lives (see [`Entries`]).
+	/// `DirEntry::file_type` can fall back to that path as well, which is why
+	/// the folder is held before any entry is made.
+	_listed: Arc<OwnedFd>,
+}
+
+impl Entry {
+	pub(crate) fn path(&self) -> PathBuf {
+		self.path.clone()
+	}
+
+	/// The path the entry was listed under, as the standard library reads it.
+	#[cfg(test)]
+	pub(crate) fn listed_path(&self) -> PathBuf {
+		self.entry.path()
+	}
+
+	pub(crate) fn file_name(&self) -> std::ffi::OsString {
+		self.entry.file_name()
+	}
+
+	pub(crate) fn file_type(&self) -> io::Result<FileType> {
+		Ok(self.kind)
+	}
+
+	pub(crate) fn metadata(&self) -> io::Result<Metadata> {
+		self.entry.metadata()
+	}
+}
 
 impl Iterator for Entries {
-	type Item = io::Result<DirEntry>;
+	type Item = io::Result<Entry>;
 
 	fn next(&mut self) -> Option<Self::Item> {
 		loop {
-			let entry = match self.0.next()? {
+			let entry = match self.inner.next()? {
 				Ok(entry) => entry,
 				Err(error) => return Some(Err(error)),
 			};
-			match entry.file_type() {
-				Ok(kind) if kind.is_file() || kind.is_dir() => return Some(Ok(entry)),
-				Ok(_) => {
-					warn_skipped(&entry.path());
-				}
+			let kind = match entry.file_type() {
+				Ok(kind) => kind,
 				Err(error) => return Some(Err(error)),
+			};
+			let path = self.dir.join(entry.file_name());
+			let plain = entry.file_name().to_str().is_some_and(is_single_name);
+			if (kind.is_file() || kind.is_dir()) && plain {
+				return Some(Ok(Entry {
+					entry,
+					path,
+					kind,
+					_listed: Arc::clone(&self._listed),
+				}));
 			}
+			// A name that is not plain is left out as a link or special file is.
+			if kind.is_symlink() {
+				self.links.push(path.clone());
+			}
+			warn_skipped(&path);
 		}
 	}
 }

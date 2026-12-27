@@ -1,9 +1,13 @@
 //! What the certificates role renews with, and where it keeps it.
 
 use super::*;
+use crate::dns::skip::SkipGroup;
 
 fn job(dir: &std::path::Path) -> RenewalJob {
-	let config = config(dir, Some("dns-01"), true);
+	job_of(config(dir, Some("dns-01"), true))
+}
+
+fn job_of(config: Config) -> RenewalJob {
 	let acme = requirements(&config).expect("requirements").clone();
 	let provider = config
 		.dns
@@ -55,7 +59,31 @@ fn the_pair_is_written_to_data_dir_and_no_acceptor_is_reloaded() {
 #[test]
 fn the_tlsa_record_follows_the_certificate_from_this_role() {
 	let dir = tempfile::tempdir().expect("directory");
-	let job = job(dir.path());
+	let mut config = config(dir.path(), Some("dns-01"), true);
+	config.dns_publish.dane = true;
+	let job = job_of(config);
 	let (_, hostname) = job.tlsa.as_ref().expect("TLSA publisher");
 	assert_eq!(hostname, "mail.example.org");
+}
+
+/// `dane` is off by default: a zone that is not signed gets no TLSA record
+/// from the certificates role either.
+#[test]
+fn the_tlsa_record_is_left_out_while_dane_is_off() {
+	let dir = tempfile::tempdir().expect("directory");
+	let job = job(dir.path());
+	assert!(job.tlsa.is_none(), "a TLSA record would be published");
+}
+
+#[test]
+fn a_skipped_tlsa_record_is_left_out_even_with_dane_on() {
+	let dir = tempfile::tempdir().expect("directory");
+	let mut config = config(dir.path(), Some("dns-01"), true);
+	config.dns_publish.dane = true;
+	config.dns_publish.skip = vec![SkipGroup::Tlsa];
+	let job = job_of(config);
+	assert!(
+		job.tlsa.is_none(),
+		"a skipped TLSA record would be published"
+	);
 }

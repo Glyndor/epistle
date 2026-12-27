@@ -293,7 +293,7 @@ fn retry_without_tags(status: reqwest::StatusCode) -> bool {
 /// Decode a JSON body, mapping a 401/403 to an auth error and every other
 /// unsuccessful status to a remote error, before the body is read at all: a
 /// reply that is not an answer never gets to be one.
-async fn decode<T: serde::de::DeserializeOwned>(
+pub(crate) async fn decode<T: serde::de::DeserializeOwned>(
 	response: reqwest::Response,
 ) -> Result<T, ProviderError> {
 	let status = response.status();

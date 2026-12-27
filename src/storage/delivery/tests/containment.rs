@@ -34,7 +34,7 @@ fn a_traversing_account_name_delivers_nowhere() {
 	let (outer, data, sink) = sink();
 	for (case, account) in ["../evil", "..", "a/b", ""].into_iter().enumerate() {
 		let error = sink
-			.deliver_to_account(account, None, b"x", &[])
+			.deliver_to_account(account, None, b"x", &[], uuid::Uuid::now_v7())
 			.expect_err("a hostile account must not receive mail");
 		assert_eq!(
 			error.kind(),
@@ -52,7 +52,7 @@ fn a_traversing_mailbox_name_delivers_nowhere() {
 	let (outer, data, sink) = sink();
 	for mailbox in ["../x", "..", ".", "a//b", "/b", "../../evil"] {
 		let error = sink
-			.deliver_to_account("alice", Some(mailbox), b"x", &[])
+			.deliver_to_account("alice", Some(mailbox), b"x", &[], uuid::Uuid::now_v7())
 			.expect_err(mailbox);
 		assert_eq!(
 			error.kind(),
@@ -75,8 +75,14 @@ fn a_traversing_mailbox_name_delivers_nowhere() {
 #[test]
 fn a_named_mailbox_still_receives_mail() {
 	let (_outer, data, sink) = sink();
-	sink.deliver_to_account("alice", Some("Projects..2024"), b"x", &[])
-		.expect("deliver");
+	sink.deliver_to_account(
+		"alice",
+		Some("Projects..2024"),
+		b"x",
+		&[],
+		uuid::Uuid::now_v7(),
+	)
+	.expect("deliver");
 	assert_eq!(
 		messages(&data.join("accounts/alice/folders/Projects..2024/new")),
 		1
@@ -86,7 +92,7 @@ fn a_named_mailbox_still_receives_mail() {
 #[test]
 fn a_hierarchical_mailbox_receives_mail_with_its_superiors_made() {
 	let (_outer, data, sink) = sink();
-	sink.deliver_to_account("alice", Some("Lists/Rust"), b"x", &[])
+	sink.deliver_to_account("alice", Some("Lists/Rust"), b"x", &[], uuid::Uuid::now_v7())
 		.expect("deliver");
 	let folders = data.join("accounts/alice/folders");
 	assert_eq!(messages(&folders.join("Lists&AC8-Rust/new")), 1);
@@ -122,10 +128,10 @@ fn the_filter_of_a_traversing_account_is_not_read() {
 	fs::create_dir_all(data.join("evil")).expect("evil dir");
 	fs::write(data.join("evil/filter.sieve"), "keep;").expect("filter");
 	let msg = message(&["alice@example.org"]);
-	assert!(sink.sieve_outcome("../evil", &msg).is_none());
+	assert!(sink.sieve_outcome("../evil", &msg, &[]).is_none());
 	fs::create_dir_all(data.join("accounts/alice")).expect("alice dir");
 	fs::write(data.join("accounts/alice/filter.sieve"), "keep;").expect("filter");
-	assert!(sink.sieve_outcome("alice", &msg).is_some());
+	assert!(sink.sieve_outcome("alice", &msg, &[]).is_some());
 }
 
 #[test]
@@ -148,7 +154,7 @@ fn directory_style_account_names_get_defaults_and_receive_mail() {
 		sink.deliver_routed(&message(&[address]), None)
 			.expect("deliver");
 		let new_dir = data.join("accounts").join(account).join("new");
-		assert_eq!(listing(&new_dir).len(), 1, "one message in the inbox");
+		assert_eq!(messages(&new_dir), 1, "one message in the inbox");
 		assert_eq!(
 			crate::imap::mailbox::list(&data, account),
 			["INBOX", "Archive", "Drafts", "Rejects", "Sent", "Trash"]

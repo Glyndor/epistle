@@ -3,7 +3,7 @@
 
 use super::super::super::shift::{Shift, Tally};
 use super::super::super::table::Block;
-use super::{Host, Targets, run};
+use super::{Host, Limits, Targets, run};
 
 const TESTER: &str = "tester:100000:65536\n";
 const OVERLAP: &str = "tester:100000:65536\nglyndor-epistle:100000:65536\n";
@@ -28,6 +28,14 @@ struct Fake {
 	torn_usermod: bool,
 	/// What the process probe reports once the account was stopped.
 	processes: Vec<String>,
+	/// The real ids the limits report.
+	real_ids: Vec<u64>,
+	/// The blocks the account held when the owner check ran.
+	kept: Vec<Block>,
+	/// Limits to report instead of the defaults.
+	limits_override: Option<Limits>,
+	/// Whether the owner check fails, as on a tree that cannot be read.
+	owned_fails: bool,
 }
 
 impl Fake {
@@ -64,6 +72,16 @@ fn apply(table: &mut String, del: &str, add: &str) {
 }
 
 impl Host for Fake {
+	fn limits(&mut self) -> Result<Limits, String> {
+		if let Some(limits) = &self.limits_override {
+			return Ok(limits.clone());
+		}
+		Ok(Limits {
+			uid: (100000, 600100000),
+			gid: (100000, 600100000),
+			real: self.real_ids.clone(),
+		})
+	}
 	fn tables(&mut self) -> Result<(String, String), String> {
 		Ok((self.subuid.clone(), self.subgid.clone()))
 	}
@@ -110,7 +128,7 @@ impl Host for Fake {
 	fn migrate(&mut self) -> Result<(), String> {
 		self.call("migrate", String::new())
 	}
-	fn shift(&mut self, shift: Shift) -> Result<Tally, String> {
+	fn shift(&mut self, shift: Shift, _: &[Block]) -> Result<Tally, String> {
 		let uid = shift.uid.map(|s| format!(" uid {}->{}", s.from, s.to));
 		let gid = shift.gid.map(|s| format!(" gid {}->{}", s.from, s.to));
 		self.call(
@@ -122,7 +140,11 @@ impl Host for Fake {
 			changed: 4,
 		})
 	}
-	fn owned(&mut self, _: Option<Block>, _: Option<Block>) -> Result<u64, String> {
+	fn owned(&mut self, _: Option<Block>, _: Option<Block>, kept: &[Block]) -> Result<u64, String> {
+		if self.owned_fails {
+			return Err("cannot read the owners".into());
+		}
+		self.kept = kept.to_vec();
 		Ok(self.taken)
 	}
 	fn journal(&mut self) -> Result<Option<String>, String> {
@@ -169,6 +191,25 @@ fn an_overlap_is_moved_in_order_and_the_stack_comes_back() {
 	assert!(
 		summary.contains("subuid 100000-165535 to 165536-231071"),
 		"{summary}"
+	);
+}
+
+#[test]
+fn the_blocks_both_tables_hold_reach_the_owner_checks() {
+	let mut host = Fake::new(OVERLAP, MOVED);
+	run(&mut host, TARGETS).unwrap();
+	assert_eq!(
+		host.kept,
+		[
+			Block {
+				start: 100000,
+				count: 65536,
+			},
+			Block {
+				start: 165536,
+				count: 65536,
+			},
+		]
 	);
 }
 
@@ -252,18 +293,17 @@ fn every_failure_is_undone() {
 	fails_and_restores("migrate", &["migrate", "start-account", start]);
 	fails_and_restores("stop-account", &["stop-account", "start-account", start]);
 	fails_and_restores("usermod", &[FORWARD, "start-account", start]);
-	fails_and_restores(
-		"shift",
-		&[back_shift, "stop-account", BACKWARD, "start-account", start],
-	);
-	fails_and_restores(
+	let undo_shift = [
+		"stop-account",
+		back_shift,
+		"stop-account",
+		BACKWARD,
 		"start-account",
-		&[back_shift, "stop-account", BACKWARD, "start-account", start],
-	);
-	fails_and_restores(
-		"start",
-		&[back_shift, "stop-account", BACKWARD, "start-account", start],
-	);
+		start,
+	];
+	fails_and_restores("shift", &undo_shift);
+	fails_and_restores("start-account", &undo_shift);
+	fails_and_restores("start", &undo_shift);
 }
 
 #[test]
@@ -319,15 +359,16 @@ fn an_unfinished_move_is_undone_before_trying_again() {
 		Some("subuid 100000 165536 65536\nsubgid 100000 165536 65536\nunit podman.socket\n".into());
 	run(&mut host, TARGETS).unwrap();
 	assert_eq!(
-		&host.calls[..5],
+		&host.calls[..6],
 		[
+			"stop-account",
 			"shift uid 165536->100000 gid 165536->100000",
 			"stop-account",
 			"usermod --del-subuids 165536-231071 --add-subuids 100000-165535",
 			"start-account",
 			"start podman.socket",
 		],
-		"the journal is undone first"
+		"the journal is undone first, with the account stopped before its files move"
 	);
 	assert_eq!((host.subuid.as_str(), host.subgid.as_str()), (MOVED, MOVED));
 	assert_eq!(host.journal, None);
@@ -345,4 +386,95 @@ fn the_tester_line_is_never_rewritten() {
 		"{:?}",
 		host.calls
 	);
+}
+
+/// Run with `journal` read back as the move in progress, and check that
+/// nothing was changed: no call but the refusal itself.
+fn refused_before_anything_changes(journal: &str, error_names: &str) {
+	let mut host = Fake::new(OVERLAP, OVERLAP);
+	host.journal = Some(journal.to_string());
+	let error = run(&mut host, TARGETS).expect_err("the journal must be refused");
+	assert!(error.contains(error_names), "{journal:?}: {error}");
+	assert!(host.calls.is_empty(), "{journal:?}: {:?}", host.calls);
+	assert_eq!(
+		host.journal.as_deref(),
+		Some(journal),
+		"the journal is kept"
+	);
+}
+
+#[test]
+fn a_journal_naming_a_block_outside_the_system_range_is_refused() {
+	refused_before_anything_changes("subuid 999 0 1\n", "outside the range");
+}
+
+#[test]
+fn a_journal_for_a_block_the_account_does_not_hold_is_refused() {
+	refused_before_anything_changes("subuid 200000 300000 65536\n", "does not hold");
+}
+
+#[test]
+fn a_journal_block_holding_a_real_id_is_refused() {
+	let mut host = Fake::new(OVERLAP, OVERLAP);
+	host.real_ids = vec![200000];
+	host.journal = Some("subuid 100000 165536 65536\n".into());
+	let error = run(&mut host, TARGETS).expect_err("the new block holds a real id");
+	assert!(error.contains("real user"), "{error}");
+	assert!(host.calls.is_empty(), "{:?}", host.calls);
+}
+
+#[test]
+fn a_new_block_outside_the_system_range_is_refused_before_anything_stops() {
+	let mut host = Fake::new(OVERLAP, OVERLAP);
+	let outside = Targets { uid: 999, gid: 999 };
+	let error = run(&mut host, outside).expect_err("999 is below SUB_UID_MIN");
+	assert!(error.contains("outside the range"), "{error}");
+	assert!(host.calls.is_empty(), "{:?}", host.calls);
+	assert_eq!(
+		(host.subuid.as_str(), host.subgid.as_str()),
+		(OVERLAP, OVERLAP)
+	);
+}
+
+#[test]
+fn a_tree_that_cannot_be_read_is_refused_before_anything_stops() {
+	let mut host = Fake::new(OVERLAP, OVERLAP);
+	host.owned_fails = true;
+	let error = run(&mut host, TARGETS).expect_err("the owners cannot be read");
+	assert!(error.contains("cannot read the owners"), "{error}");
+	assert!(host.calls.is_empty(), "{:?}", host.calls);
+	assert_eq!(
+		(host.subuid.as_str(), host.subgid.as_str()),
+		(OVERLAP, OVERLAP)
+	);
+}
+
+#[test]
+fn an_overlap_below_the_system_range_is_refused_before_anything_stops() {
+	let mut host = Fake::new(OVERLAP, OVERLAP);
+	host.limits_override = Some(Limits {
+		uid: (200000, 600100000),
+		gid: (100000, 600100000),
+		real: Vec::new(),
+	});
+	let error = run(&mut host, TARGETS).expect_err("100000 is below SUB_UID_MIN");
+	assert!(error.contains("outside the range"), "{error}");
+	assert!(host.calls.is_empty(), "{:?}", host.calls);
+}
+
+#[test]
+fn a_target_block_starting_at_id_zero_is_refused() {
+	let mut host = Fake::new(OVERLAP, OVERLAP);
+	host.limits_override = Some(Limits {
+		uid: (0, 600100000),
+		gid: (100000, 600100000),
+		real: Vec::new(),
+	});
+	let zero = Targets {
+		uid: 0,
+		gid: 165536,
+	};
+	let error = run(&mut host, zero).expect_err("the block holds id 0");
+	assert!(error.contains("holds id 0"), "{error}");
+	assert!(host.calls.is_empty(), "{:?}", host.calls);
 }

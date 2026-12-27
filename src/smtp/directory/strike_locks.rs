@@ -91,6 +91,12 @@ impl StrikeLocks {
 		}))
 	}
 
+	/// A set of stripes of its own, with `max_waiting` sign-ins allowed to queue.
+	#[cfg(test)]
+	pub(crate) fn with_waiting_limit(max_waiting: usize) -> Arc<Self> {
+		Arc::new(Self::new(STRIPES, max_waiting))
+	}
+
 	pub(crate) fn new(stripes: usize, max_waiting: usize) -> Self {
 		Self {
 			stripes: (0..stripes.max(1)).map(|_| Stripe::default()).collect(),

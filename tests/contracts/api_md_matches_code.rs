@@ -175,6 +175,11 @@ const NUMBERS: &[(&str, &[&str], &str)] = &[
 		&["HEADER_READ_TIMEOUT"],
 		"{} seconds to send it",
 	),
+	(
+		"src/webhook/endpoint.rs",
+		&["MAX_PENDING_RETRIES"],
+		"At most {} events per endpoint wait for a retry at once",
+	),
 ];
 
 #[test]
@@ -193,7 +198,7 @@ fn every_number_in_the_guide_is_the_one_in_the_code() {
 #[test]
 fn the_webhook_timeout_is_the_one_in_the_guide() {
 	assert!(source("src/webhook/endpoint.rs").contains("timeout(Duration::from_secs(15))"));
-	assert!(guide().contains("with a 15 second timeout and no retry"));
+	assert!(guide().contains("Each attempt has a 15 second timeout"));
 }
 
 #[test]

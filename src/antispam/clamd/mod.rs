@@ -173,13 +173,18 @@ impl ClamdHook {
 		}))
 	}
 
-	fn failed(&self, error: &dyn std::fmt::Display, now: Duration) -> Inspection {
+	/// Count one failed scan in the metric and the health file.
+	fn count_failure(&self) {
 		if let Some(metrics) = &self.metrics {
 			metrics.scanner_clamd_failed();
 		}
 		if let Some(health) = &self.health {
 			health.failed();
 		}
+	}
+
+	fn failed(&self, error: &dyn std::fmt::Display, now: Duration) -> Inspection {
+		self.count_failure();
 		// Supply monotonic elapsed time so clock jumps cannot bypass the limit.
 		let now_nanos = u64::try_from(now.as_nanos()).unwrap_or(u64::MAX - 1);
 		let due = self
@@ -196,6 +201,13 @@ impl ClamdHook {
 			}
 		}
 		Inspection::Unscanned
+	}
+
+	/// Count a submission that got no turn at the scanner in time, as a
+	/// failed scan in the metric and the health file. The caller logs the
+	/// refusal; no clamd call failed here, so the clamd warning is left alone.
+	pub(crate) fn record_no_turn(&self) {
+		self.count_failure();
 	}
 
 	fn scan_with<'a, S, F>(

@@ -44,7 +44,7 @@ impl BayesStore {
 		raw: &[u8],
 		spam: bool,
 	) -> Result<bool, sqlx::Error> {
-		let reduced = scoring_text(raw);
+		let reduced = crate::util::blocking::may_block(|| scoring_text(raw));
 		if reduced.unread {
 			tracing::warn!("a message that could not be read was not learned from");
 			return Ok(false);

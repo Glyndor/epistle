@@ -27,6 +27,19 @@ use super::{AccountId, StoreError, same_holder};
 
 mod backfill;
 
+/// The longest label a masked address takes, in bytes. A longer label is
+/// refused, so one address and the file that holds it stay small.
+const MAX_LABEL_BYTES: usize = 64;
+
+/// The longest local part an address may have, in octets.
+const MAX_LOCAL_PART_BYTES: usize = 64;
+
+/// The characters of the random suffix [`random_suffix`] writes.
+const SUFFIX_CHARS: usize = 8;
+
+/// The longest slug, so that `<slug>.<suffix>` fits the local part.
+const MAX_SLUG_BYTES: usize = MAX_LOCAL_PART_BYTES - 1 - SUFFIX_CHARS;
+
 /// A single masked email address entry as persisted in `masked.json`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MaskedAddress {
@@ -209,10 +222,11 @@ impl MaskedAddressStore {
 	/// Generate a fresh masked address for `account` (lowercased) with the
 	/// user-supplied `label` (any string), persist it, and return the new
 	/// entry. Rejects when the per-account limit would be exceeded, when the
-	/// label cannot be slugified into something safe to embed in an address,
-	/// or when no `domain` is available. The random suffix comes from the
-	/// CSPRNG — never the clock, never the request — so addresses are not
-	/// guessable.
+	/// label is longer than 64 bytes, when the label cannot be slugified into
+	/// something safe to embed in an address, or when no `domain` is available.
+	/// A slug too long for the local part of the address is cut. The random
+	/// suffix comes from the CSPRNG — never the clock, never the request — so
+	/// addresses are not guessable.
 	///
 	/// The whole-file rewrite goes through locked::edit_function
 	/// so a CLI `masked add` and a server `add` running in parallel both
@@ -246,6 +260,11 @@ impl MaskedAddressStore {
 		if domain.is_empty() {
 			return Err(StoreError::Invalid("domain is empty".to_string()));
 		}
+		if label.trim().len() > MAX_LABEL_BYTES {
+			return Err(StoreError::Invalid(format!(
+				"label is longer than {MAX_LABEL_BYTES} bytes"
+			)));
+		}
 		let slug = slugify_label(label);
 		if slug.is_empty() {
 			return Err(StoreError::Invalid(format!(
@@ -253,6 +272,11 @@ impl MaskedAddressStore {
 				crate::util::address_reason::shorten(label)
 			)));
 		}
+		// The local part is the slug, a dot and the suffix. A slug too long for
+		// that is cut, and a cut that ends in a dash loses the dash.
+		let slug = slug[..slug.len().min(MAX_SLUG_BYTES)]
+			.trim_end_matches('-')
+			.to_string();
 		let max_per_account = self.max_per_account;
 		let account = account.to_ascii_lowercase();
 		let label = label.trim().to_string();

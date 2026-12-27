@@ -191,8 +191,10 @@ fn a_root_run_hands_the_account_a_copy_of_the_password_file() {
 }
 
 #[test]
-fn a_root_run_moves_the_password_list_only_when_the_account_succeeds() {
-	for (exit, kept) in [(0, true), (1, false)] {
+fn a_root_run_moves_the_password_list_when_the_account_fails_after_writing_it() {
+	// The account writes the list before it creates the accounts it names, so a
+	// run that fails after that still leaves those accounts' passwords.
+	for (exit, kept) in [(0, true), (1, true)] {
 		let (home, operator) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
 		std::fs::write(operator.path().join("mox.conf"), "").unwrap();
 		let requested = operator.path().join("passwords.txt");

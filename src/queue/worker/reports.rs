@@ -291,10 +291,13 @@ impl Worker {
 							self.metric(|m| m.outbound_policy_rejected());
 						}
 					}
-					// Only a reply proving the address bad suppresses it; a
-					// policy refusal, a full or disabled mailbox, a message
-					// too big say nothing about the address.
-					if verdict.suppress {
+					// Only a reply proving the address bad suppresses it, and
+					// only the remote's answer for that recipient: a refusal of
+					// the sender or of the session applies to every recipient
+					// and says nothing about the address. A policy refusal, a
+					// full or disabled mailbox, a message too big say nothing
+					// about the address either.
+					if verdict.suppress && conversation.answered.contains(recipient) {
 						self.suppress(&entry.envelope, recipient, reason);
 					}
 					self.notify_failed(
@@ -511,7 +514,7 @@ impl Worker {
 		let recipients = report_recipients(envelope, &envelope.pending());
 		let plan = self.delay_plan(id, envelope);
 		if !recipients.is_empty()
-			&& let Some(message) = crate::queue::bounce::build_delay_warning(
+			&& let Some(mut message) = crate::queue::bounce::build_delay_warning(
 				&self.ehlo_hostname,
 				&envelope.reverse_path,
 				&recipients,
@@ -521,6 +524,9 @@ impl Worker {
 				self.auto_submitted,
 				self.auto_response_suppress,
 			) {
+			// The warning of a message that asked for REQUIRETLS asks for it too,
+			// as its failure report does.
+			message.require_tls = envelope.require_tls;
 			// The warning is advisory and attempted once, whatever came of it.
 			let _ = self.send_report(id, message, "delay warning");
 		}

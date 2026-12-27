@@ -21,6 +21,20 @@ impl ApiState {
 		self
 	}
 
+	/// The retention window in days for the messages a destroy removes.
+	pub fn deleted_retention_days(&self) -> u64 {
+		self.inner.deleted_retention_days
+	}
+
+	/// Configure the retention window that `Email/set` destroy archives into,
+	/// the window IMAP EXPUNGE uses. Must be set before the state is shared.
+	pub fn with_deleted_retention_days(mut self, days: u64) -> Self {
+		if let Some(inner) = Arc::get_mut(&mut self.inner) {
+			inner.deleted_retention_days = days;
+		}
+		self
+	}
+
 	/// Attach the configured webhook used for queue cancellation events.
 	pub fn with_webhook(mut self, webhook: Option<Arc<crate::webhook::Webhook>>) -> Self {
 		if let Some(inner) = Arc::get_mut(&mut self.inner) {

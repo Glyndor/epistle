@@ -203,6 +203,41 @@ fn replace_with_concurrent_expunge_keeps_its_target() {
 	);
 }
 
+/// REPLACE into another mailbox first reports what another session expunged
+/// from the selected one: the client still counts that message, so the target
+/// is the second message it counts, not the third.
+#[test]
+fn replace_into_another_mailbox_reports_an_expunge_by_another_session_first() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	for name in ["one", "two", "three", "four", "five"] {
+		deliver(
+			dir.path(),
+			format!("Subject: {name}\r\n\r\nbody\r\n").as_bytes(),
+		);
+	}
+	let mut session = logged_in(dir.path());
+	let created = text(&session.command_line("a1 CREATE Elsewhere"));
+	assert!(created.contains("a1 OK"), "{created}");
+	session.command_line("a2 SELECT INBOX");
+
+	let mut other = logged_in(dir.path());
+	other.command_line("a1 SELECT INBOX");
+	other.command_line("a2 STORE 1 +FLAGS (\\Deleted)");
+	let expunged = text(&other.command_line("a3 EXPUNGE"));
+	assert!(expunged.contains("* 1 EXPUNGE"), "{expunged}");
+
+	// The session still counts five messages: UID 3 is its third.
+	let output = session.command_line("a3 REPLACE 3 Elsewhere {23}");
+	assert_eq!(output.collect_literal, Some(23));
+	let output = session.literal_done(b"Subject: new\r\n\r\nfresh\r\n");
+	let response = text(&output);
+	assert!(
+		response.starts_with("* 1 EXPUNGE\r\n* 2 EXPUNGE\r\n"),
+		"the expunge of UID 1 must come before the one of UID 3: {response}"
+	);
+	assert!(response.contains("REPLACE completed"), "{response}");
+}
+
 #[test]
 fn replace_refused_on_read_only() {
 	let dir = tempfile::tempdir().expect("tempdir");

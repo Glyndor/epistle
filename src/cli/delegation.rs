@@ -44,6 +44,9 @@ impl Command {
 			| Command::Dns { .. }
 			| Command::Storage { .. }
 			| Command::Srs { .. }
+			// Reads the published ports through podup, whose rootless
+			// containers only the service account sees.
+			| Command::Probe { .. }
 			// Reads the panel's files in the secrets directory, which only the
 			// service account can open.
 			| Command::Panel { .. }
@@ -93,7 +96,6 @@ impl Command {
 			| Command::TokenHash { .. }
 			| Command::Rotate { .. }
 			| Command::Local { .. }
-			| Command::Probe { .. }
 			| Command::Completions { .. }
 			| Command::MoveSubids(_)
 			| Command::Manpages { .. } => false,

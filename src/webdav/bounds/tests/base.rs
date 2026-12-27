@@ -47,6 +47,20 @@ fn a_collection_holds_a_bounded_number_of_entries() {
 }
 
 #[test]
+fn a_staging_file_is_not_an_entry_of_its_collection() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let root = dav(dir.path());
+	std::fs::create_dir_all(&root).expect("dav");
+	for n in 0..2 {
+		std::fs::write(root.join(format!("{n}.bin")), b"x").expect("write");
+	}
+	// A write that a crash cut short left this behind: it is not counted, so
+	// the collection still has room for one more entry.
+	std::fs::write(root.join(".0190f0a4-staging.dav-staging"), b"partial").expect("staging");
+	assert_eq!(check_now(&root, &root.join("more.bin"), None, 3), Ok(()));
+}
+
+#[test]
 fn the_depth_of_a_subtree_adds_to_the_depth_of_its_target() {
 	let dir = tempfile::tempdir().expect("tempdir");
 	let root = dav(dir.path());

@@ -261,8 +261,8 @@ pub async fn tick(config: &Config, provider: &dyn crate::dns::provider::DnsProvi
 	}
 }
 
-/// Log what a run did: every change it made, every conflict it left, and
-/// why it stopped.
+/// Log what a run did: every change it made, every conflict it left, every
+/// removal it could not make by value, and why it stopped.
 fn log(outcome: &Result<crate::dns::reconcile::once::Outcome, String>) {
 	let outcome = match outcome {
 		Ok(outcome) => outcome,
@@ -297,6 +297,15 @@ fn log(outcome: &Result<crate::dns::reconcile::once::Outcome, String>) {
 			kind = entry.record.kind.as_str(),
 			reason = %entry.reason,
 			"dns reconcile left a record somebody else wrote in place; `epistle dns publish --dry-run` shows it"
+		);
+	}
+	for (zone, entry) in &outcome.manual {
+		tracing::warn!(
+			%zone,
+			name = %entry.record.name,
+			kind = entry.record.kind.as_str(),
+			reason = %entry.reason,
+			"dns reconcile could not remove a record by its value; it stays in the zone until it is removed by hand"
 		);
 	}
 	if let Some(failure) = &outcome.failure {

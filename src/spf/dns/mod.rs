@@ -203,12 +203,7 @@ impl SystemDns {
 		record_type: hickory_resolver::proto::rr::RecordType,
 	) -> LookupResult<Vec<hickory_resolver::proto::rr::RData>> {
 		use hickory_resolver::net::{DnsError, NetError};
-		// A name that cannot be put on the wire never reaches a server, and a
-		// retry cannot change that: it is an absence (RFC 7208 section 4.3
-		// reads a malformed domain as `none`), not a temporary failure. The
-		// conversion is the one the resolver applies to a string, so an
-		// internationalized name is still looked up under its punycode form.
-		let Ok(fqdn) = hickory_resolver::proto::rr::Name::from_utf8(format!("{name}.")) else {
+		let Some(fqdn) = wire_name(name) else {
 			return Ok(Vec::new());
 		};
 		match self.resolver.lookup(fqdn, record_type).await {
@@ -218,9 +213,39 @@ impl SystemDns {
 				.map(|record| record.data.clone())
 				.collect()),
 			Err(NetError::Dns(DnsError::NoRecordsFound(_))) => Ok(Vec::new()),
+			Err(NetError::Dns(DnsError::Nsec { proof, .. })) if denial_is_empty(proof) => {
+				Ok(Vec::new())
+			}
 			Err(_) => Err(DnsFailure::Temporary),
 		}
 	}
+}
+
+/// The name as a query for the resolver, or `None` when it cannot be put on
+/// the wire. Such a name never reaches a server, and a retry cannot change
+/// that: it is an absence (RFC 7208 section 4.3 reads a malformed domain as
+/// `none`), not a temporary failure. The conversion is the one the resolver
+/// applies to a string, so an internationalized name is still looked up
+/// under its punycode form.
+fn wire_name(name: &str) -> Option<hickory_resolver::proto::rr::Name> {
+	// A trailing dot already ends the name (RFC 7208 section 4.8): one more
+	// would make the name malformed, so it is taken off before the root dot
+	// is added.
+	let name = name.strip_suffix('.').unwrap_or(name);
+	if name.is_empty() {
+		return None;
+	}
+	hickory_resolver::proto::rr::Name::from_utf8(format!("{name}.")).ok()
+}
+
+/// Whether a denial with this DNSSEC proof is an empty answer. A denial
+/// proven `Secure`, or one from a zone that is not signed (`Insecure`), says
+/// the name has no records. A denial that failed validation (`Bogus`) or
+/// could not be judged (`Indeterminate`) says nothing reliable, so it is a
+/// temporary failure.
+fn denial_is_empty(proof: hickory_resolver::proto::dnssec::Proof) -> bool {
+	use hickory_resolver::proto::dnssec::Proof;
+	matches!(proof, Proof::Secure | Proof::Insecure)
 }
 
 /// The canonical form of the target of an SRV record: the root stays the
@@ -260,9 +285,15 @@ impl DnsLookup for SystemDns {
 		let name = name.to_string();
 		Box::pin(async move {
 			use hickory_resolver::net::{DnsError, NetError};
-			match self.resolver.lookup_ip(format!("{name}.")).await {
+			let Some(fqdn) = wire_name(&name) else {
+				return Ok(Vec::new());
+			};
+			match self.resolver.lookup_ip(fqdn).await {
 				Ok(lookup) => Ok(lookup.iter().collect()),
 				Err(NetError::Dns(DnsError::NoRecordsFound(_))) => Ok(Vec::new()),
+				Err(NetError::Dns(DnsError::Nsec { proof, .. })) if denial_is_empty(proof) => {
+					Ok(Vec::new())
+				}
 				Err(_) => Err(DnsFailure::Temporary),
 			}
 		})
@@ -310,12 +341,15 @@ impl DnsLookup for SystemDns {
 			use hickory_resolver::net::{DnsError, NetError};
 			use hickory_resolver::proto::dnssec::Proof;
 			use hickory_resolver::proto::rr::{RData, RecordType};
-			let lookup = match self
-				.resolver
-				.lookup(format!("{name}."), RecordType::TLSA)
-				.await
-			{
+			let Some(fqdn) = wire_name(&name) else {
+				return Ok(TlsaRrset::Absent);
+			};
+			let lookup = match self.resolver.lookup(fqdn, RecordType::TLSA).await {
 				Ok(lookup) => lookup,
+				Err(NetError::Dns(DnsError::Nsec { proof, .. })) if denial_is_empty(proof) => {
+					tlsa_log::log_denied(&name, proof);
+					return Ok(TlsaRrset::Absent);
+				}
 				Err(NetError::Dns(DnsError::NoRecordsFound(none))) => {
 					let kinds: Vec<RecordType> = none
 						.authorities

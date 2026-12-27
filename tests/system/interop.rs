@@ -223,6 +223,7 @@ async fn inbound_server_accepts_and_stores() {
 	let stored: Vec<_> = std::fs::read_dir(&new_dir)
 		.expect("read maildir")
 		.filter_map(Result::ok)
+		.filter(|entry| entry.path().extension().is_some_and(|ext| ext == "eml"))
 		.collect();
 	assert_eq!(stored.len(), 1, "exactly one stored message in {new_dir:?}");
 	let body = std::fs::read_to_string(stored[0].path()).expect("read stored message");

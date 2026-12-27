@@ -1,13 +1,21 @@
 //! `mail export`: dump an account's mailboxes to mbox on stdout, for backup
 //! and migration. Uses the `mboxrd` quoting (lines beginning with `From ` and
 //! any run of `>`+`From ` are prefixed with `>`), so the stream round-trips.
+//!
+//! A message or a mailbox that cannot be read or decrypted is named and
+//! counted, the export carries on with the rest, and the exit code is the
+//! failure. So is a folders directory that cannot be read, and a link among
+//! the folders, which is not followed. Only a message that is gone (expunged
+//! while the export runs) is left out silently.
 
 use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
 
-use crate::imap::mailbox::{self, Flag, Snapshot};
+use super::failures::{self, Failure};
+use crate::imap::mailbox::{self, Flag, MessageRef, Snapshot};
 use crate::storage::MessageCrypto;
+use crate::util::fs_walk::absent;
 
 /// The line printed once an export finished.
 pub(super) fn exported_summary(count: u64) -> String {
@@ -24,13 +32,23 @@ pub(super) fn run(
 ) -> ExitCode {
 	let _warnings = crate::util::fs_walk::warning_scope();
 	let mut count = 0u64;
-	for name in mailbox::list(data_dir, account) {
-		let Ok(snapshot) = Snapshot::open(data_dir, account, &name, crypto) else {
-			continue;
+	let mut failed: Vec<Failure> = Vec::new();
+	for name in mailboxes(data_dir, account, &mut failed) {
+		let snapshot = match Snapshot::open(data_dir, account, &name, crypto) {
+			Ok(snapshot) => snapshot,
+			Err(error) => {
+				failed.push(Failure::new(format!("mailbox {name}"), &error));
+				continue;
+			}
 		};
 		for message in snapshot.messages() {
-			let Ok(data) = snapshot.read(message) else {
-				continue;
+			let data = match snapshot.read(message) {
+				Ok(data) => data,
+				Err(error) if gone(&snapshot, message, &error) => continue,
+				Err(error) => {
+					failed.push(message_failure(&name, message, &error));
+					continue;
+				}
 			};
 			if write_entry(out, &name, &data).is_err() {
 				super::style::error("writing mbox stream");
@@ -43,7 +61,51 @@ pub(super) fn run(
 		return ExitCode::FAILURE;
 	}
 	super::term::live::quiet(|| eprintln!("{}", exported_summary(count)));
-	ExitCode::SUCCESS
+	finish(&failed)
+}
+
+/// Whether reading `message` failed because it is gone: it was expunged after
+/// the snapshot was taken. Any other failure to read it is a failure.
+fn gone(snapshot: &Snapshot, message: &MessageRef, error: &std::io::Error) -> bool {
+	snapshot
+		.message_path(message)
+		.is_ok_and(|path| absent(&path, error))
+}
+
+/// The failure of `message` in the mailbox `name`.
+fn message_failure(name: &str, message: &MessageRef, error: &std::io::Error) -> Failure {
+	Failure::new(format!("message {} in {name}", message.id()), error)
+}
+
+/// The mailboxes of `account` to export. A folders directory that cannot be
+/// read is added to `failed`, and so is each link in it: a link is not
+/// followed, so the mail behind it would otherwise be left out unnamed.
+fn mailboxes(data_dir: &Path, account: &str, failed: &mut Vec<Failure>) -> Vec<String> {
+	let listing = mailbox::list_checked(data_dir, account);
+	if let Some(error) = &listing.error {
+		failed.push(Failure::new(format!("folders of {account}"), error));
+	}
+	for link in &listing.links {
+		failed.push(Failure {
+			name: format!(
+				"folder {}",
+				super::staging::shown(&link.display().to_string())
+			),
+			reason: "a link is not followed".to_string(),
+		});
+	}
+	listing.names
+}
+
+/// Name what the export could not read on stderr, and exit with a failure
+/// when there is any.
+fn finish(failed: &[Failure]) -> ExitCode {
+	failures::print("export", failed);
+	if failed.is_empty() {
+		ExitCode::SUCCESS
+	} else {
+		ExitCode::FAILURE
+	}
 }
 
 /// Export `account`'s mailboxes to a Maildir tree under `dir`: INBOX to the
@@ -60,7 +122,8 @@ pub(super) fn run_maildir(
 ) -> ExitCode {
 	let _warnings = crate::util::fs_walk::warning_scope();
 	let mut count = 0u64;
-	for name in mailbox::list(data_dir, account) {
+	let mut failed: Vec<Failure> = Vec::new();
+	for name in mailboxes(data_dir, account, &mut failed) {
 		// Maildir++ writes the hierarchy with `.`: `Work/Project` is
 		// `.Work.Project`, one directory like every other folder.
 		let folder = if name.eq_ignore_ascii_case("INBOX") {
@@ -76,12 +139,21 @@ pub(super) fn run_maildir(
 			));
 			return ExitCode::FAILURE;
 		}
-		let Ok(snapshot) = Snapshot::open(data_dir, account, &name, crypto) else {
-			continue;
+		let snapshot = match Snapshot::open(data_dir, account, &name, crypto) {
+			Ok(snapshot) => snapshot,
+			Err(error) => {
+				failed.push(Failure::new(format!("mailbox {name}"), &error));
+				continue;
+			}
 		};
 		for message in snapshot.messages() {
-			let Ok(data) = snapshot.read(message) else {
-				continue;
+			let data = match snapshot.read(message) {
+				Ok(data) => data,
+				Err(error) if gone(&snapshot, message, &error) => continue,
+				Err(error) => {
+					failed.push(message_failure(&name, message, &error));
+					continue;
+				}
 			};
 			let filename = format!("{}:2,{}", message.id(), maildir_flags(&message.flags));
 			if write_private(&cur.join(filename), &data).is_err() {
@@ -95,7 +167,7 @@ pub(super) fn run_maildir(
 		}
 	}
 	super::term::live::quiet(|| eprintln!("{}", exported_summary(count)));
-	ExitCode::SUCCESS
+	finish(&failed)
 }
 
 /// The Maildir info flags (`:2,` suffix) for a message's IMAP flags, in the

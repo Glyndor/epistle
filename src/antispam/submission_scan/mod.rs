@@ -139,7 +139,7 @@ impl MessageSink for ScanningSink {
 		// An unreachable clamd is counted and recorded for `epistle status`
 		// inside the hook; the mail then goes on unscanned or waits for a
 		// retry, as `clamd_on_error` says, like inbound mail.
-		let inspection = self.scan(&message.data)?;
+		let inspection = self.scan(&message.data, account)?;
 		if inspection == Inspection::Unscanned && self.defer_unscanned {
 			tracing::warn!(
 				account = %crate::log_id::account(account),
@@ -230,16 +230,16 @@ impl ScanningSink {
 		}
 	}
 
-	/// Scan `raw` and say what clamd found; a full scan queue asks the
-	/// client to retry.
-	fn scan(&self, raw: &[u8]) -> Result<Inspection, SinkError> {
+	/// Scan `raw` for `account` and say what clamd found; a scan that cannot
+	/// get a turn asks the client to retry.
+	fn scan(&self, raw: &[u8], account: &str) -> Result<Inspection, SinkError> {
 		let Some(scanner) = &self.scanner else {
 			return Ok(Inspection::Clean);
 		};
 		// The caller waits for clamd for up to its timeout; on a runtime
 		// worker that wait must not hold the worker.
 		let (inspection, _worker) =
-			off_the_runtime(|| scanner.scan(raw)).ok_or(SinkError::ScanUnavailable)?;
+			off_the_runtime(|| scanner.scan(raw, account)).ok_or(SinkError::ScanUnavailable)?;
 		#[cfg(test)]
 		if let (Some(worker), Ok(mut workers)) = (_worker, self.workers.lock()) {
 			workers.insert(worker);

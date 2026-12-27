@@ -387,3 +387,16 @@ fn a_dmarc_xml_with_internal_entities_does_not_expand_them() {
 		"unexpected error text: {text}"
 	);
 }
+
+/// A row count above the cap is stored as the cap, and a count at the cap is
+/// kept as it is.
+#[test]
+fn a_row_count_is_clamped_to_the_cap() {
+	let over = GOOGLE_SHAPED.replace("<count>3</count>", "<count>18446744073709550616</count>");
+	let report = parse(over.as_bytes()).expect("parses");
+	assert_eq!(report.records[1].count, bounds::MAX_COUNT);
+	assert_eq!(report.failing_count(), bounds::MAX_COUNT);
+	let at_cap = GOOGLE_SHAPED.replace("<count>3</count>", "<count>4294967295</count>");
+	let report = parse(at_cap.as_bytes()).expect("parses");
+	assert_eq!(report.records[1].count, 4_294_967_295);
+}

@@ -472,11 +472,17 @@ pub(crate) fn rotate_steps(
 	super::chain::create_private_dir(&evidence_root.join(ROTATIONS_DIR))?;
 	crate::storage::write_secret(&path(evidence_root, &rotation.new), &bytes)?;
 	cut(Step::Statement)?;
-	if !recorded(evidence_root, &rotation)? {
-		Chain::open(evidence_root)?.append_at(now, Entry::KeyRotated(rotation.clone()))?;
-	}
-	cut(Step::Recorded)?;
-	EvidenceKey::promote_next(evidence_root, &rotation.new)?;
+	// The record and the new key's taking over are one step under the chain
+	// lock: a purge signs its statement under that lock, with the key in force,
+	// so it never lands between the two.
+	let chain = Chain::open(evidence_root)?;
+	chain.locked(|| -> std::io::Result<()> {
+		if !recorded(evidence_root, &rotation)? {
+			chain.append_at_held(now, Entry::KeyRotated(rotation.clone()))?;
+		}
+		cut(Step::Recorded)?;
+		EvidenceKey::promote_next(evidence_root, &rotation.new)
+	})??;
 	Ok(rotation.new)
 }
 

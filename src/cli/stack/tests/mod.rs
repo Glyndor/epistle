@@ -6,3 +6,4 @@ mod lock;
 mod r#override;
 mod port_warnings;
 mod service;
+mod upgrade;

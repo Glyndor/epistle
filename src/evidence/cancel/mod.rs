@@ -154,7 +154,12 @@ fn already(
 	// A day before the one it began on, for a clock that went back meanwhile.
 	let first = super::day::Day(super::day::Day::of_epoch(since).0 - 1);
 	let mut done = HashSet::new();
-	for day in chain.days()?.into_iter().filter(|day| *day >= first) {
+	// An empty day with no checkpoint holds no record.
+	let days = chain
+		.days()?
+		.into_iter()
+		.filter(|day| *day >= first && !super::chain::is_empty_unsealed(evidence_root, *day));
+	for day in days {
 		super::ack::walk_day_acknowledged(evidence_root, day, |_, record, _| {
 			if let Entry::Outcome(outcome) = &record.entry
 				&& outcome.spool_id == id

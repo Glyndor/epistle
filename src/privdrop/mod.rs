@@ -31,9 +31,27 @@ pub fn drop_privileges(privileges: Option<&Privileges>) -> std::io::Result<()> {
 }
 
 #[cfg(unix)]
+pub(crate) mod identity;
+
+/// The user and group `privileges` names, without changing anything.
+#[cfg(unix)]
+pub fn ids(privileges: &Privileges) -> std::io::Result<(u32, u32)> {
+	unix::ids(&privileges.user, privileges.group.as_deref())
+}
+
+#[cfg(unix)]
 mod unix {
 	use std::ffi::CString;
 	use std::io::{Error, Result};
+
+	pub fn ids(user: &str, group: Option<&str>) -> Result<(u32, u32)> {
+		let (uid, primary_gid) = resolve_user(user)?;
+		let gid = match group {
+			Some(group) => resolve_group(group)?,
+			None => primary_gid,
+		};
+		Ok((uid, gid))
+	}
 
 	/// Drop the process to `user` and `group` (group defaults to the user's
 	/// primary group).
@@ -96,6 +114,12 @@ mod unix {
 		Ok(())
 	}
 
+	/// Whether a lookup's return code only says that the name does not exist:
+	/// some name service modules report that with an error instead of `0`.
+	fn means_not_found(rc: libc::c_int) -> bool {
+		rc == libc::ENOENT || rc == libc::ESRCH
+	}
+
 	/// Resolve a user name to its uid and primary gid via `getpwnam_r`.
 	fn resolve_user(name: &str) -> Result<(libc::uid_t, libc::gid_t)> {
 		let c_name =
@@ -119,11 +143,13 @@ mod unix {
 				buf.resize(buf.len() * 2, 0);
 				continue;
 			}
-			if rc != 0 {
+			if rc != 0 && !means_not_found(rc) {
 				return Err(Error::from_raw_os_error(rc));
 			}
 			if result.is_null() {
-				return Err(Error::other(format!("unknown user {name:?}")));
+				return Err(Error::other(format!(
+					"unknown user {name:?} in [privileges] user"
+				)));
 			}
 			return Ok((pwd.pw_uid, pwd.pw_gid));
 		}
@@ -151,11 +177,13 @@ mod unix {
 				buf.resize(buf.len() * 2, 0);
 				continue;
 			}
-			if rc != 0 {
+			if rc != 0 && !means_not_found(rc) {
 				return Err(Error::from_raw_os_error(rc));
 			}
 			if result.is_null() {
-				return Err(Error::other(format!("unknown group {name:?}")));
+				return Err(Error::other(format!(
+					"unknown group {name:?} in [privileges] group"
+				)));
 			}
 			return Ok(grp.gr_gid);
 		}

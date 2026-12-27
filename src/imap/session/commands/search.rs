@@ -2,7 +2,7 @@
 //! RFC 4731, RFC 7377).
 
 use super::super::super::command::{ReturnOpt, SearchScope};
-use super::super::helpers::search_matches;
+use super::super::helpers::{MessageCache, saved_search_uids, search_matches};
 use super::super::mailbox::{self, Snapshot};
 use super::super::state::State;
 use super::super::{Output, SearchKey, Session};
@@ -22,9 +22,9 @@ impl Session {
 
 		let total = snapshot.max_identifier(false);
 		let maxima = (total, snapshot.max_identifier(true));
-		// SEARCH criteria never carry SEARCHRES `$` placeholders — only the
-		// consuming commands (FETCH/STORE/COPY/UID EXPUNGE) do — so the saved
-		// set is irrelevant here.
+		// A criterion may name the SEARCHRES `$` set left by an earlier SAVE;
+		// it is resolved once for the whole command.
+		let saved = saved_search_uids(self.saved_search.as_ref());
 		let mut hits = Vec::new();
 		// The SEARCHRES-saved set is always keyed by UID (RFC 5182 §2.1):
 		// the saved entries must reference the same messages across
@@ -37,9 +37,9 @@ impl Session {
 			let Some(message) = snapshot.by_sequence(seqno) else {
 				continue;
 			};
-			let mut content: Option<String> = None;
+			let mut cache = MessageCache::default();
 			let matches = criteria.iter().all(|key| {
-				search_matches(key, message, seqno, maxima, snapshot, &mut content, &[])
+				search_matches(key, message, seqno, maxima, snapshot, &mut cache, saved)
 			});
 			if matches {
 				hits.push(if uid { message.uid } else { seqno });
@@ -166,10 +166,10 @@ fn matching_uids(snapshot: &Snapshot, criteria: &[SearchKey]) -> Vec<u32> {
 		let Some(message) = snapshot.by_sequence(seqno) else {
 			continue;
 		};
-		let mut content: Option<String> = None;
+		let mut cache = MessageCache::default();
 		if criteria
 			.iter()
-			.all(|key| search_matches(key, message, seqno, maxima, snapshot, &mut content, &[]))
+			.all(|key| search_matches(key, message, seqno, maxima, snapshot, &mut cache, &[]))
 		{
 			hits.push(message.uid);
 		}

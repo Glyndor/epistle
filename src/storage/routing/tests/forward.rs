@@ -61,6 +61,22 @@ fn a_forwarded_copy_names_the_forwarding_address() {
 	assert!(!text.contains("Return-Path:"), "a relay adds none: {text}");
 }
 
+/// A copy of a message that asked for REQUIRETLS asks for it too, and a copy
+/// of one that did not does not.
+#[test]
+fn a_forwarded_copy_keeps_the_requirement_for_verified_tls() {
+	for requested in [true, false] {
+		let dir = tempfile::tempdir().expect("tempdir");
+		let mut message = inbound(b"Subject: hi\r\n\r\nbody\r\n");
+		message.require_tls = requested;
+		sink(dir.path()).deliver(message).expect("routed");
+		let entries = queued(dir.path());
+		assert_eq!(entries.len(), 1);
+		assert_eq!(entries[0].envelope.recipients, ["ext@other.example"]);
+		assert_eq!(entries[0].envelope.require_tls, requested);
+	}
+}
+
 #[test]
 fn a_copy_that_comes_back_is_bounced_with_5_4_6_and_not_forwarded() {
 	let dir = tempfile::tempdir().expect("tempdir");
@@ -365,4 +381,37 @@ fn an_overlong_rewrite_is_still_reported_when_no_dsn_names_someone_else() {
 		text.contains("Final-Recipient: rfc822; ext@other.example\r\n"),
 		"{text}"
 	);
+}
+
+/// A bounce that comes back through SRS is queued to the original sender with
+/// the REQUIRETLS requirement it arrived with, whichever way it was set.
+#[test]
+fn a_bounce_that_comes_back_through_srs_keeps_the_requirement_for_verified_tls() {
+	for requested in [true, false] {
+		let dir = tempfile::tempdir().expect("tempdir");
+		let secret = b"requiretls bounce secret";
+		let now_days = std::time::SystemTime::now()
+			.duration_since(std::time::UNIX_EPOCH)
+			.map(|d| d.as_secs() / 86_400)
+			.unwrap_or(0);
+		let srs_address =
+			Srs::new(secret).forward("origsender", "origin.example", "relay.example", now_days);
+		let bounce = AcceptedMessage {
+			reverse_path: String::new(),
+			recipients: vec![srs_address],
+			require_tls: requested,
+			..inbound(b"Subject: bounce\r\n\r\nfailed\r\n")
+		};
+		sink(dir.path())
+			.with_srs(Srs::new(secret), "relay.example")
+			.deliver(bounce)
+			.expect("routed");
+		let entries = queued(dir.path());
+		assert_eq!(entries.len(), 1);
+		assert_eq!(
+			entries[0].envelope.recipients,
+			["origsender@origin.example"]
+		);
+		assert_eq!(entries[0].envelope.require_tls, requested);
+	}
 }

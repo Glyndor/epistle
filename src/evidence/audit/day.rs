@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use super::grace::token_window;
+use super::grace::{TOKEN_GRACE_SECS, token_window};
 use super::walker::Walker;
 use super::{Options, broken};
 use crate::evidence::checkpoint::{self, Checkpoint, files};
@@ -15,8 +15,20 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Checkpoint, String> {
 	serde_json::from_slice(bytes).map_err(|error| format!("unreadable checkpoint ({error})"))
 }
 
-/// Check `day`'s checkpoint against its walk; returns the checkpoint hash,
-/// whether a valid token covers it, and the key that signed it.
+/// What judging one day's checkpoint found.
+pub(super) struct Judged {
+	/// The hash of the checkpoint file, which the next checkpoint names.
+	pub(super) hash: String,
+	/// Whether a valid token covers the checkpoint.
+	pub(super) stamped: bool,
+	/// The id of the key that signed the checkpoint.
+	pub(super) key: String,
+	/// The token still being requested, inside its grace: the walk goes on
+	/// past the day.
+	pub(super) pending: Option<Break>,
+}
+
+/// Check `day`'s checkpoint against its walk.
 pub(super) fn check_day(
 	evidence_root: &Path,
 	day: Day,
@@ -24,7 +36,7 @@ pub(super) fn check_day(
 	root: &[u8; 32],
 	walker: &Walker,
 	options: &Options,
-) -> Result<(String, bool, String), Break> {
+) -> Result<Judged, Break> {
 	let io = |error: std::io::Error| broken(day, format!("cannot read ({})", error.kind()));
 	let (checkpoint, bytes) = checkpoint::load(evidence_root, day)
 		.map_err(io)?
@@ -94,22 +106,43 @@ pub(super) fn check_day(
 		));
 	}
 	if !enabled {
-		return Ok((hash, false, checkpoint.key));
+		return Ok(Judged {
+			hash,
+			stamped: false,
+			key: checkpoint.key,
+			pending: None,
+		});
 	}
-	let token = checkpoint::read_bounded(
+	let Some(token) = checkpoint::read_bounded(
 		&files(evidence_root, day).tsr,
 		crate::evidence::tsa::token::MAX_RESPONSE as u64,
 	)
 	.map_err(io)?
-	.ok_or_else(|| {
-		broken(
+	else {
+		let missing = broken(
 			day,
 			"not timestamped: the token is missing (still being requested, or the day was re-signed)",
-		)
-	})?;
+		);
+		// A token inside its grace is still being requested: the day is sealed,
+		// so the walk goes on past it.
+		if options.now < checkpoint.created.saturating_add(TOKEN_GRACE_SECS) {
+			return Ok(Judged {
+				hash,
+				stamped: false,
+				key: checkpoint.key,
+				pending: Some(missing),
+			});
+		}
+		return Err(missing);
+	};
 	let stamp = crate::evidence::tsa::verify(&token, &sha256(&bytes), None, &options.anchors)
 		.map_err(|error| broken(day, format!("timestamp: {error}")))?;
 	token_window(day, &checkpoint, &stamp)
 		.map_err(|why| broken(day, format!("timestamp: {why}")))?;
-	Ok((hash, true, checkpoint.key))
+	Ok(Judged {
+		hash,
+		stamped: true,
+		key: checkpoint.key,
+		pending: None,
+	})
 }

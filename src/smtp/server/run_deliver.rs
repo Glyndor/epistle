@@ -185,8 +185,12 @@ impl Server {
 				return Ok(());
 			}
 		}
+		// A HELO name that is not a host name or a literal is written as
+		// `unknown`, as a missing one is.
 		let header = received_header(
-			session.helo_domain(),
+			session
+				.helo_domain()
+				.filter(|name| crate::smtp::trace::is_helo_identity(name)),
 			peer,
 			&self.hostname,
 			&crate::smtp::trace::Transport {

@@ -42,6 +42,11 @@ pub fn write_policy(config: &Config) -> io::Result<()> {
 		return Ok(());
 	};
 	let policy = publication(config);
+	crate::privdrop::identity::writing(dir, || write_document(dir, &policy.content))
+}
+
+/// Write `content` as the policy document of `dir`, mode 0644, in one rename.
+fn write_document(dir: &std::path::Path, content: &str) -> io::Result<()> {
 	fs::create_dir_all(dir)?;
 	let temporary = dir.join(format!(".mta-sts-{}.tmp", uuid::Uuid::now_v7().simple()));
 	let mut options = OpenOptions::new();
@@ -53,7 +58,7 @@ pub fn write_policy(config: &Config) -> io::Result<()> {
 	}
 	let mut file = options.open(&temporary)?;
 	let result = (|| {
-		file.write_all(policy.content.as_bytes())?;
+		file.write_all(content.as_bytes())?;
 		#[cfg(unix)]
 		{
 			use std::os::unix::fs::PermissionsExt;

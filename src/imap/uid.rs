@@ -11,7 +11,7 @@
 
 use std::path::Path;
 
-use crate::util::fs_walk::rooted_write;
+use crate::util::fs_walk::rooted_write::{self, Durability};
 use crate::util::path_component::{MessageExt, StateFile, message_file, state_file};
 use uuid::Uuid;
 
@@ -23,15 +23,16 @@ pub(super) fn read_message(root: &Path, account_dir: &Path, id: Uuid) -> Option<
 		.and_then(|text| text.trim().parse().ok())
 }
 
-/// Persist `uid` as message `id`'s UID.
+/// Persist `uid` as message `id`'s UID, with the sync chosen by `durability`.
 pub(super) fn write_message(
 	root: &Path,
 	account_dir: &Path,
 	id: Uuid,
 	uid: u32,
+	durability: Durability,
 ) -> std::io::Result<()> {
 	let path = message_file(account_dir, id, MessageExt::Uid)?;
-	rooted_write::write_atomic(root, &path, uid.to_string().as_bytes())
+	rooted_write::write_atomic_with(root, &path, uid.to_string().as_bytes(), durability)
 }
 
 /// The mailbox UID counter (`.uidnext`), 0 when absent (no UID assigned yet).
@@ -58,13 +59,25 @@ pub(super) fn write_counter(root: &Path, account_dir: &Path, value: u32) -> std:
 /// and the missing UIDs are read again under it — a sibling scan may have
 /// assigned some of them in the meantime — and the ones still missing are
 /// assigned from that counter, in the order given.
-pub(super) fn resolve_uids(root: &Path, account_dir: &Path, ids: &[Uuid]) -> Vec<u32> {
+///
+/// A sidecar or counter that cannot be written fails the call, and no UID is
+/// returned for a message whose UID was not recorded. The next call assigns
+/// from the largest UID the sidecars hold, so a UID is never handed out twice.
+///
+/// The sidecars of a call that assigns are synced once, before the counter
+/// is written and before the UIDs are returned, so a UID that was announced
+/// is still on its sidecar after a power failure.
+pub(super) fn resolve_uids(
+	root: &Path,
+	account_dir: &Path,
+	ids: &[Uuid],
+) -> std::io::Result<Vec<u32>> {
 	let mut uids: Vec<Option<u32>> = ids
 		.iter()
 		.map(|id| read_message(root, account_dir, *id))
 		.collect();
 	if uids.iter().all(Option::is_some) {
-		return uids.into_iter().flatten().collect();
+		return Ok(uids.into_iter().flatten().collect());
 	}
 	// At least one message has no UID: the assignment is serialised with the
 	// other scans of this mailbox, so two of them never hand out the same
@@ -102,14 +115,19 @@ pub(super) fn resolve_uids(root: &Path, account_dir: &Path, ids: &[Uuid]) -> Vec
 			continue;
 		}
 		counter += 1;
-		let _ = write_message(root, account_dir, *id, counter);
+		write_message(root, account_dir, *id, counter, Durability::Deferred)?;
 		*uid = Some(counter);
 		assigned = true;
 	}
 	if assigned {
-		let _ = write_counter(root, account_dir, counter);
+		// The flush of the whole filesystem blocks the thread that calls it,
+		// so it hands the runtime worker over.
+		crate::util::blocking::may_block(|| -> std::io::Result<()> {
+			rooted_write::sync_deferred(root, account_dir)?;
+			write_counter(root, account_dir, counter)
+		})?;
 	}
-	uids.into_iter().flatten().collect()
+	Ok(uids.into_iter().flatten().collect())
 }
 
 /// Take the mailbox's UID lock: an exclusive advisory lock on `.uid_lock`,

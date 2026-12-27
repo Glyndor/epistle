@@ -11,7 +11,7 @@ fn run(dir: &Path, subuid: &str, subgid: &str) -> super::AreaReport {
 	let gid = dir.join("subgid");
 	std::fs::write(&uid, subuid).expect("write subuid");
 	std::fs::write(&gid, subgid).expect("write subgid");
-	check_files(&uid, &gid)
+	check_files(&uid, &gid, &dir.join("journal"), &dir.join("legacy"))
 }
 
 /// The detail of the item named `name`.
@@ -89,7 +89,12 @@ fn a_missing_range_warns() {
 			Level::Warn
 		)
 	);
-	let absent = check_files(&dir.path().join("none-uid"), &dir.path().join("none-gid"));
+	let absent = check_files(
+		&dir.path().join("none-uid"),
+		&dir.path().join("none-gid"),
+		&dir.path().join("none-journal"),
+		&dir.path().join("none-legacy"),
+	);
 	assert_eq!(absent.status, Level::Warn, "{absent:?}");
 	assert_eq!(
 		detail(&absent, "subgid"),
@@ -98,4 +103,74 @@ fn a_missing_range_warns() {
 			Level::Warn
 		)
 	);
+}
+
+#[test]
+fn a_cut_move_fails_the_check_and_names_its_journal() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let table = "jaroc:100000:65536\nglyndor-epistle:165536:65536\n";
+	std::fs::write(dir.path().join("journal"), "subuid 100000 165536 65536\n").expect("write");
+	let report = run(dir.path(), table, table);
+	assert_eq!(report.status, Level::Fail, "{report:?}");
+	let (detail, level) = detail(&report, "journal");
+	assert_eq!(level, Level::Fail);
+	assert!(detail.contains("cut short"), "{detail}");
+	assert!(detail.contains("move-subids"), "{detail}");
+}
+
+#[test]
+fn an_earlier_journal_is_reported_and_not_read() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let table = "jaroc:100000:65536\nglyndor-epistle:165536:65536\n";
+	let legacy = dir.path().join("legacy");
+	std::fs::write(&legacy, "subuid 100000 165536 65536\n").expect("write");
+	std::fs::write(dir.path().join("subuid"), table).expect("write");
+	std::fs::write(dir.path().join("subgid"), table).expect("write");
+	let report = check_files(
+		&dir.path().join("subuid"),
+		&dir.path().join("subgid"),
+		&dir.path().join("journal"),
+		&legacy,
+	);
+	assert_eq!(report.status, Level::Warn, "{report:?}");
+	let (detail, level) = detail(&report, "journal");
+	assert_eq!(level, Level::Warn);
+	assert!(detail.contains("not read"), "{detail}");
+}
+
+#[test]
+fn a_cut_move_is_named_in_the_summary_when_the_tables_are_healthy() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let table = "jaroc:100000:65536\nglyndor-epistle:165536:65536\n";
+	std::fs::write(dir.path().join("journal"), "subuid 100000 165536 65536\n").expect("write");
+	let report = run(dir.path(), table, table);
+	assert!(report.detail.starts_with("journal: "), "{}", report.detail);
+	assert!(report.detail.contains("cut short"), "{}", report.detail);
+}
+
+#[test]
+fn a_journal_that_cannot_be_looked_at_is_a_warning_not_silence() {
+	// SAFETY: geteuid takes no arguments and cannot fail.
+	if unsafe { libc::geteuid() } == 0 {
+		println!("skipped: root enters any directory");
+		return;
+	}
+	use std::os::unix::fs::PermissionsExt;
+	let dir = tempfile::tempdir().expect("tempdir");
+	let table = "jaroc:100000:65536\nglyndor-epistle:165536:65536\n";
+	let locked = dir.path().join("locked");
+	std::fs::create_dir(&locked).expect("mkdir");
+	std::fs::write(locked.join("journal"), "subuid 100000 165536 65536\n").expect("write");
+	run(dir.path(), table, table);
+	std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+	let report = check_files(
+		&dir.path().join("subuid"),
+		&dir.path().join("subgid"),
+		&locked.join("journal"),
+		&dir.path().join("legacy"),
+	);
+	std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+	let (detail, level) = detail(&report, "journal");
+	assert_eq!(level, Level::Warn, "{report:?}");
+	assert!(detail.contains("cannot check"), "{detail}");
 }

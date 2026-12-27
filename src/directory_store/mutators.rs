@@ -69,8 +69,8 @@ impl AccountStore {
 			}
 			super::trace::refuse_leftover(&self.path, &account.name)?;
 			for raw in &account.addresses {
-				if self.address_taken(&state.accounts, None, raw) {
-					return Err(StoreError::Duplicate(raw.to_string()));
+				if let Some(holder) = self.address_taken(&state.accounts, None, raw) {
+					return Err(StoreError::Duplicate(holder));
 				}
 			}
 			self.admit_addresses(&account.name, &account.addresses, account.addresses.len())?;
@@ -216,9 +216,11 @@ impl AccountStore {
 		all.into_iter()
 	}
 
-	/// Whether `raw` already routes somewhere: a static account, a dynamic
-	/// account other than `except`, an account from the SQL or LDAP
-	/// directory, a static `[[alias]]`, or a masked address. Callers are
+	/// What already routes `raw`, when something does: a static account, a
+	/// dynamic account other than `except`, an account from the SQL or LDAP
+	/// directory, a static `[[alias]]`, or a masked address. The answer names
+	/// the alias or the masked address that holds it, so the refusal says what
+	/// holds the address; for an account it is `raw` itself. Callers are
 	/// inside the locked mutate closure, so the check and the following
 	/// write see the same accounts.
 	pub(super) fn address_taken(
@@ -226,7 +228,7 @@ impl AccountStore {
 		dynamic: &[DynamicAccount],
 		except: Option<&str>,
 		raw: &str,
-	) -> bool {
+	) -> Option<String> {
 		let forms = claim_forms(raw);
 		let wanted = normalize(raw);
 		let same = |address: &String| forms.contains(&normalize(address));
@@ -254,7 +256,15 @@ impl AccountStore {
 			.unwrap_or_else(|poisoned| poisoned.into_inner())
 			.get(&wanted)
 			.is_some();
-		used_by_account || used_by_directory || used_by_alias || used_by_masked
+		if used_by_account || used_by_directory {
+			Some(raw.to_string())
+		} else if used_by_alias {
+			Some(format!("alias address {raw}"))
+		} else if used_by_masked {
+			Some(format!("masked address {raw}"))
+		} else {
+			None
+		}
 	}
 
 	// === Account lifecycle =================================================

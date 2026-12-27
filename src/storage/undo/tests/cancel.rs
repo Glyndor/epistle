@@ -133,3 +133,40 @@ fn the_record_of_a_release_is_forgotten_after_a_day() {
 	rig.releaser.release_due(almost + 1).expect("pass");
 	assert!(rig.store.released_holder(id).expect("read").is_none());
 }
+
+/// A cancel that waits for the store lock held by another process hands the
+/// runtime worker over: another task of the runtime runs meanwhile.
+#[test]
+fn a_cancel_waiting_for_the_store_lock_leaves_the_runtime_free() {
+	let rig = rig(ON);
+	let (id, _) = submit(&rig, "alice", &["bob@example.org"]);
+	let store = std::sync::Arc::new(
+		crate::storage::undo::UndoStore::open(
+			rig.dir.path(),
+			crate::storage::MessageCrypto::disabled(),
+		)
+		.expect("store")
+		.with_lock_wait(std::time::Duration::from_secs(2)),
+	);
+	let holder = crate::storage::lock::FileLock::try_acquire(&rig.store.lock_path())
+		.expect("lock file")
+		.expect("the lock is free");
+	let runtime = tokio::runtime::Builder::new_multi_thread()
+		.worker_threads(1)
+		.enable_all()
+		.build()
+		.expect("runtime");
+
+	let (other, cancelled) = runtime.block_on(async move {
+		let cancel = tokio::spawn(async move { store.cancel_now(id, Canceller::Account("alice")) });
+		let other =
+			tokio::time::timeout(std::time::Duration::from_secs(1), tokio::spawn(async { 7 }))
+				.await;
+		drop(holder);
+		(other, cancel.await)
+	});
+
+	assert!(matches!(other, Ok(Ok(7))), "the other task ran: {other:?}");
+	assert!(cancelled.expect("join").is_ok(), "the cancel went through");
+	assert!(rig.store.lookup(id).expect("lookup").is_none());
+}

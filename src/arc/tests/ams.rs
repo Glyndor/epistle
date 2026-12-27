@@ -3,7 +3,7 @@
 use super::super::ams::{build, verify};
 use super::super::signature::parse_message_signature;
 use super::key::{ed25519_record, rsa_key_pair, rsa_record};
-use crate::dkim::signature::Algorithm;
+use crate::dkim::signature::{Algorithm, strip_b};
 use crate::dkim::{Canon, DkimOutcome, canon};
 use crate::spf::{DnsFailure, DnsLookup};
 use base64::Engine;
@@ -82,33 +82,11 @@ fn ams_input(ams_value: &str) -> String {
 	input.push_str(&canon::header(Canon::Relaxed, "To", " bob@example.net"));
 	input.push_str(&canon::header(Canon::Relaxed, "Subject", " hi"));
 	input.push_str(
-		canon::header(
-			Canon::Relaxed,
-			"ARC-Message-Signature",
-			&without_signature(ams_value),
-		)
-		.strip_suffix("\r\n")
-		.expect("canonical CRLF"),
+		canon::header(Canon::Relaxed, "ARC-Message-Signature", &strip_b(ams_value))
+			.strip_suffix("\r\n")
+			.expect("canonical CRLF"),
 	);
 	input
-}
-
-/// The header value with the `b=` tag emptied, the way the verifier strips
-/// it before hashing.
-fn without_signature(value: &str) -> String {
-	value
-		.split(';')
-		.map(|tag| {
-			let trimmed = tag.trim_start();
-			if trimmed.starts_with("b=") {
-				let prefix = tag.len() - trimmed.len();
-				format!("{}b=", &tag[..prefix])
-			} else {
-				tag.to_string()
-			}
-		})
-		.collect::<Vec<_>>()
-		.join(";")
 }
 
 /// The `bh=` tag of the test message: the SHA-256 of its relaxed body.

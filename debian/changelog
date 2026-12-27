@@ -1,3 +1,21 @@
+epistle (0.19.1) unstable; urgency=medium
+
+  * On start the server may warn about a clamd_max_bytes below the room its headers need, a clamd_timeout_secs of zero, an srs_secret shorter than 16 characters, or a transport rule with both account and domain, which matches by account and ignores the domain field; fix the value each warning names.
+  * A server that starts as root with [privileges] delivers mail and starts again after a restart. If mail folders belong to another user, the start stops and prints the chown command to run.
+  * A message that fits is no longer refused as "mailbox full" right after another delivery.
+  * A message or mailbox that is there but cannot be read right now answers with a server failure, not "not found", so a JMAP client keeps it in view.
+  * A message to several recipients is no longer answered as delivered when the copy of one was neither stored nor reported.
+  * A held message that cannot be read no longer stops the others from being released.
+  * JMAP threadId groups a conversation, so Email/query collapses threads.
+  * Sieve scripts with malformed tests are refused on upload, and stored ones no longer discard mail because of them.
+  * The modifiers of set, :flags on keep and fileinto, and vacation :mime work in Sieve.
+  * Calendar queries keep long recurrence lists whole and count each event once against the read limit, so fewer results are cut short.
+  * A webhook that fails for the moment is posted again after 5, 30 and 120 seconds, with the same event_id.
+  * sudo epistle probe dials every listener on a package install.
+  * x86_64 pacman packages are built next to the .deb and the rpm.
+
+ -- Glyndor <packages@glyndor.net>  Sat, 26 Dec 2026 23:30:00 +0000
+
 epistle (0.19.0) unstable; urgency=medium
 
   * Breaking: The jwks_uri of an identity provider must resolve to a global address unless [oauth] allow_private_jwks is true.

@@ -66,10 +66,12 @@ enum Collation {
 }
 
 impl Collation {
+	/// The collation a comparator name selects. The name is read without letter
+	/// case, as comparator names are (RFC 4790).
 	fn from_name(name: &str) -> Collation {
 		match name {
-			n if n == COMPARATORS[0] => Collation::Octet,
-			n if n == COMPARATORS[2] => Collation::AsciiNumeric,
+			n if n.eq_ignore_ascii_case(COMPARATORS[0]) => Collation::Octet,
+			n if n.eq_ignore_ascii_case(COMPARATORS[2]) => Collation::AsciiNumeric,
 			_ => Collation::AsciiCasemap,
 		}
 	}
@@ -323,32 +325,34 @@ fn tag_arg(args: &[Argument], name: &str) -> Option<String> {
 	None
 }
 
-/// Whether a tag consumes the following string as its argument.
-fn consumes_string(tag: &str) -> bool {
+/// Whether a tag takes the string that follows it as its argument: the
+/// collation and relation of a test, and the content types, zone and flags
+/// that a tag of the body, date and fileinto tests and actions carry.
+pub(super) fn takes_argument(tag: &str) -> bool {
 	matches!(
-		tag.to_ascii_lowercase().as_str(),
-		"comparator" | "value" | "count"
+		tag,
+		"comparator" | "value" | "count" | "content" | "zone" | "flags"
 	)
 }
 
 /// Positional string-argument groups (a bare string is a one-element group, a
-/// string list its own group), skipping the strings consumed by tags.
+/// string list its own group), skipping the arguments of the tags that take
+/// one.
 pub(super) fn positional_groups(args: &[Argument]) -> Vec<Vec<String>> {
 	let mut groups = Vec::new();
 	let mut skip = false;
 	for arg in args {
 		match arg {
-			Argument::Tag(tag) if consumes_string(tag) => skip = true,
+			Argument::Tag(tag) => skip = takes_argument(tag),
 			Argument::Str(value) => {
-				if skip {
-					skip = false;
-				} else {
+				if !std::mem::take(&mut skip) {
 					groups.push(vec![value.clone()]);
 				}
 			}
 			Argument::StrList(list) => {
-				skip = false;
-				groups.push(list.clone());
+				if !std::mem::take(&mut skip) {
+					groups.push(list.clone());
+				}
 			}
 			_ => skip = false,
 		}

@@ -29,8 +29,17 @@ pub const MAX_TEXT: usize = 256;
 /// result, a policy keyword, a TLS-RPT `result-type`, a timestamp.
 pub const MAX_KEYWORD: usize = 64;
 
+/// Largest message count kept from a report, for one DMARC row or one TLS-RPT
+/// session count. A larger value is clamped to it, so the sums built from a
+/// report stay far below the integer limit.
+pub const MAX_COUNT: u64 = u32::MAX as u64;
+
 /// Name used when the organisation name yields no usable file component.
 const UNKNOWN: &str = "unknown";
+
+/// Hex characters of the hash that ends a shortened file-name component: the
+/// first 16 octets of SHA-256.
+const HASH_HEX_LEN: usize = 32;
 
 /// Map an organisation name to a single, safe file-name component.
 ///
@@ -54,6 +63,45 @@ pub fn file_component(name: &str) -> String {
 		return UNKNOWN.to_string();
 	}
 	out
+}
+
+/// [`file_component`] for the name of a file that no other name may share.
+/// A name that [`file_component`] would keep as it is (plain letters, digits,
+/// dots and hyphens, not only dots, within the limit) is kept. Any other name
+/// keeps its readable start, cut to fit, and then `_` and a hash of the whole
+/// name. Plain names never hold `_`, so the two forms cannot meet, and two
+/// long names that share a prefix still get different components.
+pub fn distinct_file_component(name: &str) -> String {
+	let plain = !name.is_empty()
+		&& !name.chars().all(|c| c == '.')
+		&& name
+			.chars()
+			.all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+	if plain && name.len() <= MAX_FILE_COMPONENT {
+		return name.to_string();
+	}
+	let keep = MAX_FILE_COMPONENT - 1 - HASH_HEX_LEN;
+	let start: String = name
+		.chars()
+		.take(keep)
+		.map(|c| {
+			if c.is_ascii_alphanumeric() || c == '.' || c == '-' {
+				c
+			} else {
+				'_'
+			}
+		})
+		.collect();
+	format!("{start}_{}", hash_hex(name))
+}
+
+/// The first 16 octets of the SHA-256 digest of `name`, in lower-case hex.
+fn hash_hex(name: &str) -> String {
+	let digest = ring::digest::digest(&ring::digest::SHA256, name.as_bytes());
+	digest.as_ref()[..HASH_HEX_LEN / 2]
+		.iter()
+		.map(|octet| format!("{octet:02x}"))
+		.collect()
 }
 
 /// Keep at most `max` characters of `text`, cutting on a character boundary,

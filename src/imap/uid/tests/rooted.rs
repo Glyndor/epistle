@@ -2,6 +2,7 @@
 //! written through: the counter, the sidecars and the lock stay inside.
 
 use super::super::{resolve_uids, write_counter, write_message};
+use crate::util::fs_walk::rooted_write::Durability;
 use std::io::ErrorKind;
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
@@ -27,7 +28,8 @@ fn untouched(outside: &std::path::Path) {
 #[test]
 fn a_sidecar_and_the_counter_are_refused_through_a_link_out_of_the_root() {
 	let (_guard, root, mailbox, outside) = linked();
-	let error = write_message(&root, &mailbox, Uuid::now_v7(), 1).expect_err("sidecar");
+	let error =
+		write_message(&root, &mailbox, Uuid::now_v7(), 1, Durability::Each).expect_err("sidecar");
 	assert_eq!(error.kind(), ErrorKind::InvalidInput);
 	let error = write_counter(&root, &mailbox, 1).expect_err("counter");
 	assert_eq!(error.kind(), ErrorKind::InvalidInput);

@@ -9,8 +9,9 @@ use axum::{Extension, Json};
 use serde::{Deserialize, Serialize};
 
 use crate::api::Principal;
+use crate::api::audit::{SuppressionEvent, log_suppression_change};
 use crate::api::error::ApiError;
-use crate::api::state::{ApiState, MatchedAuth};
+use crate::api::state::{ApiState, ClientIp, MatchedAuth};
 
 use super::scope::{require_manage_unless_bound, require_unconfined};
 use crate::api::api_keys::Scope;
@@ -70,6 +71,8 @@ fn open(state: &ApiState) -> Result<SuppressionList, ApiError> {
 }
 
 struct AccountScope {
+	/// The account the request named, by its name.
+	name: String,
 	keys: Vec<String>,
 }
 
@@ -102,7 +105,7 @@ fn account_scope(
 		return Err(ApiError::not_found("no such account"));
 	}
 	let mut keys = if by_name {
-		let mut keys = vec![name];
+		let mut keys = vec![name.clone()];
 		keys.extend(addresses);
 		keys
 	} else {
@@ -110,7 +113,16 @@ fn account_scope(
 	};
 	keys.sort();
 	keys.dedup();
-	Ok(AccountScope { keys })
+	Ok(AccountScope { name, keys })
+}
+
+/// The list a request changed, as its audit line names it.
+fn list_of(scope: Option<&AccountScope>, tenant: Option<&str>) -> String {
+	match (scope, tenant) {
+		(Some(scope), _) => format!("account:{}", crate::log_id::account(&scope.name)),
+		(None, Some(tenant)) => format!("tenant:{tenant}"),
+		(None, None) => "server".to_string(),
+	}
 }
 
 /// One entry per address across the account's keys: the one that blocks
@@ -205,6 +217,7 @@ pub struct AccountParams {
 /// Add an address to the global list, or an account's with `?account=`.
 pub async fn add(
 	State(state): State<ApiState>,
+	Extension(client_ip): Extension<ClientIp>,
 	Extension(auth): Extension<MatchedAuth>,
 	Query(params): Query<AccountParams>,
 	Json(request): Json<AddRequest>,
@@ -236,6 +249,13 @@ pub async fn add(
 		AddError::InvalidReason(problem) => ApiError::value_not_allowed("reason", &problem),
 		AddError::Storage(_) => ApiError::internal(),
 	})?;
+	log_suppression_change(
+		SuppressionEvent::Added,
+		&added.address,
+		&list_of(scope.as_ref(), None),
+		principal.key_label(),
+		client_ip.0,
+	);
 	Ok(Json(Suppressed {
 		suppressed: added.address,
 	}))
@@ -257,6 +277,7 @@ pub struct RemoveParams {
 /// tenant's with `?tenant=`.
 pub async fn remove(
 	State(state): State<ApiState>,
+	Extension(client_ip): Extension<ClientIp>,
 	Extension(auth): Extension<MatchedAuth>,
 	Path(address): Path<String>,
 	Query(params): Query<RemoveParams>,
@@ -279,23 +300,37 @@ pub async fn remove(
 		}
 	};
 	let suppression = open(&state)?;
-	if let Some(tenant) = &params.tenant {
+	let list = list_of(scope.as_ref(), params.tenant.as_deref());
+	// The line is written only when the address was on a list the request
+	// names, so a request for an address on none of them writes none.
+	let removed = if let Some(tenant) = &params.tenant {
 		suppression
 			.remove_for_tenant(tenant, &address)
-			.map_err(|_| ApiError::internal())?;
-		return Ok(Json(Removed { removed: address }));
-	}
-	match scope {
-		Some(scope) => {
-			for account in scope.keys {
-				suppression
-					.remove_for(&account, &address)
-					.map_err(|_| ApiError::internal())?;
+			.map_err(|_| ApiError::internal())?
+	} else {
+		match scope {
+			Some(scope) => {
+				let mut removed = false;
+				for account in scope.keys {
+					removed |= suppression
+						.remove_for(&account, &address)
+						.map_err(|_| ApiError::internal())?;
+				}
+				removed
 			}
+			None => suppression
+				.remove(&address)
+				.map_err(|_| ApiError::internal())?,
 		}
-		None => suppression
-			.remove(&address)
-			.map_err(|_| ApiError::internal())?,
+	};
+	if removed {
+		log_suppression_change(
+			SuppressionEvent::Removed,
+			&address,
+			&list,
+			principal.key_label(),
+			client_ip.0,
+		);
 	}
 	Ok(Json(Removed { removed: address }))
 }

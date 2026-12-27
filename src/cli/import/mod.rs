@@ -8,6 +8,10 @@
 //! named and counted, and the import carries on with the next one. Nothing
 //! is read whole: the stream and the files are read in chunks, so the memory
 //! an import takes does not grow with the size of the entry it refused.
+//!
+//! An entry the store cannot take (a full disk, a quota, a permission error)
+//! is named and counted in the same way, and the import carries on. The exit
+//! code is the failure when any entry was refused or failed.
 
 mod maildir;
 mod mbox;
@@ -15,10 +19,39 @@ mod mbox;
 use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
+use super::failures::{self, Failure};
 use crate::config::Config;
 use crate::imap::mailbox::{self, Flag};
 use crate::storage::MessageCrypto;
+use crate::util::fs_walk::absent;
+use crate::util::path_component::AccountName;
+
+/// How many folders of a Maildir are imported at the same time. Every folder
+/// gets its own mailbox, so the folders never share a counter or a file.
+const FOLDER_THREADS: usize = 4;
+
+/// What an import did with its entries: stored, refused for their size, or
+/// not stored because the store failed.
+#[derive(Default)]
+struct Tally {
+	/// The entries stored.
+	imported: u64,
+	/// The entries refused for going past the limit.
+	rejected: Vec<Rejected>,
+	/// The entries the store could not take.
+	failed: Vec<Failure>,
+}
+
+impl Tally {
+	/// Add the outcome of another part of the same import.
+	fn absorb(&mut self, other: Tally) {
+		self.imported += other.imported;
+		self.rejected.extend(other.rejected);
+		self.failed.extend(other.failed);
+	}
+}
 
 /// An entry the import refused, and the limit it went past.
 pub(super) struct Rejected {
@@ -41,7 +74,7 @@ impl Rejected {
 	/// A Maildir message that went past the limit.
 	fn file(path: &Path, limit: usize) -> Self {
 		Self {
-			name: super::staging::shown(&path.display().to_string()),
+			name: super::staging::shown(&crate::cli::term::sanitize(&path.display().to_string())),
 			limit,
 		}
 	}
@@ -72,8 +105,11 @@ pub(super) fn run(
 	limit: usize,
 	out: &mut impl Write,
 ) -> ExitCode {
-	let mut imported = 0u64;
-	let mut rejected: Vec<Rejected> = Vec::new();
+	if AccountName::new(account).is_err() {
+		super::style::error(format_args!("invalid account name \"{account}\""));
+		return ExitCode::FAILURE;
+	}
+	let mut tally = Tally::default();
 	let mut progress = super::style::Progress::start("importing");
 	let mut stream = mbox::Stream::new(reader);
 	let mut number = 0u64;
@@ -88,27 +124,35 @@ pub(super) fn run(
 		};
 		number += 1;
 		match entry {
-			mbox::Entry::Bytes(body) => {
-				if deliver(data_dir, account, crypto, &body) {
-					imported += 1;
-					progress.tick(imported as usize);
+			mbox::Entry::Bytes(body) => match deliver(data_dir, account, crypto, &body) {
+				Ok(()) => {
+					tally.imported += 1;
+					progress.tick(tally.imported as usize);
 				}
-			}
-			mbox::Entry::TooBig => rejected.push(Rejected::entry(number, limit)),
+				Err(error) => tally
+					.failed
+					.push(Failure::new(format!("entry {number}"), &error)),
+			},
+			mbox::Entry::TooBig => tally.rejected.push(Rejected::entry(number, limit)),
 		}
 	}
-	report(imported, rejected, account, json, progress, out)
+	report(tally, account, json, progress, out)
 }
 
 /// Deliver one entry's bytes to the account's INBOX. An empty entry counts
 /// as delivered: there is nothing to store.
-fn deliver(data_dir: &Path, account: &str, crypto: &MessageCrypto, body: &[u8]) -> bool {
+fn deliver(
+	data_dir: &Path,
+	account: &str,
+	crypto: &MessageCrypto,
+	body: &[u8],
+) -> std::io::Result<()> {
 	// Drop the trailing blank line separating mbox entries.
 	let trimmed = body.strip_suffix(b"\r\n").unwrap_or(body);
 	if trimmed.is_empty() {
-		return true;
+		return Ok(());
 	}
-	mailbox::append(data_dir, account, "INBOX", &[], trimmed, crypto).is_ok()
+	mailbox::append(data_dir, account, "INBOX", &[], trimmed, crypto).map(|_| ())
 }
 
 /// Import a Maildir tree into `account`. The root maildir's `cur`/`new` go to
@@ -127,6 +171,10 @@ pub(super) fn run_maildir(
 	limit: usize,
 	out: &mut impl Write,
 ) -> ExitCode {
+	if AccountName::new(account).is_err() {
+		super::style::error(format_args!("invalid account name \"{account}\""));
+		return ExitCode::FAILURE;
+	}
 	// Collect every (mailbox, folder) target: INBOX at the root plus each valid
 	// Maildir++ subfolder.
 	let mut targets: Vec<(String, std::path::PathBuf)> =
@@ -154,11 +202,17 @@ pub(super) fn run_maildir(
 		})
 		.collect();
 	folders.sort();
+	let mut escaped = Tally::default();
 	for folder in folders {
+		if let Err(error) = check_link(&folder, maildir) {
+			escaped.failed.push(failure_at(&folder, &error));
+			continue;
+		}
 		let raw = folder.file_name().and_then(|n| n.to_str()).unwrap_or("");
 		let Some(name) = maildir_folder_name(raw) else {
 			super::style::warn(format_args!(
-				"skipping folder \"{raw}\" (not a valid mailbox name)"
+				"skipping folder \"{}\" (not a valid mailbox name)",
+				crate::cli::term::sanitize(raw)
 			));
 			continue;
 		};
@@ -176,36 +230,42 @@ pub(super) fn run_maildir(
 		}
 	}
 
-	// Import each mailbox in parallel: every target is a distinct mailbox, so
-	// their UID counters and files never overlap. One scoped thread per target.
-	let results: Vec<std::io::Result<(u64, Vec<Rejected>)>> = std::thread::scope(|scope| {
-		let handles: Vec<_> = targets
-			.iter()
-			.map(|(name, folder)| {
-				scope.spawn(move || import_folder(data_dir, account, name, folder, crypto, limit))
+	// Import the mailboxes in parallel: every target is a distinct mailbox, so
+	// their UID counters and files never overlap. A fixed number of threads
+	// takes the targets in turn, however many folders there are.
+	let next = AtomicUsize::new(0);
+	let mut parts: Vec<(usize, Tally)> = std::thread::scope(|scope| {
+		let workers: Vec<_> = (0..FOLDER_THREADS.min(targets.len()))
+			.map(|_| {
+				scope.spawn(|| {
+					let mut done = Vec::new();
+					loop {
+						let index = next.fetch_add(1, Ordering::Relaxed);
+						let Some((name, folder)) = targets.get(index) else {
+							break;
+						};
+						let part = import_folder(data_dir, account, name, folder, crypto, limit);
+						done.push((index, part));
+					}
+					done
+				})
 			})
 			.collect();
-		handles.into_iter().map(|h| h.join().unwrap()).collect()
+		workers
+			.into_iter()
+			.flat_map(|worker| worker.join().unwrap())
+			.collect()
 	});
+	parts.sort_by_key(|(index, _)| *index);
 
-	let mut imported = 0u64;
-	let mut rejected: Vec<Rejected> = Vec::new();
-	for result in results {
-		match result {
-			Ok((count, refused)) => {
-				imported += count;
-				rejected.extend(refused);
-			}
-			Err(error) => {
-				super::style::error(error);
-				return ExitCode::FAILURE;
-			}
-		}
+	let mut tally = Tally::default();
+	for (_, part) in parts {
+		tally.absorb(part);
 	}
-
+	tally.absorb(escaped);
 	let mut progress = super::style::Progress::start("importing");
-	progress.tick(imported as usize);
-	report(imported, rejected, account, json, progress, out)
+	progress.tick(tally.imported as usize);
+	report(tally, account, json, progress, out)
 }
 
 /// The mailbox a Maildir++ folder directory (`.Work.Project`) holds. `.` is
@@ -223,8 +283,9 @@ fn maildir_folder_name(raw: &str) -> Option<String> {
 }
 
 /// Append every message in a Maildir folder's `cur` and `new` to `mailbox`,
-/// carrying over the Maildir info flags. Returns the count delivered and
-/// the messages that went past the limit.
+/// carrying over the Maildir info flags. A message over the limit is refused,
+/// and one that cannot be read or stored is a failure: the rest of the folder
+/// is imported either way.
 fn import_folder(
 	data_dir: &Path,
 	account: &str,
@@ -232,32 +293,94 @@ fn import_folder(
 	folder: &Path,
 	crypto: &MessageCrypto,
 	limit: usize,
-) -> std::io::Result<(u64, Vec<Rejected>)> {
-	let mut imported = 0u64;
-	let mut rejected: Vec<Rejected> = Vec::new();
+) -> Tally {
+	let mut tally = Tally::default();
 	for sub in ["cur", "new"] {
-		let Ok(entries) = std::fs::read_dir(folder.join(sub)) else {
-			continue;
+		let dir = folder.join(sub);
+		let entries = match std::fs::read_dir(&dir) {
+			Ok(entries) => entries,
+			Err(error) if absent(&dir, &error) => continue,
+			Err(error) => {
+				tally.failed.push(failure_at(&dir, &error));
+				continue;
+			}
 		};
-		for entry in entries.flatten() {
+		// A `cur` or `new` that is a link out of the Maildir is not read.
+		if let Err(error) = check_link(&dir, folder) {
+			tally.failed.push(failure_at(&dir, &error));
+			continue;
+		}
+		for entry in entries {
+			let entry = match entry {
+				Ok(entry) => entry,
+				Err(error) => {
+					tally.failed.push(failure_at(&dir, &error));
+					continue;
+				}
+			};
 			let path = entry.path();
-			if !path.is_file() {
+			// A link is followed only while it stays inside the Maildir. One that
+			// leads out is named as a failure, and its target is not read.
+			if let Err(error) = check_link(&path, folder) {
+				tally.failed.push(failure_at(&path, &error));
+				continue;
+			}
+			// The metadata follows a link, so a link that points nowhere is a
+			// failure here, not an entry that is simply not a file.
+			let metadata = match std::fs::metadata(&path) {
+				Ok(metadata) => metadata,
+				Err(error) => {
+					tally.failed.push(failure_at(&path, &error));
+					continue;
+				}
+			};
+			if !metadata.is_file() {
 				continue;
 			}
 			let data = match maildir::read_message(&path, limit) {
 				Ok(data) => data,
 				Err(maildir::ReadError::TooBig) => {
-					rejected.push(Rejected::file(&path, limit));
+					tally.rejected.push(Rejected::file(&path, limit));
 					continue;
 				}
-				Err(maildir::ReadError::Io(error)) => return Err(error),
+				Err(maildir::ReadError::Io(error)) => {
+					tally.failed.push(failure_at(&path, &error));
+					continue;
+				}
 			};
 			let flags = maildir_flags(&entry.file_name().to_string_lossy());
-			mailbox::append(data_dir, account, mailbox, &flags, &data, crypto)?;
-			imported += 1;
+			match mailbox::append(data_dir, account, mailbox, &flags, &data, crypto) {
+				Ok(_) => tally.imported += 1,
+				Err(error) => tally.failed.push(failure_at(&path, &error)),
+			}
 		}
 	}
-	Ok((imported, rejected))
+	tally
+}
+
+/// Check the entry at `path` of a Maildir whose root is `root`. A link is
+/// followed only when it resolves inside `root`: one that leads out, or that
+/// points nowhere, is an error. Anything else is accepted.
+fn check_link(path: &Path, root: &Path) -> std::io::Result<()> {
+	if !std::fs::symlink_metadata(path)?.file_type().is_symlink() {
+		return Ok(());
+	}
+	let target = std::fs::canonicalize(path)?;
+	if target.starts_with(std::fs::canonicalize(root)?) {
+		return Ok(());
+	}
+	Err(std::io::Error::other(
+		"the link leads outside its Maildir, so it is not followed",
+	))
+}
+
+/// The failure of the file or folder at `path`, named as the output shows it.
+/// The path comes from the Maildir, so its control characters are escaped.
+fn failure_at(path: &Path, error: &std::io::Error) -> Failure {
+	Failure::new(
+		super::staging::shown(&crate::cli::term::sanitize(&path.display().to_string())),
+		error,
+	)
 }
 
 /// Map Maildir info flags (`<base>:2,<flags>`) to IMAP flags. Messages in `new`
@@ -282,27 +405,27 @@ fn maildir_flags(filename: &str) -> Vec<Flag> {
 }
 
 /// Report the outcome of an import: the summary on stderr, the entries it
-/// refused, and the JSON result on stdout.
+/// refused and the ones it could not store, and the JSON result on stdout.
 ///
-/// The exit code is the failure when an entry was refused: the import
-/// finished, with errors.
+/// The exit code is the failure when an entry was refused or failed: the
+/// import finished, with errors.
 fn report(
-	imported: u64,
-	rejected: Vec<Rejected>,
+	tally: Tally,
 	account: &str,
 	json: bool,
 	progress: super::style::Progress,
 	out: &mut impl Write,
 ) -> ExitCode {
-	progress.finish(&summary(imported, rejected.len(), account));
-	for entry in &rejected {
+	progress.finish(&summary(tally.imported, tally.rejected.len(), account));
+	for entry in &tally.rejected {
 		super::style::warn(refusal(entry));
 	}
-	let code = imported_json(out, json, account, imported, &rejected);
+	failures::print("import", &tally.failed);
+	let code = imported_json(out, json, account, &tally);
 	if code != ExitCode::SUCCESS {
 		return code;
 	}
-	if rejected.is_empty() {
+	if tally.rejected.is_empty() && tally.failed.is_empty() {
 		ExitCode::SUCCESS
 	} else {
 		ExitCode::FAILURE
@@ -330,27 +453,24 @@ fn summary(imported: u64, rejected: usize, account: &str) -> String {
 
 /// With `json`, the result of an import: `{"result": "saved", "action":
 /// "import", "account", "imported"}` on stdout, plus the entries the import
-/// refused. The count is on stderr too, through the progress line.
-fn imported_json(
-	out: &mut impl Write,
-	json: bool,
-	account: &str,
-	imported: u64,
-	rejected: &[Rejected],
-) -> ExitCode {
+/// refused and the ones it could not store (the first of each named). The
+/// count is on stderr too, through the progress line.
+fn imported_json(out: &mut impl Write, json: bool, account: &str, tally: &Tally) -> ExitCode {
 	if !json {
 		return ExitCode::SUCCESS;
 	}
 	let result = serde_json::json!({
-		"result": if imported > 0 { "saved" } else { "unchanged" },
-		"action": "import", "account": account, "imported": imported,
-		"rejected": rejected.len(),
-		"rejected_entries": rejected
+		"result": if tally.imported > 0 { "saved" } else { "unchanged" },
+		"action": "import", "account": account, "imported": tally.imported,
+		"rejected": tally.rejected.len(),
+		"rejected_entries": tally.rejected
 			.iter()
 			.map(|entry| serde_json::json!({
 				"name": entry.name, "limit": entry.limit,
 			}))
 			.collect::<Vec<_>>(),
+		"failed": tally.failed.len(),
+		"failed_entries": failures::json(&tally.failed),
 	});
 	super::json_out::print(out, &result)
 }

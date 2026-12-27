@@ -308,3 +308,33 @@ fn a_removal_cut_short_goes_on_though_a_break_in_the_chain_was_acknowledged() {
 		]
 	);
 }
+
+#[test]
+fn an_empty_day_does_not_stop_a_retried_cancellation() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let (spool, id) = two_recipients(dir.path());
+	// Cut short, so that the retry reads the chain for what was written.
+	remove_failing(&spool, dir.path(), id, 1, Fail::Clean);
+	let root = crate::evidence::service::root_of(dir.path());
+	// A day that closed with no record ever confirmed in it, and no checkpoint.
+	let yesterday = crate::evidence::day::Day(
+		crate::evidence::day::Day::of_epoch(crate::storage::delivery_log::now_epoch()).0 - 1,
+	);
+	let empty = root
+		.join("chain")
+		.join(format!("{}.jsonl", yesterday.name()));
+	std::fs::write(&empty, b"").expect("empty day");
+
+	remove(&spool, &root, id).expect("removed");
+
+	assert!(spool.load_envelope(id).is_err());
+	// The empty day holds no record: take it away so that the walk reads the rest.
+	std::fs::remove_file(&empty).expect("remove the empty day");
+	assert_eq!(
+		canceled(dir.path()),
+		vec![
+			"a@remote.example".to_string(),
+			"b@remote.example".to_string()
+		]
+	);
+}

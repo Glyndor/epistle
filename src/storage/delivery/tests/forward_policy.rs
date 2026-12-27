@@ -90,7 +90,12 @@ fn deliver(
 		})
 		.collect();
 	let inbox = fs::read_dir(account.join("new"))
-		.map(|entries| entries.count())
+		.map(|entries| {
+			entries
+				.flatten()
+				.filter(|entry| entry.path().extension().is_some_and(|ext| ext == "eml"))
+				.count()
+		})
 		.unwrap_or(0);
 	(delivered, inbox)
 }

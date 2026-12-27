@@ -226,3 +226,91 @@ fn a_folder_line_names_the_messages_left_out_for_size() {
 		facts(&report)
 	);
 }
+
+#[test]
+fn a_run_that_leaves_a_folder_held_fails_and_names_its_uid() {
+	let held = FolderReport {
+		remote: "INBOX".into(),
+		local: "INBOX".into(),
+		copied: 2,
+		held_uid: Some(7),
+		..FolderReport::default()
+	};
+	assert!(facts(&held).contains("held at UID 7"), "{}", facts(&held));
+	let summary = Summary {
+		dry_run: false,
+		folders: vec![held],
+		skipped: Vec::new(),
+		copied: 2,
+		bytes: 0,
+	};
+	assert_ne!(report(&summary, None, false), ExitCode::SUCCESS);
+	let clean = Summary {
+		folders: vec![FolderReport {
+			remote: "INBOX".into(),
+			local: "INBOX".into(),
+			copied: 2,
+			..FolderReport::default()
+		}],
+		..summary
+	};
+	assert_eq!(report(&clean, None, false), ExitCode::SUCCESS);
+}
+
+/// Two held folders are named in one message, and a control byte in a folder
+/// name reaches it as escaped text, never as the byte.
+#[test]
+fn two_held_folders_are_named_without_control_bytes() {
+	let summary = Summary {
+		dry_run: false,
+		folders: vec![
+			FolderReport {
+				remote: "INBOX".into(),
+				local: "INBOX".into(),
+				held_uid: Some(7),
+				..FolderReport::default()
+			},
+			FolderReport {
+				remote: "Sent\u{1b}".into(),
+				local: "Sent".into(),
+				held_uid: Some(3),
+				..FolderReport::default()
+			},
+		],
+		skipped: Vec::new(),
+		copied: 0,
+		bytes: 0,
+	};
+	let message = held_message(&summary).expect("two held folders");
+	assert!(
+		message.starts_with("not complete: INBOX (UID 7), Sent\\u{1b} (UID 3) held;"),
+		"{message}"
+	);
+	assert!(!message.contains('\u{1b}'), "{message:?}");
+}
+
+/// A run that leaves a folder held exits with failure, and its JSON summary
+/// goes out with the flag; the message the run prints says the copy is
+/// incomplete.
+#[test]
+fn a_held_folder_in_json_mode_fails_and_says_the_copy_is_not_complete() {
+	let summary = Summary {
+		dry_run: false,
+		folders: vec![FolderReport {
+			remote: "INBOX".into(),
+			local: "INBOX".into(),
+			copied: 1,
+			held_uid: Some(7),
+			..FolderReport::default()
+		}],
+		skipped: Vec::new(),
+		copied: 1,
+		bytes: 0,
+	};
+	assert_eq!(report(&summary, None, true), ExitCode::FAILURE);
+	let message = held_message(&summary).expect("a held folder");
+	assert!(
+		message.starts_with("not complete: INBOX (UID 7) held;"),
+		"{message}"
+	);
+}

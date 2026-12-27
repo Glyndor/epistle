@@ -262,3 +262,20 @@ async fn removing_an_account_drops_the_pending_bounce_counts_of_its_name_and_add
 		"a new account with the same name starts with no bounce counts"
 	);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn a_removal_waiting_for_the_admission_lock_leaves_the_worker_to_other_tasks() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let (store, spool) = store_and_spool(dir.path());
+	seed(dir.path(), &store, &spool, "alice");
+	let holder = crate::test_support::admission::hold_admission(dir.path(), "alice");
+	let path = dir.path().to_path_buf();
+	tokio::spawn(async move {
+		remove_account(&store, &spool, &path, "alice", QueuePolicy::Drain, None)
+			.await
+			.expect("remove");
+	})
+	.await
+	.expect("task");
+	assert!(holder.a_task_ran());
+}

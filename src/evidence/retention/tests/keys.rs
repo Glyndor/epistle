@@ -5,30 +5,53 @@ use super::*;
 use crate::evidence::test_support::at;
 
 #[test]
-fn a_purge_after_a_rotation_must_be_signed_by_the_key_in_force() {
+fn a_purge_is_not_made_with_the_key_a_rotation_has_replaced() {
 	let (dir, old, tsa, _chain) = short_lived();
 	crate::evidence::rotation::rotate_at(dir.path(), at(DAY + 5, 1)).expect("rotate");
 	let new = EvidenceKey::load_or_create(dir.path()).expect("current key");
 	assert_ne!(new.id(), old.id());
-	// The same purge, statement signed by the key that handed over: the
-	// sweep goes as far as the anchor, and does not delete on a statement
-	// that does not verify.
-	let error = sweep(dir.path(), &old, &[tsa.anchor], at(DAY + 5, 12)).expect_err("kept");
-	assert!(error.to_string().contains("does not verify"), "{error}");
+	// The sweep was given the key it started with: it signs nothing with it
+	// now, and refuses the purge for this check.
+	let swept = sweep(dir.path(), &old, &[tsa.anchor], at(DAY + 5, 12)).expect("sweep");
+	let refused = swept.refused.expect("refused");
+	assert!(refused.contains("rotated during the purge"), "{refused}");
+	assert_eq!(swept.days, 0);
 	let chain = Chain::open(dir.path()).expect("chain");
 	assert!(
 		chain.days().expect("days").contains(&Day(DAY)),
 		"a day went"
 	);
-	let report = verified(dir.path(), &tsa, at(DAY + 5, 13));
 	assert_eq!(
-		report
-			.first_break
-			.map(|at| crate::evidence::audit::tests::base::plain(at.to_string()))
-			.as_deref(),
-		Some(
-			"2026-10-19 line 2: checkpoint: the purge statement was not signed by the evidence key in force"
-		)
+		verified(dir.path(), &tsa, at(DAY + 5, 13)).first_break,
+		None
+	);
+}
+
+#[test]
+fn a_rotation_while_the_purge_verifies_leaves_the_purge_to_the_next_check() {
+	let (dir, old, tsa, _chain) = short_lived();
+	let rotated = std::cell::Cell::new(false);
+	let swept = sweep_steps(dir.path(), &old, &[tsa.anchor], at(DAY + 5, 12), |step| {
+		// The key is rotated after the evidence verified, before the statement.
+		if step == Step::Verified && !rotated.replace(true) {
+			crate::evidence::rotation::rotate_at(dir.path(), at(DAY + 5, 1)).expect("rotate");
+		}
+		false
+	})
+	.expect("sweep");
+	let refused = swept.refused.expect("refused");
+	assert!(refused.contains("rotated during the purge"), "{refused}");
+	assert_eq!(
+		verified(dir.path(), &tsa, at(DAY + 5, 13)).first_break,
+		None,
+		"nothing was signed by the key that was replaced"
+	);
+	let new = EvidenceKey::load_or_create(dir.path()).expect("the key in force");
+	let next = sweep(dir.path(), &new, &[tsa.anchor], at(DAY + 5, 14)).expect("the next check");
+	assert_eq!(next.days, 3, "the purge is made by the next check");
+	assert_eq!(
+		verified(dir.path(), &tsa, at(DAY + 5, 15)).first_break,
+		None
 	);
 }
 
@@ -87,4 +110,25 @@ fn acknowledging_a_purge_statement_break_does_not_cover_a_change_in_its_files() 
 			.unwrap_or_else(|| panic!("{file}: the old acknowledgement covers the new state"));
 		assert_ne!(second.to_string(), first.to_string(), "{file}");
 	}
+}
+
+#[test]
+fn a_key_file_removed_after_the_check_is_refused_and_not_made_again() {
+	let (dir, old, tsa, _chain) = short_lived();
+	let removed = std::cell::Cell::new(false);
+	let swept = sweep_steps(dir.path(), &old, &[tsa.anchor], at(DAY + 5, 12), |step| {
+		// The key file goes after the evidence verified, before the chain lock.
+		if step == Step::Verified && !removed.replace(true) {
+			std::fs::remove_file(dir.path().join(crate::evidence::key::KEY_FILE)).expect("remove");
+		}
+		false
+	})
+	.expect("sweep");
+	let refused = swept.refused.expect("refused");
+	assert!(refused.contains("rotated during the purge"), "{refused}");
+	assert_eq!(swept.days, 0);
+	assert!(
+		!dir.path().join(crate::evidence::key::KEY_FILE).exists(),
+		"the purge created a key file"
+	);
 }

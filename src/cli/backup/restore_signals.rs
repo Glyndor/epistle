@@ -54,7 +54,7 @@ static HELD: AtomicBool = AtomicBool::new(false);
 /// is alive. Dropping it puts the previous dispositions back and raises the
 /// first signal that came, if one did.
 #[derive(Debug)]
-pub(in crate::cli::backup) struct HeldSignals {
+pub(in crate::cli) struct HeldSignals {
 	/// Bit `i` is set when the handler for `SIGNALS[i]` is installed.
 	installed: u8,
 }
@@ -62,7 +62,7 @@ pub(in crate::cli::backup) struct HeldSignals {
 impl HeldSignals {
 	/// Hold the three signals. `None` when another guard is alive. A signal
 	/// the process ignores (`nohup` ignores SIGHUP) stays ignored.
-	pub(in crate::cli::backup) fn hold() -> Option<Self> {
+	pub(in crate::cli) fn hold() -> Option<Self> {
 		if HELD
 			.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
 			.is_err()

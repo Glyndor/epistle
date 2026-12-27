@@ -22,9 +22,23 @@ pub(crate) const UNITS: [&str; 4] = [
 	"podman.socket",
 ];
 
+/// What the system allows a move to use: the subordinate id ranges of each
+/// table, and the ids of real users and groups, which no block may hold.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Limits {
+	/// `SUB_UID_MIN` and `SUB_UID_MAX`, both inclusive.
+	pub(crate) uid: (u64, u64),
+	/// `SUB_GID_MIN` and `SUB_GID_MAX`, both inclusive.
+	pub(crate) gid: (u64, u64),
+	/// The uids of `/etc/passwd` and the gids of `/etc/group`.
+	pub(crate) real: Vec<u64>,
+}
+
 /// The operations a move needs from the host. The real implementation runs
 /// the commands; the tests record them.
 pub(crate) trait Host {
+	/// The id ranges and real ids a move must stay within.
+	fn limits(&mut self) -> Result<Limits, String>;
 	/// The current `/etc/subuid` and `/etc/subgid`.
 	fn tables(&mut self) -> Result<(String, String), String>;
 	/// Run `usermod <args> glyndor-epistle`.
@@ -49,10 +63,17 @@ pub(crate) trait Host {
 	fn account_processes(&mut self) -> Vec<String>;
 	/// `podman system migrate`, as the account.
 	fn migrate(&mut self) -> Result<(), String>;
-	/// Shift the owner of the account's files.
-	fn shift(&mut self, shift: Shift) -> Result<Tally, String>;
-	/// How many of the account's files have an id in the given blocks.
-	fn owned(&mut self, uid: Option<Block>, gid: Option<Block>) -> Result<u64, String>;
+	/// Shift the owner of the account's files. `kept` are the blocks the
+	/// account holds, which a tree may carry ids of as well as the moving ones.
+	fn shift(&mut self, shift: Shift, kept: &[Block]) -> Result<Tally, String>;
+	/// How many of the account's files have an id in the given blocks. `kept`
+	/// are the blocks the account holds, which a tree may carry ids of as well.
+	fn owned(
+		&mut self,
+		uid: Option<Block>,
+		gid: Option<Block>,
+		kept: &[Block],
+	) -> Result<u64, String>;
 	/// The journal of a move in progress, if there is one.
 	fn journal(&mut self) -> Result<Option<String>, String>;
 	/// Write the journal, or remove it with `None`.
@@ -97,23 +118,33 @@ pub(crate) struct Plan {
 /// `Ok` carries a summary (also when there was nothing to move); `Err`
 /// carries what failed and what state the host was left in.
 pub(crate) fn run(host: &mut impl Host, targets: Targets) -> Result<String, String> {
+	let limits = host.limits()?;
 	if let Some(text) = host.journal()? {
 		let plan = super::journal::parse(&text)?;
+		let (subuid, subgid) = host.tables()?;
+		check_journal(&plan, &limits, (&subuid, &subgid))?;
 		host.log("a previous move did not finish; undoing it first");
-		undo(host, &plan, Stage::Shifted).map_err(|error| {
+		let kept = held_blocks(&subuid, &subgid);
+		undo(host, &plan, Stage::Shifted, &kept).map_err(|error| {
 			format!("{error}; the journal of the unfinished move is kept for the next run")
 		})?;
 		host.set_journal(None)?;
 	}
 	let (subuid, subgid) = host.tables()?;
+	let kept = held_blocks(&subuid, &subgid);
 	let Some(mut plan) = plan(&subuid, &subgid, targets)? else {
 		return Ok(format!(
 			"{} overlaps no other account; nothing to move",
 			table::ACCOUNT
 		));
 	};
+	validate(&plan, &limits)?;
 	let shift = shift_of(&plan)?;
-	let taken = host.owned(plan.uid.map(|pair| pair.new), plan.gid.map(|pair| pair.new))?;
+	let taken = host.owned(
+		plan.uid.map(|pair| pair.new),
+		plan.gid.map(|pair| pair.new),
+		&kept,
+	)?;
 	if taken > 0 {
 		return Err(format!(
 			"{taken} of the account's files already have ids in the target block; nothing was changed"
@@ -135,7 +166,7 @@ pub(crate) fn run(host: &mut impl Host, targets: Targets) -> Result<String, Stri
 		let (uid_after, gid_after) = host.tables()?;
 		verify(&plan, (&subuid, &subgid), (&uid_after, &gid_after))?;
 		stage = Stage::Shifted;
-		let tally = host.shift(shift)?;
+		let tally = host.shift(shift, &kept)?;
 		host.log(&format!(
 			"shifted the owner of {} of {} files",
 			tally.changed, tally.scanned
@@ -148,7 +179,7 @@ pub(crate) fn run(host: &mut impl Host, targets: Targets) -> Result<String, Stri
 			host.set_journal(None)?;
 			Ok(format!("moved {}", describe(&plan)))
 		}
-		Err(error) => match undo(host, &plan, stage) {
+		Err(error) => match undo(host, &plan, stage, &kept) {
 			Ok(()) => {
 				host.set_journal(None)?;
 				Err(format!(
@@ -176,10 +207,12 @@ enum Stage {
 
 /// Revert a move that reached `stage`. Each step is safe to repeat: the
 /// shift back only touches ids in the new blocks, and a table already back
-/// on the old block is not rewritten.
-fn undo(host: &mut impl Host, plan: &Plan, stage: Stage) -> Result<(), String> {
+/// on the old block is not rewritten. The account is stopped before its files
+/// move back, so no process of it creates files under the ids being moved.
+fn undo(host: &mut impl Host, plan: &Plan, stage: Stage, kept: &[Block]) -> Result<(), String> {
 	if stage >= Stage::Shifted {
-		host.shift(shift_of(plan)?.reversed())?;
+		host.stop_account()?;
+		host.shift(shift_of(plan)?.reversed(), kept)?;
 	}
 	if stage >= Stage::Rewritten {
 		let (subuid, subgid) = host.tables()?;
@@ -255,11 +288,88 @@ fn plan(subuid: &str, subgid: &str, targets: Targets) -> Result<Option<Plan>, St
 	}))
 }
 
+/// The blocks the account holds in either table, as read before a move. A
+/// tree may carry the ids of any of them, and the host's checks accept those
+/// owners whether or not their table moves.
+fn held_blocks(subuid: &str, subgid: &str) -> Vec<Block> {
+	[subuid, subgid]
+		.into_iter()
+		.flat_map(table::parse)
+		.filter(|range| range.owner == table::ACCOUNT)
+		.map(|range| Block {
+			start: range.first,
+			count: range.last - range.first + 1,
+		})
+		.collect()
+}
+
 /// Whether the account holds exactly `block` in `text`.
 fn held(text: &str, block: Block) -> bool {
 	table::parse(text).iter().any(|range| {
 		range.owner == table::ACCOUNT && range.first == block.start && range.last == block.last()
 	})
+}
+
+/// Refuse a journal read back unless every block it names is valid (see
+/// [`validate`]) and each table holds one of the blocks it names, so that it
+/// describes this host's move. Nothing is changed by the refusal.
+fn check_journal(plan: &Plan, limits: &Limits, tables: (&str, &str)) -> Result<(), String> {
+	validate(plan, limits)?;
+	for (name, pair, text) in [
+		("subuid", plan.uid, tables.0),
+		("subgid", plan.gid, tables.1),
+	] {
+		let Some(pair) = pair else {
+			continue;
+		};
+		if !held(text, pair.old) && !held(text, pair.new) {
+			return Err(format!(
+				"{name}: {} does not hold {} or {} in /etc/{name}, so the journal does not describe this host",
+				table::ACCOUNT,
+				pair.old.span(),
+				pair.new.span()
+			));
+		}
+	}
+	Ok(())
+}
+
+/// Refuse a plan unless each block of it lies in the range its table allows
+/// and holds neither id 0 nor an id of a real user or group.
+fn validate(plan: &Plan, limits: &Limits) -> Result<(), String> {
+	for (name, pair, range) in [
+		("subuid", plan.uid, limits.uid),
+		("subgid", plan.gid, limits.gid),
+	] {
+		if let Some(pair) = pair {
+			for block in [pair.old, pair.new] {
+				within(name, block, range, &limits.real)?;
+			}
+		}
+	}
+	Ok(())
+}
+
+/// The check of one block of [`validate`].
+fn within(name: &str, block: Block, range: (u64, u64), real: &[u64]) -> Result<(), String> {
+	if block.start < range.0 || block.last() > range.1 {
+		return Err(format!(
+			"{name}: the block {} is outside the range {}-{} that the system allows",
+			block.span(),
+			range.0,
+			range.1
+		));
+	}
+	let taken = std::iter::once(0)
+		.chain(real.iter().copied())
+		.find(|id| (block.start..=block.last()).contains(id));
+	match taken {
+		Some(id) => Err(format!(
+			"{name}: the block {} holds id {id}, which is 0 or a real user or group",
+			block.span()
+		)),
+		None => Ok(()),
+	}
 }
 
 /// Check the rewrite touched nothing but the account's moved entries.

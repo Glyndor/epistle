@@ -4,7 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::BlobError;
 
-/// The JSON body S3 returns from `ListObjectsV2`. We only need the keys and
+/// The body S3 returns from `ListObjectsV2`. We only need the entries and
 /// whether more pages follow; serde fills the rest with `#[serde(default)]`
 /// so a future S3 release adding fields does not break parsing.
 #[derive(serde::Deserialize)]
@@ -15,12 +15,16 @@ pub(super) struct ListResponse {
 	pub(super) next_continuation_token: Option<String>,
 }
 
-/// One entry inside `ListBucketResult.Contents`: the object key, plus
-/// metadata we do not need but must tolerate on the wire.
+/// One entry inside `ListBucketResult.Contents`: the object key, its size and
+/// the time it was last written. Other metadata is tolerated and ignored.
 #[derive(serde::Deserialize)]
 pub(super) struct ListEntry {
 	#[serde(rename = "Key")]
 	pub(super) key: String,
+	#[serde(default, rename = "Size")]
+	pub(super) size: u64,
+	#[serde(default, rename = "LastModified")]
+	pub(super) last_modified: Option<String>,
 }
 
 /// The body of a ListObjectsV2 answer. S3 answers with XML

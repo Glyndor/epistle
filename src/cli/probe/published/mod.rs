@@ -126,6 +126,7 @@ where
 					"the mail container is not running: `podup ps` does not list it".to_string(),
 				),
 				warning: None,
+				at_limit: false,
 			},
 			Err(Unusable::Unknown(reason)) => ProbeLine {
 				kind: listener.kind.as_str(),
@@ -135,6 +136,7 @@ where
 				warning: Some(format!(
 					"not checkable from here: {reason}; check the mail container and its published ports with `epistle stack ps --json`"
 				)),
+				at_limit: false,
 			},
 		};
 		lines.push(line);

@@ -102,7 +102,7 @@ pub(super) fn read_private_key_file(path: &Path) -> Result<Zeroizing<Vec<u8>>, C
 		path: path.to_path_buf(),
 		source,
 	};
-	let mode = std::fs::metadata(path)
+	let mode = crate::privdrop::identity::metadata(path)
 		.map_err(key_file)?
 		.permissions()
 		.mode();
@@ -112,6 +112,7 @@ pub(super) fn read_private_key_file(path: &Path) -> Result<Zeroizing<Vec<u8>>, C
 			mode: mode & 0o777,
 		});
 	}
-	let raw: Zeroizing<String> = Zeroizing::new(std::fs::read_to_string(path).map_err(key_file)?);
+	let raw: Zeroizing<String> =
+		Zeroizing::new(crate::privdrop::identity::read_to_string(path).map_err(key_file)?);
 	decode_key_text(raw.trim())
 }

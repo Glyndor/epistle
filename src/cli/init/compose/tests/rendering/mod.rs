@@ -10,6 +10,9 @@ mod bind_paths;
 mod capabilities;
 
 #[cfg(test)]
+mod data_writes;
+
+#[cfg(test)]
 mod file;
 
 #[cfg(test)]

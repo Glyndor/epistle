@@ -90,7 +90,11 @@ pub fn sender_auth_records(input: &str) {
 		crate::dkim::signature::Algorithm::RsaSha256,
 		crate::dkim::signature::Algorithm::Ed25519Sha256,
 	] {
-		let found = crate::dkim::key_record::select(&[record.to_string()], algorithm);
+		let found = crate::dkim::key_record::select_for(
+			&[record.to_string()],
+			algorithm,
+			crate::dkim::key_record::Service::Mail,
+		);
 		assert!(found.is_none_or(|key| key.fits(algorithm)));
 	}
 }
@@ -112,7 +116,10 @@ fn spf_names(spec: &str, sender: &str, helo: &str) {
 	] {
 		let name = crate::spf::expand_macro(spec, ip, SENDER_DOMAIN, sender, helo);
 		if !spec.contains('%') {
-			assert_eq!(name.as_deref().ok(), Some(spec));
+			assert_eq!(
+				name.as_deref().ok(),
+				Some(spec.to_ascii_lowercase().as_str())
+			);
 		}
 		std::hint::black_box(name.map(|name| name.len()).ok());
 	}

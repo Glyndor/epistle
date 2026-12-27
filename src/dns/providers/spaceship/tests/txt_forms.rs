@@ -58,10 +58,9 @@ async fn txt_caller_quoted_value_is_sent_without_the_quotes() {
 }
 
 /// Spaceship deletes a TXT by its exact value. Listing gives the logical
-/// value back, and both the delete that clears the way for a second publish
-/// and a delete by the logical value name exactly the value that was
-/// stored, so neither leaves a duplicate behind. The bodies are: save,
-/// then delete and save for the second publish, then the delete.
+/// value back, and a delete by the logical value name exactly the value that
+/// was stored. A second publish of a value the zone holds sends nothing, so
+/// it leaves no duplicate behind. The bodies are: the save, then the delete.
 #[tokio::test]
 async fn txt_publish_list_compare_round_trip_reports_no_change() {
 	for (value, logical) in all() {
@@ -84,13 +83,14 @@ async fn txt_publish_list_compare_round_trip_reports_no_change() {
 			.await
 			.expect("delete");
 		let s = state.lock().unwrap();
-		let deletes: Vec<serde_json::Value> = [1, 3]
-			.iter()
-			.map(|i| {
-				serde_json::from_str::<serde_json::Value>(&s.bodies[*i]).unwrap()[0]["value"]
-					.clone()
-			})
-			.collect();
-		assert_eq!(deletes, vec![stored.clone(), stored], "{value}");
+		assert_eq!(
+			s.bodies.len(),
+			2,
+			"the save, then the delete; the second publish sends nothing: {:?}",
+			s.bodies
+		);
+		let delete =
+			serde_json::from_str::<serde_json::Value>(&s.bodies[1]).unwrap()[0]["value"].clone();
+		assert_eq!(delete, stored, "{value}");
 	}
 }

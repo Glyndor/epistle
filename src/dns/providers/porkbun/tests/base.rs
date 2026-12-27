@@ -351,3 +351,5 @@ mod kinds;
 mod exact;
 
 mod guarded;
+
+mod zone_scope;

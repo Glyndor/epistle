@@ -6,7 +6,9 @@
 //! signed by an evidence key whose id is the hash of the published key; and
 //! every checkpoint sealed with timestamping on must carry a token that
 //! stamps its hash, from after the day ended, chaining to a pinned
-//! authority. The first thing that does not hold is reported, precisely.
+//! authority. The first thing that does not hold is reported, precisely. A
+//! token still inside its grace is reported as pending, and the walk goes on
+//! past its day.
 //!
 //! A day whose checkpoint was re-signed after the fact (by anyone holding
 //! the key, the operator included) shows up here: its token stamps the
@@ -16,7 +18,7 @@
 use std::path::Path;
 
 use crate::evidence::anchor;
-use crate::evidence::chain::{CHAIN_DIR, Chain};
+use crate::evidence::chain::{CHAIN_DIR, Chain, is_empty_unsealed};
 use crate::evidence::checkpoint;
 #[cfg(test)]
 use crate::evidence::checkpoint::{Checkpoint, files};
@@ -49,6 +51,8 @@ fn broken(day: Day, why: impl Into<String>) -> Break {
 /// Verify the evidence under `evidence_root`.
 pub fn verify(evidence_root: &Path, options: &Options) -> std::io::Result<Report> {
 	let chain = Chain::open(evidence_root)?;
+	// The acknowledgements are read once, the first time a break needs one.
+	let acks = super::ack::Acknowledgements::new(evidence_root);
 	let purged = anchor::load(&evidence_root.join(CHAIN_DIR))?;
 	let purged_through = purged
 		.as_ref()
@@ -115,6 +119,10 @@ pub fn verify(evidence_root: &Path, options: &Options) -> std::io::Result<Report
 		end: None,
 	};
 	for day in days {
+		if is_empty_unsealed(evidence_root, day) {
+			report.empty.push(day);
+			continue;
+		}
 		let mut accepted: Vec<u64> = Vec::new();
 		while let Err(stop) = walk_and_check(
 			evidence_root,
@@ -126,9 +134,7 @@ pub fn verify(evidence_root: &Path, options: &Options) -> std::io::Result<Report
 			&accepted,
 		) {
 			let at = stop.at().clone();
-			if accepted.len() >= MAX_ACKNOWLEDGED_PER_DAY
-				|| !super::ack::is_acknowledged(evidence_root, &at)
-			{
+			if accepted.len() >= MAX_ACKNOWLEDGED_PER_DAY || !acks.covers(&at) {
 				report.first_break = Some(at);
 				return Ok(report);
 			}
@@ -160,7 +166,7 @@ pub fn verify(evidence_root: &Path, options: &Options) -> std::io::Result<Report
 		(from_start, to_end),
 		head.as_ref(),
 	) {
-		match super::ack::is_acknowledged(evidence_root, &fault) {
+		match acks.covers(&fault) {
 			true => report.acknowledged.push(fault),
 			false if report.first_break.is_none() => report.first_break = Some(fault),
 			false => {}

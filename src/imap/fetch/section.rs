@@ -2,7 +2,7 @@
 
 use super::{ParsedMessage, body_end, raw_body, raw_header, source};
 use crate::imap::command::{FetchSection, SectionKind};
-use mail_parser::{HeaderName, MessagePart, PartKind};
+use mail_parser::{HeaderName, MessagePart, PartFlags, PartKind};
 
 pub(in crate::imap) fn render(
 	message: &ParsedMessage<'_>,
@@ -101,6 +101,11 @@ pub(in crate::imap) fn render_label(
 
 pub(super) fn decoded(message: &ParsedMessage<'_>, part: &MessagePart<'_>) -> Result<Vec<u8>, ()> {
 	let body = raw_body(message, part);
+	// The part that holds the rest of a message past the part cap is raw MIME,
+	// as JMAP serves it, so its transfer encoding is not decoded.
+	if part.flags().contains(PartFlags::LIMIT_REACHED) {
+		return Ok(body.to_vec());
+	}
 	let encoding = raw_header(part, HeaderName::ContentTransferEncoding).unwrap_or(b"7bit");
 	if encoding.eq_ignore_ascii_case(b"base64") {
 		crate::util::mail_parser::base64_decode(body).ok_or(())

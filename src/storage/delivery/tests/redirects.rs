@@ -74,3 +74,16 @@ fn a_script_of_many_redirects_queues_only_the_limit() {
 		crate::sieve::interp::MAX_REDIRECTS
 	);
 }
+
+#[test]
+fn a_redirect_naming_an_invalid_variable_is_refused_and_the_message_kept() {
+	// `${bad name}` is not a variable name, so it stays in the address, which is
+	// then not one: nothing is queued and the message is stored.
+	let delivered = deliver_with("redirect \"${bad name}@example.org\";");
+	assert!(
+		targets(&delivered).is_empty(),
+		"queued {:?}",
+		targets(&delivered)
+	);
+	assert!(delivered.refused.is_empty(), "the message was not stored");
+}

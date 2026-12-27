@@ -123,7 +123,7 @@ fn on_disk(world: &World, name: &str) -> Vec<String> {
 	let rows = crate::directory_store::dynamic_addresses_on_disk(world.dir.path()).expect("file");
 	let mut held = rows
 		.into_iter()
-		.find(|(account, _)| account == name)
+		.find(|(account, _, _)| account == name)
 		.expect("account")
 		.1;
 	held.sort();

@@ -18,7 +18,7 @@ use crate::evidence::tsa::request::{build, random_nonce};
 const R: &str = "2026-10-17";
 
 fn selector(n: u32) -> Selector {
-	Selector::MessageId(format!("<{n}@example.org>"))
+	super::base::of_message(&format!("<{n}@example.org>"))
 }
 
 fn stamp(root: &std::path::Path, tsa: &mut FakeTsa, key: &EvidenceKey, now: u64) {

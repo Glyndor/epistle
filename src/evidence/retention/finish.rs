@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use super::super::chain::{CHAIN_DIR, Chain};
+use super::super::chain::{CHAIN_DIR, Chain, is_empty_unsealed};
 use super::super::checkpoint::{self, Checkpoint, files};
 use super::super::day::Day;
 use super::super::record::{Entry, Position, hash_from_hex, sha256, to_hex};
@@ -63,6 +63,10 @@ pub(super) fn recorded(
 	let mut found = false;
 	let mut unreadable = false;
 	for day in chain.days()? {
+		// An empty day with no checkpoint holds no record, so it names nothing.
+		if is_empty_unsealed(evidence_root, day) {
+			continue;
+		}
 		let walked =
 			crate::evidence::ack::walk_day_acknowledged(evidence_root, day, |_, record, _| {
 				found |= matches!(&record.entry, Entry::Purge(purge) if purge.statement == digest);
@@ -204,6 +208,10 @@ pub(super) fn finish_deleting(
 		));
 	}
 	for day in &going {
+		// An empty day with no checkpoint holds no record: nothing is named for it.
+		if is_empty_unsealed(evidence_root, *day) {
+			continue;
+		}
 		let paths = files(evidence_root, *day);
 		let named = statement.days.iter().find(|named| named.day == day.name());
 		let sealed = read(&paths.json)?;

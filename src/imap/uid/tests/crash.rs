@@ -7,6 +7,7 @@
 //! before the kill, and the staging file the kill left beside the next one.
 
 use super::super::{resolve_uids, write_counter, write_message};
+use crate::util::fs_walk::rooted_write::Durability;
 use crate::util::path_component::{MessageExt, StateFile, message_tmp_file, state_tmp_file};
 use std::collections::HashSet;
 use uuid::Uuid;
@@ -31,7 +32,7 @@ fn mailbox() -> (tempfile::TempDir, Vec<Uuid>) {
 }
 
 fn settled(dir: &std::path::Path, ids: &[Uuid], persisted: &[(Uuid, u32)], note: &str) {
-	let first = resolve_uids(dir, dir, ids);
+	let first = resolve_uids(dir, dir, ids).expect("uids");
 	let distinct: HashSet<u32> = first.iter().copied().collect();
 	assert_eq!(
 		distinct.len(),
@@ -47,7 +48,7 @@ fn settled(dir: &std::path::Path, ids: &[Uuid], persisted: &[(Uuid, u32)], note:
 		assert_eq!(first[at], *uid, "{note}: a UID on disk changed");
 	}
 	assert_eq!(
-		resolve_uids(dir, dir, ids),
+		resolve_uids(dir, dir, ids).expect("uids"),
 		first,
 		"{note}: the answer moved"
 	);
@@ -61,7 +62,14 @@ fn a_kill_after_any_sidecar_leaves_no_uid_handed_out_twice() {
 				let (dir, ids) = mailbox();
 				let mut persisted = Vec::new();
 				for (index, id) in ids.iter().take(renamed).enumerate() {
-					write_message(dir.path(), dir.path(), *id, index as u32 + 1).expect("sidecar");
+					write_message(
+						dir.path(),
+						dir.path(),
+						*id,
+						index as u32 + 1,
+						Durability::Each,
+					)
+					.expect("sidecar");
 					persisted.push((*id, index as u32 + 1));
 				}
 				if let Some(next) = ids.get(renamed) {
@@ -84,10 +92,13 @@ fn a_counter_staging_file_left_by_a_kill_is_never_read_as_the_counter() {
 	for staging in [b"" as &[u8], b"9", b"999999"] {
 		let (dir, ids) = mailbox();
 		let early = &ids[..2];
-		assert_eq!(resolve_uids(dir.path(), dir.path(), early), vec![1, 2]);
+		assert_eq!(
+			resolve_uids(dir.path(), dir.path(), early).expect("uids"),
+			vec![1, 2]
+		);
 		let tmp = state_tmp_file(dir.path(), StateFile::UidNext).expect("tmp");
 		std::fs::write(tmp, staging).expect("staging");
-		let all = resolve_uids(dir.path(), dir.path(), &ids);
+		let all = resolve_uids(dir.path(), dir.path(), &ids).expect("uids");
 		assert_eq!(
 			all,
 			vec![1, 2, 3, 4],

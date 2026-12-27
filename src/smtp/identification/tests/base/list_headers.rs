@@ -223,6 +223,9 @@ fn an_empty_reverse_path_writes_neither_feedback_id_nor_unsubscribe() {
 #[test]
 fn a_domain_outside_ascii_leaves_the_feedback_id_out_and_says_why() {
 	let mut message = submitted("alice@exämple.org", &["bob@elsewhere.example"], "");
+	// No From, so the domain is the sender's as it is written; a From domain
+	// is read in its ASCII form, which the field can hold.
+	message.data = b"Subject: hello\r\n\r\nbody\r\n".to_vec();
 	let events = run_with_capture(|| apply_to(&mut message, MailClass::Transactional, &policy()));
 	assert!(
 		values(&message, "feedback-id").is_empty(),

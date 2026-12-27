@@ -9,7 +9,11 @@
 //! addresses before the client is built and again after the host name is
 //! resolved.
 
+#[cfg(test)]
+use std::collections::VecDeque;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+#[cfg(test)]
+use std::sync::{Arc, Mutex};
 
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 
@@ -206,27 +210,72 @@ fn number(part: &str) -> Option<u64> {
 pub(crate) struct DestinationResolver {
 	/// Whether a private address is allowed.
 	pub(crate) allow_private: bool,
+	/// Test hook: the addresses each successive resolution is given, in place
+	/// of the system resolver's.
+	#[cfg(test)]
+	pub(crate) scripted: Option<Arc<Mutex<VecDeque<Vec<SocketAddr>>>>>,
+}
+
+impl DestinationResolver {
+	/// The addresses a test scripted for the next resolution, if it scripted any.
+	#[cfg(test)]
+	fn scripted_answer(&self) -> Option<Vec<SocketAddr>> {
+		self.scripted.as_ref().map(|answers| {
+			answers
+				.lock()
+				.expect("lock")
+				.pop_front()
+				.unwrap_or_default()
+		})
+	}
+
+	/// Without a test hook every resolution asks the system resolver.
+	#[cfg(not(test))]
+	fn scripted_answer(&self) -> Option<Vec<SocketAddr>> {
+		None
+	}
 }
 
 impl Resolve for DestinationResolver {
 	fn resolve(&self, name: Name) -> Resolving {
 		let allow_private = self.allow_private;
 		let host = name.as_str().to_string();
+		let scripted = self.scripted_answer();
 		Box::pin(async move {
-			let addresses: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
-				.await
-				.map_err(|error| Box::new(error) as BoxError)?
+			let found: Vec<SocketAddr> = match scripted {
+				Some(answer) => answer,
+				None => tokio::net::lookup_host((host.as_str(), 0))
+					.await
+					.map_err(|error| Box::new(error) as BoxError)?
+					.collect(),
+			};
+			let addresses: Vec<SocketAddr> = found
+				.into_iter()
 				.filter(|address| allow_private || !is_private(address.ip()))
 				.collect();
 			if addresses.is_empty() {
-				return Err(Box::new(std::io::Error::other(format!(
-					"{host} names no address a webhook may reach"
-				))) as BoxError);
+				return Err(Box::new(NoReachableAddress { host }) as BoxError);
 			}
 			Ok(Box::new(addresses.into_iter()) as Addrs)
 		})
 	}
 }
+
+/// The error a resolver hands back when every address of a host name is one
+/// the policy refuses. The client reports it as a connect failure, and the
+/// webhook tells it apart by this type: a refusal is not retried.
+#[derive(Debug)]
+pub(crate) struct NoReachableAddress {
+	host: String,
+}
+
+impl std::fmt::Display for NoReachableAddress {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		write!(f, "{} names no address a webhook may reach", self.host)
+	}
+}
+
+impl std::error::Error for NoReachableAddress {}
 
 /// The error a resolver hands back: a boxed standard error.
 type BoxError = Box<dyn std::error::Error + Send + Sync>;

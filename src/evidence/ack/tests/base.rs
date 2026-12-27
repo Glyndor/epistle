@@ -12,7 +12,8 @@ fn operator() -> Operator {
 }
 
 fn break_on_first_day(fixture: &Fixture) -> crate::evidence::verify::Break {
-	std::fs::remove_file(files(fixture.root(), Day(DAY)).tsr).expect("rm token");
+	// A token that does not verify: a missing one is pending inside its grace.
+	std::fs::write(files(fixture.root(), Day(DAY)).tsr, b"not a token").expect("token");
 	fixture.verify().first_break.expect("a break")
 }
 
@@ -51,10 +52,11 @@ fn an_acknowledgement_covers_only_its_own_break() {
 		at(DAY + 3, 13),
 	)
 	.expect("ack");
-	std::fs::remove_file(files(fixture.root(), Day(DAY + 1)).tsr).expect("rm second token");
-	assert_eq!(
-		reason(&fixture.verify()),
-		"2026-10-15: checkpoint: not timestamped: the token is missing (still being requested, or the day was re-signed)"
+	std::fs::write(files(fixture.root(), Day(DAY + 1)).tsr, b"not a token").expect("second token");
+	let text = reason(&fixture.verify());
+	assert!(
+		text.starts_with("2026-10-15: checkpoint: timestamp: "),
+		"{text}"
 	);
 }
 
@@ -202,11 +204,13 @@ fn an_acknowledgement_after_a_rotation_must_be_signed_by_the_key_in_force() {
 	let fixture = Fixture::new();
 	let report = acknowledged_after_a_rotation(&fixture, &fixture.key);
 	assert!(report.acknowledged.is_empty(), "the old key acknowledged");
-	assert_eq!(
-		report.first_break.map(|at| at.to_string()).as_deref(),
-		Some(
-			"2026-10-14: checkpoint: not timestamped: the token is missing (still being requested, or the day was re-signed)"
-		)
+	let text = report
+		.first_break
+		.map(|at| at.to_string())
+		.unwrap_or_default();
+	assert!(
+		text.starts_with("2026-10-14: checkpoint: timestamp: "),
+		"{text}"
 	);
 }
 

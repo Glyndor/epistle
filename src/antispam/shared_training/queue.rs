@@ -84,7 +84,7 @@ impl SharedTraining {
 		// for it has spent nothing.
 		let permit = self.sender.try_reserve().map_err(|_| Refusal::QueueFull)?;
 		let charge = self.budget.admit_charged(now, source, spam)?;
-		let reduced = scoring_text(data);
+		let reduced = crate::util::blocking::may_block(|| scoring_text(data));
 		if reduced.unread {
 			// Nothing to learn: the place and the share are given back.
 			self.budget.refund(charge);

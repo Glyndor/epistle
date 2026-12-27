@@ -166,11 +166,23 @@ fn test_posts_one_signed_test_event_and_reports_the_status() {
 		"webhook test passed; a `test` event was delivered\n"
 	);
 	let request = server.join().unwrap();
-	assert!(
-		request.ends_with(
+	// The body is the documented test event, led by its event_id.
+	let body = request.rsplit("\r\n\r\n").next().unwrap();
+	assert!(body.starts_with("{\"event_id\":"), "{request}");
+	let id = serde_json::from_str::<serde_json::Value>(body).unwrap()["event_id"]
+		.as_str()
+		.unwrap()
+		.to_string();
+	uuid::Uuid::parse_str(&id).expect("event_id is a UUID");
+	let rest = body
+		.split_once(",\"event\":")
+		.map(|(_, rest)| format!("{{\"event\":{rest}"));
+	assert_eq!(
+		rest.as_deref(),
+		Some(
 			"{\"event\":\"test\",\"message\":\"epistle webhook test: connectivity check, no mail activity\"}"
 		),
-		"the body must be exactly the documented test event: {request}"
+		"the rest of the body is the documented test event: {request}"
 	);
 	assert!(
 		request

@@ -142,6 +142,48 @@ pub(crate) async fn listing(
 	Ok(records)
 }
 
+/// The check of a provider that holds one zone: a listing of any other name
+/// is the zone not being there, so a search for the parent goes on instead
+/// of reading this zone's records as the other name's.
+pub(crate) fn own_zone(held: &str, zone: &str) -> Result<(), crate::dns::provider::ProviderError> {
+	if crate::dns::names::canonical_name(held) == crate::dns::names::canonical_name(zone) {
+		Ok(())
+	} else {
+		Err(crate::dns::provider::ProviderError::ZoneNotFound(
+			zone.to_string(),
+		))
+	}
+}
+
+/// The listing of a provider that holds one zone, `held`, for the name
+/// `zone`: `operation` lists the held zone, and any other name is refused
+/// by [`own_zone`] before it is run.
+pub(crate) fn own_listing<'a>(
+	held: &'a str,
+	zone: &str,
+	operation: impl std::future::Future<
+		Output = Result<Vec<crate::dns::provider::DnsRecord>, crate::dns::provider::ProviderError>,
+	> + Send
+	+ 'a,
+) -> std::pin::Pin<
+	Box<
+		dyn std::future::Future<
+				Output = Result<
+					Vec<crate::dns::provider::DnsRecord>,
+					crate::dns::provider::ProviderError,
+				>,
+			> + Send
+			+ 'a,
+	>,
+> {
+	let zone_name = zone.to_string();
+	let checked = own_zone(held, &zone_name);
+	Box::pin(listing(zone_name, async move {
+		checked?;
+		operation.await
+	}))
+}
+
 /// The HTTP client every provider uses: a connect timeout, a total timeout,
 /// and no redirects, so a provider (or whoever sits in front of it) cannot
 /// send the credential to another host or keep a command waiting.

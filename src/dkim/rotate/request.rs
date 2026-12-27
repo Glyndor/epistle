@@ -123,10 +123,10 @@ impl Rotator {
 	/// `auto_due`. A rotation just performed for a request makes the
 	/// scheduled tick pointless for this pass.
 	pub async fn cycle(&self, now: u64, auto_due: bool) -> Result<(), RotateError> {
-		if let Err(reason) = self.provider.refresh() {
-			tracing::warn!(%reason, "the DNS provider could not be built: DKIM rotation does nothing until it can");
-			return Ok(());
-		}
+		// A credential that can no longer be read, such as a file only root
+		// reads, does not stop the rotation: the provider built before keeps
+		// writing, and the reason is logged once.
+		self.provider.refresh_or_keep("DKIM rotation");
 		let performed = match self.serve_request(now).await {
 			Ok(performed) => performed,
 			Err(error) => {

@@ -43,6 +43,28 @@ pub(crate) fn cert_path(data_dir: &Path) -> PathBuf {
 pub(crate) fn key_path(data_dir: &Path) -> PathBuf {
 	pair_dir(data_dir).join("key.pem")
 }
+/// The directory the pair kept before the one in place lives in. Its two
+/// files are replaced together, by renaming a staging directory over it.
+fn previous_dir(data_dir: &Path) -> PathBuf {
+	pair_dir(data_dir).join("prev")
+}
+/// The certificate of the pair kept before the one in place was replaced.
+/// The server presents this pair when the one in place is not usable.
+pub(crate) fn previous_cert_path(data_dir: &Path) -> PathBuf {
+	previous_dir(data_dir).join("cert.pem")
+}
+/// The key of the pair kept before the one in place was replaced.
+pub(crate) fn previous_key_path(data_dir: &Path) -> PathBuf {
+	previous_dir(data_dir).join("key.pem")
+}
+/// Whether the pair kept before the one in place is a certificate an
+/// authority issued and that has not expired, so the server may present it.
+pub(crate) fn previous_pair_is_issued(data_dir: &Path) -> bool {
+	matches!(
+		certificate_state(&previous_cert_path(data_dir), &previous_key_path(data_dir)),
+		CertificateState::Issued(expires) if expires > now_secs()
+	)
+}
 
 /// Load the persisted account key, or generate and persist a new one.
 pub fn load_or_create_account_key(data_dir: &Path) -> Result<AccountKey, AcmeError> {
@@ -156,11 +178,11 @@ fn now_secs() -> u64 {
 /// Put an issued pair in place. The pair is judged first, as a TLS acceptor
 /// built from the bytes in memory: a chain the key does not belong to, or one
 /// that does not parse, is refused while the files on disk and the acceptor
-/// in use are still the previous good pair. Only then are the two files
-/// replaced, each through a temporary file and a rename, and the acceptor
-/// swapped. Without an acceptor (the certificates container serves nothing)
-/// the files are the whole result: the server that presents them picks them
-/// up from disk.
+/// in use are still the previous good pair. Only then is the pair in place
+/// kept as the previous pair, and the two files are replaced, each through a
+/// temporary file and a rename, and the acceptor swapped. Without an acceptor
+/// (the certificates container serves nothing) the files are the whole
+/// result: the server that presents them picks them up from disk.
 fn install(
 	data_dir: &Path,
 	chain: &str,
@@ -170,6 +192,7 @@ fn install(
 	let acceptor = crate::tls::acceptor_from_pem(chain.as_bytes(), key_pem.as_bytes())
 		.map_err(|e| AcmeError::Protocol(e.to_string()))?;
 	fs::create_dir_all(data_dir.join("acme")).map_err(|e| AcmeError::Transport(e.to_string()))?;
+	keep_previous(data_dir)?;
 	// The chain is public and keeps 0644; the key is a secret and keeps
 	// 0600. Both go through a unique staging file that is removed when
 	// the write fails, so a failed renewal leaves no copy of the key
@@ -182,6 +205,101 @@ fn install(
 		reloadable.reload(acceptor);
 	}
 	Ok(())
+}
+
+/// Copy the pair in place to the previous-pair directory before a new pair is
+/// written. Only a certificate an authority issued is kept: a placeholder
+/// nobody vouches for, or a pair that does not load, is not something to fall
+/// back to, and it would overwrite the last good pair kept there. The pair in
+/// place is left as it is, so a stop before the new pair is written leaves it
+/// in service.
+fn keep_previous(data_dir: &Path) -> Result<(), AcmeError> {
+	let (cert, key) = (cert_path(data_dir), key_path(data_dir));
+	if !matches!(certificate_state(&cert, &key), CertificateState::Issued(_)) {
+		return Ok(());
+	}
+	let cert_pem = fs::read(&cert).map_err(|e| AcmeError::Transport(e.to_string()))?;
+	let key_pem = fs::read(&key).map_err(|e| AcmeError::Transport(e.to_string()))?;
+	let staging = pair_dir(data_dir).join("prev.staging");
+	replace_previous(&staging, &previous_dir(data_dir), &cert_pem, &key_pem)
+		.and_then(|()| fs::File::open(pair_dir(data_dir))?.sync_all())
+		.map_err(|e| AcmeError::Transport(e.to_string()))
+}
+
+/// Write the pair into a new directory at `staging`, then put that directory
+/// in place of `previous`. The two files of the kept pair therefore change
+/// together: a stop leaves the pair kept before or the one just copied, never
+/// the certificate of one beside the key of the other. The pair kept before is
+/// moved aside to a backup first, so a failure of the swap puts it back. A
+/// failure removes the staging copy, so no copy of the key is left beside the
+/// pair.
+fn replace_previous(
+	staging: &Path,
+	previous: &Path,
+	cert_pem: &[u8],
+	key_pem: &[u8],
+) -> std::io::Result<()> {
+	let backup = previous.with_extension("old");
+	let result = settle_backup(previous, &backup)
+		.and_then(|()| remove_path_if_present(staging))
+		.and_then(|()| fs::create_dir(staging))
+		.and_then(|()| crate::storage::write_with_mode(&staging.join("cert.pem"), cert_pem, 0o644))
+		.and_then(|()| crate::storage::write_secret(&staging.join("key.pem"), key_pem))
+		.and_then(|()| put_in_place(staging, previous, &backup));
+	if result.is_err() {
+		let _ = remove_path_if_present(staging);
+	}
+	result
+}
+
+/// Put the staged directory at `staging` in place of `previous`. The kept
+/// pair is moved to `backup` first; when the staged directory cannot be put
+/// in its place, the kept pair is moved back, so a failure leaves it as it was.
+fn put_in_place(staging: &Path, previous: &Path, backup: &Path) -> std::io::Result<()> {
+	if exists(previous) {
+		fs::rename(previous, backup)?;
+	}
+	match fs::rename(staging, previous) {
+		Ok(()) => {
+			let _ = remove_path_if_present(backup);
+			Ok(())
+		}
+		Err(error) => {
+			if exists(backup) {
+				let _ = fs::rename(backup, previous);
+			}
+			Err(error)
+		}
+	}
+}
+
+/// Settle a backup a stop left behind: it is the kept pair when the kept pair
+/// is missing, and a copy that is no longer needed when it is there.
+fn settle_backup(previous: &Path, backup: &Path) -> std::io::Result<()> {
+	if !exists(backup) {
+		return Ok(());
+	}
+	if exists(previous) {
+		let _ = remove_path_if_present(backup);
+		Ok(())
+	} else {
+		fs::rename(backup, previous)
+	}
+}
+
+fn exists(path: &Path) -> bool {
+	fs::symlink_metadata(path).is_ok()
+}
+
+/// Remove what is at `path`, a directory with its files or a single file,
+/// when there is something there.
+fn remove_path_if_present(path: &Path) -> std::io::Result<()> {
+	match fs::symlink_metadata(path) {
+		Ok(metadata) if metadata.is_dir() => fs::remove_dir_all(path),
+		Ok(_) => fs::remove_file(path),
+		Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+		Err(error) => Err(error),
+	}
 }
 
 /// A DNS provider plus the mail hostname, used to refresh the DANE TLSA record

@@ -24,7 +24,8 @@ impl Server {
 		self: Arc<Self>,
 		listener: A,
 	) -> std::io::Result<()> {
-		let admission = Admission::new(self.max_connections, self.max_per_ip);
+		let admission =
+			Admission::new(self.max_connections, self.max_per_ip).with_loopback_reserve();
 		let mut accepting = crate::net::accept::Accepting::new(listener);
 		loop {
 			let (stream, peer) = match &self.drain {

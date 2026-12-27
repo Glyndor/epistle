@@ -158,6 +158,15 @@ impl Directory {
 		self
 	}
 
+	/// Give the directory strike locks of its own, with `max_waiting`
+	/// sign-ins allowed to queue on a stripe. Zero makes a held stripe
+	/// answer at once with the busy reply.
+	#[cfg(test)]
+	pub(crate) fn with_strike_waiting_limit(mut self, max_waiting: usize) -> Self {
+		self.strike_locks = super::strike_locks::StrikeLocks::with_waiting_limit(max_waiting);
+		self
+	}
+
 	/// Attach password hashes (account name → argon2id PHC string).
 	pub fn with_password_hashes(
 		mut self,

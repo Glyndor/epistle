@@ -9,6 +9,8 @@
 
 use std::collections::HashMap;
 
+use super::ast::Argument;
+
 /// The longest a variable's value may be, in octets (RFC 5229 section 4.1
 /// lets a server keep as little as 4000). A longer value is cut.
 pub(crate) const MAX_VAR_BYTES: usize = 4096;
@@ -68,6 +70,12 @@ pub(crate) struct Env {
 	truncated: bool,
 	/// A `:matches` key was over the length or wildcard caps.
 	pattern_over_caps: bool,
+	/// The script names or tags something the interpreter does not run.
+	unsupported: bool,
+	/// The script uses the variables extension (or sets a variable), so its
+	/// tests expand `${...}` in their arguments, as RFC 5229 section 3 says. A
+	/// script without it keeps the arguments of its tests literal.
+	expanding_tests: bool,
 }
 
 impl Env {
@@ -89,6 +97,29 @@ impl Env {
 	/// Whether a `:matches` key was over the caps in this run.
 	pub(super) fn pattern_over_caps(&self) -> bool {
 		self.pattern_over_caps
+	}
+
+	/// Note that the script names or tags something the interpreter does not
+	/// run.
+	pub(super) fn note_unsupported(&mut self) {
+		self.unsupported = true;
+	}
+
+	/// Whether the run has noted a test it does not run, or one it cannot
+	/// evaluate. Only `discard` and `reject` depend on it.
+	pub(super) fn has_unsupported(&self) -> bool {
+		self.unsupported
+	}
+
+	/// Whether a `discard` or a `reject` must be refused, because the run may be
+	/// wrong about the message: a `:matches` key was over the caps, or the
+	/// script holds a test the interpreter does not run or cannot evaluate. The
+	/// message is then kept, with no bounce. Nothing else depends on this:
+	/// `redirect`, `vacation` and `fileinto` run as they did before the caps and
+	/// the upload check (see `interp`), except that a `:matches` key over the caps
+	/// keeps the message too.
+	pub(super) fn unsure(&self) -> bool {
+		self.pattern_over_caps || self.unsupported
 	}
 
 	/// Whether any test looked at less than the whole message.
@@ -126,11 +157,14 @@ impl Env {
 	}
 
 	/// The value of the variable `name`, if set. A name made of digits is a
-	/// match variable.
+	/// match variable. Names are compared without letter case.
 	pub(super) fn get(&self, name: &str) -> Option<&str> {
 		match capture_index(name) {
 			Some(index) => self.captures.get(index).map(String::as_str),
-			None => self.vars.get(name).map(String::as_str),
+			None => self
+				.vars
+				.get(&name.to_ascii_lowercase())
+				.map(String::as_str),
 		}
 	}
 
@@ -151,8 +185,9 @@ impl Env {
 	/// would let what a message makes the store hold decide whether the rest of
 	/// the script does what it says.
 	pub(super) fn set(&mut self, name: &str, value: &str) {
+		let name = name.to_ascii_lowercase();
 		let value = cut(value, MAX_VAR_BYTES);
-		if let Some(index) = capture_index(name) {
+		if let Some(index) = capture_index(&name) {
 			if index > super::compare::MAX_WILDCARDS {
 				return self.abandon();
 			}
@@ -162,8 +197,8 @@ impl Env {
 			self.captures[index] = value.to_string();
 			return;
 		}
-		let old = self.vars.get(name).map_or(0, String::len);
-		let is_new = !self.vars.contains_key(name);
+		let old = self.vars.get(&name).map_or(0, String::len);
+		let is_new = !self.vars.contains_key(&name);
 		if name.len() > MAX_VAR_NAME
 			|| (is_new && self.vars.len() >= MAX_VARS)
 			|| self.var_bytes - old + value.len() > MAX_VARS_TOTAL_BYTES
@@ -171,7 +206,7 @@ impl Env {
 			return self.abandon();
 		}
 		self.var_bytes = self.var_bytes - old + value.len();
-		self.vars.insert(name.to_string(), value.to_string());
+		self.vars.insert(name, value.to_string());
 	}
 
 	/// The octets all variables hold.
@@ -190,6 +225,70 @@ impl Env {
 		let limit = input.len().max(MAX_VAR_BYTES);
 		let out = super::vars::expand(input, |name| self.get(name), limit);
 		self.charge(out.len() as u64);
+		out
+	}
+
+	/// Whether the tests of the run expand their arguments.
+	pub(super) fn uses_variables(&self) -> bool {
+		self.expanding_tests
+	}
+
+	/// Set whether the tests of the run expand their arguments.
+	pub(super) fn set_uses_variables(&mut self, on: bool) {
+		self.expanding_tests = on;
+	}
+
+	/// `input` expanded as [`Env::expand`] does, and whether it came out empty
+	/// only because a variable it names was never set.
+	fn expand_noting_unset(&mut self, input: &str) -> (String, bool) {
+		self.charge(input.len() as u64);
+		let limit = input.len().max(MAX_VAR_BYTES);
+		let unset = std::cell::Cell::new(false);
+		let out = super::vars::expand(
+			input,
+			|name| {
+				let value = self.get(name);
+				if value.is_none() {
+					unset.set(true);
+				}
+				value
+			},
+			limit,
+		);
+		self.charge(out.len() as u64);
+		let emptied = out.is_empty() && !input.is_empty() && unset.get();
+		(out, emptied)
+	}
+
+	/// The arguments of a test with their variables expanded. A string that was
+	/// not empty in the script and is empty now only because a variable it
+	/// names was never set makes the run unsure: a match on the empty key
+	/// would decide what the script does with a message it knows nothing of.
+	pub(super) fn expand_test_args(&mut self, args: &[Argument]) -> Vec<Argument> {
+		let mut emptied = false;
+		let mut out = Vec::with_capacity(args.len());
+		for arg in args {
+			out.push(match arg {
+				Argument::Str(text) => {
+					let (value, gone) = self.expand_noting_unset(text);
+					emptied |= gone;
+					Argument::Str(value)
+				}
+				Argument::StrList(list) => {
+					let mut items = Vec::with_capacity(list.len());
+					for text in list {
+						let (value, gone) = self.expand_noting_unset(text);
+						emptied |= gone;
+						items.push(value);
+					}
+					Argument::StrList(items)
+				}
+				other => other.clone(),
+			});
+		}
+		if emptied {
+			self.note_unsupported();
+		}
 		out
 	}
 }

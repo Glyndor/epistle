@@ -201,7 +201,7 @@ fn existing_accounts_and_domains_are_refused_unless_merged() {
 }
 
 #[test]
-fn an_account_the_store_refuses_becomes_a_note() {
+fn an_account_the_store_refuses_is_a_failure_that_names_it() {
 	let dir = tempfile::tempdir().expect("tempdir");
 	let config_file = epistle(dir.path(), "");
 	let (mut plan, _) = mox_plan(dir.path());
@@ -215,10 +215,81 @@ fn an_account_the_store_refuses_becomes_a_note() {
 	assert_eq!(outcome.accounts_added, ["bob"]);
 	assert!(
 		outcome
-			.notes
+			.failures
 			.iter()
 			.any(|n| n.starts_with("account alice was not created")),
-		"a note names the account the store refused"
+		"a failure names the account the store refused"
+	);
+	assert!(
+		outcome.accounts_added.iter().all(|name| name != "alice"),
+		"the refused account is not reported as added"
+	);
+}
+
+/// An imported account whose address an alias of the configuration holds is
+/// refused, and nothing is written for it.
+#[test]
+fn an_account_whose_address_a_configured_alias_holds_is_not_written() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let config_file = epistle(
+		dir.path(),
+		"[[alias]]\naddress = \"team@example.com\"\nmembers = [\"carol@example.com\"]\n",
+	);
+	let (mut plan, _) = mox_plan(dir.path());
+	single_domain(&mut plan);
+	plan.aliases.clear();
+	let bob = plan
+		.accounts
+		.iter_mut()
+		.find(|account| account.name == "bob")
+		.expect("bob");
+	bob.addresses = vec!["team@example.com".into()];
+	let prepared = prepare(&plan, &config_file, false).expect("prepare");
+	let outcome = apply(&plan, prepared, &Passwords::Reset).expect("apply");
+	assert_eq!(outcome.accounts_added, ["alice"]);
+	assert!(
+		outcome
+			.failures
+			.iter()
+			.any(|n| n.starts_with("account bob was not created")),
+		"{:?}",
+		outcome.failures
+	);
+	let config = Config::load(&config_file).expect("load");
+	let store = open_store(&config, &config.domains).expect("store");
+	assert!(
+		store.dynamic("bob").is_none(),
+		"bob was written beside the alias"
+	);
+}
+
+/// An alias this import adds holds its address against the accounts of the
+/// same import, as an alias that was already configured does.
+#[test]
+fn an_account_whose_address_an_alias_of_the_same_import_holds_is_not_written() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let config_file = epistle(dir.path(), "");
+	let (mut plan, _) = mox_plan(dir.path());
+	single_domain(&mut plan);
+	let bob = plan
+		.accounts
+		.iter_mut()
+		.find(|account| account.name == "bob")
+		.expect("bob");
+	bob.addresses = vec!["team@example.com".into()];
+	let prepared = prepare(&plan, &config_file, false).expect("prepare");
+	let outcome = apply(&plan, prepared, &Passwords::Reset).expect("apply");
+	assert!(
+		outcome
+			.aliases_added
+			.contains(&"team@example.com".to_string())
+	);
+	assert_eq!(outcome.accounts_added, ["alice"]);
+	let config = Config::load(&config_file).expect("load");
+	let store = open_store(&config, &config.domains).expect("store");
+	assert!(
+		store.dynamic("bob").is_none(),
+		"bob was written beside the alias"
 	);
 }
 
@@ -241,4 +312,37 @@ fn no_key_material_in_the_outcome_or_errors() {
 		.collect();
 	assert!(!shown.contains(&body[..40]));
 	assert!(!shown.contains("PRIVATE KEY"));
+}
+
+#[test]
+fn an_alias_member_with_a_unicode_domain_is_the_account_it_names() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let config_file = epistle(dir.path(), "");
+	let (mut plan, _) = mox_plan(dir.path());
+	for alias in &mut plan.aliases {
+		if alias.address == "team@example.com" {
+			alias.members.push("info@bücher.example".into());
+		}
+	}
+	let prepared = prepare(&plan, &config_file, false).expect("prepare");
+	let outcome = apply(&plan, prepared, &Passwords::Reset).expect("apply");
+	assert!(
+		outcome.notes.iter().all(|n| !n.contains("left out")),
+		"{:?}",
+		outcome.notes
+	);
+	let config = Config::load(&config_file).expect("load");
+	let team = config
+		.alias
+		.iter()
+		.find(|a| a.address == "team@example.com")
+		.expect("team");
+	assert_eq!(
+		team.members,
+		[
+			"alice@example.com",
+			"bob@example.com",
+			"info@xn--bcher-kva.example"
+		]
+	);
 }

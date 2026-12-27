@@ -38,13 +38,13 @@ fn punctuation_delimits_subject_tokens() {
 	.enumerate()
 	{
 		assert!(
-			pass.accepts(Some(subject), sender, recipient, 20_000),
+			pass.accepts_subject(Some(subject), sender, recipient, 20_000),
 			"punctuated token rejected in case {index}"
 		);
 	}
 	for subject in [format!("A{token}"), format!("{token}2")] {
 		assert!(
-			!pass.accepts(Some(&subject), sender, recipient, 20_000),
+			!pass.accepts_subject(Some(&subject), sender, recipient, 20_000),
 			"token embedded in base32 text accepted"
 		);
 	}

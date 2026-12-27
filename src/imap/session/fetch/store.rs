@@ -8,6 +8,7 @@ use super::super::mailbox::{Flag, Snapshot, render_flags};
 use super::super::mailboxes::select::flags_line_for;
 use super::super::state::State;
 use super::super::{Output, Session, StoreMode};
+use crate::imap::snapshot::{FLAG_SYNC_EACH_MAX, FlagUpdate};
 
 /// The flag set a STORE in `mode` with `flags` leaves on a message that
 /// carries `current`. Keywords match without regard to case, and the
@@ -201,6 +202,20 @@ impl Session {
 				}
 			}
 		}
+		// A command over more than FLAG_SYNC_EACH_MAX messages stages the flag
+		// sidecars of all of them and syncs the mailbox once.
+		let selected = (1..=total)
+			.filter(|&number| {
+				snapshot.by_sequence(number).is_some_and(|message| {
+					sequence.contains(if uid { message.uid } else { number }, maximum, &saved)
+				})
+			})
+			.count();
+		if selected > FLAG_SYNC_EACH_MAX && snapshot.begin_flag_batch().is_err() {
+			return Output::text(format!("{tag} NO [SERVERBUG] cannot store flags\r\n"));
+		}
+		// Set when a change fails: the loop stops, and the batch is still closed.
+		let mut failed = false;
 		let mut response = String::new();
 		let mut modified: Vec<u32> = Vec::new();
 		// One STORE teaches at most one command's worth of lessons.
@@ -219,24 +234,35 @@ impl Session {
 			if !sequence.contains(selector, maximum, &saved) {
 				continue;
 			}
-			// CONDSTORE UNCHANGEDSINCE: a concurrently-changed message is not
-			// updated; its UID is reported in the MODIFIED response code.
-			if unchanged_since.is_some_and(|since| message.modseq > since) {
-				modified.push(message.uid);
-				continue;
-			}
 			let message_uid = message.uid;
-			let updated = next_flags(mode, &message.flags, &flags);
-			// The flags before `store_flags` rewrites them, and the file a
-			// training job would name. The message itself is not read here.
+			// The flags before the change, and the file a training job would
+			// name. The message itself is not read here.
 			let previous_flags = message.flags.clone();
 			let Ok(message_path) = snapshot.message_path(message) else {
-				return Output::text(format!("{tag} NO [SERVERBUG] cannot store flags\r\n"));
+				failed = true;
+				break;
 			};
-			let stored = match snapshot.store_flags(sequence_number, updated) {
-				Ok(stored) => stored.to_vec(),
+			// The change applies to the flags on disk under the mailbox lock, so
+			// a flag another session set since the reload above is kept. The
+			// UNCHANGEDSINCE test is made under the same lock: a message another
+			// session changed meanwhile is not updated and its UID is reported in
+			// the MODIFIED response code.
+			let stored = match snapshot.update_flags(sequence_number, unchanged_since, |current| {
+				next_flags(mode, current, &flags)
+			}) {
+				Ok(FlagUpdate::Stored { .. }) => {
+					let Some(updated) = snapshot.by_sequence(sequence_number) else {
+						continue;
+					};
+					updated.flags.clone()
+				}
+				Ok(FlagUpdate::Modified) => {
+					modified.push(message_uid);
+					continue;
+				}
 				Err(_) => {
-					return Output::text(format!("{tag} NO [SERVERBUG] cannot store flags\r\n"));
+					failed = true;
+					break;
 				}
 			};
 			// A `$Junk` / `$NotJunk` change queues a training job. The
@@ -278,6 +304,14 @@ impl Session {
 					));
 				}
 			}
+		}
+		// The batch is closed on every way out of the loop: its sidecars are
+		// renamed into place, or the command fails.
+		// The batch's sync is disk work: it hands the runtime worker over, as
+		// COPY's sync does.
+		let closed = crate::util::blocking::may_block(|| snapshot.end_flag_batch());
+		if failed || closed.is_err() {
+			return Output::text(format!("{tag} NO [SERVERBUG] cannot store flags\r\n"));
 		}
 		// Compare the keyword set after `store_flags` against the
 		// pre-loop snapshot. Only the genuinely new keywords need

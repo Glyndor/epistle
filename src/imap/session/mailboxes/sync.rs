@@ -42,7 +42,7 @@ impl Session {
 			fresh.keep_flags_of(snapshot);
 		}
 		let response = changes(snapshot, &fresh, uidonly);
-		*snapshot = fresh;
+		**snapshot = fresh;
 		response
 	}
 }

@@ -1,15 +1,23 @@
-//! The `epistle backup` subcommand: build the entries, write the tar.gz and
-//! emit the warnings.
+//! The `epistle backup` subcommand: plan the files, dump the database, and
+//! write the tar.gz one file at a time, then emit the warnings.
 
-use std::io::Write;
+use std::fs::File;
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use super::collect::{collect_files, warn_externally_referenced};
-use super::db_dump::{self, DATABASE_SQL_NAME, collect_dump_with};
-use super::{keys_note, tar_gz};
+use flate2::Compression;
+use flate2::write::GzEncoder;
+
+use super::HeldSignals;
+use super::collect::{Plan, plan_files, warn_externally_referenced};
+use super::db_dump::{self, DATABASE_SQL_NAME, DUMP_ROOM, collect_dump_file_with};
+use super::keys_note;
+use super::restore_stage::Staged;
+use super::tar_format::{Writer, member_len, recorded_size};
 use crate::cli::term::live::{Steps, quiet};
 use crate::config::Config;
+use crate::util::fs_walk::rooted;
 
 /// Run the `backup` subcommand. Builds the entries, writes the tar.gz, emits
 /// warnings. A configured database whose dump cannot be taken is a hard
@@ -36,13 +44,24 @@ pub(in crate::cli) fn run_with(
 ) -> ExitCode {
 	// A rotation in progress changes the stores and keeps its new secrets on
 	// disk; the backup waits for it rather than catching it half way. The
-	// lock lives in the rotation's directory, which only a rotation creates:
-	// a backup writes nothing into the data directory. A rotation that starts
+	// lock lives in the rotation's directory, which only a rotation creates.
+	// A backup writes nothing into the data directory except its dump file, and
+	// that file goes into the staging folder only when the parent cannot be
+	// written. A rotation that starts
 	// for the first time during a backup is not waited for, and its secrets
 	// stay out of the archive all the same (`collect::archived_from_rotation`).
+	// The journal of a run is kept until its report is written, and a backup
+	// taken while it is there would restore steps whose secrets it lacks, so a
+	// backup also refuses while a journal is in the directory.
 	let _rotation = if config.data_dir.join("rotate").is_dir() {
 		match crate::cli::rotate::lock(&config.data_dir) {
-			Ok(Some(lock)) => Some(lock),
+			Ok(Some(lock)) if !crate::cli::rotate::journal_pending(&config.data_dir) => Some(lock),
+			Ok(Some(_)) => {
+				crate::cli::style::error(
+					"a rotation was cut short and has not been finished; run `epistle rotate --all` to finish it, then back up",
+				);
+				return ExitCode::FAILURE;
+			}
 			Ok(None) => {
 				crate::cli::style::error(
 					"an `epistle rotate` is running on this server; back up once it has finished",
@@ -57,10 +76,15 @@ pub(in crate::cli) fn run_with(
 	} else {
 		None
 	};
+	// A stop signal is held until the dump file is gone: the file is removed
+	// when `dump` is dropped, which happens before this guard does, and the
+	// signal is then raised again. A signal that comes during the backup stops
+	// it at the next safe point, so the file does not outlive the run.
+	let _held = HeldSignals::hold();
 	let mut steps = Steps::start(&["files", "database", "archive"], false);
 	steps.begin("files");
-	let mut entries = match collect_files(&config.data_dir) {
-		Ok(entries) => entries,
+	let plan = match plan_files(&config.data_dir) {
+		Ok(plan) => plan,
 		Err(error) => {
 			steps.fail();
 			crate::cli::style::error(format_args!("reading data dir: {error}"));
@@ -68,39 +92,132 @@ pub(in crate::cli) fn run_with(
 		}
 	};
 	steps.done();
+	let mut dump = None;
 	if let Some(db) = &config.database {
 		steps.begin("database");
-		let dump = match collect_dump_with(db, &config.data_dir, resolver) {
-			Ok(dump) => dump,
+		match collect_dump_file_with(db, &config.data_dir, resolver, DUMP_ROOM) {
+			Ok(staged) => dump = Some(staged),
 			Err(error) => {
 				steps.fail();
 				crate::cli::style::error(format_args!("database dump: {error}"));
 				return ExitCode::FAILURE;
 			}
-		};
-		entries.push((DATABASE_SQL_NAME.to_string(), 0o644, dump));
+		}
 		steps.done();
 	}
 	steps.begin("archive");
-	let archive = match tar_gz(&entries) {
-		Ok(archive) => archive,
+	// The size the archive records is the size of the tar as it is written. A
+	// file that is longer when it is read than when it was listed is cut to
+	// its listed size, so the record is never too small.
+	let members: u64 = plan
+		.files
+		.iter()
+		.map(|file| member_len(&file.name, file.len))
+		.sum::<u64>()
+		+ dump
+			.as_ref()
+			.map_or(0, |staged| member_len(DATABASE_SQL_NAME, staged.len));
+	let recorded = recorded_size(members);
+	let counts = match quiet(|| write_archive_with_dump(out, &plan, dump.as_ref(), recorded)) {
+		Ok(counts) => counts,
 		Err(error) => {
 			steps.fail();
 			crate::cli::style::error(format_args!("building archive: {error}"));
 			return ExitCode::FAILURE;
 		}
 	};
-	if quiet(|| out.write_all(&archive).and_then(|()| out.flush())).is_err() {
-		return ExitCode::FAILURE;
-	}
 	steps.done();
-	warn_externally_referenced(config, &entries.len(), warnings);
+	if counts.vanished > 0 {
+		let noun = if counts.vanished == 1 {
+			"file vanished"
+		} else {
+			"files vanished"
+		};
+		crate::cli::style::warn_to(
+			warnings,
+			format_args!(
+				"{} {noun} while the backup ran and {} not in this archive",
+				counts.vanished,
+				if counts.vanished == 1 { "is" } else { "are" }
+			),
+		);
+	}
+	warn_externally_referenced(config, &counts.written, warnings);
 	keys_note::after_backup(&config.data_dir, warnings);
-	let summary = format!("backed up {} files for this instance", entries.len());
+	let summary = format!("backed up {} files for this instance", counts.written);
 	if steps.is_live() {
 		steps.conclude(true, &summary);
 	} else {
 		eprintln!("{summary}");
 	}
 	ExitCode::SUCCESS
+}
+
+/// What an archive holds, and what was left out of it.
+pub(super) struct Counts {
+	/// Members written, the database dump included.
+	written: usize,
+	/// Files listed for the archive that were gone by the time they were read.
+	vanished: usize,
+}
+
+/// Write the archive to `out` with the database dump read from its file as the
+/// archive reaches it, so the dump is never held in memory.
+fn write_archive_with_dump(
+	out: &mut impl Write,
+	plan: &Plan,
+	dump: Option<&Staged>,
+	recorded: u64,
+) -> std::io::Result<Counts> {
+	let mut file = dump
+		.map(|staged| File::open(&staged.path).map(|file| (file, staged.len)))
+		.transpose()?;
+	write_archive(
+		out,
+		plan,
+		file.as_mut()
+			.map(|(file, len)| (file as &mut dyn Read, *len)),
+		recorded,
+	)
+}
+
+/// Write the archive to `out`: each planned file is opened when its turn
+/// comes and copied in, and the database dump follows the files. The dump is
+/// read from `dump`, which holds its reader and the number of bytes it has.
+pub(super) fn write_archive(
+	out: &mut impl Write,
+	plan: &Plan,
+	dump: Option<(&mut dyn Read, u64)>,
+	recorded: u64,
+) -> std::io::Result<Counts> {
+	let mut writer = Writer::new(GzEncoder::new(out, Compression::default()), Some(recorded))?;
+	let mut counts = Counts {
+		written: 0,
+		vanished: plan.vanished,
+	};
+	for file in &plan.files {
+		let mut handle = match rooted::open(&plan.root, &file.path) {
+			Ok(handle) => handle,
+			Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+				counts.vanished += 1;
+				continue;
+			}
+			// A name that is not one plain UTF-8 name is left out, with a
+			// warning, instead of failing the whole backup.
+			Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {
+				crate::util::fs_walk::warn_skipped(&file.path);
+				continue;
+			}
+			Err(error) => return Err(error),
+		};
+		let len = handle.metadata()?.len().min(file.len);
+		writer.member(&file.name, file.mode, len, &mut handle)?;
+		counts.written += 1;
+	}
+	if let Some((mut source, len)) = dump {
+		writer.member(DATABASE_SQL_NAME, 0o644, len, &mut source)?;
+		counts.written += 1;
+	}
+	writer.finish()?.finish()?;
+	Ok(counts)
 }

@@ -13,3 +13,4 @@ pub(super) mod limits;
 pub(super) mod limits_aggregate;
 pub(super) mod limits_race;
 pub(super) mod queue_owner;
+pub(super) mod storage_members;

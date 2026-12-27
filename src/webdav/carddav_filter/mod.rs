@@ -22,12 +22,17 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 
 use super::caldav_filter::{
-	TextMatch, TooMuchWork, comparison_charge, folded_needle, text_hits_with, text_match,
+	MAX_FILTER_PROPERTIES, TextMatch, TooMuchWork, comparison_charge, folded_needle,
+	text_hits_with, text_match,
 };
 use super::caldav_filter_xml::{Element, elements, local_names, tag_attr};
 
 /// A card is one person: it holds far fewer lines than a calendar.
 pub const MAX_CARD_PROPERTIES: usize = 20_000;
+
+/// The most `text-match` elements a filter may name, in all of its prop-filters
+/// together. A filter over the limit is refused with `supported-filter`.
+pub const MAX_FILTER_TEXT_MATCHES: usize = 64;
 
 /// How a list of tests combines.
 #[derive(Debug, Default, PartialEq, Eq, Clone, Copy)]
@@ -96,11 +101,18 @@ pub fn parse(body: &str) -> Result<AddressbookQueryFilter, Unsupported> {
 	{
 		return Err(Unsupported);
 	}
-	let prop_filters = elements(filter.inner, "prop-filter")
+	let prop_filters: Vec<PropFilter> = elements(filter.inner, "prop-filter")
 		.ok_or(Unsupported)?
 		.iter()
 		.map(prop_filter)
 		.collect::<Result<_, _>>()?;
+	let text_matches: usize = prop_filters
+		.iter()
+		.map(|prop| prop.text_matches.len())
+		.sum();
+	if prop_filters.len() > MAX_FILTER_PROPERTIES || text_matches > MAX_FILTER_TEXT_MATCHES {
+		return Err(Unsupported);
+	}
 	Ok(AddressbookQueryFilter {
 		test: test_of(filter)?,
 		prop_filters,
@@ -181,6 +193,10 @@ fn prop_filter_matches(
 	properties: &[(String, String)],
 	left: &mut usize,
 ) -> Result<bool, TooMuchWork> {
+	// The filter reads every property of the card, whatever its name.
+	*left = left
+		.checked_sub(properties.len())
+		.ok_or(TooMuchWork::Budget)?;
 	let values: Vec<&str> = properties
 		.iter()
 		.filter(|(name, _)| *name == filter.name)

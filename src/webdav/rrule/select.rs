@@ -131,6 +131,17 @@ fn period(rule: &Rule, dtstart: i64, k: i64) -> (i64, Vec<i64>) {
 		}
 		Freq::Yearly => {
 			let year = year0.saturating_add(k.saturating_mul(interval));
+			if rule.by_month.is_empty() && rule.by_month_day.is_empty() && !rule.by_day.is_empty() {
+				// RFC 5545 §3.3.10: without BYMONTH, BYDAY counts within the
+				// year, so an ordinal is the nth such weekday of the year.
+				let first = days_from_civil(year, 1, 1);
+				let len = days_from_civil(year.saturating_add(1), 1, 1) - first;
+				let days: Vec<i64> = (0..len)
+					.filter(|offset| matches_by_day(&rule.by_day, first + *offset, *offset, len))
+					.map(|offset| first + offset)
+					.collect();
+				return (first, days);
+			}
 			let months: Vec<i64> = if !rule.by_month.is_empty() {
 				rule.by_month.iter().map(|&m| i64::from(m)).collect()
 			} else if rule.by_month_day.is_empty() && rule.by_day.is_empty() {
@@ -149,6 +160,40 @@ fn period(rule: &Rule, dtstart: i64, k: i64) -> (i64, Vec<i64>) {
 	}
 }
 
+/// The steps one month takes to select its days, as [`month_days`] runs: each
+/// of the up to 31 days is checked against every `BYDAY` entry, and the
+/// `BYMONTHDAY` entries are read against the days and the selected ones. Each
+/// entry and each day is paid for at 32 steps, which bounds both.
+fn month_cost(rule: &Rule) -> usize {
+	32 * (1 + rule.by_day.len() + rule.by_month_day.len())
+}
+
+/// The months a yearly period selects days in: the months its `BYMONTH` list
+/// names, else all twelve when it carries a `BYMONTHDAY` or `BYDAY` list, else
+/// the month of `DTSTART` alone.
+fn yearly_months(rule: &Rule) -> usize {
+	if !rule.by_month.is_empty() {
+		rule.by_month.len()
+	} else if rule.by_month_day.is_empty() && rule.by_day.is_empty() {
+		1
+	} else {
+		12
+	}
+}
+
+/// What one period costs, counted as the work of [`period`] runs: a day reads
+/// each of its lists once; a week checks each of its weekdays against the
+/// `BYMONTH` list; a month reads its `BYMONTH` list and selects its days once;
+/// a year selects the days of each of its months.
+fn period_cost(rule: &Rule) -> usize {
+	match rule.freq {
+		Freq::Daily => 1 + rule.by_day.len() + rule.by_month_day.len() + rule.by_month.len(),
+		Freq::Weekly => 1 + rule.by_day.len().max(1) * (1 + rule.by_month.len()),
+		Freq::Monthly => 1 + rule.by_month.len() + month_cost(rule),
+		Freq::Yearly => 1 + yearly_months(rule) * month_cost(rule),
+	}
+}
+
 pub(super) fn expand(
 	dtstart: i64,
 	rule: &Rule,
@@ -162,13 +207,14 @@ pub(super) fn expand(
 	} else {
 		i64::from(first_index(dtstart, rule.freq, rule.interval, window_start))
 	};
+	let cost = period_cost(rule);
 	let mut out = Vec::new();
 	let mut seen = 0u64;
 	for k in walked_from.. {
-		if *left == 0 {
+		let Some(rest) = left.checked_sub(cost) else {
 			return (out, true);
-		}
-		*left -= 1;
+		};
+		*left = rest;
 		let (period_start, days) = period(rule, dtstart, k);
 		if period_start.saturating_mul(DAY) >= window_end
 			|| rule

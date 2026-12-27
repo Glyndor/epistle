@@ -107,6 +107,22 @@ fn write_atomic_cleans_its_staging_file_when_the_rename_fails() {
 }
 
 #[test]
+fn write_atomic_keeps_the_old_file_when_its_staged_content_cannot_be_synced() {
+	let l = layout();
+	let file = l.root.join("state");
+	write_atomic(&l.root, &file, b"one").expect("create");
+	crate::util::fs_walk::rooted_write::FAIL_SYNC.with(|refuse| refuse.set(true));
+	let result = write_atomic(&l.root, &file, b"two");
+	crate::util::fs_walk::rooted_write::FAIL_SYNC.with(|refuse| refuse.set(false));
+	assert!(
+		result.is_err(),
+		"a write that was not synced is not reported"
+	);
+	assert_eq!(std::fs::read(&file).expect("read"), b"one");
+	assert_eq!(entries(&l.root), vec!["state"]);
+}
+
+#[test]
 fn create_if_absent_writes_once_owner_only_and_leaves_no_staging_file() {
 	use std::os::unix::fs::PermissionsExt;
 	let l = layout();
@@ -221,6 +237,34 @@ fn open_read_and_append_refuse_a_link_and_a_directory_out_of_the_root() {
 		std::fs::read(l.outside.join("note")).expect("read"),
 		b"reached"
 	);
+}
+
+#[test]
+fn open_read_append_and_lock_refuse_a_link_and_a_directory_at_the_last_name() {
+	let l = layout();
+	let victim = l.outside.join("victim");
+	std::fs::write(&victim, "kept").expect("write");
+	symlink(&victim, l.root.join("linked")).expect("symlink");
+	std::fs::create_dir(l.root.join("dir")).expect("mkdir");
+	for name in ["linked", "dir"] {
+		let path = l.root.join(name);
+		assert_eq!(
+			kind(open_read(&l.root, &path)),
+			ErrorKind::InvalidInput,
+			"{name}"
+		);
+		assert_eq!(
+			kind(open_append(&l.root, &path)),
+			ErrorKind::InvalidInput,
+			"{name}"
+		);
+		assert_eq!(
+			kind(open_lock(&l.root, &path)),
+			ErrorKind::InvalidInput,
+			"{name}"
+		);
+	}
+	assert_eq!(std::fs::read_to_string(&victim).expect("read"), "kept");
 }
 
 #[test]

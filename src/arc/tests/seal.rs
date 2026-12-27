@@ -4,7 +4,7 @@ use super::super::chain::{ChainValidation, Instance};
 use super::super::seal::{SealParams, build, verify};
 use super::super::signature::parse_seal;
 use super::key::{ed25519_record, rsa_key_pair, rsa_record};
-use crate::dkim::signature::Algorithm;
+use crate::dkim::signature::{Algorithm, strip_b};
 use crate::dkim::{Canon, DkimOutcome, canon};
 use crate::spf::{DnsFailure, DnsLookup};
 use base64::Engine;
@@ -93,29 +93,11 @@ fn seal_input(aar: &str, ams: &str, seal_value: &str) -> String {
 	));
 	input.push_str(&canon::header(Canon::Relaxed, "ARC-Message-Signature", ams));
 	input.push_str(
-		canon::header(Canon::Relaxed, "ARC-Seal", &without_signature(seal_value))
+		canon::header(Canon::Relaxed, "ARC-Seal", &strip_b(seal_value))
 			.strip_suffix("\r\n")
 			.expect("canonical CRLF"),
 	);
 	input
-}
-
-/// The header value with the `b=` tag emptied, the way the verifier strips
-/// it before hashing.
-fn without_signature(value: &str) -> String {
-	value
-		.split(';')
-		.map(|tag| {
-			let trimmed = tag.trim_start();
-			if trimmed.starts_with("b=") {
-				let prefix = tag.len() - trimmed.len();
-				format!("{}b=", &tag[..prefix])
-			} else {
-				tag.to_string()
-			}
-		})
-		.collect::<Vec<_>>()
-		.join(";")
 }
 
 /// An ARC-Seal that declares `a=rsa-sha256` and carries an RSA signature

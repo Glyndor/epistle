@@ -3,6 +3,7 @@
 
 use super::base::{TOKEN, request_with_body, test_state};
 use super::router;
+use crate::test_support::mailbox::stored_messages;
 use axum::http::StatusCode;
 
 /// Sanitization must remove controls before RFC 2047 encoding so decoding
@@ -26,18 +27,14 @@ async fn jmap_email_set_sanitises_header_injection_in_non_ascii_subject() {
 	let (status, _body) =
 		request_with_body(&app, "POST", "/jmap/api", Some(TOKEN.as_str()), Some(req)).await;
 	assert_eq!(status, StatusCode::OK);
-	let find_message = |dir: &std::path::Path| -> Option<Vec<u8>> {
-		let entries = std::fs::read_dir(dir).ok()?;
-		for entry in entries.flatten() {
-			if let Ok(bytes) = std::fs::read(entry.path()) {
-				return Some(bytes);
-			}
-		}
-		None
-	};
-	let raw = find_message(&dir.path().join("accounts").join("alice").join("cur"))
-		.or_else(|| find_message(&dir.path().join("accounts").join("alice").join("new")))
+	let cur = dir.path().join("accounts").join("alice").join("cur");
+	let new = dir.path().join("accounts").join("alice").join("new");
+	let stored = stored_messages(&cur)
+		.into_iter()
+		.chain(stored_messages(&new))
+		.next()
 		.expect("stored message");
+	let raw = std::fs::read(stored).expect("read stored message");
 	let text = String::from_utf8_lossy(&raw);
 	for line in text.lines() {
 		assert!(
@@ -145,18 +142,14 @@ async fn jmap_email_set_round_trips_non_ascii_subject() {
 		.to_string();
 	// Pull the stored message back. Append goes to `INBOX/cur` after
 	// delivery (delivery moves it from `new`).
-	let find_message = |dir: &std::path::Path| -> Option<Vec<u8>> {
-		let entries = std::fs::read_dir(dir).ok()?;
-		for entry in entries.flatten() {
-			if let Ok(bytes) = std::fs::read(entry.path()) {
-				return Some(bytes);
-			}
-		}
-		None
-	};
-	let raw = find_message(&dir.path().join("accounts").join("alice").join("cur"))
-		.or_else(|| find_message(&dir.path().join("accounts").join("alice").join("new")))
+	let cur = dir.path().join("accounts").join("alice").join("cur");
+	let new = dir.path().join("accounts").join("alice").join("new");
+	let stored = stored_messages(&cur)
+		.into_iter()
+		.chain(stored_messages(&new))
+		.next()
 		.expect("stored message");
+	let raw = std::fs::read(stored).expect("read stored message");
 	let text = String::from_utf8_lossy(&raw);
 	let subject_line = text
 		.lines()

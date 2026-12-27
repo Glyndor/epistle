@@ -169,6 +169,12 @@ impl<B: Backend> Session<B> {
 		self.account_id = self.backend.held_id(account);
 	}
 
+	/// Whether the session has sent an empty SASL challenge and waits for the
+	/// client's response, which may come as a literal.
+	pub fn awaits_sasl_response(&self) -> bool {
+		self.pending_plain
+	}
+
 	/// Set the client peer IP for ban-store enforcement. Called by the
 	/// network layer after `accept()`; `None` for in-memory tests.
 	pub fn set_peer_ip(&mut self, ip: Option<std::net::IpAddr>) {

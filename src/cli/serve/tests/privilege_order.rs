@@ -12,6 +12,8 @@ const SERVE: &str = include_str!("../mod.rs");
 const LISTENERS: &str = include_str!("../listeners.rs");
 const WEBDAV: &str = include_str!("../webdav.rs");
 const TASKS: &str = include_str!("../tasks/mod.rs");
+const API_LISTENER: &str = include_str!("../api_listener.rs");
+const BACKGROUND: &str = include_str!("../background.rs");
 
 #[test]
 fn serve_spawns_nothing_before_it_drops_the_privileges() {
@@ -42,4 +44,74 @@ fn the_helpers_that_build_a_listener_return_the_future_and_do_not_spawn_it() {
 			"{name} spawns a listener task: it has to return the future and let serve spawn it after the drop"
 		);
 	}
+}
+
+#[test]
+fn the_files_the_start_writes_are_made_after_the_drop() {
+	let drop_at = SERVE
+		.find("drop_privileges(")
+		.expect("serve drops the privileges");
+	for call in ["prepare_data_dir(", "spawn_threads_upgrade("] {
+		let at = SERVE
+			.find(call)
+			.unwrap_or_else(|| panic!("serve calls {call}"));
+		assert!(
+			at > drop_at,
+			"{call} runs before drop_privileges: the files it writes would belong to root"
+		);
+	}
+	assert_eq!(
+		API_LISTENER.matches("threads::upgrade").count(),
+		1,
+		"the threads pass is started by its helper alone, which serve calls after the drop"
+	);
+}
+
+#[test]
+fn no_pass_that_writes_under_the_data_directory_starts_before_the_drop() {
+	let drop_at = SERVE
+		.find("drop_privileges(")
+		.expect("serve drops the privileges");
+	for call in [
+		"fill_ids::run(",
+		".spawn(crate::directory_store::reload_status::POLL_INTERVAL)",
+		"background::spawn(",
+	] {
+		let at = SERVE
+			.find(call)
+			.unwrap_or_else(|| panic!("serve calls {call}"));
+		assert!(at > drop_at, "{call} runs before drop_privileges");
+	}
+	assert!(
+		!API_LISTENER.contains("spawn_remote_blob_upkeep"),
+		"the API state is built before the drop: the upkeep of the ledgers cannot start there"
+	);
+	assert!(BACKGROUND.contains("tasks::spawn_remote_blob_upkeep("));
+}
+
+/// The `[dns]` credential of the DKIM rotations may be a file only root can
+/// read: it is read before the drop, as the other secrets are.
+#[test]
+fn the_rotations_are_made_before_the_drop() {
+	let drop_at = SERVE
+		.find("drop_privileges(")
+		.expect("serve drops the privileges");
+	let made = SERVE
+		.find("tasks::prepare_rotations(")
+		.expect("serve makes the rotations");
+	assert!(made < drop_at, "the credential is read after the drop");
+}
+/// The identity of the service user is taken while the configuration is
+/// loaded, before the runtime and its threads exist, and no child process is
+/// started before the drop.
+#[test]
+fn the_service_identity_is_taken_before_any_thread_and_no_child_starts_before_the_drop() {
+	let run = include_str!("../run.rs");
+	assert!(run.contains("load_in_two_steps(path"));
+	assert!(run.contains("privdrop::identity::enter("));
+	let drop_at = SERVE
+		.find("drop_privileges(")
+		.expect("serve drops the privileges");
+	let child = SERVE.find("check_drift(").expect("the clock is checked");
+	assert!(child > drop_at, "timedatectl would run as root");
 }

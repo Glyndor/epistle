@@ -86,9 +86,6 @@ impl DnsProvider for GodaddyProvider {
 		}))
 	}
 	fn list(&self, zone: &str) -> ListOp<'_> {
-		let zone_name = zone.to_string();
-		Box::pin(crate::dns::providers::listing(zone_name, async move {
-			self.list_inner().await
-		}))
+		crate::dns::providers::own_listing(&self.zone, zone, self.list_inner())
 	}
 }

@@ -6,7 +6,8 @@
 //!
 //! The two passes are separate on purpose: a partition that records another
 //! account's identifier is not this account's to clear, while the shared pool
-//! is keyed by the name of the account and is.
+//! is keyed by the name of the account and is. Keys an older release wrote
+//! lead with the bucket name, and are removed under that name too.
 
 use std::sync::Arc;
 
@@ -29,18 +30,25 @@ impl S3Backend {
 			// Keys come back from the listing as the store holds them, decoded;
 			// a key sent in a request is the encoded form, as `key` builds it.
 			let prefix = format!("accounts/{}/", account.as_str());
-			let mut removed = 0u64;
-			let partition = Self::list_keys(&inner, |key| key.starts_with(&prefix)).await?;
+			let legacy_prefix = Self::legacy_key(&inner, &prefix);
+			let partition = Self::list_keys(&inner, |key| {
+				key.starts_with(&prefix) || key.starts_with(&legacy_prefix)
+			})
+			.await?;
+			// A blob that exists under both names is counted once.
+			let mut payloads = std::collections::BTreeSet::new();
 			for key in &partition {
-				let name = key.strip_prefix(&prefix).unwrap_or(key);
-				let encoded = name.split('/').map(urlencode).collect::<Vec<_>>().join("/");
-				let sent = format!("accounts/{}/{encoded}", urlencode(account.as_str()));
-				Self::delete_key(inner.clone(), sent).await?;
+				let name = key
+					.strip_prefix(&prefix)
+					.or_else(|| key.strip_prefix(&legacy_prefix))
+					.unwrap_or(key.as_str());
+				let encoded = key.split('/').map(urlencode).collect::<Vec<_>>().join("/");
+				Self::delete_key(inner.clone(), encoded).await?;
 				if is_payload(name) {
-					removed += 1;
+					payloads.insert(name.to_string());
 				}
 			}
-			Ok(removed)
+			Ok(payloads.len() as u64)
 		})
 	}
 
@@ -50,19 +58,20 @@ impl S3Backend {
 	pub(super) fn purge_shared(inner: Arc<Inner>, account: BlobAccount) -> BoxFuture<'static, u64> {
 		Box::pin(async move {
 			let mut removed = 0u64;
-			// The shared pool: bare ids at the root. Each `.owner` is read, and
-			// the blob goes only when it names this account.
-			let owners = Self::list_keys(&inner, |key| shared_stem(key).is_some()).await?;
+			// The shared pool: bare ids at the root, and the ones an older release
+			// wrote under the bucket name. Each `.owner` is read, and the blob goes
+			// only when it names this account.
+			let owners = Self::list_keys(&inner, |key| shared_stem(&inner, key).is_some()).await?;
 			for key in owners {
-				let Some(id) = shared_stem(&key) else {
+				let Some((prefix, id)) = shared_stem(&inner, &key) else {
 					continue;
 				};
-				let recorded = Self::get_key(inner.clone(), Self::shared_key(id, ".owner")).await?;
+				let recorded = Self::get_key(inner.clone(), format!("{prefix}{id}.owner")).await?;
 				if recorded.as_deref() != Some(account.as_str().as_bytes()) {
 					continue;
 				}
 				for suffix in SUFFIXES {
-					Self::delete_key(inner.clone(), Self::shared_key(id, suffix)).await?;
+					Self::delete_key(inner.clone(), format!("{prefix}{id}{suffix}")).await?;
 				}
 				removed += 1;
 			}
@@ -71,12 +80,22 @@ impl S3Backend {
 	}
 }
 
-/// The id of a shared `<id>.owner` key: no `/`, a UUID before the suffix.
-fn shared_stem(key: &str) -> Option<Uuid> {
-	if key.contains('/') {
+/// The id of a shared `<id>.owner` key, as it is spelled, and the prefix it is stored under:
+/// nothing, or `<bucket>/` for a key an older release wrote. A key of any
+/// other shape, a partition's included, is not a shared key.
+fn shared_stem(inner: &Inner, key: &str) -> Option<(String, String)> {
+	let legacy = S3Backend::legacy_key(inner, "");
+	let (prefix, name) = match key.strip_prefix(&legacy) {
+		Some(name) => (legacy, name),
+		None => (String::new(), key),
+	};
+	if name.contains('/') {
 		return None;
 	}
-	Uuid::parse_str(key.strip_suffix(".owner")?).ok()
+	let stem = name.strip_suffix(".owner")?;
+	Uuid::parse_str(stem).ok()?;
+	// The stem is kept as the bucket spells it: the objects are named by it.
+	Some((prefix, stem.to_string()))
 }
 
 /// Whether the object `name` of a partition is a payload, not a sidecar and

@@ -318,3 +318,106 @@ async fn macro_expansion_error_in_mechanism_is_permerror() {
 	.await;
 	assert_eq!(result, SpfOutcome::PermError);
 }
+
+#[tokio::test]
+async fn exists_expands_its_macros_before_the_lookup() {
+	let mut dns = dns_with(&[("example.org", "v=spf1 exists:%{i}._spf.example.org -all")]);
+	dns.addresses
+		.insert("192.0.2.7._spf.example.org".into(), vec![v4("127.0.0.2")]);
+	let result = check_host(
+		&dns,
+		ip("192.0.2.7"),
+		"example.org",
+		"user@example.org",
+		"example.org",
+	)
+	.await;
+	assert_eq!(result, SpfOutcome::Pass);
+}
+
+#[tokio::test]
+async fn exists_takes_macro_letters_in_either_case() {
+	let mut dns = dns_with(&[("example.org", "v=spf1 exists:%{I}._SPF.Example.ORG -all")]);
+	dns.addresses
+		.insert("192.0.2.7._spf.example.org".into(), vec![v4("127.0.0.2")]);
+	let result = check_host(
+		&dns,
+		ip("192.0.2.7"),
+		"example.org",
+		"user@example.org",
+		"example.org",
+	)
+	.await;
+	assert_eq!(result, SpfOutcome::Pass);
+}
+
+#[tokio::test]
+async fn exists_looks_up_an_expansion_longer_than_253_octets_without_its_leftmost_labels() {
+	let label = "a".repeat(63);
+	let domain = format!("{label}.{label}.{label}.{label}");
+	let mut dns = dns_with(&[(domain.as_str(), "v=spf1 exists:%{d} -all")]);
+	dns.addresses
+		.insert(format!("{label}.{label}.{label}"), vec![v4("127.0.0.2")]);
+	let result = check_host(
+		&dns,
+		ip("192.0.2.7"),
+		&domain,
+		"user@example.org",
+		"example.org",
+	)
+	.await;
+	assert_eq!(result, SpfOutcome::Pass);
+}
+
+/// The `%{p}` macro expands to `unknown`, since no name is validated for the
+/// client: the lookup goes to `unknown.example.org`, not to a permerror.
+#[tokio::test]
+async fn exists_with_the_p_macro_looks_up_unknown() {
+	let mut dns = dns_with(&[("example.org", "v=spf1 exists:%{p}.example.org -all")]);
+	dns.addresses
+		.insert("unknown.example.org".into(), vec![ip("127.0.0.2")]);
+	let result = check_host(
+		&dns,
+		ip("192.0.2.7"),
+		"example.org",
+		"user@example.org",
+		"example.org",
+	)
+	.await;
+	assert_eq!(result, SpfOutcome::Pass);
+}
+
+/// A domain-spec is compared without case: the names it expands to are
+/// looked up in lowercase, whichever case the record wrote them in.
+#[tokio::test]
+async fn an_include_written_in_capitals_finds_its_record() {
+	let dns = dns_with(&[
+		("example.org", "v=spf1 include:_SPF.Example.ORG -all"),
+		("_spf.example.org", "v=spf1 ip4:192.0.2.0/24 -all"),
+	]);
+	let result = check_host(
+		&dns,
+		ip("192.0.2.7"),
+		"example.org",
+		"user@example.org",
+		"example.org",
+	)
+	.await;
+	assert_eq!(result, SpfOutcome::Pass);
+}
+
+#[tokio::test]
+async fn an_a_mechanism_written_in_capitals_finds_its_address() {
+	let mut dns = dns_with(&[("example.org", "v=spf1 a:MAIL.Example.ORG -all")]);
+	dns.addresses
+		.insert("mail.example.org".into(), vec![ip("192.0.2.50")]);
+	let result = check_host(
+		&dns,
+		ip("192.0.2.50"),
+		"example.org",
+		"user@example.org",
+		"example.org",
+	)
+	.await;
+	assert_eq!(result, SpfOutcome::Pass);
+}

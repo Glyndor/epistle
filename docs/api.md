@@ -471,7 +471,7 @@ The codes the API itself sends:
 | `message_too_large` | 413 | The built message is over the size limit of the server, or of the sending account (`[[limit_scope]] max_message_size`) |
 | `scan_too_large` | 413 | Too large for the content scan, and the server lets nothing pass unscanned. Retrying cannot help |
 | `virus_detected`, `attachment_refused`, `too_many_header_fields`, `marketing_refused` | 422 | Refused for its content; sending it again unchanged is refused again. Nothing was sent |
-| `rate_limited` | 429 | The authentication limit above, or a sending limit (next section). Always with `Retry-After` in seconds |
+| `rate_limited` | 429 | The authentication limit above, a sending limit (next section), or a password write the server has no place to hash for (see the password row of the accounts table). Always with `Retry-After` in seconds |
 | `internal` | 500 | The server failed. The message never carries details |
 | `scan_unavailable`, `evidence_unavailable` | 503 | Nothing was sent; retrying later works |
 | `unavailable` | 503 | Something the server needs cannot be reached now, such as the system resolver behind `/api/v1/dns/verify` |
@@ -679,7 +679,11 @@ mailboxes and cannot be taken back (an operator can still remove the queue
 entry). The id is a UUID and is not a secret: the answer depends on who asks,
 not on knowing it. The same cancel is `EmailSubmission/set` with
 `undoStatus: "canceled"` over JMAP and `epistle queue undo cancel ID` for the
-operator.
+operator. A cancel that takes the message back writes `send.cancelled` on
+`epistle::api::audit`, whether it came over `DELETE /api/v1/send/{id}` or over
+JMAP, with the id of the message, the account that sent it, the label of the key
+that asked (never the key) and the client address; the recipients and the
+subject are never in it. A refused cancel writes nothing.
 
 ### Class and evidence
 
@@ -831,12 +835,20 @@ global one. `?tenant=NAME` selects a tenant's list (`GET` and `DELETE`, not both
 account it can act for; the global list needs an unconfined key.
 Pages end when `next_cursor` is absent.
 
+Each `POST` that succeeds writes one `suppression.added` line on
+`epistle::api::audit`. A `DELETE` writes `suppression.removed` only when it takes
+the address off a list the request names; one for an address on none of them
+writes no line. Each line has the address as the pseudonym the logs use, the
+list it changed (`server`, `tenant:<name>` or `account:<pseudonym>`), the label
+of the key that asked and the client address.
+
 ## Live updates
 
-`GET /api/v1/events` (scope `read`) is a `text/event-stream` for dashboards
-that would otherwise poll. It carries notifications, not data: each event
-names a topic that changed and nothing more, so the client fetches the detail
-from the route it already uses and every authorization check stays where it is.
+`GET /api/v1/events` (scope `manage:read`, which the legacy `read` includes)
+is a `text/event-stream` for dashboards that would otherwise poll. It carries
+notifications, not data: each event names a topic that changed and nothing
+more, so the client fetches the detail from the route it already uses and
+every authorization check stays where it is.
 
 ```sh
 curl -sN -H "Authorization: Bearer $KEY" "$API/api/v1/events"
@@ -940,10 +952,10 @@ curl -s -X DELETE -H "Authorization: Bearer $KEY" "$API/api/v1/accounts/ana?queu
 | `DELETE /api/v1/aliases/{alias}` | Remove an address alias; scope `alias` |
 | `GET`, `POST /api/v1/bans`, `DELETE /api/v1/bans/{subject}`, `GET`, `POST /api/v1/bans/allow`, `DELETE /api/v1/bans/allow/{cidr}` | The bans in force, banning, lifting, and the allow list; scope `ban`. See [Bans](#bans) |
 | `GET`, `POST /api/v1/keys`, `DELETE /api/v1/keys/{label}` | List, make and revoke API keys, never reaching further than the key that asks; scope `key`. See [API keys](#api-keys) |
-| `GET`, `POST /api/v1/accounts` | List (not paged), create. A duplicate name or address is `400 invalid_input`, and so is a name that still has data on disk from an account that no longer exists (mailbox, blobs, correspondents, suppression list, app passwords, bound API keys): the message names what is left, and `epistle account purge-trace` clears it. Each listed account carries an optional `id`, its internal identifier (a UUID); it is left out for an account that has none yet (an account of the SQL or LDAP directory gets one when a load of the directory first lists it), and no request takes it |
+| `GET`, `POST /api/v1/accounts` | List (not paged), create. A duplicate name or address is `400 invalid_input`, and so is a name that still has data on disk from an account that no longer exists (mailbox, blobs, correspondents, suppression list, app passwords, bound API keys): the message names what is left, and `epistle account purge-trace` clears it. Each listed account carries an optional `id`, its internal identifier (a UUID); it is left out for an account that has none yet (an account of the SQL or LDAP directory gets one when a load of the directory first lists it), and no request takes it. A creation writes `account.created` on `epistle::api::audit`, then `account.password_reset` for the password the account is born with, with the account and the client address; the password and its hash are never in it |
 | `DELETE /api/v1/accounts/{name}` | Removes the account and its data. Only accounts made through the API; one declared in the configuration file is `404 no such dynamic account`. A suspended account is removed only by a key that is not confined (see [Suspending an account](#suspending-an-account)). The removal runs to its end even if the client goes away. A removal that finishes writes `account.removed` on `epistle::api::audit`. One that stops after it began to clear the account, because a step failed or the server dropped the task, writes `account.removal_incomplete` instead: the account may still exist, and running the removal again takes it over. |
-| `PUT /api/v1/accounts/{name}/password` | New password. The change writes `account.password_reset` on `epistle::api::audit`, with the account and the client address; the password and its hash are never in it |
-| `PUT /api/v1/accounts/{name}/display_name` | `{"display_name": "..."}`; empty clears it. On an administrator account, or a suspended one, only a key that is not confined is admitted (`403` otherwise) |
+| `PUT /api/v1/accounts/{name}/password` | New password. The change writes `account.password_reset` on `epistle::api::audit`, with the account and the client address; the password and its hash are never in it. The hashes run at once, half the cores and at least one, with as many more waiting for a place; past them the answer is `429 rate_limited` with `Retry-After: 1` and nothing is changed. The same holds for `POST /api/v1/accounts` and the SCIM writes of a password |
+| `PUT /api/v1/accounts/{name}/display_name` | `{"display_name": "..."}`; empty clears it. On an administrator account, or a suspended one, only a key that is not confined is admitted (`403` otherwise). Each change writes `account.display_name_changed` on `epistle::api::audit`, with the account and the client address |
 | `PUT`, `DELETE /api/v1/accounts/{name}/quota` | Set the storage quota (`{"quota":"10G"}`; `none` for the default) or clear it, as `epistle account quota` does; `manage:write`, and only for a key confined to no account and no domain. See [Account quota](#account-quota) |
 | `POST /api/v1/accounts/{name}/disable`, `POST .../enable` | Suspend an account, or resume it, as `epistle account disable` and `enable` do; `manage:write`. Resuming is for a key that is not confined. Suspending an administrator account is for a key that is not confined too (`403` otherwise). See [Suspending an account](#suspending-an-account) |
 | `POST`, `DELETE /api/v1/accounts/{name}/totp` | Enrol a fresh secret (returned once, effective at once) or turn two-factor off. On an administrator account, or a suspended one, only a key that is not confined is admitted (`403` otherwise) |
@@ -951,7 +963,7 @@ curl -s -X DELETE -H "Authorization: Bearer $KEY" "$API/api/v1/accounts/ana?queu
 | `GET`, `POST /api/v1/accounts/{name}/masked` | Masked addresses; create answers `201`. On an administrator account only a key that is not confined is admitted (`403` otherwise) |
 | `PATCH`, `DELETE /api/v1/accounts/{name}/masked/{address}` | Enable or disable, remove. On an administrator account only a key that is not confined is admitted (`403` otherwise) |
 | `POST /api/v1/accounts/{name}/addresses`, `DELETE .../addresses/{address}` | Give an account another address (`201`) or take one off, as `epistle account address` does; `manage:write`. See [Account addresses](#account-addresses) |
-| `GET /api/v1/accounts/{name}/archive`, `POST .../archive/{id}/restore` | Expunged messages kept by `deleted_retention_days`, and put one back. On an administrator account only a key that is not confined restores (`403` otherwise) |
+| `GET /api/v1/accounts/{name}/archive`, `POST .../archive/{id}/restore` | Expunged messages kept by `deleted_retention_days`, and put one back. On an administrator account only a key that is not confined restores (`403` otherwise). A restore writes `account.archive_restored` on `epistle::api::audit`, with the account and the client address |
 | `POST /api/v1/auth/verify` | Check a login and password; `{"valid": bool, "admin": bool}`. Scope `write` |
 
 Reading and writing the `Created`, `Removed` and other bodies is in the
@@ -1403,10 +1415,26 @@ fields of the message in order, each as `{"name": "X-Epistle-Alias", "value": "
 uno@example.org"}` (the value keeps the space after the colon). Read every
 `X-Epistle-Alias` field, not only the first.
 
+A message is split into at most 10 000 MIME parts for `bodyStructure`, the body
+lists and the preview. Past that, the rest of the message is one
+`application/octet-stream` part whose `partId` downloads its raw octets, so
+every octet stays reachable. When the cut falls inside a multipart after some
+of its parts, those parts stay listed and the rest follows them as that leaf,
+under the multipart's index. IMAP `BODYSTRUCTURE` and section numbers use the
+same cut, but they do not list the rest of a multipart cut after some of its
+parts.
+
+`Email/get` builds the MIME structure only when `properties` is absent or names
+one of `bodyStructure`, `bodyValues`, `textBody`, `htmlBody`, `attachments`,
+`hasAttachment` or `preview`. A request that names none of them gets the email
+without those properties, and the message is not split for it.
+
 ## Webhooks
 
 The server posts events to the URL in `[webhook]` (`epistle webhook set URL
---secret-stdin`), one JSON object per request with the event name in `event`:
+--secret-stdin`), one JSON object per request. The object starts with
+`event_id`, a UUID that each event has once and that every retry of it keeps,
+and carries the event name in `event`:
 
 | `event` | When | Fields besides `event` |
 |---|---|---|
@@ -1424,7 +1452,7 @@ returned. The name of the event for a permanent failure is `delivery_failed`;
 there is no `bounced` event.
 
 ```json
-{"event":"delivered","spool_id":"01a15026-ff4b-7411-a7e9-9292a7662720","recipient":"customer@example.net","message_id":"<01a15026-ff4a-76d9-bbea-732452399a76@example.org>","remote":"mx.example.net","extra":{"order":"A-1042"}}
+{"event_id":"0194a5f0-7c00-7000-8000-000000000000","event":"delivered","spool_id":"01a15026-ff4b-7411-a7e9-9292a7662720","recipient":"customer@example.net","message_id":"<01a15026-ff4a-76d9-bbea-732452399a76@example.org>","remote":"mx.example.net","extra":{"order":"A-1042"}}
 ```
 
 **Verify the signature.** With a `secret`, the request carries
@@ -1440,21 +1468,59 @@ The command prints `SHA2-256(stdin)= <hex>` or just `<hex>`, depending on the
 OpenSSL version; compare the hex part with what follows `sha256=` in the header.
 
 The only other headers are `Content-Type: application/json`. There is no
-timestamp, event id or nonce, so a replay is yours to detect: the pair
-`event` and `spool_id` with `recipient` identifies a delivery event.
+timestamp or nonce, so a replay is yours to detect: a replay carries the
+`event_id` of the event it repeats.
 
 **Per tenant.** A tenant with a `[tenant.webhook]` receives the events of its
 domains, signed with its own secret, and no other tenant's; every other domain
 uses `[webhook]`. See [a webhook per
 tenant](configuration.md#a-webhook-per-tenant-tenantwebhook).
 
-**Delivery.** Each event is posted once, with a 15 second timeout and no
-retry. A redirect is not followed and counts as a failure. Any other answer,
-a `500` included, counts as sent, and a failure to connect is logged and
-dropped. Events are posted concurrently, so their order is not the order of
-the mail. Treat webhooks as a hint and the delivery log as the record: if you
-need every outcome, read `/api/v1/deliveries` as well. `epistle webhook test`
-posts a `test` event and reports the status the endpoint answered.
+**Delivery.** Each attempt has a 15 second timeout, and only a `2xx` answer
+counts as sent. A failure to connect, a `408`, a `429` or a `5xx` is tried
+again: the retries wait about 5, 30 and 120 seconds, so an event gets at most
+four attempts, and the last one comes about two and a half minutes after the
+first. Every other answer counts as a failure at once, `401` and `404`
+included, and so does a redirect, which is not followed. A timeout is not
+retried, since the receiver may already have the event. The `Retry-After`
+header is not read.
+
+A `408`, a `429` or a `5xx` can come from a receiver that has already handled
+the event and then failed to answer, so the same body may be delivered more
+than once. Every attempt posts the same bytes, so the `event_id` is the same on
+each of them and a retry carries no marker of its own. A receiver records each
+`event_id` together with its own change, and ignores an event whose
+`event_id` it has seen. Two events, even two for the same mail and recipient,
+have two different `event_id`s.
+
+An endpoint that refuses private destinations, the default, opens a new
+connection for every attempt, so each delivery also pays for a TCP and TLS
+handshake. Each attempt resolves the host name again, and an address the
+destination policy refuses ends the event, so an endpoint that moves to a
+private address stops receiving. An endpoint with `allow_private_webhooks =
+true` reuses kept connections, so a retry over one does not resolve the host
+name again.
+
+`epistle queue remove` posts its `canceled` events from a command that exits
+once they are sent: at most eight are in flight at a time, and the command
+waits for them for 60 seconds at most. Each of them gets a single attempt: a
+failure is logged at warn and counted, and it is not retried. An event still
+unsent when the 60 seconds end is logged at warn with how many there were, and
+counted as a failure.
+
+Each attempt signs the same body, so a retry carries the same signature. The
+signature has no timestamp, and the body is the same bytes each time.
+
+At most 64 events per endpoint wait for a retry at once. An event that finds
+none of those 64 slots free is dropped after its first attempt, logged and
+counted as a failure. The waiting retries are held in memory: a restart or a
+shutdown drops them, and they are not sent again.
+
+Events are posted concurrently, so their order is not the order of the mail.
+Treat webhooks as a hint and the delivery log as the record: if you need every
+outcome, read `/api/v1/deliveries` as well. `epistle webhook test` posts a
+`test` event once, without retries, and reports the status the endpoint
+answered.
 
 ## JMAP
 
@@ -1470,6 +1536,15 @@ key does not cover answers a `forbidden` method error inside a `200`.
   `PushSubscription/get`, `set`; `VacationResponse/get`, `set`;
   `SieveScript/get`, `query`, `set`, `validate`. Anything else is
   `unknownMethod`.
+- `threadId` names a saved [thread](configuration.md#threads). A message
+  joins a thread only through a reference and the same base subject, as
+  RFC 8621 section 3 recommends. `Thread/get`
+  lists the emails of a thread, oldest first; `Email/query` with
+  `collapseThreads` keeps the first email of each thread and reports
+  `canCalculateChanges: false`; `totalThreads` and `unreadThreads` of a
+  mailbox count threads. When a thread cannot be saved, the call answers
+  `serverUnavailable` (as a method error, or in `notCreated`) and `Email/set`
+  create and `Email/copy` store nothing.
 - `EmailSubmission/set` checks and charges the sending rate limit of every
   tenant that owns the envelope `mailFrom`, the `From` address or an address in
   a `Sender` field, as `POST /api/v1/send` does for its three addresses.
@@ -1487,6 +1562,44 @@ key does not cover answers a `forbidden` method error inside a `200`.
   `forbidden`, to turn a reply on or to store or activate a script that
   redirects, replies or rejects: those would send for the account. Mail
   already in the account's mailbox and every read are untouched.
+- `Email/set` and `Mailbox/set` compare `ifInState` with the state they report
+  as `oldState`, and `EmailSubmission/set` and `PushSubscription/set` with
+  `"0"`, their constant state. A call that names another state answers
+  `stateMismatch` and changes nothing; a number is `invalidArguments`, and
+  `null` is no condition. The `Email` and
+  `Mailbox` states are one position in the account's change journal, so a
+  change of either kind moves both: an `Email/set` that names a state read
+  before a mailbox was created, renamed, moved or destroyed (by IMAP or by
+  `Mailbox/set`) answers `stateMismatch`, and a `Mailbox/set` that names a state
+  read before a delivery does too. A client that gets `stateMismatch` reads the
+  state again and retries. The `/set` calls of an account, and the `Email/copy`
+  calls into or out of it, run one at a time in this process, from the check to
+  the last change; a call that does not get its turn within 30 seconds answers
+  `serverFail` and changes nothing. A change made by IMAP or by a delivery
+  between the check and the write is not waited for.
+- `Email/copy` checks `ifFromInState` against the state of the source account
+  and `ifInState` against the state of the destination, with the same rules: a
+  stale state answers `stateMismatch` and copies nothing, a number is
+  `invalidArguments`, and `null` is no condition. With
+  `onSuccessDestroyOriginal: true` the originals of the copies that were made
+  are destroyed, and `destroyFromIfInState` is checked against the state of the
+  source in the same way, before anything is copied; the answer then also
+  carries `destroyed`, the ids of the originals that were destroyed, and
+  `notDestroyed`, a map from the id of an original to its error.
+  The call holds the turns of both accounts, taken in the order of their names,
+  so two copies that cross each other both run, and a copy into the account it
+  comes from takes one turn. A `fromAccountId` the key does not reach takes no
+  turn: that call is refused at once, without waiting on the account.
+- `SieveScript/set` writes one line on `epistle::api::audit` for each script it
+  creates, changes or destroys (`sieve.script_changed`, with the id of the
+  script and the `action`), and `VacationResponse/set` one when it writes the
+  automatic reply (`vacation.changed`). Each line names the account, the label
+  of the key that asked (never the key) and the client address; neither the
+  text of a script or of a reply nor an address is in it. A refused call writes
+  none. The other JMAP methods change the caller's own mail, which IMAP changes
+  do not audit either, so they write no line, except the cancel of a held send
+  (`EmailSubmission/set`), which writes its line as described under the send
+  delay.
 - `accountId` is the identifier of the account (a UUID), the same one
   `epistle account show` prints. The Session, every method response, the
   `changed` map of a `StateChange` and the upload response show it, and so do
@@ -1555,8 +1668,11 @@ A credential change leaves the same trace as the management route that makes
 it: a password SCIM sets writes `account.password_reset` on
 `epistle::api::audit`, with the account, the label of the key that asked and
 the client address, and an account it suspends or enables again writes
-`account.disabled` or `account.enabled`, with the same fields. A `DELETE`
-writes the lines of the management route's removal, with the client address.
+`account.disabled` or `account.enabled`, with the same fields. An account a
+`POST` creates writes `account.created`, then `account.password_reset` for the
+password it is born with, as the management route does.
+A `DELETE` writes the lines of the management route's removal, with the client
+address.
 The lines are written by the task that made the change, so a client that drops
 the connection after the write still leaves them. A request that changed
 nothing — a `PATCH` that asks for the `active` flag the account
@@ -1598,13 +1714,19 @@ with `refresh_token` and an optional narrower `scope` (a wider one is
 and a new refresh token, and the one presented is retired. Presenting a retired
 token again, or one of an account that was disabled, locked, removed or had its
 password changed or reset since the grant, is `400 invalid_grant`, and for a
-retired token the whole family issued from that grant is revoked too. Without
+retired token the whole family issued from that grant is deleted too, and its access tokens are revoked with it. Without
 the setting the grant type is `400 unsupported_grant_type`, as before.
 
 `POST /oauth/revoke` takes `token` as form or JSON. Possession permits revoking
 that token's signed identifier for JMAP; given a refresh token it revokes the
-whole family it belongs to. Invalid, expired and already revoked
-tokens get the same empty `200`. Revocations persist in `oauth_revocations.json`
+whole family it belongs to, and the access tokens that family gave that have
+not expired yet with it. A family holds at most 64 live access tokens: a refresh
+that would make a 65th is refused with `invalid_grant`, so every one of them is
+revoked. The access tokens given before this version are not among them and stay
+valid until they expire. When the revocation of
+a refresh token cannot be recorded the answer is `503` and its family is kept,
+so the same request works once `oauth_revocations.json` can be written.
+Invalid, expired and already revoked tokens get the same empty `200`. Revocations persist in `oauth_revocations.json`
 under the data directory, containing identifier hashes and expiries, and survive
 restart. Expired entries are pruned on revocation. A write failure gives `503`;
 unreadable or corrupt revocations fail closed during OAuth authentication.
@@ -1644,7 +1766,7 @@ tokens of IMAP and SMTP (OAUTHBEARER and XOAUTH2) are the same.
 | `404` on `/api/v1/deliveries` | The delivery log is off (`delivery_log_days = 0`) |
 | `401` or `404` on `/oauth/*` | No `[oauth] signing_key`: `401` without a bearer, `404` with a valid one |
 | `404 no such dynamic account` | The account is declared in the configuration file; the API manages only API-made accounts |
-| The webhook never arrives | The server posts once with a 15 second timeout and does not retry, and a `[webhook]` with `enabled = false` posts nothing |
+| The webhook never arrives | An answer of `401` or `404` is final and is not retried; a failure to connect or a `5xx` is retried, and a `[webhook]` with `enabled = false` posts nothing |
 | Mail accepted (`200`) but never delivered | Look at `/api/v1/deliveries` for `deferred` or `failed` with the remote reply |
 
 ## Limits
@@ -1657,11 +1779,12 @@ tokens of IMAP and SMTP (OAUTHBEARER and XOAUTH2) are the same.
 | Custom headers | 32; `extra` 10 keys |
 | One header value | 1000 bytes |
 | Request head | About 64 KiB (a larger one is `431`; the cut is not exact); 30 seconds to send it |
+| Answer | A connection the client does not take an octet from for 30 seconds is cut; past the first 1 MiB of an answer the client has to take 10 KiB a second; see [Answers on the plain-HTTP listeners](limits.md#answers-on-the-plain-http-listeners) |
 | Page size | 1 to 100 (`limit`), default 50 |
 | Failed authentications | 20 per client address per 60 seconds |
 | Authenticated request rate | No limit of its own; sending has its own limits |
 | JMAP | See [JMAP](#jmap) |
-| Webhook | 15 seconds, one try |
+| Webhook | 15 seconds per attempt; at most four attempts per event, and 64 waiting retries per endpoint |
 | Event streams (`/api/v1/events`) | 4 per key and 64 per server by default, one hour each; see [Live updates](#live-updates) |
 | Open connections | Not limited by the HTTP layer |
 

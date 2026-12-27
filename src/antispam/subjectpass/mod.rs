@@ -63,6 +63,18 @@ pub const TOKEN_PREFIX: &str = "EP-";
 /// The token alphabet, matching [`crate::queue::srs`].
 const BASE32: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
+/// The most of a Subject, in raw bytes, that is decoded. It bounds the work
+/// on a long Subject; the tokens are read from the first
+/// [`SUBJECT_SCAN_BYTES`] of what it decodes to.
+const SUBJECT_INPUT_BYTES: usize = 1024 * 1024;
+
+/// The most of the decoded Subject, in bytes, that is read for tokens.
+const SUBJECT_SCAN_BYTES: usize = 4096;
+
+/// The most occurrences of [`TOKEN_PREFIX`] in one Subject that are checked,
+/// counting only those whose surroundings are a token boundary.
+const MAX_CANDIDATES: usize = 8;
+
 /// Number of base32 characters of the HMAC that form the on-wire token.
 /// 12 chars × 5 bits/char = 60 bits, plenty for replay resistance inside
 /// the two-day window.
@@ -89,9 +101,62 @@ fn base32_encode(bytes: &[u8]) -> String {
 	out
 }
 
+/// The lower bound of the band SubjectPass challenges when no LLM decides.
+const DEFAULT_LOW: f64 = 0.35;
+
+/// The upper bound of the band SubjectPass challenges when no LLM decides.
+const DEFAULT_HIGH: f64 = 0.65;
+
+#[cfg(test)]
+thread_local! {
+	/// Token signatures made on this thread, read by the work tests.
+	static ISSUED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+	/// Subject scans made on this thread, read by the work tests.
+	static SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Token signatures made on this thread since the last call, and the count reset.
+#[cfg(test)]
+pub(crate) fn take_issued() -> usize {
+	ISSUED.with(|issued| issued.replace(0))
+}
+
+/// Subject scans made on this thread since the last call, and the count reset.
+#[cfg(test)]
+pub(crate) fn take_scans() -> usize {
+	SCANS.with(|scans| scans.replace(0))
+}
+
+/// The text of a Subject that tokens are read from: its RFC 2047 encoded
+/// words are decoded, the first 4 KiB of the result are kept,
+/// and they are uppercased. The decoding is the costly part, so a message is
+/// scanned once and the scan serves every one of its recipients. An absent
+/// Subject scans to nothing.
+pub fn scan_text(subject: Option<&str>) -> String {
+	#[cfg(test)]
+	SCANS.with(|scans| scans.set(scans.get() + 1));
+	let Some(subject) = subject else {
+		return String::new();
+	};
+	// RFC 2047 decode first, so an accent in the original Subject: does not
+	// push a token-prefixed word into the next encoded-word, and a word that
+	// crosses the scan bound in its raw form is read whole. A malformed
+	// encoded-word is left as is by the decoder, so a plain `EP-...` token is
+	// still found. Only the first `SUBJECT_INPUT_BYTES` of the raw Subject are
+	// decoded, and then only the first `SUBJECT_SCAN_BYTES` of the result.
+	let raw = &subject[..subject.floor_char_boundary(SUBJECT_INPUT_BYTES)];
+	let decoded = crate::util::encoded_word::decode(raw);
+	let decoded = &decoded[..decoded.floor_char_boundary(SUBJECT_SCAN_BYTES)];
+	decoded.to_ascii_uppercase()
+}
+
 /// The signed-token store for SubjectPass.
 pub struct SubjectPass {
 	key: hmac::Key,
+	/// Inclusive lower bound of the band that is challenged without an LLM.
+	low: f64,
+	/// Inclusive upper bound of the band that is challenged without an LLM.
+	high: f64,
 }
 
 impl SubjectPass {
@@ -109,7 +174,22 @@ impl SubjectPass {
 	pub fn with_key(key: [u8; 32]) -> Self {
 		SubjectPass {
 			key: hmac::Key::new(hmac::HMAC_SHA256, &key),
+			low: DEFAULT_LOW,
+			high: DEFAULT_HIGH,
 		}
+	}
+
+	/// Set the band that is challenged when no LLM decides: the scores from
+	/// `low` to `high`, both inclusive.
+	pub fn with_band(mut self, low: f64, high: f64) -> Self {
+		self.low = low;
+		self.high = high;
+		self
+	}
+
+	/// Whether `score` lies in the band this instance challenges.
+	pub fn is_uncertain(&self, score: f64) -> bool {
+		score >= self.low && score <= self.high
 	}
 
 	/// Mint a token for `sender` (envelope MAIL FROM) addressing
@@ -117,6 +197,8 @@ impl SubjectPass {
 	/// seconds / 86400). Returns `EP-<12 chars>`; `lowercase sender|lowercase
 	/// recipient|day-stamp` is the HMAC payload.
 	pub fn issue(&self, sender: &str, recipient: &str, day: u64) -> String {
+		#[cfg(test)]
+		ISSUED.with(|issued| issued.set(issued.get() + 1));
 		let payload = format!(
 			"{}|{}|{}",
 			sender.to_ascii_lowercase(),
@@ -142,42 +224,39 @@ impl SubjectPass {
 		if token.len() != TOKEN_CHARS {
 			return false;
 		}
-		let token_bytes = token.as_bytes();
-		let yesterday = day.wrapping_sub(1);
-		// Compare against both stamps in constant time. Always evaluate both
-		// candidates so the wall-clock does not depend on which day matches.
-		let mut ok = false;
-		for &d in &[day, yesterday] {
-			let expected = self.issue(sender, recipient, d);
-			let expected_token = expected.strip_prefix(TOKEN_PREFIX).unwrap();
-			if constant_time::eq(token_bytes, expected_token.as_bytes()) {
-				ok = true;
-			}
-		}
-		ok
+		matches_expected(
+			token.as_bytes(),
+			&self.expected_tokens(sender, recipient, day),
+		)
 	}
 
-	/// Whether the given `subject` header value contains a valid SubjectPass
-	/// token for `sender`, `recipient`, and `day` (or yesterday). Returns
-	/// `false` for an absent or malformed subject; an invalid token is
-	/// silently ignored, not an error. The token search is case-insensitive
-	/// (the prefix and the base32 suffix), so a sender who pastes the token
-	/// in mixed case still passes. RFC 2047 encoded-words in the subject are
-	/// decoded first: a sender whose mail client encoded an accent in the
-	/// subject still gets the token check on the decoded text.
-	pub fn accepts(&self, subject: Option<&str>, sender: &str, recipient: &str, day: u64) -> bool {
-		let Some(subject) = subject else {
-			return false;
-		};
-		// RFC 2047 decode first, so an accent in the original Subject: does
-		// not push a token-prefixed word into the next encoded-word. A
-		// malformed encoded-word is left as is by the decoder, so the
-		// tokenizer below still finds a plain `EP-...` token.
-		let decoded = crate::util::encoded_word::decode(subject).to_ascii_uppercase();
-		let bytes = decoded.as_bytes();
-		for (start, _) in decoded.match_indices(TOKEN_PREFIX) {
+	/// The tokens (prefix dropped) that are valid for `sender`, `recipient`
+	/// and `day`, and for the day before it, in that order.
+	fn expected_tokens(&self, sender: &str, recipient: &str, day: u64) -> [String; 2] {
+		[day, day.wrapping_sub(1)].map(|stamp| {
+			let token = self.issue(sender, recipient, stamp);
+			token[TOKEN_PREFIX.len()..].to_string()
+		})
+	}
+
+	/// Whether `scan`, the text that [`scan_text`] made of a Subject, contains
+	/// a valid SubjectPass token for `sender`, `recipient`, and `day` (or
+	/// yesterday). An absent Subject scans to nothing and is refused; an
+	/// invalid token is silently ignored, not an error. The scan is uppercased,
+	/// so a sender who pastes the token in mixed case still passes. Only the
+	/// first `MAX_CANDIDATES` occurrences of the prefix that stand on a token
+	/// boundary are looked at.
+	pub fn accepts(&self, scan: &str, sender: &str, recipient: &str, day: u64) -> bool {
+		let bytes = scan.as_bytes();
+		// The expected tokens are computed on the first candidate that has
+		// the right shape, once for this recipient.
+		let mut expected: Option<[String; 2]> = None;
+		// Only an occurrence that passes the boundary check counts toward the
+		// cap, so a prefix inside a longer word does not use up a place.
+		let mut candidates = 0;
+		for (start, _) in scan.match_indices(TOKEN_PREFIX) {
 			let end = start + TOKEN_PREFIX.len() + TOKEN_CHARS;
-			let Some(candidate) = decoded.get(start..end) else {
+			let Some(candidate) = scan.get(start..end) else {
 				continue;
 			};
 			if (start > 0 && is_base32_char(bytes[start - 1]))
@@ -185,14 +264,46 @@ impl SubjectPass {
 			{
 				continue;
 			}
-			if candidate[TOKEN_PREFIX.len()..].bytes().all(is_base32_char)
-				&& self.verify(candidate, sender, recipient, day)
-			{
-				return true;
+			candidates += 1;
+			if candidates > MAX_CANDIDATES {
+				break;
+			}
+			let token = &candidate[TOKEN_PREFIX.len()..];
+			if token.bytes().all(is_base32_char) {
+				let expected =
+					expected.get_or_insert_with(|| self.expected_tokens(sender, recipient, day));
+				if matches_expected(token.as_bytes(), expected) {
+					return true;
+				}
 			}
 		}
 		false
 	}
+
+	/// [`SubjectPass::accepts`] for a Subject that is not scanned yet.
+	#[cfg(test)]
+	fn accepts_subject(
+		&self,
+		subject: Option<&str>,
+		sender: &str,
+		recipient: &str,
+		day: u64,
+	) -> bool {
+		self.accepts(&scan_text(subject), sender, recipient, day)
+	}
+}
+
+/// Whether `token` equals one of the `expected` tokens. Both are compared in
+/// constant time, and both are always evaluated, so the time does not depend
+/// on which day matches.
+fn matches_expected(token: &[u8], expected: &[String; 2]) -> bool {
+	let mut ok = false;
+	for expected in expected {
+		if constant_time::eq(token, expected.as_bytes()) {
+			ok = true;
+		}
+	}
+	ok
 }
 
 /// Whether `b` is one of the SRS base32 alphabet characters.

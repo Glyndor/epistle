@@ -28,6 +28,10 @@ pub(super) struct Conversation {
 	/// How the message was handed over, for the evidence of delivered
 	/// recipients.
 	pub(super) facts: crate::queue::client::SessionFacts,
+	/// The recipients the remote answered for themselves (see
+	/// [`crate::queue::client::Trace::answered`]): only a refusal among them
+	/// may put an address on the suppression list.
+	pub(super) answered: Vec<String>,
 }
 
 impl Conversation {
@@ -87,6 +91,7 @@ impl Conversation {
 			held_until: None,
 			capped: None,
 			facts: Default::default(),
+			answered: Vec::new(),
 		}
 	}
 }
@@ -234,14 +239,15 @@ impl Worker {
 					(Some(user), Some(pass)) => Some((user.clone(), pass.clone())),
 					_ => None,
 				};
-				// starttls (required whenever AUTH is configured) forces TLS.
+				// starttls (required whenever AUTH is configured) forces TLS, and
+				// so does a REQUIRETLS message: a relay rule never lowers it.
 				// DANE does not apply to a configured smarthost (RFC 7672 is
 				// keyed on the recipient's MX), so no TLSA records here.
 				let session = Session {
 					stream,
 					server_name: host,
 					auth,
-					tls_required: rule.starttls,
+					tls_required: rule.starttls || entry.envelope.require_tls,
 					dane: crate::dane::rrset::TlsaRrset::Absent,
 					endpoints: None,
 				};

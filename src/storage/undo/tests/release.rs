@@ -103,6 +103,45 @@ fn a_transient_refusal_keeps_it_and_the_next_pass_hands_it_on() {
 	assert_eq!(*stub.submitted.lock().expect("lock"), vec![id]);
 }
 
+/// A sink that removes the claims directory and then takes the submission,
+/// so that recording the release fails after the hand-on.
+struct RemovesClaims {
+	claims: std::path::PathBuf,
+}
+
+impl MessageSink for RemovesClaims {
+	fn deliver(&self, _: AcceptedMessage) -> Result<(), SinkError> {
+		Ok(())
+	}
+
+	fn submit(
+		&self,
+		_: AcceptedMessage,
+		_: uuid::Uuid,
+		_: &str,
+		_: &Submission,
+	) -> Result<(), SinkError> {
+		std::fs::remove_dir_all(&self.claims).expect("remove the claims");
+		Ok(())
+	}
+}
+
+#[test]
+fn a_release_whose_record_fails_does_not_stop_the_pass() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let claims = dir.path().join("undo").join("inflight");
+	let store = Arc::new(
+		UndoStore::open(dir.path(), crate::storage::MessageCrypto::disabled()).expect("store"),
+	);
+	let inner: Arc<dyn MessageSink> = Arc::new(RemovesClaims { claims });
+	let policy = UndoPolicy::from_config(&config("[queue.undo_send]\ndelay_secs = 60\n"));
+	let sink = UndoSink::new(inner.clone(), store.clone(), policy, directory());
+	let releaser = Releaser::new(store.clone(), inner, style());
+	let (_, release_at) = hold(&sink, &store);
+	let pass = releaser.release_due(release_at).expect("the pass goes on");
+	assert_eq!((pass.released, pass.refused, pass.waiting), (0, 0, 0));
+}
+
 #[test]
 fn a_transient_refusal_is_given_up_after_a_day() {
 	let (stub, store, releaser, sink, _dir) =
@@ -116,7 +155,8 @@ fn a_transient_refusal_is_given_up_after_a_day() {
 			.waiting,
 		1
 	);
-	let pass = releaser.release_due(release_at + day + 1).expect("pass");
+	// The failed attempt waits two seconds before the next one.
+	let pass = releaser.release_due(release_at + day + 2).expect("pass");
 	assert_eq!(pass.refused, 1);
 	assert!(store.lookup(id).expect("lookup").is_none());
 	assert_eq!(stub.reports.lock().expect("lock").len(), 1);

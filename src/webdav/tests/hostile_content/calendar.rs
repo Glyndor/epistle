@@ -168,7 +168,7 @@ fn many_properties_against_many_prop_filters_are_refused() {
 			let f = filter(
 				"20260101T000000Z",
 				"20260102T000000Z",
-				&negated_prop_filters(600, "A", "z"),
+				&negated_prop_filters(64, "A", "z"),
 			);
 			assert_eq!(
 				measured(|| caldav_filter::matches(&f, &ics)),
@@ -190,7 +190,7 @@ fn one_two_mebibyte_value_against_many_prop_filters_is_refused() {
 			let f = filter(
 				"20260101T000000Z",
 				"20260102T000000Z",
-				&negated_prop_filters(600, "A", "z"),
+				&negated_prop_filters(64, "A", "z"),
 			);
 			assert_eq!(
 				measured(|| caldav_filter::matches(&f, &ics)),

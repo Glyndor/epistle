@@ -177,6 +177,94 @@ async fn destroying_a_parent_with_children_is_refused() {
 	);
 }
 
+/// A mailbox holding mail is kept by a destroy that does not ask for its mail
+/// to go, and goes with it when `onDestroyRemoveEmails` is true.
+#[tokio::test]
+async fn a_mailbox_with_mail_is_kept_unless_the_destroy_asks_for_its_mail() {
+	let (dir, app) = setup();
+	call(
+		&app,
+		"Mailbox/set",
+		json!({"accountId": "alice", "create": {"w": {"name": "Work"}}}),
+	)
+	.await;
+	let id = crate::imap::mailbox::append(
+		dir.path(),
+		"alice",
+		"Work",
+		&[],
+		b"Subject: kept\r\n\r\nbody\r\n",
+		&crate::storage::MessageCrypto::disabled(),
+	)
+	.expect("append");
+	let file = dir
+		.path()
+		.join("accounts/alice/folders/Work/new")
+		.join(format!("{id}.eml"));
+
+	let refused = call(
+		&app,
+		"Mailbox/set",
+		json!({"accountId": "alice", "destroy": ["Work"]}),
+	)
+	.await;
+	assert_eq!(
+		refused["notDestroyed"]["Work"]["type"], "mailboxHasEmail",
+		"{refused}"
+	);
+	assert!(file.exists(), "the message stays");
+
+	let removed = call(
+		&app,
+		"Mailbox/set",
+		json!({"accountId": "alice", "destroy": ["Work"], "onDestroyRemoveEmails": true}),
+	)
+	.await;
+	assert_eq!(removed["destroyed"], json!(["Work"]), "{removed}");
+	assert!(!file.exists(), "the message goes with its mailbox");
+}
+
+/// A destroy that asks for the mail of a mailbox with a child refuses the
+/// mailbox, and the mail stays where it is.
+#[tokio::test]
+async fn a_destroy_that_asks_for_the_mail_of_a_parent_with_children_keeps_the_mail() {
+	let (dir, app) = setup();
+	call(
+		&app,
+		"Mailbox/set",
+		json!({"accountId": "alice", "create": {
+			"p": {"name": "Work"},
+			"c": {"name": "Project", "parentId": "#p"},
+		}}),
+	)
+	.await;
+	let id = crate::imap::mailbox::append(
+		dir.path(),
+		"alice",
+		"Work",
+		&[],
+		b"Subject: kept\r\n\r\nbody\r\n",
+		&crate::storage::MessageCrypto::disabled(),
+	)
+	.expect("append");
+	let file = dir
+		.path()
+		.join("accounts/alice/folders/Work/new")
+		.join(format!("{id}.eml"));
+
+	let reply = call(
+		&app,
+		"Mailbox/set",
+		json!({"accountId": "alice", "destroy": ["Work"], "onDestroyRemoveEmails": true}),
+	)
+	.await;
+	assert_eq!(
+		reply["notDestroyed"]["Work"]["type"], "mailboxHasChild",
+		"{reply}"
+	);
+	assert!(file.exists(), "the mail stays with its mailbox: {reply}");
+}
+
 #[tokio::test]
 async fn the_rest_api_lists_each_mailbox_with_its_parent() {
 	let (_dir, app) = setup();

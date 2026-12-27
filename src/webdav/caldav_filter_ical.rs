@@ -92,6 +92,11 @@ fn parse_line(line: &str) -> Option<Property> {
 }
 
 impl Component {
+	/// How many property lines the component holds, whatever their names.
+	pub fn property_count(&self) -> usize {
+		self.properties.len()
+	}
+
 	/// Every value of the property `name`, one per occurrence.
 	pub fn values<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a str> + 'a {
 		self.properties

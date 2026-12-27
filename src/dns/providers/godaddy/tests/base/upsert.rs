@@ -133,3 +133,31 @@ async fn upsert_at_apex_uses_at_for_relative_name() {
 	let s = state.lock().unwrap();
 	assert_eq!(s.calls[1].path, "/domains/example.org/records/A/@");
 }
+
+/// An MX upsert replaces the MX set at the owner. Keeping the old target
+/// beside the new one would split the mail between two hosts at the same
+/// priority.
+#[tokio::test]
+async fn upsert_mx_with_a_new_target_replaces_the_old_target() {
+	let mut per_name = std::collections::HashMap::new();
+	per_name.insert(
+		("MX".to_string(), "@".to_string()),
+		serde_json::json!([
+			{"data": "mail-old.example.org", "ttl": 3600, "priority": 10},
+		]),
+	);
+	let (provider, state) = mock_with_per_name(serde_json::json!([]), per_name).await;
+	provider
+		.upsert(
+			"example.org",
+			DnsRecord::new("example.org", RecordKind::Mx, "10 mail.example.org", 3600),
+		)
+		.await
+		.expect("MX upsert");
+	let s = state.lock().unwrap();
+	let body: serde_json::Value = serde_json::from_str(&s.calls[1].body).expect("parse put body");
+	let arr = body.as_array().expect("body is a JSON array");
+	assert_eq!(arr.len(), 1, "the old MX target is not kept: {arr:?}");
+	assert_eq!(arr[0]["data"], "mail.example.org");
+	assert_eq!(arr[0]["priority"], 10);
+}

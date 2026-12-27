@@ -203,7 +203,13 @@ async fn a_detection_fires_the_outbound_virus_webhook() {
 		.await
 		.expect("the webhook arrived")
 		.expect("a body");
-	let event: serde_json::Value = serde_json::from_str(&body).expect("json");
+	let mut event: serde_json::Value = serde_json::from_str(&body).expect("json");
+	// The event_id is a UUID of its own; the rest is the event.
+	let id = event
+		.as_object_mut()
+		.and_then(|fields| fields.remove("event_id"))
+		.expect("event_id");
+	uuid::Uuid::parse_str(id.as_str().expect("event_id is a string")).expect("a UUID");
 	assert_eq!(
 		event,
 		serde_json::json!({"event": "outbound_virus", "account": "alice", "signature": SIGNATURE})

@@ -67,7 +67,7 @@ pub struct Expectation {
 /// Write the manifest of an export made for `selector`.
 pub(super) fn write(out: &Path, selector: &Selector) -> std::io::Result<()> {
 	let scope = match selector {
-		Selector::MessageId(id) => Scope::Message {
+		Selector::MessageId { id, .. } => Scope::Message {
 			message_id: id.clone(),
 		},
 		Selector::Recipient { address, from, to } => Scope::Recipient {

@@ -138,6 +138,7 @@ fn remove_reports_what_went() {
 			0,
 			json!({
 				"result": "saved", "action": "remove", "account": "bob",
+				"late_walk_failed": false,
 				"removed": {
 					"mailbox_files": 0, "masked_addresses": 0, "app_passwords": 0,
 					"suppressed_addresses": 0, "queued_messages_discarded": 0,

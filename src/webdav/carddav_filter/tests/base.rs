@@ -169,11 +169,16 @@ fn a_card_over_the_property_limit_is_too_much_work() {
 
 #[test]
 fn a_text_match_that_uses_up_the_budget_is_too_much_work() {
-	// One unit pays for the one comparison of this value; with none left the
-	// card cannot be judged.
+	// The card's four properties are read, then the one comparison of its FN:
+	// five units judge it, and four leave the comparison without its unit.
 	let filter = fn_contains_ada();
-	let mut enough = 1;
+	let mut enough = 5;
 	assert_eq!(matches(&filter, CARD_ADA, &mut enough), Ok(true));
+	let mut short = 4;
+	assert_eq!(
+		matches(&filter, CARD_ADA, &mut short),
+		Err(crate::webdav::caldav_filter::TooMuchWork::Budget)
+	);
 	let mut none = 0;
 	assert_eq!(
 		matches(&filter, CARD_ADA, &mut none),
@@ -201,7 +206,8 @@ fn anyof_stops_before_a_costly_filter_after_a_match() {
 		),
 		Ok(true)
 	);
-	assert_eq!(left, MAX_QUERY_WORK - comparison_charge(3, 3));
+	// The two properties of the card are read by the first prop-filter.
+	assert_eq!(left, MAX_QUERY_WORK - 2 - comparison_charge(3, 3));
 }
 
 #[test]
@@ -224,5 +230,7 @@ fn allof_stops_before_a_costly_filter_after_a_miss() {
 		),
 		Ok(false)
 	);
-	assert_eq!(left, MAX_QUERY_WORK - comparison_charge(3, 3));
+	// The two properties of the card are read by the first prop-filter, which
+	// misses, and the second is never reached.
+	assert_eq!(left, MAX_QUERY_WORK - 2 - comparison_charge(3, 3));
 }

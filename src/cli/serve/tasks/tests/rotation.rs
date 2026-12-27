@@ -88,10 +88,10 @@ key_file = \"/etc/mail/dkim.pem\"
 	));
 	assert_eq!(rotation_plan(&config), DkimRotationPlan::Off);
 
-	// The caller (`spawn_dkim_rotation`) must leave a record at startup.
+	// The caller (`prepare_dkim_rotation`) must leave a record at startup.
 	// We exercise it directly so the log emission is captured.
 	let events = run_with_capture(|| {
-		super::spawn_dkim_rotation(&config, &None, None, &DnsWrite::Direct);
+		super::prepare_dkim_rotation(&config, &None, None, &DnsWrite::Direct);
 	});
 	let notice = events
 		.iter()
@@ -113,7 +113,7 @@ key_file = \"/etc/mail/dkim.pem\"
 }
 
 #[test]
-fn spawn_dkim_rotation_warns_when_legacy_rotation_fields_are_set() {
+fn prepare_dkim_rotation_warns_when_legacy_rotation_fields_are_set() {
 	let config = parse(&format!(
 		"{BASE}
 [dkim]
@@ -130,7 +130,7 @@ token = \"abc\"
 	assert!(!config.dns.is_empty(), "test fixture must include [dns]");
 
 	let events = run_with_capture(|| {
-		super::spawn_dkim_rotation(&config, &None, None, &DnsWrite::Direct);
+		super::prepare_dkim_rotation(&config, &None, None, &DnsWrite::Direct);
 	});
 	let warning = events
 		.iter()
@@ -167,7 +167,7 @@ token = \"abc\"
 }
 
 #[test]
-fn spawn_dkim_rotation_silent_when_legacy_fields_absent_and_dns_present() {
+fn prepare_dkim_rotation_silent_when_legacy_fields_absent_and_dns_present() {
 	// No legacy fields, [dns] is present: nothing deprecation-related is
 	// logged (the rotation itself does spawn, but its first tick is on the
 	// next hour and we don't wait for it here).
@@ -184,7 +184,7 @@ token = \"abc\"
 "
 	));
 	let events = run_with_capture(|| {
-		super::spawn_dkim_rotation(&config, &None, None, &DnsWrite::Direct);
+		super::prepare_dkim_rotation(&config, &None, None, &DnsWrite::Direct);
 	});
 	assert!(
 		!events.iter().any(|e| e.level == Level::WARN),
@@ -204,7 +204,7 @@ fn rotation_is_off_when_dkim_section_is_absent() {
 	assert_eq!(rotation_plan(&config), DkimRotationPlan::Off);
 
 	let events = run_with_capture(|| {
-		super::spawn_dkim_rotation(&config, &None, None, &DnsWrite::Direct);
+		super::prepare_dkim_rotation(&config, &None, None, &DnsWrite::Direct);
 	});
 	assert!(
 		events.is_empty(),
@@ -260,7 +260,7 @@ token = \"abc\"
 }
 
 #[test]
-fn spawn_dkim_rotation_warns_and_skips_when_a_signing_domain_is_out_of_zone() {
+fn prepare_dkim_rotation_warns_and_skips_when_a_signing_domain_is_out_of_zone() {
 	let config = parse(&format!(
 		"{BASE}
 domains = [\"example.org\", \"other.example.net\"]
@@ -276,7 +276,7 @@ token = \"abc\"
 "
 	));
 	let events = run_with_capture(|| {
-		super::spawn_dkim_rotation(&config, &None, None, &DnsWrite::Direct);
+		super::prepare_dkim_rotation(&config, &None, None, &DnsWrite::Direct);
 	});
 	let warning = events
 		.iter()
@@ -312,7 +312,7 @@ token = \"abc\"
 }
 
 #[test]
-fn spawn_dkim_rotation_skips_silently_when_no_domains_are_configured() {
+fn prepare_dkim_rotation_skips_silently_when_no_domains_are_configured() {
 	// Empty [domains] and no aliases: there is nothing to publish, so the
 	// out-of-zone path does not fire either. The startup log stays empty
 	// (rotation runs on an empty set without ceremony).
@@ -340,7 +340,7 @@ token = \"abc\"
 	assert!(signing_domains.is_empty());
 	assert!(out_of_zone.is_empty());
 	let events = run_with_capture(|| {
-		super::spawn_dkim_rotation(&config, &None, None, &DnsWrite::Direct);
+		super::prepare_dkim_rotation(&config, &None, None, &DnsWrite::Direct);
 	});
 	assert!(
 		!events.iter().any(|e| e.level == Level::WARN),

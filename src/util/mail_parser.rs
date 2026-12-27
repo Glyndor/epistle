@@ -6,6 +6,12 @@
 
 use std::borrow::Cow;
 
+/// The most parts one message is parsed into, for every reader that builds a
+/// MIME tree. The parser stops at the last part it reaches and that part
+/// holds the rest of the message, so no octet is lost, and a message of
+/// millions of empty parts costs at most this many nodes.
+pub(crate) const MAX_PARTS: usize = 10_000;
+
 /// A value made only of decode replacements is not a charset declaration.
 /// 1.0 emits it for an extended parameter's incomplete UTF-16 payload; the
 /// declaration itself is recovered separately from the original bytes.

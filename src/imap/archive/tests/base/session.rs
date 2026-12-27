@@ -73,7 +73,10 @@ fn a_failed_archive_leaves_the_message_on_disk() {
 	)
 	.expect("snapshot");
 	snapshot.store_flags(1, vec![Flag::Deleted]).expect("flag");
-	snapshot.expunge().expect("expunge");
+	assert!(
+		snapshot.expunge().is_err(),
+		"the failed archive is an error, so the command answers NO"
+	);
 
 	assert!(
 		account.join("new").join(format!("{id}.eml")).exists(),
@@ -134,4 +137,79 @@ fn the_body_is_the_last_thing_moved_into_the_archive() {
 		inbox.join(format!("{id}.eml")).exists(),
 		"a failed move leaves the body in its mailbox",
 	);
+}
+
+#[test]
+fn a_move_leaves_no_archived_copy_under_retention() {
+	use crate::imap::session::tests::base::{logged_in, text};
+	let dir = tempfile::tempdir().expect("tempdir");
+	let body: &[u8] = b"Subject: hi\r\n\r\nbody\r\n";
+	delivered(dir.path(), "alice", "INBOX", body);
+
+	let mut session = logged_in(dir.path()).with_retention_days(30);
+	assert!(text(&session.command_line("a2 CREATE Work")).contains("a2 OK"));
+	for round in 0..5 {
+		let (from, to) = if round % 2 == 0 {
+			("INBOX", "Work")
+		} else {
+			("Work", "INBOX")
+		};
+		let selected = text(&session.command_line(&format!("s{round} SELECT {from}")));
+		assert!(selected.contains(&format!("s{round} OK")), "{selected}");
+		let moved = text(&session.command_line(&format!("m{round} UID MOVE 1:* {to}")));
+		assert!(moved.contains(&format!("m{round} OK")), "{moved}");
+	}
+
+	assert!(
+		archive::list(&root(dir.path(), "alice"))
+			.expect("list")
+			.is_empty(),
+		"a MOVE archives nothing: the mail is in its new mailbox",
+	);
+	assert_eq!(
+		crate::imap::mailbox::account_usage(
+			dir.path(),
+			"alice",
+			&crate::storage::MessageCrypto::disabled(),
+		),
+		body.len() as u64,
+		"the account holds one message after the moves",
+	);
+}
+
+#[test]
+fn a_replace_removes_the_message_it_replaces_without_archiving_it() {
+	use crate::imap::session::tests::base::{logged_in, text};
+	let dir = tempfile::tempdir().expect("tempdir");
+	let id = delivered(
+		dir.path(),
+		"alice",
+		"INBOX",
+		b"Subject: v1\r\n\r\nfirst\r\n",
+	);
+
+	let mut session = logged_in(dir.path()).with_retention_days(30);
+	assert!(text(&session.command_line("a2 SELECT INBOX")).contains("a2 OK"));
+	let replacement: &[u8] = b"Subject: v2\r\n\r\nsecond\r\n";
+	let line = format!("a3 REPLACE 1 INBOX {{{}}}", replacement.len());
+	assert!(
+		text(&session.command_line(&line)).starts_with("+ "),
+		"{line}"
+	);
+	let reply = text(&session.literal_done(replacement));
+	assert!(reply.contains("a3 OK"), "{reply}");
+
+	let account = dir.path().join("accounts/alice");
+	assert!(
+		!account.join("new").join(format!("{id}.eml")).exists(),
+		"the replaced message is gone from INBOX",
+	);
+	assert!(
+		archive::list(&root(dir.path(), "alice"))
+			.expect("list")
+			.is_empty(),
+		"a REPLACE archives nothing, even though the replacement has other bytes",
+	);
+	let fetched = text(&session.command_line("a4 FETCH 1 (BODY[])"));
+	assert!(fetched.contains("Subject: v2"), "{fetched}");
 }

@@ -10,37 +10,96 @@
 
 use std::path::Path;
 
+use super::super::subid::journal;
 use super::super::subid::table::{ACCOUNT, Range, parse};
 use super::Ctx;
 use super::report::{AreaReport, Item, Level};
 
 /// Check the host's subordinate id tables.
 pub(super) async fn check(ctx: &Ctx) -> AreaReport {
-	ctx.blocking(|| check_files(Path::new("/etc/subuid"), Path::new("/etc/subgid")))
-		.await
-		.unwrap_or_else(|_| AreaReport::single(Level::Warn, "the subordinate id check did not run"))
+	ctx.blocking(|| {
+		let journal = Path::new(journal::DIR).join(journal::FILE);
+		check_files(
+			Path::new("/etc/subuid"),
+			Path::new("/etc/subgid"),
+			&journal,
+			Path::new(journal::LEGACY),
+		)
+	})
+	.await
+	.unwrap_or_else(|_| AreaReport::single(Level::Warn, "the subordinate id check did not run"))
 }
 
-/// Judge both tables, read from the given paths.
-fn check_files(subuid: &Path, subgid: &Path) -> AreaReport {
+/// Judge both tables, read from the given paths, and the move journal:
+/// `journal` is the one a cut move leaves, `legacy` the one earlier versions
+/// wrote.
+fn check_files(subuid: &Path, subgid: &Path, journal: &Path, legacy: &Path) -> AreaReport {
 	let tables = [("subuid", subuid), ("subgid", subgid)];
 	let findings: Vec<(Item, Option<String>)> = tables
 		.iter()
 		.map(|(name, path)| table_item(name, path))
 		.collect();
-	let summary = summarize(&findings);
-	AreaReport::from_items(
-		findings.into_iter().map(|(item, _)| item).collect(),
-		summary,
+	let journal = journal_item(journal, legacy);
+	let summary = summarize(&findings, journal.as_ref());
+	let mut items: Vec<Item> = findings.into_iter().map(|(item, _)| item).collect();
+	items.extend(journal);
+	AreaReport::from_items(items, summary)
+}
+
+/// The item for a move that was cut short, or for an old journal that is
+/// not read. `None` when neither is there. A path that cannot be looked at
+/// for another reason than being absent is a warning, not silence.
+fn journal_item(journal: &Path, legacy: &Path) -> Option<Item> {
+	match std::fs::symlink_metadata(journal) {
+		Ok(_) => {
+			return Some(Item::new(
+				"journal",
+				Level::Fail,
+				format!(
+					"a move of the subordinate ids was cut short; sudo epistle move-subids undoes it, and {} is its journal",
+					journal.display()
+				),
+			));
+		}
+		Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+			return Some(unchecked(journal, &error));
+		}
+		Err(_) => {}
+	}
+	match std::fs::symlink_metadata(legacy) {
+		Ok(_) => Some(Item::new(
+			"journal",
+			Level::Warn,
+			format!(
+				"{} is the journal of an earlier version and is not read; check the ranges with epistle check subid, then remove it",
+				legacy.display()
+			),
+		)),
+		Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+			Some(unchecked(legacy, &error))
+		}
+		Err(_) => None,
+	}
+}
+
+/// The warning for a journal path that could not be looked at.
+fn unchecked(path: &Path, error: &std::io::Error) -> Item {
+	Item::new(
+		"journal",
+		Level::Warn,
+		format!("cannot check {}: {error}", path.display()),
 	)
 }
 
-/// The `status` line: the problems when there are any, otherwise the ranges.
-fn summarize(findings: &[(Item, Option<String>)]) -> String {
+/// The `status` line: the problems of the tables and of the journal when
+/// there are any, otherwise the ranges.
+fn summarize(findings: &[(Item, Option<String>)], journal: Option<&Item>) -> String {
 	let problems: Vec<String> = findings
 		.iter()
-		.filter(|(item, _)| item.status != Level::Ok)
-		.map(|(item, _)| format!("{}: {}", item.name, item.detail))
+		.map(|(item, _)| item)
+		.chain(journal)
+		.filter(|item| item.status != Level::Ok)
+		.map(|item| format!("{}: {}", item.name, item.detail))
 		.collect();
 	if !problems.is_empty() {
 		return problems.join("; ");

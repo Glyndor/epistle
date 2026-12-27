@@ -74,6 +74,28 @@ fn per_account_remove_is_scoped() {
 		.expect("remove absent");
 }
 
+/// `remove_for` answers whether the address was listed: once for the entry
+/// it removes, then not again, and not for an account with no folder.
+#[test]
+fn remove_for_says_whether_the_address_was_listed() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let suppression = list(dir.path());
+	suppression.suppress_for("alice@example.org", "bob@example.net");
+	let answers: Vec<bool> = [
+		("alice@example.org", "bob@example.net"),
+		("alice@example.org", "bob@example.net"),
+		("nobody@example.org", "bob@example.net"),
+	]
+	.into_iter()
+	.map(|(account, address)| {
+		suppression
+			.remove_for(account, address)
+			.expect("remove_for")
+	})
+	.collect();
+	assert_eq!(answers, [true, false, false]);
+}
+
 /// Bulk removal drops every per-account entry; the global list and
 /// other accounts' lists survive; a missing account returns `Ok(0)`.
 #[test]

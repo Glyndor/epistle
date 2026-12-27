@@ -2,6 +2,8 @@
 
 use super::*;
 use crate::directory_store::AccountId;
+use crate::storage::blob_usage::Charge;
+use crate::storage::{BlobAccount, BlobBackend, BlobError};
 
 /// The account a blob route was asked for, as the request first found it.
 pub(super) struct Reached {
@@ -113,7 +115,7 @@ pub async fn upload(
 		Err(refused) => return *refused,
 	};
 	let account = named.name.clone();
-	let Some(_slot) = CallerSlot::take(
+	let Some(slot) = CallerSlot::take(
 		&state,
 		&principal,
 		Work::Upload,
@@ -171,6 +173,22 @@ pub async fn upload(
 	// and slow, and a lock across it would hold up every delivery to the
 	// account.
 	let size = body.len() as u64;
+	let account_addresses: Vec<String> = state
+		.accounts()
+		.into_iter()
+		.find(|view| view.name == account)
+		.map(|view| view.addresses)
+		.unwrap_or_default();
+	// With a remote backend the usage comes from a ledger built from the
+	// listing of the store. An account whose first listing has not ended is
+	// refused for now rather than admitted against a usage nobody knows.
+	if !super::remote_usage::ready_for_upload(&state, &account, &account_addresses).await {
+		return jmap_error(
+			StatusCode::SERVICE_UNAVAILABLE,
+			"serverUnavailable",
+			"the storage used by the account is not known yet, try again later",
+		);
+	}
 	let reservation = match state.quota_for_account(&account) {
 		Some(limit) => {
 			// Reserve, then read the usage, in that order: see `reserve`.
@@ -196,12 +214,6 @@ pub async fn upload(
 	// type as the per-account quota above). Sits on top of the per-account
 	// limit; either can fail and the rejection looks the same to the client.
 	// Empty `tenant_limits` is the identity, no extra work.
-	let account_addresses: Vec<String> = state
-		.accounts()
-		.into_iter()
-		.find(|view| view.name == account)
-		.map(|view| view.addresses)
-		.unwrap_or_default();
 	// The size is reserved against the tenant before its usage is read and
 	// stays reserved until the blob is stored, like the account's own.
 	let tenant_reservation = match state.tenant_limits().reserve_aggregate_quota(
@@ -271,25 +283,38 @@ pub async fn upload(
 	if let Err(refused) = recheck(&state, &auth, &principal, &named) {
 		return *refused;
 	}
-	if backend.put(&partition, blob_id, "", &stored).await.is_err()
-		|| backend
-			.put(&partition, blob_id, ".type", content_type.as_bytes())
-			.await
-			.is_err()
-		|| blobs::write_blob_owner(backend, blob_id, &partition)
-			.await
-			.is_err()
-	{
+	// With a remote backend the blob is charged to the ledger once its write
+	// ends, and a listing that runs meanwhile leaves it out.
+	let remote = backend.keeps_remotely();
+	let charge = remote.then(|| {
+		let bytes = stored.len() + content_type.len() + partition.as_str().len();
+		let limited = super::remote_usage::is_limited(&state, &account, &account_addresses);
+		Charge::new(state.data_dir(), &partition, blob_id, bytes as u64, limited)
+	});
+	let write = write_blob(
+		std::sync::Arc::clone(backend),
+		partition,
+		blob_id,
+		stored,
+		content_type.clone(),
+		charge,
+		// Released when the write ends, not when the request does.
+		(reservation, tenant_reservation, slot),
+	);
+	// A remote write goes on in its own task when the client goes away, so
+	// that what is charged is what the store was given.
+	let written = if remote {
+		tokio::spawn(write).await.unwrap_or(false)
+	} else {
+		write.await
+	};
+	if !written {
 		return jmap_error(
 			StatusCode::INTERNAL_SERVER_ERROR,
 			"serverFail",
 			"cannot store blob",
 		);
 	}
-	// The blob is stored: the bytes it took are the account's now, and the
-	// reservation is no longer needed.
-	drop(reservation);
-	drop(tenant_reservation);
 	(
 		StatusCode::OK,
 		Json(json!({
@@ -300,4 +325,55 @@ pub async fn upload(
 		})),
 	)
 		.into_response()
+}
+
+/// Store the payload of a blob and its sidecars, and say whether all of them
+/// were stored. `held` is kept until the ledger of the account has the blob.
+///
+/// A failed remote write removes what may have reached the store, since the
+/// client is not told the id. The blob stays charged when that removal fails
+/// too, until the next listing of the account.
+async fn write_blob<H: Send + 'static>(
+	backend: std::sync::Arc<dyn BlobBackend>,
+	partition: BlobAccount,
+	id: uuid::Uuid,
+	payload: Vec<u8>,
+	content_type: String,
+	charge: Option<Charge>,
+	held: H,
+) -> bool {
+	let put = backend.put(&partition, id, "", &payload).await;
+	// The store refused the write, so it kept nothing. Any other failure may
+	// have stored part of the payload, which is removed below when it can be.
+	let refused = matches!(put, Err(BlobError::Auth));
+	let written = put.is_ok()
+		&& backend
+			.put(&partition, id, ".type", content_type.as_bytes())
+			.await
+			.is_ok()
+		&& blobs::write_blob_owner(&backend, id, &partition)
+			.await
+			.is_ok();
+	if let Some(charge) = charge {
+		if !written && (refused || removed(&backend, &partition, id).await) {
+			charge.discard();
+		} else {
+			charge.settle().await;
+		}
+	}
+	drop(held);
+	written
+}
+
+/// Delete the payload and the sidecars of a blob, and say whether none is left.
+async fn removed(
+	backend: &std::sync::Arc<dyn BlobBackend>,
+	partition: &BlobAccount,
+	id: uuid::Uuid,
+) -> bool {
+	let mut gone = true;
+	for suffix in ["", ".type", ".owner"] {
+		gone &= backend.delete(partition, id, suffix).await.is_ok();
+	}
+	gone
 }

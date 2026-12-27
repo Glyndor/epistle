@@ -12,7 +12,7 @@ use super::ConfigError;
 #[cfg(unix)]
 pub(super) fn check_permissions(path: &Path, kind: &'static str) -> Result<(), ConfigError> {
 	use std::os::unix::fs::PermissionsExt;
-	let mode = std::fs::metadata(path)
+	let mode = crate::privdrop::identity::metadata(path)
 		.map_err(|source| ConfigError::Read {
 			path: path.to_path_buf(),
 			source,

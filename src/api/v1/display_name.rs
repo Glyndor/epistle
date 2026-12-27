@@ -10,9 +10,10 @@ use serde::{Deserialize, Serialize};
 use super::accounts::{admits_admin_write, require_admin_write, require_in_scope, store_error};
 use crate::api::Principal;
 use crate::api::api_keys::Scope;
+use crate::api::audit::{self, AuditEvent};
 use crate::api::authorization::suspension::CREDENTIALS_OR_NAME;
 use crate::api::error::ApiError;
-use crate::api::state::{ApiState, MatchedAuth};
+use crate::api::state::{ApiState, ClientIp, MatchedAuth};
 
 #[derive(Deserialize)]
 pub struct SetDisplayName {
@@ -27,6 +28,7 @@ pub struct DisplayName {
 
 pub async fn set(
 	State(state): State<ApiState>,
+	Extension(client_ip): Extension<ClientIp>,
 	Extension(auth): Extension<MatchedAuth>,
 	Path(name): Path<String>,
 	Json(request): Json<SetDisplayName>,
@@ -39,6 +41,7 @@ pub async fn set(
 	if !principal.admits_suspended(state.store().is_disabled(&name)) {
 		return Err(ApiError::forbidden(CREDENTIALS_OR_NAME));
 	}
+	let before = state.store().display_name(&name);
 	// The reach was checked above; the key is read again and asked about the
 	// account as it is when the name is written.
 	let display_name = state
@@ -51,5 +54,10 @@ pub async fn set(
 				&& now.admits_suspended(account.disabled)
 		})
 		.map_err(store_error)?;
+	// A PUT that sends the name already stored changes nothing and writes no
+	// line.
+	if before != display_name {
+		audit::log_privilege_change(AuditEvent::DisplayNameChanged, &name, client_ip.0);
+	}
 	Ok(Json(DisplayName { display_name }))
 }

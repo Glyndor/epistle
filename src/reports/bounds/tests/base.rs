@@ -52,6 +52,54 @@ fn a_name_over_the_component_limit_is_cut() {
 }
 
 #[test]
+fn a_distinct_component_of_a_short_name_is_the_file_component() {
+	assert_eq!(distinct_file_component("google.com"), "google.com");
+	assert_ne!(distinct_file_component(""), "unknown");
+	let name = "a".repeat(MAX_FILE_COMPONENT);
+	assert_eq!(distinct_file_component(&name), name);
+}
+
+#[test]
+fn distinct_components_stay_within_the_limit_and_are_ascii() {
+	let huge = "é/".repeat(5_000);
+	let long = "a".repeat(MAX_FILE_COMPONENT + 1);
+	for name in [huge.as_str(), long.as_str()] {
+		let component = distinct_file_component(name);
+		assert_eq!(component.len(), MAX_FILE_COMPONENT, "{component}");
+		assert!(component.is_ascii(), "{component}");
+	}
+}
+
+#[test]
+fn long_names_that_share_a_prefix_get_different_components() {
+	let shared = "a".repeat(MAX_FILE_COMPONENT + 6);
+	let first = distinct_file_component(&format!("{shared}.one"));
+	let second = distinct_file_component(&format!("{shared}.two"));
+	assert_ne!(first, second);
+}
+
+#[test]
+fn a_long_name_keeps_its_readable_start() {
+	let name = format!("mail-{}.example.org", "x".repeat(80));
+	assert!(distinct_file_component(&name).starts_with("mail-xxx"));
+}
+
+#[test]
+fn a_long_name_gets_the_same_component_every_time() {
+	let name = "b".repeat(200);
+	assert_eq!(
+		distinct_file_component(&name),
+		distinct_file_component(&name)
+	);
+}
+
+#[test]
+fn a_long_name_of_dots_is_not_a_run_of_dots() {
+	let component = distinct_file_component(&".".repeat(200));
+	assert!(!component.chars().all(|c| c == '.'), "{component}");
+}
+
+#[test]
 fn text_at_the_limit_is_kept_whole() {
 	let text = "é".repeat(MAX_TEXT);
 	assert_eq!(cap_text(&text, MAX_TEXT), text);
@@ -109,4 +157,23 @@ fn truncate_returns_a_flag_and_a_truncated_vec() {
 	let (flag, kept) = bounds_mod::truncate(vec![1, 2, 3], 3);
 	assert!(!flag);
 	assert_eq!(kept, vec![1, 2, 3]);
+}
+
+#[test]
+fn different_names_never_share_a_distinct_component() {
+	let names = [
+		"a/b.com",
+		"a_b.com",
+		"a.b",
+		"a-b",
+		"",
+		"...",
+		"unknown",
+		"google.com",
+	];
+	let components: std::collections::HashSet<String> = names
+		.iter()
+		.map(|name| distinct_file_component(name))
+		.collect();
+	assert_eq!(components.len(), names.len(), "{components:?}");
 }

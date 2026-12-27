@@ -18,7 +18,7 @@ use super::day::Day;
 use super::key::EvidenceKey;
 use super::merkle::{TreeBuilder, leaf_hash};
 use super::record::{Position, hash_from_hex, sha256, to_hex};
-use super::verify::{Break, walk_day};
+use super::verify::{Break, walk_day_accepting};
 
 /// The checkpoint directory, under the evidence root.
 pub const CHECKPOINT_DIR: &str = "checkpoints";
@@ -164,7 +164,10 @@ pub fn previous(evidence_root: &Path, day: Day) -> std::io::Result<Option<(Day, 
 }
 
 /// Build the checkpoint of `day` from its records: the chain must verify
-/// from the day before (its checkpoint, the purge anchor or the start).
+/// from the day before (its checkpoint, the purge anchor or the start). A
+/// break an operator acknowledged is read past, as the audit reads it, and
+/// the checkpoint starts from the position the walk reaches past the last of
+/// them: no acknowledgement records a position, so the format is unchanged.
 pub fn compute(
 	evidence_root: &Path,
 	day: Day,
@@ -196,18 +199,26 @@ pub fn compute(
 			.unwrap_or(timestamp),
 		None => timestamp,
 	};
+	let accepted =
+		super::ack::accepted_lines(evidence_root, day, expected).map_err(SealError::Broken)?;
 	let mut tree = TreeBuilder::new();
 	let mut retain_until = day;
-	let walk = walk_day(evidence_root, day, expected, |_, record, hash| {
-		tree.push(leaf_hash(hash));
-		if let super::record::Entry::Setting(setting) = &record.entry
-			&& setting.name == "timestamp"
-		{
-			timestamp = setting.value.starts_with("enabled");
-		}
-		let until = Day(day.0 + i64::from(record.entry.retain_days()));
-		retain_until = retain_until.max(until);
-	})
+	let walk = walk_day_accepting(
+		evidence_root,
+		day,
+		expected,
+		&accepted,
+		|_, record, hash| {
+			tree.push(leaf_hash(hash));
+			if let super::record::Entry::Setting(setting) = &record.entry
+				&& setting.name == "timestamp"
+			{
+				timestamp = setting.value.starts_with("enabled");
+			}
+			let until = Day(day.0 + i64::from(record.entry.retain_days()));
+			retain_until = retain_until.max(until);
+		},
+	)
 	.map_err(SealError::Broken)?;
 	let (root, _) = tree.finish(&[]);
 	Ok(Checkpoint {
@@ -258,7 +269,8 @@ pub fn seal(
 
 /// Seal every closed day (before the day of `now`) that has records and no
 /// checkpoint yet, oldest first, at most [`MAX_DAYS_PER_PASS`] of them.
-/// Returns the days sealed; stops at the first day that cannot be.
+/// Returns the days sealed; stops at the first day that cannot be. A day file
+/// of no bytes holds no record and is passed over.
 pub fn seal_closed_days(
 	evidence_root: &Path,
 	key: &EvidenceKey,
@@ -272,7 +284,9 @@ pub fn seal_closed_days(
 		if day >= today || sealed.len() >= MAX_DAYS_PER_PASS {
 			break;
 		}
-		if files(evidence_root, day).json.exists() {
+		if files(evidence_root, day).json.exists()
+			|| super::chain::is_empty_unsealed(evidence_root, day)
+		{
 			continue;
 		}
 		// Under the chain lock: no record of this day can still be in flight.

@@ -146,7 +146,7 @@ pub(crate) fn audit_blob(events: &[CapturedEvent]) -> String {
 /// `mod_tests` cases. The caller owns `app` because every subsequent request must hit
 /// the same `AccountStore` (each call to `router(test_state(...))` builds a
 /// fresh in-memory store).
-async fn bootstrap_account(app: &axum::Router, name: &str) {
+pub(super) async fn bootstrap_account(app: &axum::Router, name: &str) {
 	let password = format!("{name}-fixture-secret");
 	let (status, body) = request_with_body(
 		app,
@@ -322,6 +322,70 @@ async fn password_reset_records_event_and_does_not_leak_credentials() {
 	assert!(
 		!blob.contains(new_password),
 		"audit leaked the NEW plaintext password: {blob}"
+	);
+	assert!(
+		!blob.contains("$argon2id$"),
+		"audit leaked the argon2id hash: {blob}"
+	);
+	assert!(
+		!blob.contains(TOKEN.as_str()),
+		"audit leaked the bearer token: {blob}"
+	);
+}
+
+/// Creating an account through the management API must emit `account.created`
+/// and then `account.password_reset` for the password it is born with, both
+/// with the account and the client address, and must not leak the password,
+/// its argon2id hash or the bearer token. A regression here would let a bearer
+/// holder add an account that can sign in and receive mail, leaving no trace.
+#[tokio::test(flavor = "multi_thread")]
+async fn account_creation_records_event() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let app = router(test_state(dir.path(), 0));
+
+	let password = "henry-created-secret";
+	let events = run_with_capture(async {
+		let (status, body) = request_with_body(
+			&app,
+			"POST",
+			"/api/v1/accounts",
+			Some(TOKEN.as_str()),
+			Some(serde_json::json!({
+				"name": "henry",
+				"addresses": ["henry@example.org"],
+				"password": password,
+			})),
+		)
+		.await;
+		assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+	});
+
+	let audit = audit_events(&events);
+	assert_eq!(
+		audit.len(),
+		2,
+		"the creation and its password are two lines: {events:?}"
+	);
+	let kinds: Vec<String> = audit
+		.iter()
+		.filter_map(|line| line.fields.get("event").cloned())
+		.collect();
+	assert_eq!(kinds, ["account.created", "account.password_reset"]);
+	for line in &audit {
+		assert_eq!(
+			line.fields.get("account").map(String::as_str),
+			Some(crate::log_id::account("henry").as_str())
+		);
+		assert!(
+			line.fields.contains_key("client_ip"),
+			"the line names the client address: {events:?}"
+		);
+	}
+
+	let blob = audit_blob(&events);
+	assert!(
+		!blob.contains(password),
+		"audit leaked the plaintext password: {blob}"
 	);
 	assert!(
 		!blob.contains("$argon2id$"),

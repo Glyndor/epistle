@@ -81,7 +81,9 @@ pub(super) fn renewal(
 		account_key: account_key(config),
 		reloadable: None,
 		renew_before_days: u64::from(acme.renew_before_days),
-		tlsa: Some(tlsa),
+		// The TLSA record is published on a new certificate only when the
+		// configuration does not skip it, the same rule the mail role follows.
+		tlsa: (!super::tls::skips_tlsa(config)).then_some(tlsa),
 		dns: Some(dns),
 	}
 }
@@ -108,10 +110,11 @@ fn served_domains(config: &Config) -> Vec<String> {
 	domains
 }
 
-/// The selectors this installation uses besides the ones a rotation makes:
-/// the ones the operator wrote in `[dkim]` and in every `[[dkim.domain]]`.
-/// A rotation publishes and retires those, so the requests that name them
-/// have to be accepted here.
+/// The selectors the operator wrote in `[dkim]` and in every
+/// `[[dkim.domain]]`, which a hand-off request may name. This role loads a
+/// configuration without `[dkim]` (see `NOT_FOR_CERTS`), so in a split stack
+/// the list is empty and a request for one of those selectors is refused.
+/// The selectors a rotation makes are accepted whatever the list holds.
 fn configured_selectors(config: &Config) -> Vec<String> {
 	config
 		.dkim

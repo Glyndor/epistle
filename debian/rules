@@ -19,6 +19,11 @@ DEB_HOST_ARCH ?= $(shell dpkg-architecture -qDEB_HOST_ARCH)
 RUST_TARGET_amd64 = x86_64-unknown-linux-musl
 RUST_TARGET_arm64 = aarch64-unknown-linux-musl
 RUST_TARGET = $(RUST_TARGET_$(DEB_HOST_ARCH))
+# The same triple as cargo names it in CARGO_TARGET_<TRIPLE>_RUNNER.
+RUST_TARGET_RUNNER_VAR = $(shell echo $(RUST_TARGET) | tr 'a-z-' 'A-Z_')
+# The uid the kernel knows. `id -u` says 0 under fakeroot, where no user can be
+# changed. Empty without /proc, which counts as not root.
+REAL_UID = $(shell awk '/^Uid:/ {print $$2}' /proc/self/status 2>/dev/null)
 
 # Fail here rather than silently building for the host. A package that quietly
 # went back to glibc would reintroduce the floor with nothing to notice it, and
@@ -71,8 +76,23 @@ endif
 # The unit tests that touch a live PostgreSQL are gated on DATABASE_URL and skip
 # without it, so this runs the rest. The database-backed suite runs in CI
 # (db.yml) against a real server, which is the only place it means anything.
+# A root build runs each test binary as the user mail, a fixed Debian account
+# (uid 8, base-passwd) whose home is /var/mail. Several tests check what happens
+# when a file cannot be read or written, and root can do both whatever the mode
+# bits say. Others make their temporary folders in the source tree and run git,
+# which refuses a repository owned by someone else. So the source tree, except
+# target/, belongs to mail while the tests run and goes back to its owner
+# afterwards. A build as a normal user is unchanged.
 override_dh_auto_test:
+ifeq ($(REAL_UID),0)
+	owner=$$(stat -c %u:%g .) && \
+	trap 'find . -path ./target -prune -o -exec chown -h "$$owner" {} +' EXIT && \
+	find . -path ./target -prune -o -exec chown -h mail:mail {} + && \
+	CARGO_TARGET_$(RUST_TARGET_RUNNER_VAR)_RUNNER="setpriv --reuid=mail --regid=mail --clear-groups env HOME=/var/mail" \
+	    cargo test --release --locked --target $(RUST_TARGET) $(CARGO_FLAGS)
+else
 	cargo test --release --locked --target $(RUST_TARGET) $(CARGO_FLAGS)
+endif
 
 override_dh_auto_install:
 	install -D -m 0755 $(BUILT) debian/epistle/usr/bin/epistle

@@ -80,7 +80,7 @@ where
 			}
 			cap.wire = body.clone();
 			let reply = respond(&body);
-			let bytes = reply.bytes();
+			let bytes = reply.bytes(&body);
 			if !bytes.is_empty() {
 				let len = bytes.len() as u16;
 				let _ = stream.write_all(&len.to_be_bytes()).await;
@@ -134,7 +134,9 @@ pub(in super::super) enum ServerReply {
 }
 
 impl ServerReply {
-	pub(in super::super) fn bytes(&self) -> Vec<u8> {
+	/// The bytes the server sends for `request`. A signed reply carries
+	/// the MAC of the request it answers, as RFC 8945 section 5.3 requires.
+	pub(in super::super) fn bytes(&self, request: &[u8]) -> Vec<u8> {
 		match self {
 			ServerReply::NoError { verify_signer } => {
 				let id = 0xBEEF;
@@ -148,7 +150,21 @@ impl ServerReply {
 					.duration_since(std::time::UNIX_EPOCH)
 					.unwrap_or_default()
 					.as_secs();
-				let _ = resp.finalize(verify_signer, now);
+				let request_mac = Message::from_vec(request)
+					.unwrap()
+					.signature()
+					.map(|sig| sig.data.mac.clone())
+					.unwrap_or_default();
+				let context = hickory_resolver::proto::rr::TSigResponseContext::new(
+					id,
+					now,
+					verify_signer.clone(),
+					request_mac,
+					None,
+				);
+				let unsigned = resp.to_vec().unwrap();
+				let tsig = context.sign(&unsigned).unwrap();
+				resp.set_signature(tsig);
 				resp.to_vec().unwrap()
 			}
 			ServerReply::Raw(bytes) => bytes.clone(),

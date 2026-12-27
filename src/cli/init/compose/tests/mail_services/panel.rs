@@ -98,7 +98,8 @@ fn the_panel_reaches_the_api_on_the_loopback_of_the_mail_container() {
 		addr: "127.0.0.1".parse().unwrap(),
 		port: Some(9000),
 	}];
-	let file = ComposeFile::build_with_nofile(&panel_answers(), Vec::new(), true, None, &listeners);
+	let file =
+		ComposeFile::build_with_nofile(&panel_answers(), Vec::new(), true, None, &listeners, &[]);
 	let value: Value = serde_json::from_str(&render_document(&file).unwrap()).unwrap();
 	assert_eq!(
 		panel_of(&value)["environment"]["EPISTLE_API_URL"],

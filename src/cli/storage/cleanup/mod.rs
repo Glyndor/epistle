@@ -40,7 +40,20 @@ pub(in crate::cli) fn run(
 		.as_ref()
 		.map_or(0, |storage| storage.deleted_retention_days);
 	let now = crate::storage::delivery_log::now_epoch();
-	let report = match run_cleanup(&config.data_dir, &policy, retention, now, Mode::DryRun) {
+	// The run opens mailboxes, which may write their index: the sizes in it are
+	// plaintext sizes only with the key of the store.
+	let crypto = match crate::cli::util::message_crypto(&config) {
+		Ok(crypto) => crypto,
+		Err(code) => return code,
+	};
+	let report = match run_cleanup(
+		&config.data_dir,
+		&policy,
+		retention,
+		now,
+		Mode::DryRun,
+		&crypto,
+	) {
 		Ok(report) => report,
 		Err(error) => return fail(status, error),
 	};

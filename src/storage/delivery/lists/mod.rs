@@ -53,13 +53,22 @@ impl ListBlock {
 	}
 }
 
-/// The accounts a message reaches: each with the address its copy is
-/// delivered as (the first one when several recipients reach the same
-/// account) and the `List-*` headers of the list its delivery belongs to,
-/// when that delivery went through one.
-/// The third part is the aliases the envelope named that reached the
-/// account, in the order of the envelope and once each.
-pub(super) type Recipients = BTreeMap<String, (String, Option<ListBlock>, Vec<String>)>;
+/// What reaches one account: the address its copy is delivered as (the
+/// first one when several recipients reach it), the `List-*` headers of the
+/// list its delivery belongs to, when that delivery went through one, the
+/// aliases the envelope named that lead to it, in the order of the envelope
+/// and once each, and the envelope recipients that reach it, spelled as the
+/// envelope spelled them.
+#[derive(Debug)]
+pub(super) struct Reach {
+	pub(super) delivered_to: String,
+	pub(super) list: Option<ListBlock>,
+	pub(super) aliases: Vec<String>,
+	pub(super) envelope: Vec<String>,
+}
+
+/// The accounts a message reaches, each with what reaches it.
+pub(super) type Recipients = BTreeMap<String, Reach>;
 
 /// Resolve recipients to their distinct accounts. A multi-target alias fans
 /// out to every member account, as the member's own address. The session
@@ -87,19 +96,28 @@ pub(super) fn accounts_for(
 		let list = ListBlock::of(directory, &address.to_string());
 		let alias = directory.alias_address(&address);
 		for (account, delivered_to) in finals {
-			let slot = accounts
-				.entry(account)
-				.or_insert_with(|| (delivered_to, list.clone(), Vec::new()));
+			let reach = accounts.entry(account).or_insert_with(|| Reach {
+				delivered_to,
+				list: list.clone(),
+				aliases: Vec::new(),
+				envelope: Vec::new(),
+			});
 			// A copy addressed to the account itself is not a list post, so
 			// it keeps the plain message whatever else reached it, before
 			// or after the list in the envelope.
-			if slot.1.is_some() && list.is_none() {
-				slot.1 = None;
+			if reach.list.is_some() && list.is_none() {
+				reach.list = None;
 			}
 			if let Some(alias) = &alias
-				&& !slot.2.contains(alias)
+				&& !reach.aliases.contains(alias)
 			{
-				slot.2.push(alias.clone());
+				reach.aliases.push(alias.clone());
+			}
+			// The envelope spelling is what a Sieve script and a refusal name:
+			// a `postmaster` routed to another domain keeps the address it was
+			// sent to, and so does an alias reached through a domain alias.
+			if !reach.envelope.contains(recipient) {
+				reach.envelope.push(recipient.clone());
 			}
 		}
 	}

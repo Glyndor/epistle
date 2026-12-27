@@ -205,7 +205,10 @@ fn mime_bounded_nesting_truncates_structure_and_downloads_on_small_stack() {
 		.stack_size(16 * 1024 * 1024)
 		.spawn(|| {
 			let (raw, opaque) = multipart(66);
-			let email = super::mime::email_body(ID, &raw, &json!({"fetchAllBodyValues":true}));
+			let email =
+				super::mime::email_body(ID, &raw, &json!({"fetchAllBodyValues":true}), &mut {
+					usize::MAX
+				});
 			assert_multipart_shape(&email, opaque.len());
 		})
 		.expect("boundary thread")

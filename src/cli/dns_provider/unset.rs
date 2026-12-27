@@ -17,6 +17,8 @@ use crate::cli::resource::{self, ResourceError};
 use crate::cli::stack::StackAction;
 use crate::config::Config;
 
+use super::token_env;
+
 /// Remove the `[dns]` entry for `zone` from the configuration and its
 /// credential from the container. Refuses when there is no such entry, so a
 /// typo never reports a removal that did not happen.
@@ -40,8 +42,8 @@ pub(super) fn run(
 	let dropped: Vec<&str> = current
 		.dns
 		.for_zone(&zone)
-		.and_then(|dns| dns.token_env.as_deref())
 		.into_iter()
+		.flat_map(token_env::of_entry)
 		.collect();
 	remove(&mut document, &zone)?;
 	let config = document.config()?;
@@ -54,7 +56,7 @@ pub(super) fn run(
 	} else {
 		super::compose::lock_compose(&current)?
 	};
-	let compose = super::compose::with_token(&current, &zone, None, None, &dropped)?;
+	let compose = super::compose::with_token(&current, &zone, None, None, &dropped, &[])?;
 	// The services whose definition the compose change touches: each one of
 	// them has to be recreated, or its container keeps the mount it had.
 	let touched: Vec<&'static str> = compose

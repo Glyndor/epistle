@@ -22,6 +22,40 @@ impl Config {
 		Self::parse_text(&raw, path)
 	}
 
+	/// [`load`](Self::load) in two steps, for a server that changes its
+	/// filesystem identity in between: the file is read once, `between` is
+	/// given the data directory and `[privileges]` when the file names both,
+	/// and only then are the text and what it points at, the files of the
+	/// data directory included, parsed and validated.
+	pub(crate) fn load_in_two_steps(
+		path: &Path,
+		between: impl FnOnce(&Path, &super::Privileges) -> Result<(), ConfigError>,
+	) -> Result<Self, ConfigError> {
+		/// What `between` is told; anything else in the file is read later.
+		#[derive(serde::Deserialize)]
+		struct Named {
+			data_dir: std::path::PathBuf,
+			privileges: Option<super::Privileges>,
+		}
+		check_permissions(path, "config file")?;
+		let raw = super::read::text(path)?;
+		// A file that cannot be read this far fails in the full parse, which
+		// says why.
+		if let Ok((text, _)) = super::env::expand_env(&raw)
+			&& let Ok(Named {
+				data_dir,
+				privileges: Some(privileges),
+			}) = toml::from_str(&text)
+		{
+			// What the validation demands of the two is asked first: nothing
+			// is opened for a value the start would then refuse.
+			super::validate::check_data_dir(&data_dir)?;
+			super::validate::check_privileges(&privileges)?;
+			between(&data_dir, &privileges)?;
+		}
+		Self::parse_text(&raw, path)
+	}
+
 	/// [`load`](Self::load) with the named top-level tables taken out before
 	/// the file is parsed and validated, for a process that never uses them
 	/// and does not mount the files their validation reads: the

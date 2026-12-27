@@ -57,7 +57,10 @@ pub(crate) async fn serve_on<A: crate::net::accept::Accept>(
 	// The TLS branch owes each client its share of the listener, like the
 	// plain branch does: the handshake itself holds a slot, so admission
 	// happens before it and the guard stays alive until the connection ends.
-	let admission = crate::net::conn_limit::Admission::new(max_connections, plain.per_ip);
+	// The container's health check dials this listener over loopback, so it
+	// keeps the reserved places that remote clients cannot take.
+	let admission = crate::net::conn_limit::Admission::new(max_connections, plain.per_ip)
+		.with_loopback_reserve();
 	let mut accepting = crate::net::accept::Accepting::new(listener);
 	let mut connections = JoinSet::new();
 	loop {

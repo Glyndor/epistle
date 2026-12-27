@@ -242,7 +242,7 @@ pub fn load(evidence_root: &Path) -> std::io::Result<Settings> {
 			return Ok(Settings::default());
 		}
 		Err(error) => return Err(error),
-		Ok(meta) => check_owner_only(&meta)?,
+		Ok(meta) => check_owner_only(&meta, evidence_root)?,
 	}
 	let Some(bytes) = crate::evidence::checkpoint::read_bounded(&path, 64 * 1024)? else {
 		return Ok(Settings::default());
@@ -255,11 +255,18 @@ pub fn load(evidence_root: &Path) -> std::io::Result<Settings> {
 	Ok(settings)
 }
 
-fn check_owner_only(meta: &std::fs::Metadata) -> std::io::Result<()> {
+/// The settings file is the server's own: of the user running, root, or the
+/// owner of the evidence directory, which a server started as root reads
+/// before it drops to that user.
+fn check_owner_only(meta: &std::fs::Metadata, evidence_root: &Path) -> std::io::Result<()> {
 	use std::os::unix::fs::MetadataExt;
 	// SAFETY: geteuid has no preconditions and cannot fail.
 	let me = unsafe { libc::geteuid() };
-	if !meta.file_type().is_file() || meta.uid() != me || meta.mode() & 0o022 != 0 {
+	let folder = std::fs::metadata(evidence_root)?.uid();
+	if !meta.file_type().is_file()
+		|| !crate::queue::warmup::state::trusted_owner(meta.uid(), me, Some(folder))
+		|| meta.mode() & 0o022 != 0
+	{
 		return Err(std::io::Error::new(
 			std::io::ErrorKind::PermissionDenied,
 			"timestamp settings are writable by other users: refused",

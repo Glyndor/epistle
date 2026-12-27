@@ -95,6 +95,11 @@ pub(super) fn run_reporting(config: &Config, cli: StackCli, json: bool) -> ExitC
 /// early if `epistle init` has not been run, so the error names the
 /// exact path the operator needs to create.
 pub(super) fn run(config: &Config, action: StackAction) -> ExitCode {
+	if refused_while_upgrading(&action, &config.data_dir) {
+		return super::exit::policy(
+			"a database upgrade was cut short; run `sudo epistle db upgrade` to finish it, then run this command again",
+		);
+	}
 	let compose = compose_path(&config.data_dir);
 	match std::fs::metadata(&compose) {
 		Ok(_) => {}
@@ -151,6 +156,30 @@ pub(super) fn run(config: &Config, action: StackAction) -> ExitCode {
 		super::status::print_boot_summary(config, &mut super::style::stderr());
 	}
 	code
+}
+
+/// Whether `action` would start, restart or recreate the mail service while a
+/// database move is cut short. Reading the stack and stopping it stay possible.
+/// Every variant is listed, so a new action is decided here when it is added.
+fn refused_while_upgrading(action: &StackAction, data_dir: &Path) -> bool {
+	let starts_the_stack = match action {
+		StackAction::Up
+		| StackAction::Update
+		| StackAction::Apply
+		| StackAction::Restart { .. }
+		| StackAction::Recreate { .. }
+		| StackAction::RecreateServices { .. }
+		// `certs enable` and `certs disable` both recreate mail.
+		| StackAction::Certs { .. }
+		| StackAction::Rollback => true,
+		StackAction::Passthrough { verb, .. } => *verb == "start",
+		StackAction::Down
+		| StackAction::Ps { .. }
+		| StackAction::Logs(_)
+		| StackAction::RollbackDb
+		| StackAction::Resources { .. } => false,
+	};
+	starts_the_stack && super::db_upgrade::marker::present(data_dir)
 }
 
 /// Run `action` against the stack at `compose`, with `podup` already known

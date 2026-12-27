@@ -136,3 +136,17 @@ async fn defer_changes_nothing_when_clamd_answers() {
 	);
 	assert_eq!(clamd.scans(), 2);
 }
+
+#[test]
+fn a_submission_without_a_scanner_turn_is_counted_but_leaves_the_clamd_warning_alone() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let metrics = Arc::new(Metrics::new());
+	let hook = ClamdHook::new(missing_socket(dir.path())).with_metrics(metrics.clone());
+	hook.record_no_turn();
+	assert_eq!(counters(&metrics), (Some(1), Some(0)));
+	assert_eq!(
+		hook.last_warning.load(std::sync::atomic::Ordering::Relaxed),
+		u64::MAX,
+		"no clamd call failed, so the next real failure still gets its warning"
+	);
+}

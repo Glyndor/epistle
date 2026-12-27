@@ -9,7 +9,11 @@ use crate::evidence::timeref::TimeRef;
 /// Spawn the hourly cleanup when `[storage.cleanup]` is present. Each run
 /// removes at most `max_per_run` messages and acts only on a clock the time
 /// reference believes. It logs counts, never an account or a folder.
-pub(in crate::cli::serve) fn spawn_cleanup(config: &Config, time: Arc<TimeRef>) {
+pub(in crate::cli::serve) fn spawn_cleanup(
+	config: &Config,
+	time: Arc<TimeRef>,
+	crypto: crate::storage::MessageCrypto,
+) {
 	let Some(policy) = crate::imap::cleanup::Policy::from_config(config) else {
 		return;
 	};
@@ -26,6 +30,7 @@ pub(in crate::cli::serve) fn spawn_cleanup(config: &Config, time: Arc<TimeRef>) 
 			};
 			let data_dir = data_dir.clone();
 			let policy = policy.clone();
+			let crypto = crypto.clone();
 			let outcome = tokio::task::spawn_blocking(move || {
 				crate::imap::cleanup::run(
 					&data_dir,
@@ -33,6 +38,7 @@ pub(in crate::cli::serve) fn spawn_cleanup(config: &Config, time: Arc<TimeRef>) 
 					retention_days,
 					now,
 					crate::imap::cleanup::Mode::Apply,
+					&crypto,
 				)
 			})
 			.await;

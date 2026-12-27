@@ -3,27 +3,41 @@
 //!
 //! A due message is claimed under the lock by renaming it into `inflight/`
 //! before anything is handed on, so a cancel and a release cannot both win and
-//! two releasers cannot hand on the same message.
+//! two releasers cannot hand on the same message. Once its local copies are
+//! stored and its remote entry is staged it is moved to `handed/`, and only
+//! then is that entry queued.
 //!
-//! A pending file is named `<release_at>-<id>.held`, so which entries are
-//! due is read from names alone, without opening a message. A file is
+//! A pending file is named `<due>-<id>.held`, where `<due>` is the release
+//! time, or a later time once a hand-on has failed, so which entries are due
+//! is read from names alone, without opening a message. A file is
 //! sealed through [`MessageCrypto`] like the spool's, bound to the id, and
 //! is written with the spool's guarantees: owner-only, synced, renamed into
 //! place. Every change that races a cancel takes one `flock` on `lock`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use uuid::Uuid;
 
 use super::frame::Held;
 use crate::directory_store::AccountId;
 use crate::storage::MessageCrypto;
+use crate::storage::lock::FileLock;
 use crate::util::path_containment::contained_child;
+
+mod handed;
 
 /// How long the record of a released submission is kept: long enough to
 /// answer "already sent" to a late cancel, short enough to hold no history.
 pub const RELEASED_KEPT_SECS: u64 = 86_400;
+
+/// How long an operation on the store waits for the lock on `undo/lock` held
+/// by another process before it gives up with [`std::io::ErrorKind::TimedOut`].
+const LOCK_WAIT: Duration = Duration::from_secs(30);
+
+/// The pause between two attempts at the lock on `undo/lock`.
+const LOCK_POLL: Duration = Duration::from_millis(50);
 
 /// Who asks to cancel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,7 +81,8 @@ pub struct TakenBack {
 pub struct Pending {
 	/// The submission id.
 	pub id: Uuid,
-	/// Epoch seconds before which it is not delivered.
+	/// Epoch seconds from which it is due: its release time, or the time of
+	/// its next attempt once a hand-on has failed.
 	pub release_at: u64,
 }
 
@@ -79,12 +94,15 @@ pub struct UndoStore {
 	/// the store's own directory, which is walked and checked as part of the path.
 	data_dir: PathBuf,
 	crypto: MessageCrypto,
+	/// How long an operation waits for the lock before it gives up.
+	lock_wait: Duration,
 }
 
 #[derive(Clone, Copy)]
 enum Dir {
 	Pending,
 	Inflight,
+	Handed,
 	Released,
 	/// Beside the record of a released submission: the identifier of the
 	/// account that made it, in a file of its own.
@@ -96,6 +114,7 @@ impl Dir {
 		match self {
 			Self::Pending => "pending",
 			Self::Inflight => "inflight",
+			Self::Handed => "handed",
 			Self::Released | Self::Holder => "released",
 		}
 	}
@@ -103,7 +122,7 @@ impl Dir {
 	fn ext(self) -> &'static str {
 		match self {
 			Self::Pending => "held",
-			Self::Inflight => "held",
+			Self::Inflight | Self::Handed => "held",
 			Self::Released => "done",
 			Self::Holder => "id",
 		}
@@ -139,6 +158,7 @@ impl UndoStore {
 			root,
 			data_dir: data_dir.to_path_buf(),
 			crypto,
+			lock_wait: LOCK_WAIT,
 		})
 	}
 
@@ -149,6 +169,19 @@ impl UndoStore {
 			return Ok(None);
 		}
 		Self::open(data_dir, crypto).map(Some)
+	}
+
+	/// The same store, waiting for its lock for `wait` instead of the usual
+	/// time.
+	#[cfg(test)]
+	pub(crate) fn with_lock_wait(mut self, wait: Duration) -> Self {
+		self.lock_wait = wait;
+		self
+	}
+
+	/// The lock file that serialises every change to the store.
+	pub fn lock_path(&self) -> PathBuf {
+		self.root.join("lock")
 	}
 
 	fn dir(&self, dir: Dir) -> PathBuf {
@@ -164,20 +197,40 @@ impl UndoStore {
 		contained_child(&self.dir(dir), &name)
 	}
 
-	fn lock(&self) -> std::io::Result<fs::File> {
-		let file = fs::OpenOptions::new()
-			.create(true)
-			.truncate(false)
-			.write(true)
-			.open(self.root.join("lock"))?;
-		file.lock()?;
-		Ok(file)
+	/// Take the exclusive lock of the store, polling for it for at most the
+	/// wait of this store. Another process that keeps it past that makes this
+	/// fail with [`std::io::ErrorKind::TimedOut`] rather than block for ever.
+	fn lock(&self) -> std::io::Result<FileLock> {
+		let path = self.lock_path();
+		let deadline = Instant::now() + self.lock_wait;
+		loop {
+			if let Some(guard) = FileLock::try_acquire(&path)? {
+				return Ok(guard);
+			}
+			if Instant::now() >= deadline {
+				return Err(std::io::Error::new(
+					std::io::ErrorKind::TimedOut,
+					"the held submission store is busy",
+				));
+			}
+			std::thread::sleep(LOCK_POLL);
+		}
 	}
 
 	/// The `(epoch, id)` of every file in `dir`, oldest first.
 	fn names(&self, dir: Dir) -> std::io::Result<Vec<(u64, Uuid)>> {
 		let mut found = Vec::new();
-		for entry in crate::util::fs_walk::rooted::read_dir(&self.data_dir, self.dir(dir))? {
+		let entries = match crate::util::fs_walk::rooted::read_dir(&self.data_dir, self.dir(dir)) {
+			// `handed/` is made at its first use: a store an earlier version
+			// wrote has none.
+			Err(error)
+				if matches!(dir, Dir::Handed) && error.kind() == std::io::ErrorKind::NotFound =>
+			{
+				return Ok(found);
+			}
+			other => other?,
+		};
+		for entry in entries {
 			let entry = entry?;
 			if let Some(parsed) = entry
 				.file_name()
@@ -266,32 +319,32 @@ impl UndoStore {
 	}
 
 	/// Give a claimed submission back to `pending/` because the sink could
-	/// not take it yet; it is due again at the next pass.
-	pub fn requeue(&self, held: &Held) -> std::io::Result<()> {
+	/// not take all of it yet, due again at `due`. The claimed file is
+	/// rewritten first, so the recipients already handed on and the failures
+	/// so far are what the next attempt reads.
+	pub fn requeue(&self, held: &Held, due: u64) -> std::io::Result<()> {
 		let _guard = self.lock()?;
-		fs::rename(
-			self.file(Dir::Inflight, held.release_at, held.id)?,
-			self.file(Dir::Pending, held.release_at, held.id)?,
-		)?;
+		let Some(at) = self.epoch_in(Dir::Inflight, held.id)? else {
+			return Err(std::io::Error::new(
+				std::io::ErrorKind::NotFound,
+				"the claimed submission is gone",
+			));
+		};
+		let from = self.file(Dir::Inflight, at, held.id)?;
+		let sealed = self.seal(held.id, &held.to_bytes()?)?;
+		crate::storage::write_secret(&from, &sealed)?;
+		fs::rename(&from, self.file(Dir::Pending, due, held.id)?)?;
+		sync_dir(&self.dir(Dir::Inflight))?;
 		sync_dir(&self.dir(Dir::Pending))
 	}
 
-	/// Put every claimed submission back to `pending/`, due at once. Run when
-	/// the releaser starts: a claim left by a process that died is retried,
-	/// which hands the message on again if the crash came after the sink took
-	/// it and before the record was written (at least once, never lost).
-	pub fn recover(&self) -> std::io::Result<usize> {
-		let _guard = self.lock()?;
-		let mut moved = 0;
-		for (at, id) in self.names(Dir::Inflight)? {
-			fs::rename(
-				self.file(Dir::Inflight, at, id)?,
-				self.file(Dir::Pending, at, id)?,
-			)?;
-			moved += 1;
-		}
-		sync_dir(&self.dir(Dir::Pending))?;
-		Ok(moved)
+	/// The epoch the submission `id` is named with in `dir`.
+	fn epoch_in(&self, dir: Dir, id: Uuid) -> std::io::Result<Option<u64>> {
+		Ok(self
+			.names(dir)?
+			.into_iter()
+			.find(|(_, found)| *found == id)
+			.map(|(at, _)| at))
 	}
 
 	/// The account that made the pending submission `id` and when it is
@@ -362,7 +415,9 @@ impl UndoStore {
 			}
 		}
 		sync_dir(&self.dir(Dir::Pending))?;
-		taken.claimed = self.count_in(Dir::Inflight, (account, account_id))?;
+		taken.claimed = self
+			.count_in(Dir::Inflight, (account, account_id))?
+			.saturating_add(self.count_in(Dir::Handed, (account, account_id))?);
 		Ok(taken)
 	}
 
@@ -373,7 +428,8 @@ impl UndoStore {
 		let holder = (account, account_id);
 		Ok(self
 			.count_in(Dir::Pending, holder)?
-			.saturating_add(self.count_in(Dir::Inflight, holder)?))
+			.saturating_add(self.count_in(Dir::Inflight, holder)?)
+			.saturating_add(self.count_in(Dir::Handed, holder)?))
 	}
 
 	fn count_in(&self, dir: Dir, holder: (&str, Option<AccountId>)) -> std::io::Result<u32> {
@@ -420,7 +476,11 @@ impl UndoStore {
 	/// [`cancel`](Self::cancel) reading the clock once the lock is held, so a
 	/// caller that waited for the lock is judged by the time it got it.
 	pub fn cancel_now(&self, id: Uuid, by: Canceller<'_>) -> Result<(), CancelError> {
-		self.cancel_at(id, by, crate::storage::delivery_log::now_epoch)
+		// The wait for the lock hands the runtime worker over, as a request
+		// that calls this from an async handler must not hold it.
+		crate::util::blocking::may_block(|| {
+			self.cancel_at(id, by, crate::storage::delivery_log::now_epoch)
+		})
 	}
 
 	fn cancel_at(
@@ -460,17 +520,15 @@ impl UndoStore {
 			sync_dir(&self.dir(Dir::Pending))?;
 			return Ok(());
 		}
-		if let Some((at, _)) = self
-			.names(Dir::Inflight)?
-			.into_iter()
-			.find(|(_, found)| *found == id)
-		{
-			let held = self.load_in(Dir::Inflight, at, id)?;
-			return Err(if owns(&held.account, held.account_id) {
-				CancelError::AlreadySent
-			} else {
-				CancelError::NotFound
-			});
+		for dir in [Dir::Inflight, Dir::Handed] {
+			if let Some(at) = self.epoch_in(dir, id)? {
+				let held = self.load_in(dir, at, id)?;
+				return Err(if owns(&held.account, held.account_id) {
+					CancelError::AlreadySent
+				} else {
+					CancelError::NotFound
+				});
+			}
 		}
 		if let Some((account, stored)) = self.released_holder(id)?
 			&& owns(&account, stored)
@@ -492,11 +550,14 @@ impl UndoStore {
 		}
 		let sealed = self.seal(held.id, held.account.as_bytes())?;
 		crate::storage::write_secret(&self.file(Dir::Released, now, held.id)?, &sealed)?;
-		match fs::remove_file(self.file(Dir::Inflight, held.release_at, held.id)?) {
-			Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
-			_ => {}
+		let (dir, at) = match self.epoch_in(Dir::Handed, held.id)? {
+			Some(at) => (Dir::Handed, Some(at)),
+			None => (Dir::Inflight, self.epoch_in(Dir::Inflight, held.id)?),
+		};
+		if let Some(at) = at {
+			fs::remove_file(self.file(dir, at, held.id)?)?;
 		}
-		sync_dir(&self.dir(Dir::Inflight))
+		sync_dir(&self.dir(dir))
 	}
 
 	/// Forget the records of submissions released more than

@@ -5,6 +5,17 @@ fn ip(text: &str) -> IpAddr {
 }
 
 #[test]
+fn a_plain_admission_keeps_no_place_for_a_loopback_peer() {
+	let admission = Admission::new(1, 10);
+	let _first = admission.admit(ip("203.0.113.1")).expect("first");
+	assert_eq!(
+		admission.admit(ip("127.0.0.1")).err(),
+		Some(Refusal::ListenerFull),
+		"a listener without the loopback reserve stops at its cap for every peer"
+	);
+}
+
+#[test]
 fn a_client_cannot_hold_more_than_its_share() {
 	let admission = Admission::new(100, 3);
 	let peer = ip("203.0.113.9");
@@ -128,4 +139,43 @@ fn excessive_listener_caps_are_clamped_before_admission() {
 		assert!(admission.admit(ip("203.0.113.9")).is_ok());
 	}
 	assert_eq!(connection_semaphore(7).available_permits(), 7);
+}
+
+#[test]
+fn a_loopback_peer_gets_the_reserved_places_once_the_listener_is_full() {
+	let admission = Admission::new(2, 10).with_loopback_reserve();
+	let _a = admission.admit(ip("203.0.113.1")).expect("a");
+	let _b = admission.admit(ip("203.0.113.2")).expect("b");
+	assert_eq!(
+		admission.admit(ip("203.0.113.3")).err(),
+		Some(Refusal::ListenerFull),
+		"a remote client stops at the cap"
+	);
+	let reserved: Vec<_> = (0..LOOPBACK_RESERVE)
+		.map(|_| admission.admit(ip("127.0.0.1")).expect("a reserved place"))
+		.collect();
+	assert_eq!(
+		admission.admit(ip("::1")).err(),
+		Some(Refusal::ListenerFull),
+		"the reserve holds LOOPBACK_RESERVE places and no more"
+	);
+	drop(reserved);
+}
+
+#[test]
+fn a_loopback_attempt_refused_for_its_client_keeps_no_reserved_place() {
+	let admission = Admission::new(1, 1).with_loopback_reserve();
+	let _first = admission.admit(ip("127.0.0.1")).expect("first");
+	assert_eq!(
+		admission.admit(ip("127.0.0.1")).err(),
+		Some(Refusal::ClientFull)
+	);
+	let held: Vec<_> = (2..=LOOPBACK_RESERVE + 1)
+		.map(|host| {
+			admission
+				.admit(ip(&format!("127.0.0.{host}")))
+				.expect("a loopback client finds a reserved place")
+		})
+		.collect();
+	assert_eq!(held.len(), LOOPBACK_RESERVE);
 }

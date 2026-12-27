@@ -8,7 +8,9 @@ use axum::Json;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 
-use super::refresh::{self, FirstToken, MAX_REFRESH_TOKEN_CHARS, Outcome, SessionCap, Started};
+use super::refresh::{
+	self, FirstToken, Issued, MAX_REFRESH_TOKEN_CHARS, Outcome, SessionCap, Started,
+};
 use super::scopes::Scopes;
 use super::{Authorized, AuthzServer, oauth_error};
 use crate::api::ApiState;
@@ -90,7 +92,10 @@ pub(super) fn grant_tokens(
 	if held.removal_pending(account) || held.id_of(account) != *account_id {
 		return oauth_error("invalid_grant");
 	}
-	let Some(access) = authz.issue_token(account, *account_id, scopes, now) else {
+	let Some(jti) = authz.random_code() else {
+		return oauth_error("server_error");
+	};
+	let Some(access) = authz.issue_token(account, *account_id, scopes, &jti, now) else {
 		return oauth_error("server_error");
 	};
 	let Some(ttl) = authz.refresh_ttl else {
@@ -106,6 +111,7 @@ pub(super) fn grant_tokens(
 		return oauth_error("server_error");
 	};
 	let scope = scopes.as_string();
+	let access_id = Issued::new(&jti, now.saturating_add(authz.access_ttl));
 	let first = FirstToken {
 		token: &token,
 		family: &family,
@@ -113,6 +119,7 @@ pub(super) fn grant_tokens(
 		account_id: *account_id,
 		scope: &scope,
 		credential: &credential,
+		access: &access_id,
 	};
 	let session = session_cap(state, account);
 	match refresh::start_family(
@@ -164,9 +171,10 @@ pub(super) fn redeem_refresh_token(
 		},
 		None => None,
 	};
-	let Some(next) = authz.random_code() else {
+	let (Some(next), Some(jti)) = (authz.random_code(), authz.random_code()) else {
 		return oauth_error("server_error");
 	};
+	let access_id = Issued::new(&jti, now.saturating_add(authz.access_ttl));
 	// The account is held still from the check of the family to the signature
 	// of the token: a removal cannot reserve it in between, and one that is
 	// pending refuses the refresh. The token is signed with the identifier the
@@ -177,7 +185,10 @@ pub(super) fn redeem_refresh_token(
 	let outcome = refresh::rotate(
 		state.data_dir(),
 		presented,
-		&next,
+		refresh::Next {
+			token: &next,
+			access: &access_id,
+		},
 		ttl,
 		now,
 		|account, kept, credential| {
@@ -213,7 +224,7 @@ pub(super) fn redeem_refresh_token(
 			None => return oauth_error("invalid_grant"),
 		},
 	};
-	match authz.issue_token(&account, account_id, &scopes, now) {
+	match authz.issue_token(&account, account_id, &scopes, &jti, now) {
 		Some(access) => token_response(authz, &access, &scopes, Some(&next)),
 		None => oauth_error("server_error"),
 	}

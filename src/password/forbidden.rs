@@ -18,7 +18,7 @@ static OPERATOR: RwLock<Option<&'static HashSet<String>>> = RwLock::new(None);
 /// Read the list at `path`: a regular file of at most [`MAX_FILE_BYTES`].
 pub fn load(path: &Path) -> std::io::Result<HashSet<String>> {
 	use std::io::Read;
-	let file = std::fs::File::open(path)?;
+	let file = crate::privdrop::identity::open(path)?;
 	let metadata = file.metadata()?;
 	if !metadata.is_file() {
 		return Err(std::io::Error::other("it is not a regular file"));

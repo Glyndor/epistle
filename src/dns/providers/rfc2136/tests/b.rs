@@ -63,6 +63,51 @@ async fn an_unsigned_response_is_rejected() {
 }
 
 #[tokio::test]
+async fn a_reply_signed_over_the_request_mac_is_accepted() {
+	// The reply covers the MAC of the request it answers (RFC 8945 section
+	// 5.3); the client verifies the reply against that MAC.
+	let (endpoint, _captured) = spawn_server(move |_| ServerReply::NoError {
+		verify_signer: make_signing_pair(),
+	})
+	.await;
+	let provider = provider_with_endpoint(endpoint);
+	provider
+		.upsert(ZONE, txt("_probe.example.org", "v=spf1 -all"))
+		.await
+		.expect("a reply signed over the request MAC verifies");
+}
+
+#[tokio::test]
+async fn a_reply_that_does_not_cover_the_request_mac_is_rejected() {
+	// A reply signed as if it were a fresh message, without the MAC of the
+	// request, is not accepted: it could be an answer to another request.
+	let (endpoint, _captured) = spawn_server(|_| {
+		let mut resp = Message::new(
+			0xBEEF,
+			hickory_resolver::proto::op::MessageType::Response,
+			hickory_resolver::proto::op::OpCode::Update,
+		);
+		resp.metadata.response_code = hickory_resolver::proto::op::ResponseCode::NoError;
+		let now = std::time::SystemTime::now()
+			.duration_since(std::time::UNIX_EPOCH)
+			.unwrap_or_default()
+			.as_secs();
+		let _ = resp.finalize(&make_signing_pair(), now);
+		ServerReply::Raw(resp.to_vec().unwrap())
+	})
+	.await;
+	let provider = provider_with_endpoint(endpoint);
+	let error = provider
+		.upsert(ZONE, txt("_probe.example.org", "v=spf1 -all"))
+		.await
+		.expect_err("an unbound reply is not success");
+	assert!(
+		matches!(error, ProviderError::Auth),
+		"expected Auth, got {error:?}"
+	);
+}
+
+#[tokio::test]
 async fn a_server_that_never_answers_is_a_remote_error_not_a_success() {
 	// Connection accepted, nothing written back. Reading the length prefix
 	// hits EOF; that must surface as an error rather than an empty success.

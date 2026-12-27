@@ -235,6 +235,10 @@ pub(super) fn ensure_compose_file(
 		fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
 			.map_err(|error| ApplyError::ConfigDir(dir.clone(), error))?;
 	}
+	// `mail` mounts the dumps folder read-only, and podup refuses a bind whose
+	// source is missing, so the folder exists before the file that mounts it.
+	let dumps = crate::cli::stack::dumps::dir(&answers.data_dir);
+	fs::create_dir_all(&dumps).map_err(|error| ApplyError::ConfigDir(dumps.clone(), error))?;
 	let path = compose_file_path(&answers.data_dir);
 	let listeners = listeners_to_write(answers)?;
 	let narrow = compose_publish::hosts_in_file(&path)
@@ -246,7 +250,15 @@ pub(super) fn ensure_compose_file(
 		challenge_in_effect(answers),
 		panel_port(answers),
 	);
-	let composed = ComposeFile::build(answers, published_ports.clone(), database, &listeners);
+	let key_envs = dns_credentials::key_envs(&answers.config_path)
+		.map_err(|error| ApplyError::ConfigRead(answers.config_path.clone(), error))?;
+	let composed = ComposeFile::build(
+		answers,
+		published_ports.clone(),
+		database,
+		&listeners,
+		&key_envs,
+	);
 	// `serde_json::to_string_pretty` is the stable pretty-printer
 	// the tests pin on: the rendered file carries a trailing
 	// newline, two-space indentation, and the field order of the
@@ -306,7 +318,9 @@ pub(super) fn render_for(answers: &Answers, database: bool) -> Result<String, Ap
 		challenge_in_effect(answers),
 		panel_port(answers),
 	);
-	let composed = ComposeFile::build(answers, published_ports, database, &listeners);
+	let key_envs = dns_credentials::key_envs(&answers.config_path)
+		.map_err(|error| ApplyError::ConfigRead(answers.config_path.clone(), error))?;
+	let composed = ComposeFile::build(answers, published_ports, database, &listeners, &key_envs);
 	render_document(&composed)
 }
 

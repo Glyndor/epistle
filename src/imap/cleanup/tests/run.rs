@@ -46,7 +46,7 @@ const TRASH_30: &str =
 	"[storage.cleanup]\n[[storage.cleanup.rule]]\nscope = 'server'\nfolder = 'trash'\ndays = 30\n";
 
 fn apply(dir: &Path, policy: &Policy, now: u64) -> Report {
-	run(dir, policy, 0, now, Mode::Apply).expect("run")
+	run(dir, policy, 0, now, Mode::Apply, &MessageCrypto::disabled()).expect("run")
 }
 
 #[test]
@@ -106,7 +106,15 @@ fn a_dry_run_counts_and_removes_nothing() {
 	put(dir.path(), "a@example.org", "Trash", 4);
 	let policy = policy(TRASH_30);
 	let later = now() + 31 * DAY;
-	let report = run(dir.path(), &policy, 0, later, Mode::DryRun).expect("dry run");
+	let report = run(
+		dir.path(),
+		&policy,
+		0,
+		later,
+		Mode::DryRun,
+		&MessageCrypto::disabled(),
+	)
+	.expect("dry run");
 	assert_eq!(report.messages(), 4);
 	assert_eq!(report.folders.len(), 1);
 	assert_eq!(report.folders[0].days, 30);
@@ -189,7 +197,15 @@ fn a_removed_message_goes_to_the_archive_when_the_operator_keeps_deleted_mail() 
 	put(dir.path(), "a@example.org", "Trash", 2);
 	let policy = policy(TRASH_30);
 	let later = now() + 31 * DAY;
-	let report = run(dir.path(), &policy, 7, later, Mode::Apply).expect("run");
+	let report = run(
+		dir.path(),
+		&policy,
+		7,
+		later,
+		Mode::Apply,
+		&MessageCrypto::disabled(),
+	)
+	.expect("run");
 	assert_eq!(report.messages(), 2);
 	let root = crate::util::path_component::AccountName::new("a@example.org")
 		.expect("name")
@@ -230,4 +246,43 @@ fn an_unreadable_account_directory_is_skipped_not_fatal() {
 	put(dir.path(), "a@example.org", "Trash", 1);
 	let report = apply(dir.path(), &policy(TRASH_30), now() + 31 * DAY);
 	assert_eq!(report.messages(), 1);
+}
+
+#[test]
+fn an_encrypted_mailbox_loses_only_the_due_messages() {
+	let dir = data(&["a@example.org"]);
+	let crypto = MessageCrypto::for_test(&[7u8; 32]);
+	for (folder, count) in [("Trash", 3), ("INBOX", 2)] {
+		for _ in 0..count {
+			mailbox::append(dir.path(), "a@example.org", folder, &[], MESSAGE, &crypto)
+				.expect("append");
+		}
+	}
+	let policy = policy(TRASH_30);
+	let held_under_key = |folder: &str| {
+		Snapshot::open(dir.path(), "a@example.org", folder, &crypto).map_or(0, |s| s.len())
+	};
+	let early = run(
+		dir.path(),
+		&policy,
+		0,
+		now() + 10 * DAY,
+		Mode::Apply,
+		&crypto,
+	)
+	.expect("run");
+	assert_eq!(early.messages(), 0);
+	assert_eq!(held_under_key("Trash"), 3);
+	let late = run(
+		dir.path(),
+		&policy,
+		0,
+		now() + 31 * DAY,
+		Mode::Apply,
+		&crypto,
+	)
+	.expect("run");
+	assert_eq!(late.messages(), 3);
+	assert_eq!(held_under_key("Trash"), 0);
+	assert_eq!(held_under_key("INBOX"), 2);
 }

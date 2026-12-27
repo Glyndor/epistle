@@ -90,11 +90,11 @@ pub(super) const ENTRIES: &[Entry] = &[
 	},
 	Entry {
 		id: "server-hmac-keys",
-		name: "Per-server HMAC keys: SubjectPass, log pseudonyms, Bayesian corpus",
-		stored_in: "`subjectpass.key`, `log-pseudonym.key` and `bayes-corpus.key` under `data_dir`",
+		name: "Per-server HMAC keys: SubjectPass, log pseudonyms, Bayesian corpus, SCRAM decoy salts",
+		stored_in: "`subjectpass.key`, `log-pseudonym.key`, `bayes-corpus.key` and `scram-decoy.key` under `data_dir`",
 		config_fields: &[],
 		rotate: Handling::Operator(
-			"stop the server, retire the file and start it again so a new one is made; retrain the Bayesian corpus under its new key",
+			"stop the server, retire the file and start it again so a new one is made; retrain the Bayesian corpus under its new key; the salts shown for SCRAM logins nobody holds change once",
 		),
 		revoke: Handling::Operator(
 			"the same step: outstanding retry tokens and old log pseudonyms stop matching",
