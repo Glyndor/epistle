@@ -50,11 +50,11 @@ pub const MAX_DECODED: usize = 2 * 1024 * 1024;
 /// with each of them, so the cost is linear in the depth: measured in release
 /// on 25 MiB of near-delimiter lines with 60 bytes of prefix in common, about
 /// 0.15 s at depth 10, 0.5 s at 32 and 1.2 s at 64.
-const MAX_DEPTH: usize = 32;
+pub(crate) const MAX_DEPTH: usize = 32;
 
 /// Most parts followed. A part costs a fixed amount whatever the size of the
 /// message: 20000 parts took 76 ms in debug.
-const MAX_PARTS: usize = 10_000;
+pub(crate) const MAX_PARTS: usize = 10_000;
 
 /// Extra room the tail may grow to before its oldest tokens are dropped,
 /// so dropping them is not done token by token.
@@ -200,7 +200,7 @@ fn extract(raw: &[u8], window: &mut Window) -> Option<()> {
 	for part in &parts {
 		if part.html && html::readable(&part.bytes, &part.charsets) {
 			read::push_part(window, &html::visible(&part.bytes), &part.charsets);
-			for host in crate::antispam::urls::extract_hosts(&part.bytes, 50) {
+			for host in crate::antispam::urls::text_hosts(&part.bytes, 50) {
 				window.push_str(&host);
 			}
 			continue;

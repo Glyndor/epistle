@@ -13,6 +13,10 @@
 
 use serde::Deserialize;
 
+mod endpoint;
+pub(crate) use endpoint::is_operator_network;
+pub use endpoint::{EndpointClass, classify_endpoint};
+
 /// Bayesian scores outside `[uncertain_low, uncertain_high]` skip the LLM
 /// entirely — they are already trusted to one side or the other. The defaults
 /// are deliberately wide: most messages either look clearly ham or clearly
@@ -113,6 +117,10 @@ pub struct Llm {
 	/// body, truncated). Defaults to `16384` (16 KiB).
 	#[serde(default = "default_max_body_bytes")]
 	pub max_body_bytes: usize,
+	/// Whether a plain `http` endpoint may be a private address. Defaults to
+	/// `false`; `https` and loopback are not affected.
+	#[serde(default)]
+	pub allow_private_endpoint: bool,
 }
 
 fn default_low() -> f64 {
@@ -141,6 +149,7 @@ impl std::fmt::Debug for Llm {
 			.field("uncertain_high", &self.uncertain_high)
 			.field("timeout_secs", &self.timeout_secs)
 			.field("max_body_bytes", &self.max_body_bytes)
+			.field("allow_private_endpoint", &self.allow_private_endpoint)
 			.finish()
 	}
 }
@@ -199,6 +208,15 @@ impl Llm {
 			return Err(super::ConfigError::Invalid(
 				"[antispam_llm] endpoint must not be empty".into(),
 			));
+		}
+		if let Err(reason) = classify_endpoint(&self.endpoint, self.allow_private_endpoint) {
+			return Err(super::ConfigError::Invalid(format!(
+				"[antispam_llm] endpoint {reason}: it must be https, or http to a loopback address, \
+				 or http to a private address with allow_private_endpoint = true"
+			)));
+		}
+		if let Some(notice) = self.endpoint_notice() {
+			tracing::warn!("{notice}");
 		}
 		if self.api_key_env.trim().is_empty() {
 			return Err(super::ConfigError::Invalid(

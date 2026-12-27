@@ -12,3 +12,4 @@ mod resume;
 mod revoke;
 mod sampling;
 mod scope;
+mod sessions;

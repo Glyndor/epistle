@@ -31,7 +31,7 @@ forward). Policy refusals exited `2` before they had their own code.
 
 | Resource | Actions | Older flat form (hidden, still works) |
 |---|---|---|
-| `account` | `list`, `show`, `add`, `remove`, `purge-trace`, `password`, `enable`, `disable`, `address add\|remove`, `quota`, `protocols`, `set`, `save-sent`, `allow-from`, `allow-to`, `deny-from`, `deny-to`, `rules clear`, `find-log-id` | `accounts`, `account-add`, `account-remove` |
+| `account` | `list`, `show`, `add`, `remove`, `purge-trace`, `password`, `enable`, `disable`, `sign-out`, `address add\|remove`, `quota`, `protocols`, `set`, `save-sent`, `allow-from`, `allow-to`, `deny-from`, `deny-to`, `rules clear`, `find-log-id` | `accounts`, `account-add`, `account-remove` |
 | `account forward` | `list`, `add`, `remove` | |
 | `account catch-all` | `list`, `add`, `remove` | |
 | `account 2fa` | `show`, `disable` | |
@@ -2252,8 +2252,9 @@ Only `epistle init` turns one into the other: it derives the name from the addre
 | `epistle account set-name N TEXT` | Set the person's name used as sender name (JMAP identity, `/api/v1/send` From), kept as written; `""` clears it. |
 | `epistle account remove N --queue discard\|drain [--yes\|-y]` | Remove the account and everything it owns: mailbox, masked addresses, app passwords, API keys bound to it, OAuth refresh tokens, per-account suppression, queued mail (`discard` drops it, `drain` leaves it for delivery). Prints the counts removed. Asks first. Refused while a removal of the same account is running, from this command or in the server; one that stopped half way is finished by running the command again. |
 | `epistle account purge-trace N [--yes\|-y]` | Delete what a name left behind after its account went away (cut from `mail.toml`, dropped from the SQL or LDAP directory): `accounts/N`, `blobs/accounts/N`, the correspondent markers, the per-account suppression list, the app passwords and API keys bound to N, and the masked addresses owned by N (enabled or not), so a new account of that name starts with none of them. An empty directory is not a trace. `account add` and the API refuse a name that still has any of these, and say which; this is the way to clear it, or choose another name. `N` is taken as written (no lowercasing), so a SQL or LDAP name such as `J_Smith` or `john.doe` can be purged; put `--` before a name that starts with `-`. Refused while any account of any origin holds the name (`Alice` holds `alice`), and when an origin cannot be read, so a name is never purged on a guess. **Needs the server stopped**: it takes the store exclusively, so no account can be created while it runs, and says so when the server or another offline write holds it. Asks first. |
-| `epistle account password N` | Change the password (asked twice with echo off, or one line from stdin). The account is checked before anything is read. |
+| `epistle account password N` | Change the password (asked twice with echo off, or one line from stdin). The account is checked before anything is read. Sessions opened with the former password end. |
 | `epistle account disable N` / `enable N` | A disabled account keeps its mailbox but rejects authentication like an unknown login. |
+| `epistle account sign-out N` | End the open sessions and tokens of N, without changing its password, second factor or app passwords. A session ends at its next check, as after a disable. Only accounts kept by the server can be signed out this way; a configuration, SQL or LDAP account is refused. |
 | `epistle account address add\|remove N a@b` | Add or remove a delivery address. The last address cannot be removed. `add` is refused when the address would put the account in a [tenant](configuration.md#tenant) that already holds its `max_accounts`. |
 | `epistle account quota N SIZE\|none` | Storage quota (`500M`, `10G`, `1T`, at most `8388607T`, what the account file can hold); `none` falls back to the domain, then the server default. |
 | `epistle account protocols N LIST\|all` | Restrict sign-in to some protocols (`imap,smtp,api,webdav`); `all` clears it. |
@@ -2544,6 +2545,8 @@ With retention off, an expunge deletes the on-disk files immediately and no
 archive directory is created. With retention on, an expunge moves the message
 into `<account>/.archive/`, and an hourly sweeper drops entries older than the
 configured window.
+
+The removals that archive under retention are an IMAP `EXPUNGE`, `UID EXPUNGE` and `CLOSE`, the `[storage.cleanup]` rules, a POP3 `DELE` (committed at `QUIT`), a JMAP `Email/set` destroy, an IMAP `DELETE` of a folder, and a JMAP `Mailbox/set` destroy with `onDestroyRemoveEmails`. A folder's messages are archived in steps of 500, and the folder goes once it is empty. When a message cannot be archived it stays where it is and the client is told the removal failed (IMAP `NO`, JMAP `notDestroyed`, POP3 `-ERR`); after a POP3 `-ERR` at `QUIT` the connection closes, and the messages not removed stay for the next session. A JMAP `Mailbox/set` destroy whose folder cannot be archived answers `serverFail` (a folder that does not exist keeps `notFound`). A second removal finishes the work. An account's removal takes its archive too.
 
 | Command | What it does |
 |---|---|

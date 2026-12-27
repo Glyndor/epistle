@@ -38,7 +38,11 @@ pub(super) fn mailbox_set(
 		Err(error) => return error,
 	};
 	let dir = state.data_dir();
-	let target = Target { dir, account };
+	let target = Target {
+		dir,
+		account,
+		retention_days: state.deleted_retention_days(),
+	};
 	let old_state = state::mailbox_get_state(dir, account).unwrap_or_else(|| "0".to_string());
 	// RFC 8621 section 2.5: a call that names a state other than the current
 	// Mailbox state changes nothing. The call holds its account's turn (see
@@ -68,6 +72,14 @@ fn set_error(kind: &str) -> Value {
 	json!({ "type": kind })
 }
 
+/// The `serverFail` answer for a folder whose removal did not finish.
+fn server_fail() -> Value {
+	json!({
+		"type": "serverFail",
+		"description": "the mailbox could not be removed; the messages not yet taken are kept",
+	})
+}
+
 /// How a `parentId` resolved.
 enum Parent {
 	/// The parent's id, or `None` for the top level.
@@ -81,6 +93,9 @@ enum Parent {
 struct Target<'a> {
 	dir: &'a std::path::Path,
 	account: &'a str,
+	/// `[storage] deleted_retention_days`: the mail of a destroyed folder is
+	/// archived for this many days.
+	retention_days: u64,
 }
 
 impl Target<'_> {
@@ -239,13 +254,24 @@ impl Target<'_> {
 					}
 				}
 			}
-			match mailbox::delete(self.dir, self.account, id) {
+			match mailbox::delete(self.dir, self.account, id, self.retention_days) {
 				Ok(()) => destroyed.push(Value::String(id.to_string())),
 				Err(error) if error.to_string().starts_with("[HASCHILDREN]") => {
 					not_destroyed.insert(id.to_string(), set_error("mailboxHasChild"));
 				}
-				Err(_) => {
+				// The folder does not exist, or it is not one a client may
+				// remove: `notFound`. Any other failure is a removal that did
+				// not finish, so the mail that was not archived stays.
+				Err(error)
+					if matches!(
+						error.kind(),
+						std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidInput
+					) =>
+				{
 					not_destroyed.insert(id.to_string(), set_error("notFound"));
+				}
+				Err(_) => {
+					not_destroyed.insert(id.to_string(), server_fail());
 				}
 			}
 		}

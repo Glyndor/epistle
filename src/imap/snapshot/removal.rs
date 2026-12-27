@@ -227,65 +227,19 @@ impl Snapshot {
 		(taken, failure.map_or(Ok(()), Err))
 	}
 
-	/// Remove a message's `.eml` and its sidecars.
-	///
-	/// When `archive` is set and retention is configured, the files are
-	/// **moved** into the account's archive directory instead of deleted, and a
-	/// `<id>.deleted` sidecar records when and from which mailbox they came. The
-	/// original `flags`, `uid`, `modseq` and `zone` sidecars move with the
-	/// message so a restore can rebuild the same on-disk state without
-	/// round-tripping through the mailstore. When archiving fails the files are
-	/// **left where they are** and the error is logged: retention is a promise
-	/// that the mail can be recovered for that long, and deleting it because the
-	/// archive was briefly unwritable breaks exactly the promise the setting
-	/// makes. A message file that cannot be removed is an error, and its
-	/// sidecars stay with it; a sidecar that cannot be removed is ignored.
-	/// Returns `false` when the message file was gone already.
+	/// Remove a message's `.eml` and its sidecars, through the archive removal:
+	/// under retention the files are archived when `archive` is set, and an
+	/// unarchived removal (a MOVE, a REPLACE) deletes them at once. Returns
+	/// `false` when the message file was gone already.
 	fn remove_files(&self, id: uuid::Uuid, archive: bool) -> std::io::Result<bool> {
-		if archive && self.retention_days > 0 {
-			match super::super::archive::archive_message(
-				&self.account_root,
-				&self.account_dir,
-				&self.mailbox,
-				id,
-				self.now,
-			) {
-				Ok(()) => return Ok(true),
-				Err(error) => {
-					// The message stays on disk and in the snapshot: it is not
-					// announced as gone while its file is still there.
-					tracing::error!(
-						%error,
-						account_root = %crate::log_id::path(self.account_root.as_path()),
-						mailbox = %self.mailbox,
-						"could not archive an expunged message; leaving it on disk",
-					);
-					return Err(error);
-				}
-			}
-		}
-		let eml = message_file(&self.account_dir, id, MessageExt::Eml)?;
-		let removed = match crate::util::fs_walk::rooted_write::remove_file(
-			self.account_root.data_dir(),
-			&eml,
-		) {
-			Ok(()) => true,
-			Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-			Err(error) => return Err(error),
-		};
-		for ext in [
-			MessageExt::Flags,
-			MessageExt::Uid,
-			MessageExt::Modseq,
-			MessageExt::Zone,
-		] {
-			if let Ok(path) = message_file(&self.account_dir, id, ext) {
-				let _ = crate::util::fs_walk::rooted_write::remove_file(
-					self.account_root.data_dir(),
-					&path,
-				);
-			}
-		}
-		Ok(removed)
+		let retention_days = if archive { self.retention_days } else { 0 };
+		super::super::archive::remove_message(
+			&self.account_root,
+			&self.account_dir,
+			&self.mailbox,
+			id,
+			retention_days,
+			self.now,
+		)
 	}
 }

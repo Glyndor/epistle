@@ -237,6 +237,10 @@ impl<'a> Model<'a> {
 					);
 				}
 			}
+			// A first line that starts with white space is a continuation with
+			// no field before it, refused by finalise before any header is read
+			// (RFC 5322 section 3.6.8).
+			_ if matches!(body.first(), Some(b' ' | b'\t')) => {}
 			// Unsigned mail within the size limit has nothing left to fail.
 			_ if self.account.is_none() && size <= crate::MAX_SIZE => {
 				panic!("a valid message was refused")

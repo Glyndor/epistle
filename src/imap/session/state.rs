@@ -130,7 +130,7 @@ pub struct Session {
 	pub(super) directory: Arc<Directory>,
 	pub(super) state: State,
 	/// The identifier the account held when it signed in.
-	pub(super) auth_account_id: Option<crate::directory_store::AccountId>,
+	pub(super) signed_in: Option<crate::smtp::directory::SignedIn>,
 	pub(super) pending_append: Option<PendingLiteral>,
 	/// A command whose arguments carry literals, while they are collected.
 	pub(super) pending_command: Option<PendingCommand>,
@@ -176,7 +176,7 @@ pub struct Session {
 	/// Days to keep expunged messages in `<account>/.archive/` before the
 	/// hourly sweeper removes them. `0` keeps the legacy behaviour:
 	/// expunge deletes the on-disk files immediately.
-	retention_days: u64,
+	pub(in crate::imap::session) retention_days: u64,
 	/// What the operator decided about the special folders: the names an
 	/// account's first folders get, and one spam folder or two.
 	pub(super) folders: Arc<crate::imap::special_use::FolderPolicy>,
@@ -287,7 +287,7 @@ impl Session {
 			hostname: hostname.to_string(),
 			data_dir,
 			directory,
-			auth_account_id: None,
+			signed_in: None,
 			state: State::NotAuthenticated { login_failures: 0 },
 			pending_append: None,
 			pending_command: None,

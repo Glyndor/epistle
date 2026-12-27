@@ -72,6 +72,7 @@ pub mod scram_upgrade;
 mod password_policy_settings;
 mod scram_settings;
 mod set_totp;
+mod sign_out;
 mod switches;
 pub use switches::Switch;
 
@@ -459,6 +460,12 @@ impl AccountStore {
 			.with_local_accounts(build::local_names(&sql, &self.static_accounts, &dynamic))
 			.with_display_names(display_names)
 			.with_account_ids(account_ids)
+			.with_credential_marks(build::credential_marks(
+				&ldap,
+				&sql,
+				&self.static_accounts,
+				&dynamic,
+			))
 			.with_catch_all(catch_all)
 			.with_domain_aliases(hosted.domain_aliases)
 			.with_disabled_domains(hosted.disabled)

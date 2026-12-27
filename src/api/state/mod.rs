@@ -43,6 +43,11 @@ pub struct ApiState {
 	/// Kept beside `inner`, not inside it: a setter applies to this clone even
 	/// when other clones share `inner`.
 	admins: Arc<Vec<String>>,
+	/// How often an idle WebSocket asks whether its credential still holds.
+	pub(crate) credential_tick: std::time::Duration,
+	/// How often a JMAP event source reads the change journals and asks whether
+	/// its credential still holds.
+	pub(crate) event_poll: std::time::Duration,
 }
 
 struct Inner {

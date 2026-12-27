@@ -71,6 +71,8 @@ fn access_denied(reached: &crate::limits::LimitReached) -> Response {
 /// The account is held still from the check that it is the one that
 /// authorized the grant to the end of the family: a removal of it cannot
 /// reserve the account in between, and one already pending refuses the grant.
+/// A credential marker that changed since the sign-in that authorized the grant
+/// refuses it too, as does a disabled, reset-pending or `api`-closed account.
 /// The identifier that authorized it signs the token and names the family; it
 /// is not looked up again by name, so a new account that took the name since
 /// gets neither.
@@ -83,6 +85,7 @@ pub(super) fn grant_tokens(
 	let Authorized {
 		account,
 		account_id,
+		credential_mark,
 		scopes,
 	} = authorized;
 	let account = account.as_str();
@@ -92,19 +95,37 @@ pub(super) fn grant_tokens(
 	if held.removal_pending(account) || held.id_of(account) != *account_id {
 		return oauth_error("invalid_grant");
 	}
+	// The marker recorded at sign-in must still be the account's marker: a
+	// credential changed since then refuses the code or device approval, and so
+	// does a marker that appears where none was recorded (`None` is compared too).
+	// Every account has a marker except receive-only ones; LDAP accounts carry a
+	// fixed marker of their own.
+	let current_mark = state.store().handle().current().credential_mark(account);
+	if current_mark != *credential_mark {
+		return oauth_error("invalid_grant");
+	}
+	// Every account, with or without a marker, must still be usable through
+	// `api`: enabled, out of reset, not locked and open to the protocol. This is
+	// read while the accounts are still held.
+	if !refresh::account_usable(state, account) {
+		return oauth_error("invalid_grant");
+	}
+	let fingerprint = state.store().credential_fingerprint(account);
 	let Some(jti) = authz.random_code() else {
 		return oauth_error("server_error");
 	};
-	let Some(access) = authz.issue_token(account, *account_id, scopes, &jti, now) else {
+	let Some(access) = authz.issue_token(account, *account_id, scopes, &jti, now, *credential_mark)
+	else {
 		return oauth_error("server_error");
 	};
 	let Some(ttl) = authz.refresh_ttl else {
 		return token_response(authz, &access, scopes, None);
 	};
-	// An account that gives no credential marker (the LDAP directory, a
-	// receive-only account) could change its password without the refresh
-	// token noticing, so it gets the short-lived access token alone.
-	let Some(credential) = state.store().credential_fingerprint(account) else {
+	// The family is bound to the credential mark that the check above validated,
+	// never to a later read of the fingerprint. Only an account with a local
+	// credential (a fingerprint) and a mark gets a family; the LDAP directory and
+	// receive-only accounts get the short-lived access token alone.
+	let Some(credential) = fingerprint.and(*credential_mark).map(refresh::mark_record) else {
 		return token_response(authz, &access, scopes, None);
 	};
 	let (Some(token), Some(family)) = (authz.random_code(), authz.random_code()) else {
@@ -182,6 +203,10 @@ pub(super) fn redeem_refresh_token(
 	let Ok(held) = state.store().hold_accounts() else {
 		return super::oauth_temporarily_unavailable(5);
 	};
+	// One directory snapshot serves the whole check: the mark is read from it
+	// before any comparison, and the token is signed with that same mark.
+	let directory = state.store().handle().current();
+	let mut signed_mark = None;
 	let outcome = refresh::rotate(
 		state.data_dir(),
 		presented,
@@ -192,12 +217,17 @@ pub(super) fn redeem_refresh_token(
 		ttl,
 		now,
 		|account, kept, credential| {
+			let mark = directory.credential_mark(account);
 			if held.removal_pending(account)
-				|| !refresh::account_unchanged(state, account, credential)
+				|| !refresh::account_unchanged(state, account, credential, mark)
 			{
 				return None;
 			}
-			refresh::bind(kept, held.id_of(account))
+			let bound = refresh::bind(kept, held.id_of(account));
+			if bound.is_some() {
+				signed_mark = mark;
+			}
+			bound
 		},
 		|granted| {
 			requested.as_ref().is_none_or(|wanted| {
@@ -224,7 +254,7 @@ pub(super) fn redeem_refresh_token(
 			None => return oauth_error("invalid_grant"),
 		},
 	};
-	match authz.issue_token(&account, account_id, &scopes, &jti, now) {
+	match authz.issue_token(&account, account_id, &scopes, &jti, now, signed_mark) {
 		Some(access) => token_response(authz, &access, &scopes, Some(&next)),
 		None => oauth_error("server_error"),
 	}

@@ -636,6 +636,7 @@ async fn a_failed_llm_consult_challenges_an_in_band_message() {
 		"test-model",
 		5,
 		4096,
+		false,
 	)
 	.expect("classifier");
 	let llm = crate::antispam::llm::LlmHook {

@@ -9,7 +9,7 @@ impl Server {
 	/// into `buffer`.
 	///
 	/// With NOTIFY active (RFC 5465), poll the selected mailbox at
-	/// `IDLE_POLL` intervals while waiting and push unsolicited
+	/// `credential_tick` intervals while waiting and push unsolicited
 	/// EXISTS/EXPUNGE. Returns the number of bytes read, or `None` when the
 	/// connection must end: the server is draining, the deadline passed, a
 	/// poll found the account disabled or reset, or a notification could not
@@ -27,11 +27,10 @@ impl Server {
 	{
 		loop {
 			let remaining = deadline.saturating_duration_since(Instant::now());
-			let poll = if session.notify_active() {
-				IDLE_POLL.min(remaining)
-			} else {
-				remaining
-			};
+			// Every poll asks whether the account is still the one that signed
+			// in, so an idle connection ends within `credential_tick` whatever the
+			// command deadline is.
+			let poll = self.credential_tick.min(remaining);
 			let reading = stream.read(buffer);
 			let Some(waited) =
 				crate::shutdown::or_drain(self.drain.as_deref(), poll, reading).await
@@ -49,7 +48,7 @@ impl Server {
 				Ok(Ok(n)) => return Ok(Some(n)),
 				Ok(Err(e)) => return Err(e),
 				Err(_) => {
-					if !session.notify_active() || Instant::now() >= deadline {
+					if Instant::now() >= deadline {
 						tracing::debug!("IMAP idle timeout, closing connection");
 						let _ = response_writer::write_response(
 							stream,

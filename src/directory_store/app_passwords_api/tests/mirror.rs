@@ -45,6 +45,7 @@ fn server_store() -> (tempfile::TempDir, AccountStore) {
 
 fn app(label: &str) -> AppPassword {
 	AppPassword {
+		number: 0,
 		label: label.to_string(),
 		hash: hash(fixture_password()),
 		expires_at: None,

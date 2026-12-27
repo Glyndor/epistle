@@ -125,7 +125,7 @@ fn deleting_a_mailbox_records_its_messages_as_destroyed() {
 	let id = append(dir.path(), "alice", "Old", &[], b"one\r\n", &crypto).expect("append");
 	let root = dir.path().join("accounts").join("alice");
 	let before = crate::imap::changelog::current(&root).expect("current");
-	delete(dir.path(), "alice", "Old").expect("delete");
+	delete(dir.path(), "alice", "Old", 0).expect("delete");
 	let (_, entries) =
 		crate::imap::changelog::since(&root, before.epoch, before.current).expect("since");
 	let changes: Vec<Change> = entries.into_iter().map(|e| e.change).collect();

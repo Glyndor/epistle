@@ -42,7 +42,8 @@ async fn signed_in(
 	let backend = MailboxBackend::new(store.handle(), dir.to_path_buf());
 	let clock = SessionClock::start(DEFAULT_PREAUTH_TIMEOUT, TIMEOUT);
 	let (mut client, server) = duplex(64 * 1024);
-	let task = tokio::spawn(async move { run(server, backend, None, clock, None).await });
+	let task =
+		tokio::spawn(async move { run(server, backend, None, clock, None, CREDENTIAL_TICK).await });
 	assert!(reply(&mut client).await.starts_with("+OK"));
 	client.write_all(b"USER alice\r\n").await.expect("user");
 	assert!(reply(&mut client).await.starts_with("+OK"));
@@ -191,7 +192,8 @@ async fn an_account_replaced_after_a_sasl_sign_in_gets_err_and_a_close() {
 	let backend = MailboxBackend::new(store.handle(), dir.path().to_path_buf());
 	let clock = SessionClock::start(DEFAULT_PREAUTH_TIMEOUT, TIMEOUT);
 	let (mut client, server) = duplex(64 * 1024);
-	let task = tokio::spawn(async move { run(server, backend, None, clock, None).await });
+	let task =
+		tokio::spawn(async move { run(server, backend, None, clock, None, CREDENTIAL_TICK).await });
 	assert!(reply(&mut client).await.starts_with("+OK"));
 	let plain = B64.encode(format!("\0alice\0{}", fixtures::password()));
 	client

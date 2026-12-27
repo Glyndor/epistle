@@ -212,6 +212,7 @@ pub async fn device_authorization(
 		user_code: user_code.clone(),
 		approved_account: None,
 		approved_id: None,
+		credential_mark: None,
 		expires_at: now + CODE_TTL_SECS,
 		next_poll_at: now,
 		client,
@@ -258,11 +259,13 @@ pub async fn device_approve(
 	// Authenticate before looking up the code to avoid a code-existence oracle.
 	// Use the same effective IP as bearer authentication for bans and auditing.
 	let client_ip = state.effective_client_ip(Some(peer), &headers);
+	// One snapshot serves the password check and the marker recorded below.
+	let directory = state.store().handle().current();
 	let account = credentials.and_then(|(login, password)| {
 		// The OAuth approval flow is a user-facing API authentication: the
 		// account must opt into `api` in its `allowed_protocols` to bind a
 		// grant, matching how `/api/v1/auth/verify` tags its callers.
-		state.authenticate_with_ip(&login, &password, client_ip, crate::config::Protocol::Api)
+		directory.authenticate_with_ip(&login, &password, client_ip, crate::config::Protocol::Api)
 	});
 
 	let now = now_secs();
@@ -289,6 +292,7 @@ pub async fn device_approve(
 				return oauth_error("invalid_grant");
 			}
 			grant.approved_id = state.store().account_id(&account);
+			grant.credential_mark = directory.credential_mark(&account);
 			grant.approved_account = Some(account);
 			Json(serde_json::json!({ "status": "approved" })).into_response()
 		}
@@ -362,12 +366,14 @@ pub fn redeem_device_code(
 	};
 	let scopes = grant.scopes.clone();
 	let account_id = grant.approved_id;
+	let credential_mark = grant.credential_mark;
 	// Approved: consume the code (one-time) and issue the token.
 	devices.remove(device_code);
 	drop(devices);
 	Ok(super::Authorized {
 		account,
 		account_id,
+		credential_mark,
 		scopes,
 	})
 }

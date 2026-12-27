@@ -98,6 +98,15 @@ pub enum Subcommand {
 		#[arg(value_name = "NAME", value_parser = crate::cli::account::name::parse)]
 		name: String,
 	},
+	/// Sign out an account: end its open sessions and tokens.
+	///
+	/// The password, the second factor and the app passwords stay; the
+	/// sessions end at their next check.
+	SignOut {
+		/// The account login name.
+		#[arg(value_name = "NAME", value_parser = crate::cli::account::name::parse)]
+		name: String,
+	},
 	/// Re-enable a previously disabled account.
 	Enable {
 		/// The account login name.

@@ -270,9 +270,9 @@ impl Session {
 			self.auth_failures,
 		);
 		// The identifier comes from the directory the exchange started on.
-		let signed_in_as = directory.account_id(&account);
+		let signed_in = directory.signed_in(&account, self.auth_protocol);
 		let action = self.auth_success(account, None);
-		self.auth_account_id = signed_in_as;
+		self.signed_in = Some(signed_in);
 		action
 	}
 

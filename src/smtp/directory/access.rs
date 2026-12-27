@@ -3,6 +3,23 @@
 use std::collections::HashSet;
 
 use super::Directory;
+use crate::config::Protocol;
+use crate::directory_store::AccountId;
+
+/// What a session holds from its sign-in, read from the directory that
+/// admitted it: the identifier of its account, the credential mark of the
+/// account at that moment and the protocol it signed in through.
+/// [`Directory::session_is_current`] compares it with the directory that is
+/// live now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SignedIn {
+	id: Option<AccountId>,
+	mark: Option<u64>,
+	protocol: Protocol,
+	/// The number of the app password the session signed in with, `None` for
+	/// the primary password.
+	app: Option<u64>,
+}
 
 impl Directory {
 	/// Mark a set of accounts as administratively disabled. While disabled,
@@ -53,17 +70,78 @@ impl Directory {
 		self.account_ids.get(&account.to_ascii_lowercase()).copied()
 	}
 
-	/// Whether a session that signed in as `account`, holding the identifier
-	/// `signed_in_as`, may go on: the account is live and is still the one
-	/// that signed in. A removed account, or another one created under its
-	/// name, holds another identifier or none. Every protocol that keeps a
-	/// session asks this against the current directory.
-	pub fn session_is_current(
+	/// What `account` holds now, read for a sign-in through `protocol`.
+	pub fn signed_in(&self, account: &str, protocol: Protocol) -> SignedIn {
+		SignedIn {
+			id: self.account_id(account),
+			mark: self.credential_mark(account),
+			protocol,
+			app: None,
+		}
+	}
+
+	/// [`Directory::signed_in`] for a sign-in that named the app password
+	/// `label` (`None` for the primary password). A label that matches no app
+	/// password of the account gets the number 0, which no app password holds,
+	/// so the session ends at its first check.
+	pub fn signed_in_with(
 		&self,
 		account: &str,
-		signed_in_as: Option<crate::directory_store::AccountId>,
-	) -> bool {
-		self.account_is_live(account) && self.holds_identity(account, signed_in_as)
+		protocol: Protocol,
+		label: Option<&str>,
+	) -> SignedIn {
+		let mut signed = self.signed_in(account, protocol);
+		signed.app = label.map(|label| self.app_password_number(account, label).unwrap_or(0));
+		signed
+	}
+
+	/// The number of the app password `label` of `account`, if it has one.
+	pub fn app_password_number(&self, account: &str, label: &str) -> Option<u64> {
+		self.app_passwords
+			.get(&account.to_ascii_lowercase())?
+			.iter()
+			.find(|app| app.label == label)
+			.map(crate::directory_store::AppPassword::current_number)
+	}
+
+	/// Whether `account` still holds an app password with `number`.
+	pub fn app_password_live(&self, account: &str, number: u64) -> bool {
+		self.app_passwords
+			.get(&account.to_ascii_lowercase())
+			.is_some_and(|apps| apps.iter().any(|app| app.current_number() == number))
+	}
+
+	/// Whether a session that signed in as `account` may go on: the account is
+	/// live, is still the one that signed in, holds the credential mark it had
+	/// (a password or second-factor change, a sign-out and the removal of an
+	/// account of an external directory all move it) and still may use the
+	/// protocol it signed in through. Every protocol that keeps a session asks
+	/// this against the current directory.
+	pub fn session_is_current(&self, account: &str, signed_in: SignedIn) -> bool {
+		self.account_is_live(account)
+			&& self.holds_identity(account, signed_in.id)
+			&& self.credential_mark(account) == signed_in.mark
+			&& self.is_protocol_allowed(account, signed_in.protocol)
+			&& signed_in
+				.app
+				.is_none_or(|number| self.app_password_live(account, number))
+	}
+
+	/// The credential mark of `account`, `None` when it does not exist. It is
+	/// read from memory, so a check costs no disk read.
+	pub fn credential_mark(&self, account: &str) -> Option<u64> {
+		self.credential_marks
+			.get(&account.to_ascii_lowercase())
+			.copied()
+	}
+
+	/// Attach the credential mark of each account, as `(account, mark)`.
+	pub fn with_credential_marks(mut self, marks: impl IntoIterator<Item = (String, u64)>) -> Self {
+		self.credential_marks = marks
+			.into_iter()
+			.map(|(account, mark)| (account.to_ascii_lowercase(), mark))
+			.collect();
+		self
 	}
 
 	/// Attach the per-account protocol allowlist (account name → set of

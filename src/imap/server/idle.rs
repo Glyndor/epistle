@@ -1,7 +1,7 @@
 //! The IDLE command: the server waits for DONE and polls the mailbox.
 //!
 //! While the client idles the server polls the SELECTed mailbox at
-//! `IDLE_POLL` intervals and pushes the changes it finds. The wait ends
+//! `credential_tick` intervals and pushes the changes it finds. The wait ends
 //! when the client sends DONE, when the connection ends, when a poll finds
 //! the account disabled or reset, or when the read timeout of the listener
 //! passes, whichever comes first: the poll interval never outlasts the
@@ -50,8 +50,12 @@ impl Server {
 					}
 					let reading = stream.read(buffer);
 					let drain = self.drain.as_deref();
-					let Some(waited) =
-						crate::shutdown::or_drain(drain, IDLE_POLL.min(remaining), reading).await
+					let Some(waited) = crate::shutdown::or_drain(
+						drain,
+						self.credential_tick.min(remaining),
+						reading,
+					)
+					.await
 					else {
 						let _ = response_writer::write_response(
 							stream,

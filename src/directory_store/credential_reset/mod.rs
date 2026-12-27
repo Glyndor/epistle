@@ -54,8 +54,25 @@ pub fn hash_digest(hash: &str) -> String {
 	crate::api::api_keys::sha256_hash(hash)
 }
 
+/// The first 64 bits of the digest of `text`, as a number: the mark of an
+/// account whose credential is not a generation, and the number of an app
+/// password that has none stored.
+pub(crate) fn digest_mark(text: &str) -> u64 {
+	let digest = ring::digest::digest(&ring::digest::SHA256, text.as_bytes());
+	let mut first = [0u8; 8];
+	first.copy_from_slice(&digest.as_ref()[..8]);
+	u64::from_be_bytes(first)
+}
+
+/// Count one credential change of `account`: sessions opened with the former
+/// generation end at their next check.
+pub(super) fn credentials_changed(account: &mut DynamicAccount) {
+	account.credential_generation = account.credential_generation.saturating_add(1);
+}
+
 /// A new password was stored for `account`.
 pub(super) fn password_replaced(account: &mut DynamicAccount) {
+	credentials_changed(account);
 	account.reset = account.reset.and_then(|reset| {
 		CredentialReset {
 			password: false,
@@ -67,6 +84,7 @@ pub(super) fn password_replaced(account: &mut DynamicAccount) {
 
 /// A TOTP secret was enrolled for `account`, or its second factor removed.
 pub(super) fn second_factor_replaced(account: &mut DynamicAccount) {
+	credentials_changed(account);
 	account.reset = account.reset.and_then(|reset| {
 		CredentialReset {
 			second_factor: false,
@@ -74,6 +92,17 @@ pub(super) fn second_factor_replaced(account: &mut DynamicAccount) {
 		}
 		.left()
 	});
+}
+
+/// Set the administrative suspension of `account`. A suspension of an enabled
+/// account ends its sessions and tokens at their next check, and drops the
+/// retained rehash, so enabling it again does not bring them back.
+pub(super) fn set_disabled_flag(account: &mut DynamicAccount, disabled: bool) {
+	if disabled && !account.disabled {
+		credentials_changed(account);
+		account.rehashed = None;
+	}
+	account.disabled = disabled;
 }
 
 /// A new password that comes with a full replacement of the record, as its
@@ -101,6 +130,9 @@ pub(super) fn carry(
 	fresh.totp_secret.clone_from(&previous.totp_secret);
 	fresh.reset = previous.reset;
 	fresh.rehashed.clone_from(&previous.rehashed);
+	fresh.credential_generation = previous.credential_generation;
+	let disabled = std::mem::replace(&mut fresh.disabled, previous.disabled);
+	set_disabled_flag(fresh, disabled);
 	if let Some(NewPassword { hash, scram }) = new_password {
 		fresh.password_hash = hash;
 		fresh.scram = scram;
@@ -152,6 +184,7 @@ impl AccountStore {
 				account.rehashed = None;
 				account.scram = None;
 				account.totp_secret = None;
+				credentials_changed(account);
 				reset.push(account.name.clone());
 			}
 			Ok(())

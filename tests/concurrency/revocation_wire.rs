@@ -123,6 +123,7 @@ impl Fixture {
 			.add_app_password(
 				ACCOUNT,
 				AppPassword {
+					number: 0,
 					label: APP_LABEL.into(),
 					hash: app_hash,
 					expires_at: None,

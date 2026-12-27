@@ -8,7 +8,7 @@ use crate::directory_store::ResetTarget;
 use crate::directory_store::credential_reset::hash_digest;
 use crate::smtp::auth::{cost, verify_password};
 
-fn rewritten(dir: &Path, cost_in_force: Argon2Cost) -> std::sync::Arc<AccountStore> {
+pub(super) fn rewritten(dir: &Path, cost_in_force: Argon2Cost) -> std::sync::Arc<AccountStore> {
 	let store = store_with(dir, hash_at(DEFAULT)).into_shared();
 	cost::scoped(cost_in_force, || login(&store, fixtures::password())).expect("signed in");
 	store
@@ -157,4 +157,73 @@ fn a_password_change_racing_a_rewrite_always_wins() {
 			"round {round}"
 		);
 	}
+}
+
+/// The code the second factor expects now, appended to the password at sign-in.
+fn current_code(secret: &str) -> String {
+	let bytes = crate::totp::decode_base32_secret(secret).expect("base32");
+	let now = std::time::SystemTime::now()
+		.duration_since(std::time::UNIX_EPOCH)
+		.map(|elapsed| elapsed.as_secs())
+		.unwrap_or(0);
+	format!("{:06}", crate::totp::totp(&bytes, now))
+}
+
+#[test]
+fn a_second_factor_enrolled_and_removed_after_a_rewrite_moves_the_digest() {
+	let dir = tempfile::tempdir().expect("dir");
+	let store = rewritten(dir.path(), STRONGER);
+	let kept = store.credential_fingerprint("alice").expect("digest");
+	store
+		.set_totp("alice", Some("JBSWY3DPEHPK3PXP".to_string()))
+		.expect("enrol");
+	store.set_totp("alice", None).expect("remove");
+	assert_ne!(store.credential_fingerprint("alice"), Some(kept.clone()));
+	assert_ne!(open(dir.path()).credential_fingerprint("alice"), Some(kept));
+}
+
+#[test]
+fn a_rewrite_keeps_the_digest_of_an_account_with_a_second_factor() {
+	let dir = tempfile::tempdir().expect("dir");
+	let store = store_with(dir.path(), hash_at(DEFAULT)).into_shared();
+	let secret = "JBSWY3DPEHPK3PXP".to_string();
+	store
+		.set_totp("alice", Some(secret.clone()))
+		.expect("enrol");
+	let before = store.credential_fingerprint("alice").expect("digest");
+	let with_code = format!("{}{}", fixtures::password(), current_code(&secret));
+	cost::scoped(STRONGER, || login(&store, &with_code)).expect("signed in");
+	assert_eq!(writes(store.store_path()), 1);
+	assert_eq!(store.credential_fingerprint("alice"), Some(before.clone()));
+	assert_eq!(
+		open(dir.path()).credential_fingerprint("alice"),
+		Some(before)
+	);
+}
+
+#[test]
+fn a_marker_of_the_old_format_holds_only_for_generation_zero() {
+	let dir = tempfile::tempdir().expect("dir");
+	let _store = rewritten(dir.path(), STRONGER);
+	let account = persisted(dir.path());
+	let marker = account.rehashed.clone().expect("marker");
+	let mut value = serde_json::to_value(&marker).expect("json");
+	value.as_object_mut().expect("object").remove("generation");
+	let old: crate::directory_store::password_rehash::Rehashed =
+		serde_json::from_value(value).expect("old format");
+	assert_eq!(old.generation, 0);
+
+	let mut at_zero = persisted(dir.path());
+	at_zero.rehashed = Some(old.clone());
+	assert_eq!(
+		crate::directory_store::password_rehash::fingerprint(&at_zero),
+		marker.fingerprint
+	);
+	let mut later = persisted(dir.path());
+	later.rehashed = Some(old);
+	later.credential_generation = 1;
+	assert_ne!(
+		crate::directory_store::password_rehash::fingerprint(&later),
+		marker.fingerprint
+	);
 }

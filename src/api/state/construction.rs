@@ -107,6 +107,8 @@ impl ApiState {
 				health: Default::default(),
 			}),
 			admins: Arc::default(),
+			credential_tick: crate::api::jmap::websocket::bounds::CREDENTIAL_TICK,
+			event_poll: crate::api::jmap::event_source::POLL,
 		}
 	}
 }

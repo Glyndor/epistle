@@ -42,10 +42,28 @@ pub struct Rehashed {
 	/// Digest of the password hash the account held before its first
 	/// rewrite: what a reset decided earlier still names.
 	origin: String,
+	/// The credential generation at which the marker was saved. Every change
+	/// of the credentials moves the generation on, so a marker saved before
+	/// the account was changed again (a second factor enrolled and removed,
+	/// say) no longer holds. A record of the old format has no generation;
+	/// it was written before generations were tracked, so it holds only for
+	/// generation 0, the one every account starts from.
+	#[serde(default)]
+	generation: u64,
 }
 
-fn marker(password_hash: &str, totp_secret: Option<&str>) -> String {
-	format!("{password_hash}\0{}", totp_secret.unwrap_or(""))
+/// The text a fingerprint digests. A generation of 0 (absent) adds nothing,
+/// so a fingerprint of an account that never changed keeps its value.
+fn marker(account: &DynamicAccount) -> String {
+	let base = format!(
+		"{}\0{}",
+		account.password_hash,
+		account.totp_secret.as_deref().unwrap_or("")
+	);
+	match account.credential_generation {
+		0 => base,
+		generation => format!("{base}\0{generation}"),
+	}
 }
 
 impl Rehashed {
@@ -74,11 +92,12 @@ impl DynamicAccount {
 /// second factor, or the one it had before a rewrite of the hash.
 pub(super) fn fingerprint(account: &DynamicAccount) -> String {
 	match &account.rehashed {
-		Some(kept) if kept.holds_for(account) => kept.fingerprint.clone(),
-		_ => hash_digest(&marker(
-			&account.password_hash,
-			account.totp_secret.as_deref(),
-		)),
+		Some(kept)
+			if kept.holds_for(account) && kept.generation == account.credential_generation =>
+		{
+			kept.fingerprint.clone()
+		}
+		_ => hash_digest(&marker(account)),
 	}
 }
 
@@ -120,6 +139,7 @@ impl AccountStore {
 				hash: hash_digest(&row.password_hash),
 				second_factor: hash_digest(row.totp_secret.as_deref().unwrap_or("")),
 				fingerprint: before,
+				generation: row.credential_generation,
 				origin,
 			});
 			Ok(())

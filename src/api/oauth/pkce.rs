@@ -110,8 +110,11 @@ pub async fn authorize(
 	};
 	// OAuth bypasses bearer authentication, so resolve the same effective IP
 	// explicitly for credential restrictions, bans and audit events.
+	// The password check and the marker are read from one snapshot, so the
+	// marker belongs to the credential that was just checked.
+	let directory = state.store().handle().current();
 	let Some(account) =
-		state.authenticate_with_ip(&login, &password, client_ip, crate::config::Protocol::Api)
+		directory.authenticate_with_ip(&login, &password, client_ip, crate::config::Protocol::Api)
 	else {
 		return oauth_error("invalid_grant");
 	};
@@ -121,10 +124,12 @@ pub async fn authorize(
 	};
 	let now = now_secs();
 	let account_id = state.store().account_id(&account);
+	let credential_mark = directory.credential_mark(&account);
 	let grant = AuthCode {
 		scopes,
 		account,
 		account_id,
+		credential_mark,
 		code_challenge,
 		expires_at: now + CODE_TTL_SECS,
 		redirect_uri: fields.get("redirect_uri").cloned(),
@@ -291,6 +296,7 @@ fn redeem_authorization_code(
 	Ok(super::Authorized {
 		account: stored.account,
 		account_id: stored.account_id,
+		credential_mark: stored.credential_mark,
 		scopes: stored.scopes,
 	})
 }

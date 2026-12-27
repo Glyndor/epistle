@@ -46,6 +46,7 @@ fn expired_device_grant_redeems_as_expired_token() {
 			user_code: "AAAA-AAAA".to_string(),
 			approved_account: Some("alice".to_string()),
 			approved_id: None,
+			credential_mark: None,
 			expires_at: 1, // long past
 			next_poll_at: 0,
 			client: None,
@@ -75,6 +76,7 @@ fn polling_too_fast_yields_slow_down() {
 			user_code: "AAAA-AAAA".to_string(),
 			approved_account: None,
 			approved_id: None,
+			credential_mark: None,
 			expires_at: now + 600,
 			next_poll_at: now + 5, // not yet allowed to poll
 			client: None,
@@ -224,6 +226,7 @@ async fn device_approval_refuses_an_app_password_and_issues_no_token() {
 		.add_app_password(
 			"alice",
 			crate::directory_store::AppPassword {
+				number: 0,
 				label: "cli".to_string(),
 				hash,
 				expires_at: None,

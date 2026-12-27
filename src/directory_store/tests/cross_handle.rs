@@ -108,6 +108,7 @@ fn two_app_password_handles_lose_no_writes() {
 		cli.add(
 			"alice",
 			AppPassword {
+				number: 0,
 				label: "phone".to_string(),
 				hash: "$argon2id$cli".to_string(),
 				expires_at: None,
@@ -128,6 +129,7 @@ fn two_app_password_handles_lose_no_writes() {
 		.add(
 			"alice",
 			AppPassword {
+				number: 0,
 				label: "laptop".to_string(),
 				hash: "$argon2id$server".to_string(),
 				expires_at: None,

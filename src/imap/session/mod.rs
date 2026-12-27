@@ -164,7 +164,9 @@ impl Session {
 			self.auth_protocol,
 		);
 		match verdict {
-			Verdict::Admitted { account, .. } => self.auth_success(tag, account, "LOGIN completed"),
+			Verdict::Admitted { account, label } => {
+				self.auth_success(tag, account, label, "LOGIN completed")
+			}
 			Verdict::Busy => tagged_no(tag, ResponseCode::Unavailable, "Try again later"),
 			Verdict::Refused => {
 				*login_failures += 1;
@@ -199,11 +201,8 @@ impl Session {
 
 	/// The account the client signed in as and the identifier it held then,
 	/// `None` before sign-in.
-	pub(crate) fn signed_in_identity(
-		&self,
-	) -> Option<(&str, Option<crate::directory_store::AccountId>)> {
-		self.account()
-			.map(|account| (account, self.auth_account_id))
+	pub(crate) fn signed_in_identity(&self) -> Option<(&str, crate::smtp::directory::SignedIn)> {
+		self.account().zip(self.signed_in)
 	}
 
 	fn account(&self) -> Option<&str> {

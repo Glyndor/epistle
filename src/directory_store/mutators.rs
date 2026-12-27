@@ -371,7 +371,7 @@ impl AccountStore {
 			}
 			previous = Some(target.clone());
 			if let Some(disabled) = changes.disabled {
-				target.disabled = disabled;
+				super::credential_reset::set_disabled_flag(target, disabled);
 			}
 			if let Some(NewPassword { hash, scram }) = changes.password {
 				target.password_hash = hash;
@@ -415,7 +415,7 @@ impl AccountStore {
 				return Err(StoreError::NotFound(name.to_string()));
 			}
 			previous = Some(target.disabled);
-			target.disabled = disabled;
+			super::credential_reset::set_disabled_flag(target, disabled);
 			Ok(())
 		})?;
 		Ok(previous.expect("closure ran"))

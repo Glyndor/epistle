@@ -5,7 +5,7 @@
 //! feeds lives in `session` and is unit-tested there. Excluded from the
 //! no-filesystem coverage gate.
 
-use crate::directory_store::AccountId;
+use crate::smtp::directory::SignedIn;
 use std::path::PathBuf;
 
 use crate::directory_store::DirectoryHandle;
@@ -143,40 +143,47 @@ impl MailboxBackend {
 	/// Delete the inbox messages `uids` name, through the removal an IMAP
 	/// EXPUNGE takes: the archive when retention is set, every sidecar, and the
 	/// QRESYNC and JMAP records of the vanish.
-	fn remove_messages(&self, account: &str, uids: &[String]) {
+	fn remove_messages(&self, account: &str, uids: &[String]) -> std::io::Result<()> {
 		let ids: std::collections::HashSet<uuid::Uuid> = uids
 			.iter()
 			.filter_map(|uid| uuid::Uuid::parse_str(uid).ok())
 			.collect();
 		if ids.is_empty() {
-			return;
+			return Ok(());
 		}
-		let Ok(mut snapshot) = crate::imap::mailbox::Snapshot::open_at(
+		let mut snapshot = match crate::imap::mailbox::Snapshot::open_at(
 			&self.data_dir,
 			account,
 			"INBOX",
 			&self.crypto,
 			self.retention_days,
 			crate::imap::archive::current_unix_time(),
-		) else {
-			tracing::error!(
-				account = %crate::log_id::account(account),
-				"cannot open the inbox to remove the messages deleted over POP3",
-			);
-			return;
+		) {
+			Ok(snapshot) => snapshot,
+			Err(error) => {
+				tracing::error!(
+					%error,
+					account = %crate::log_id::account(account),
+					"cannot open the inbox to remove the messages deleted over POP3",
+				);
+				return Err(error);
+			}
 		};
 		let doomed: Vec<u32> = snapshot
 			.messages()
 			.filter(|message| ids.contains(&message.id()))
 			.map(|message| message.uid)
 			.collect();
-		if let Err(error) = snapshot.remove_uids(&doomed) {
-			tracing::error!(
-				%error,
-				account = %crate::log_id::account(account),
-				"could not remove a message deleted over POP3; it stays in the inbox",
-			);
-		}
+		snapshot
+			.remove_uids(&doomed)
+			.map(|_| ())
+			.inspect_err(|error| {
+				tracing::error!(
+					%error,
+					account = %crate::log_id::account(account),
+					"could not remove a message deleted over POP3; it stays in the inbox",
+				);
+			})
 	}
 }
 
@@ -233,19 +240,23 @@ impl Backend for MailboxBackend {
 		user: &str,
 		pass: &str,
 		peer_ip: Option<std::net::IpAddr>,
-	) -> (Verdict, Option<AccountId>) {
+	) -> (Verdict, Option<SignedIn>) {
 		let directory = self.directory.current();
 		let verdict =
 			directory.authenticate_verdict(user, pass, peer_ip, crate::config::Protocol::Pop3s);
 		let id = match &verdict {
-			Verdict::Admitted { account, .. } => directory.account_id(account),
+			Verdict::Admitted { account, label } => Some(directory.signed_in_with(
+				account,
+				crate::config::Protocol::Pop3s,
+				label.as_deref(),
+			)),
 			_ => None,
 		};
 		(verdict, id)
 	}
 
-	fn session_is_current(&self, account: &str, signed_in_as: Option<AccountId>) -> bool {
-		self.directory.session_is_current(account, signed_in_as)
+	fn session_is_current(&self, account: &str, signed_in: Option<SignedIn>) -> bool {
+		signed_in.is_some_and(|signed_in| self.directory.session_is_current(account, signed_in))
 	}
 
 	fn list(&self, account: &str) -> Vec<(String, usize)> {
@@ -256,8 +267,8 @@ impl Backend for MailboxBackend {
 		crate::util::blocking::may_block(|| self.fetch_within(account, uid, MAX_MESSAGE_OCTETS))
 	}
 
-	fn remove(&self, account: &str, uids: &[String]) {
-		crate::util::blocking::may_block(|| self.remove_messages(account, uids));
+	fn remove(&self, account: &str, uids: &[String]) -> std::io::Result<()> {
+		crate::util::blocking::may_block(|| self.remove_messages(account, uids))
 	}
 }
 

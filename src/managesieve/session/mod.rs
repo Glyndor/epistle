@@ -7,7 +7,7 @@
 
 use super::command::Command;
 use super::store::{ScriptStore, StoreError};
-use crate::directory_store::AccountId;
+use crate::smtp::directory::SignedIn;
 
 /// The Sieve extensions advertised in the `SIEVE` capability: only those the
 /// interpreter actually honors at delivery time. A client checks this list
@@ -33,14 +33,14 @@ pub trait Backend {
 		authcid: &str,
 		password: &str,
 		peer_ip: Option<std::net::IpAddr>,
-	) -> Option<(String, Option<AccountId>)> {
+	) -> Option<(String, Option<SignedIn>)> {
 		self.verify(authcid, password, peer_ip)
 			.map(|account| (account, None))
 	}
 	/// The identifier `account` holds, for the test-only sign-in that skips
 	/// `AUTHENTICATE`.
 	#[cfg(test)]
-	fn held_id(&self, _account: &str) -> Option<AccountId> {
+	fn held_id(&self, _account: &str) -> Option<SignedIn> {
 		None
 	}
 	/// The script store for an authenticated account.
@@ -48,7 +48,7 @@ pub trait Backend {
 	/// Whether the signed-in `account` may still act: it is live and still
 	/// holds the identifier it signed in with. Asked before every command
 	/// once signed in. A backend with no directory to ask keeps the default.
-	fn session_is_current(&self, _account: &str, _signed_in_as: Option<AccountId>) -> bool {
+	fn session_is_current(&self, _account: &str, _signed_in: Option<SignedIn>) -> bool {
 		true
 	}
 }
@@ -130,7 +130,7 @@ pub struct Session<B: Backend> {
 	tls: bool,
 	account: Option<String>,
 	/// The identifier the account held when it signed in.
-	account_id: Option<AccountId>,
+	signed_in: Option<SignedIn>,
 	/// Failed `AUTHENTICATE` attempts on this connection.
 	auth_failures: u8,
 	/// The client peer IP, set by the network layer before the command
@@ -148,7 +148,7 @@ impl<B: Backend> Session<B> {
 			pending_plain: false,
 			tls,
 			account: None,
-			account_id: None,
+			signed_in: None,
 			auth_failures: 0,
 			peer_ip: None,
 		}
@@ -166,7 +166,7 @@ impl<B: Backend> Session<B> {
 	#[cfg(test)]
 	pub fn adopt_account_for_test(&mut self, account: &str) {
 		self.account = Some(account.to_string());
-		self.account_id = self.backend.held_id(account);
+		self.signed_in = self.backend.held_id(account);
 	}
 
 	/// Whether the session has sent an empty SASL challenge and waits for the
@@ -199,13 +199,22 @@ impl<B: Backend> Session<B> {
 		}
 	}
 
+	/// Whether the account this session signed in as may no longer act. Asked
+	/// by the connection loop while it waits for a line.
+	pub fn account_withdrawn(&self) -> bool {
+		match &self.account {
+			Some(account) => !self.backend.session_is_current(account, self.signed_in),
+			None => false,
+		}
+	}
+
 	/// Consume a client line and its optional literal.
 	/// A signed-in account that was disabled, reset, removed or replaced since
 	/// it signed in gets
 	/// `BYE` instead, and the connection ends.
 	pub fn handle_line(&mut self, line: &str, literal: Option<Vec<u8>>) -> Response {
 		if let Some(account) = &self.account
-			&& !self.backend.session_is_current(account, self.account_id)
+			&& !self.backend.session_is_current(account, self.signed_in)
 		{
 			return Response::Bye("account no longer available".to_string());
 		}
@@ -314,7 +323,7 @@ impl<B: Backend> Session<B> {
 		match account {
 			Some((account, id)) => {
 				self.account = Some(account);
-				self.account_id = id;
+				self.signed_in = id;
 				self.auth_failures = 0;
 				Response::Ok(Some("Authenticated.".to_string()))
 			}

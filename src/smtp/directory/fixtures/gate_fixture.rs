@@ -110,6 +110,7 @@ pub(crate) fn gate_directory_with_app_passwords() -> (Directory, &'static str, &
 	let secret_expired = fixtures::second_password();
 	let secret_cidr = fixtures::wrong_password();
 	let entry = |label: &str, secret: &str, expires_at, ip_cidr: Option<&str>| AppPassword {
+		number: 0,
 		label: label.to_string(),
 		hash: crate::smtp::auth::tests::base::hash(secret),
 		expires_at,

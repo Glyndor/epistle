@@ -63,7 +63,7 @@ pub struct Session {
 	tls_active: bool,
 	authenticated: Option<String>,
 	/// The identifier the account held when it signed in.
-	auth_account_id: Option<crate::directory_store::AccountId>,
+	signed_in: Option<crate::smtp::directory::SignedIn>,
 	/// The label of the app password that authenticated this session,
 	/// when the credential was a secondary one. `None` for primary
 	/// passwords and EXTERNAL authentication. Stored so the submission
@@ -170,7 +170,7 @@ impl Session {
 			tls_available: false,
 			tls_active: false,
 			authenticated: None,
-			auth_account_id: None,
+			signed_in: None,
 			auth_app_password_label: None,
 			auth_failures: 0,
 			helo_domain: None,
@@ -236,8 +236,11 @@ impl Session {
 		&self,
 		directory: &crate::smtp::directory::Directory,
 	) -> bool {
-		self.authenticated()
-			.is_none_or(|account| directory.session_is_current(account, self.auth_account_id))
+		match (self.authenticated(), self.signed_in) {
+			(Some(account), Some(signed_in)) => directory.session_is_current(account, signed_in),
+			(Some(_), None) => false,
+			(None, _) => true,
+		}
 	}
 
 	/// The label of the app password that authenticated this session,

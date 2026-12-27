@@ -88,7 +88,8 @@ fn a_token_of_the_built_in_server_names_the_account_in_its_subject() {
 		own().identity(&token),
 		Ok(Verified::Account {
 			name: "alice".to_string(),
-			id: None
+			id: None,
+			mark: None,
 		})
 	);
 	assert_eq!(
@@ -105,7 +106,8 @@ fn a_token_of_the_built_in_server_keeps_the_identifier_it_names() {
 		own().identity(&token),
 		Ok(Verified::Account {
 			name: "alice".to_string(),
-			id: Some(id)
+			id: Some(id),
+			mark: None,
 		})
 	);
 	for aid in [json!(null), json!(7), json!("alice"), json!("")] {

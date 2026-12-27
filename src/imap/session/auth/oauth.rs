@@ -64,7 +64,7 @@ impl Session {
 					.then_some(account)
 			});
 		match outcome {
-			Some(account) => self.auth_success(tag, account, "AUTHENTICATE completed"),
+			Some(account) => self.auth_success(tag, account, None, "AUTHENTICATE completed"),
 			None => self.oauth_failure(tag),
 		}
 	}

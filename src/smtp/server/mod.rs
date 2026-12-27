@@ -252,6 +252,9 @@ pub struct Server {
 	/// How long one session may last before it is closed at the next
 	/// command boundary; zero turns the limit off.
 	max_session_time: Duration,
+	/// How often a session waiting for its next command asks whether its
+	/// account still holds the credentials it signed in with.
+	credential_tick: Duration,
 	/// The authentication protocol this listener serves. Sessions tag every
 	/// password attempt through this server with it, so a per-account
 	/// `allowed_protocols` set that does not include the listener's kind

@@ -10,5 +10,6 @@ pub(super) mod account_parsing;
 pub(super) mod account_resource;
 pub(super) mod account_scram;
 pub(super) mod account_show;
+pub(super) mod account_sign_out;
 pub(in crate::cli) mod account_subcommand;
 pub(super) mod account_two_factor;

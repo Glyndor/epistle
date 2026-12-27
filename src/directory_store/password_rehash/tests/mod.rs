@@ -13,6 +13,7 @@ use crate::test_support::fixtures;
 mod app;
 mod identity;
 mod rewrite;
+mod sign_out;
 
 static WRITES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 

@@ -102,3 +102,27 @@ fn dot_stuffed_lines_are_unstuffed() {
 	};
 	assert_eq!(message.data, b".leading dot\r\n");
 }
+
+#[test]
+fn bdat_last_chunk_starting_with_space_is_refused_as_folded_header() {
+	// A message whose first line is a continuation has no field to continue
+	// (RFC 5322 section 3.6.8), so it is refused before any header is read.
+	let mut session = greeted();
+	session.command_line("MAIL FROM:<alice@example.org>");
+	session.command_line("RCPT TO:<bob@example.org>");
+	let Action::CollectChunk { size, last } = session.command_line("BDAT 45 LAST") else {
+		panic!("expected final CollectChunk");
+	};
+	assert_eq!((size, last), (45, true));
+	let body = format!(" {}", "x".repeat(44));
+	let action = session.bdat_chunk(body.as_bytes(), true);
+	assert!(!matches!(action, Action::Deliver(..)));
+	assert_eq!(reply_code(&action), 554);
+	let Action::Continue(reply) = &action else {
+		panic!("expected a reply without closing the session");
+	};
+	assert_eq!(
+		reply.text(),
+		"5.6.0 the message begins with a folded header line"
+	);
+}

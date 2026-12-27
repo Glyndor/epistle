@@ -136,7 +136,7 @@ async fn mailbox_get_of_all_is_request_too_large_past_max_objects_in_get() {
 	.await;
 	assert!(is_too_large(&over), "Mailbox/get of all: {}", over[0]);
 
-	crate::imap::mailbox::delete(dir.path(), "alice", "m0").expect("delete");
+	crate::imap::mailbox::delete(dir.path(), "alice", "m0", 0).expect("delete");
 	let at_limit = call(
 		&app,
 		"Mailbox/get",

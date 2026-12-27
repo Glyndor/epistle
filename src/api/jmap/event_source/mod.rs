@@ -91,7 +91,7 @@ pub async fn event_source(
 	};
 	let known = positions(&state, &principal);
 	let opened = tokio::time::Instant::now();
-	let mut poll = tokio::time::interval_at(opened + POLL, POLL);
+	let mut poll = tokio::time::interval_at(opened + state.event_poll, state.event_poll);
 	poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 	Sse::new(Events {
 		state,

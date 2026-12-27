@@ -9,5 +9,6 @@ pub(crate) mod fixtures;
 pub(crate) mod mailbox;
 #[path = "../../tests/common/reaped_group.rs"]
 pub(crate) mod reaped_group;
+pub(crate) mod sessions;
 #[cfg(test)]
 mod tests;

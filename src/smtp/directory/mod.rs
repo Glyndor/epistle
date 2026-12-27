@@ -90,6 +90,10 @@ pub struct Directory {
 	/// checked against, so one issued to a removed account does not open the
 	/// account that took its name.
 	account_ids: HashMap<String, crate::directory_store::AccountId>,
+	/// The credential mark of each account (account lowercased): what a
+	/// session signed in with, and what each request of a token is checked
+	/// against. See [`Directory::credential_mark`].
+	credential_marks: HashMap<String, u64>,
 	/// Per-domain catch-all account: mail for an otherwise-unknown local user
 	/// in this domain is delivered here. Absent means unknown users are
 	/// rejected (the secure default).
@@ -242,6 +246,7 @@ impl Directory {
 			local_accounts: HashSet::new(),
 			display_names: HashMap::new(),
 			account_ids: HashMap::new(),
+			credential_marks: HashMap::new(),
 			// The `+` separator is the de-facto standard, enabled by default.
 			subaddress_separators: DEFAULT_SUBADDRESS_SEPARATORS.to_vec(),
 			catch_all: HashMap::new(),
@@ -446,6 +451,7 @@ impl Directory {
 pub const DEFAULT_SUBADDRESS_SEPARATORS: [char; 1] = ['+'];
 
 mod access;
+pub use access::SignedIn;
 mod builder;
 mod display_names;
 mod switches;

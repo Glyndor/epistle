@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 
 pub(super) struct IdentityBackend {
 	admission: Verdict,
-	signed_in_as: Option<AccountId>,
-	current: Mutex<Option<AccountId>>,
+	signed_in_as: Option<crate::smtp::directory::SignedIn>,
+	current: Mutex<Option<crate::smtp::directory::SignedIn>>,
 	pub(super) missing_is_current: bool,
 	listed: Mutex<bool>,
 	replace_during_list: bool,
@@ -24,8 +24,8 @@ impl IdentityBackend {
 					account: "alice".into(),
 					label: None,
 				},
-				signed_in_as: Some(id),
-				current: Mutex::new(Some(id)),
+				signed_in_as: Some(signed_as(id)),
+				current: Mutex::new(Some(signed_as(id))),
 				missing_is_current: true,
 				listed: Mutex::new(false),
 				replace_during_list: false,
@@ -35,7 +35,7 @@ impl IdentityBackend {
 	}
 
 	pub(super) fn replace(&self, id: Option<AccountId>) {
-		*self.current.lock().expect("identity state") = id;
+		*self.current.lock().expect("identity state") = id.map(signed_as);
 	}
 }
 
@@ -49,7 +49,7 @@ impl Backend for IdentityBackend {
 		_user: &str,
 		_pass: &str,
 		_: Option<std::net::IpAddr>,
-	) -> (Verdict, Option<AccountId>) {
+	) -> (Verdict, Option<crate::smtp::directory::SignedIn>) {
 		(
 			match &self.admission {
 				Verdict::Admitted { account, label } => Verdict::Admitted {
@@ -63,10 +63,14 @@ impl Backend for IdentityBackend {
 		)
 	}
 
-	fn session_is_current(&self, account: &str, signed_in_as: Option<AccountId>) -> bool {
+	fn session_is_current(
+		&self,
+		account: &str,
+		signed_in_as: Option<crate::smtp::directory::SignedIn>,
+	) -> bool {
 		account == "alice"
 			&& match signed_in_as {
-				Some(id) => *self.current.lock().expect("identity state") == Some(id),
+				Some(signed) => *self.current.lock().expect("identity state") == Some(signed),
 				None => self.missing_is_current,
 			}
 	}
@@ -83,7 +87,9 @@ impl Backend for IdentityBackend {
 		None
 	}
 
-	fn remove(&self, _: &str, _: &[String]) {}
+	fn remove(&self, _: &str, _: &[String]) -> std::io::Result<()> {
+		Ok(())
+	}
 }
 
 pub(super) fn sign_in(session: &mut Session<IdentityBackend>) -> Response {
@@ -249,4 +255,11 @@ fn refused_verification_is_generic_and_leaves_authorization_state() {
 	);
 	assert!(!session.is_authenticated());
 	assert!(!*session.backend.listed.lock().expect("listing state"));
+}
+
+/// What a sign-in as `id` holds, read from a directory that names it.
+fn signed_as(id: AccountId) -> crate::smtp::directory::SignedIn {
+	crate::smtp::directory::Directory::default()
+		.with_account_ids([("alice".to_string(), id)])
+		.signed_in("alice", crate::config::Protocol::Pop3s)
 }
