@@ -115,6 +115,8 @@ fn a_lock_file_removed_while_waited_for_is_made_again_and_taken() {
 	let path = root.join(".modseq_lock");
 	let held = lock(&root, &root).expect("first lock");
 	let held_inode = held.metadata().expect("metadata").ino();
+	// An open descriptor keeps the removed inode allocated, so the new file cannot reuse its number.
+	let removed = std::fs::File::open(&path).expect("open the lock file to keep its inode");
 	let waiter = {
 		let root = root.clone();
 		std::thread::spawn(move || lock(&root, &root))
@@ -123,11 +125,17 @@ fn a_lock_file_removed_while_waited_for_is_made_again_and_taken() {
 	std::fs::remove_file(&path).expect("remove the lock file");
 	drop(held);
 	let guard = join_before_deadline(waiter, "the waiter never finished").expect("taken again");
-	let guard_inode = guard.metadata().expect("metadata").ino();
-	assert_ne!(guard_inode, held_inode, "the removed file was taken");
+	let guard_meta = guard.metadata().expect("metadata");
+	let removed_meta = removed.metadata().expect("removed metadata");
+	let now = std::fs::metadata(&path).expect("made again");
+	assert_ne!(
+		(guard_meta.dev(), guard_meta.ino()),
+		(removed_meta.dev(), removed_meta.ino()),
+		"the removed file was taken"
+	);
 	assert_eq!(
-		std::fs::metadata(&path).expect("made again").ino(),
-		guard_inode,
+		(now.dev(), now.ino()),
+		(guard_meta.dev(), guard_meta.ino()),
 		"the name does not name the lock that was taken"
 	);
 }
