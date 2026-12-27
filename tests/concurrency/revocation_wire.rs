@@ -262,6 +262,39 @@ pub async fn imap_noop(stream: &mut TlsStream) {
 	wire::expect(stream, "N OK NOOP completed\r\n").await;
 }
 
+/// The line that ends an IMAP session whose account was withdrawn.
+pub const IMAP_WITHDRAWN: &str = "* BYE account no longer available\r\n";
+/// The line that ends a POP3 session whose account was withdrawn.
+pub const POP3_WITHDRAWN: &str = "-ERR account no longer available\r\n";
+/// The line that ends a submission session whose account was withdrawn.
+pub const SMTP_WITHDRAWN: &str = "421 4.7.0 account no longer available\r\n";
+
+/// Send `command` on a session that signed in. The answer is `ok`, which keeps
+/// the session open, or `withdrawn` followed by the close. The withdrawn answer
+/// is only right when a change that withdraws this access has begun, which the
+/// caller judges. Returns true when the session was ended by the withdrawal.
+pub async fn answer_after_sign_in(
+	stream: &mut TlsStream,
+	command: &[u8],
+	ok: &str,
+	withdrawn: &str,
+) -> bool {
+	wire::send(stream, command).await;
+	let reply = wire::line(stream)
+		.await
+		.expect("reply after sign-in")
+		.expect("connection open");
+	if reply == ok {
+		return false;
+	}
+	assert_eq!(
+		reply, withdrawn,
+		"a signed-in session answered neither its reply nor the withdrawal"
+	);
+	wire::closed(stream).await;
+	true
+}
+
 /// A POP3 connection on implicit TLS, past its greeting, not yet logged in.
 pub async fn pop3_connect(addr: SocketAddr, connector: &TlsConnector) -> TlsStream {
 	let mut stream = upgrade(connector, tcp(addr).await).await;
@@ -278,12 +311,6 @@ pub async fn pop3_login(stream: &mut TlsStream, password: &str) -> String {
 		.await
 		.expect("PASS reply")
 		.expect("PASS open")
-}
-
-/// Prove that a logged-in POP3 session ends with its QUIT.
-pub async fn pop3_quit(stream: &mut TlsStream) {
-	wire::send(stream, b"QUIT\r\n").await;
-	wire::expect(stream, "+OK bye\r\n").await;
 }
 
 /// The reply to AUTH PLAIN on a submission connection after STARTTLS.
