@@ -189,3 +189,139 @@ async fn a_full_page_without_a_total_is_an_error() {
 		1
 	);
 }
+
+const DMARC_NONE: &str = "v=DMARC1; p=none";
+const DMARC_REJECT: &str = "v=DMARC1; p=reject";
+
+fn dmarc_record(value: &str) -> DnsRecord {
+	DnsRecord {
+		name: "_dmarc.example.org".into(),
+		kind: RecordKind::Txt,
+		value: value.into(),
+		ttl: 3600,
+		proxied: None,
+	}
+}
+
+fn dmarc_stored(value: &str) -> serde_json::Value {
+	serde_json::json!({"type": "TXT", "name": "_dmarc", "value": value, "ttl": 3600})
+}
+
+/// A refused add leaves the old value listed and sends no DELETE: the old
+/// record is removed only after the new one is in the zone.
+#[tokio::test]
+async fn a_refused_add_leaves_the_old_value_and_sends_no_delete() {
+	let (provider, state) = mock(vec![dmarc_stored(DMARC_NONE)]).await;
+	state.lock().unwrap().refuse_put = true;
+	assert!(
+		provider
+			.upsert("example.org", dmarc_record(DMARC_REJECT))
+			.await
+			.is_err()
+	);
+	let s = state.lock().unwrap();
+	assert!(
+		!s.calls.iter().any(|call| call.starts_with("DELETE")),
+		"{:?}",
+		s.calls
+	);
+	assert!(s.records.values().any(|item| item["value"] == DMARC_NONE));
+}
+
+/// When the removal of the old value fails after the add, both values stay
+/// listed; the next upsert of the same value adds nothing and removes only the
+/// old value.
+#[tokio::test]
+async fn a_failed_removal_after_the_add_is_finished_by_the_next_upsert() {
+	let (provider, state) = mock(vec![dmarc_stored(DMARC_NONE)]).await;
+	state.lock().unwrap().refuse_delete = true;
+	assert!(
+		provider
+			.upsert("example.org", dmarc_record(DMARC_REJECT))
+			.await
+			.is_err()
+	);
+	{
+		let s = state.lock().unwrap();
+		assert!(s.records.values().any(|item| item["value"] == DMARC_NONE));
+		assert!(s.records.values().any(|item| item["value"] == DMARC_REJECT));
+	}
+	{
+		let mut s = state.lock().unwrap();
+		s.refuse_delete = false;
+		s.calls.clear();
+		s.bodies.clear();
+	}
+	provider
+		.upsert("example.org", dmarc_record(DMARC_REJECT))
+		.await
+		.expect("the next upsert finishes");
+	let s = state.lock().unwrap();
+	assert!(
+		!s.calls.iter().any(|call| call.starts_with("PUT")),
+		"{:?}",
+		s.calls
+	);
+	assert_eq!(s.bodies.len(), 1, "{:?}", s.bodies);
+	let deleted: serde_json::Value = serde_json::from_str(&s.bodies[0]).expect("JSON");
+	assert_eq!(deleted[0]["value"], DMARC_NONE);
+	assert_eq!(s.records.len(), 1);
+	assert!(s.records.values().any(|item| item["value"] == DMARC_REJECT));
+}
+
+/// A value the zone already holds is not sent again and nothing is removed:
+/// a republish writes nothing.
+#[tokio::test]
+async fn a_republish_of_the_held_value_writes_nothing() {
+	let (provider, state) = mock(vec![dmarc_stored(DMARC_REJECT)]).await;
+	provider
+		.upsert("example.org", dmarc_record(DMARC_REJECT))
+		.await
+		.expect("upsert");
+	let s = state.lock().unwrap();
+	assert!(
+		s.calls.iter().all(|call| call.starts_with("GET")),
+		"{:?}",
+		s.calls
+	);
+	assert!(s.bodies.is_empty(), "{:?}", s.bodies);
+}
+
+/// Identical copies of the new value are kept as they are and nothing is sent:
+/// a delete names the value and drops every copy of it, so no copy is removed.
+#[tokio::test]
+async fn identical_copies_of_the_new_value_are_kept_without_a_write() {
+	let (provider, state) =
+		mock(vec![dmarc_stored(DMARC_REJECT), dmarc_stored(DMARC_REJECT)]).await;
+	provider
+		.upsert("example.org", dmarc_record(DMARC_REJECT))
+		.await
+		.expect("upsert");
+	let s = state.lock().unwrap();
+	assert!(
+		s.calls.iter().all(|call| call.starts_with("GET")),
+		"{:?}",
+		s.calls
+	);
+	assert_eq!(s.records.len(), 2, "{:?}", s.records);
+}
+
+/// When the add is refused, identical copies of the new value already held
+/// stay in the zone: they were never deleted before an add that might fail.
+#[tokio::test]
+async fn a_refused_add_keeps_identical_copies_of_the_new_value() {
+	let (provider, state) =
+		mock(vec![dmarc_stored(DMARC_REJECT), dmarc_stored(DMARC_REJECT)]).await;
+	state.lock().unwrap().refuse_put = true;
+	provider
+		.upsert("example.org", dmarc_record(DMARC_REJECT))
+		.await
+		.expect("the held value needs no add");
+	let s = state.lock().unwrap();
+	assert!(
+		!s.calls.iter().any(|call| call.starts_with("DELETE")),
+		"{:?}",
+		s.calls
+	);
+	assert!(s.records.values().any(|item| item["value"] == DMARC_REJECT));
+}

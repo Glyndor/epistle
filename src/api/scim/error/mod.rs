@@ -33,6 +33,8 @@ pub struct ScimError {
 	/// A short, single-sentence detail of what went wrong. Never includes
 	/// the secret material that may have triggered the error.
 	pub detail: String,
+	/// Seconds a `429` asks the client to wait, sent as `Retry-After`.
+	pub retry_after: Option<u64>,
 }
 
 impl ScimError {
@@ -43,6 +45,16 @@ impl ScimError {
 			status,
 			status_text: status.as_u16().to_string(),
 			detail: detail.into(),
+			retry_after: None,
+		}
+	}
+
+	/// 429 — the server is busy with work the request needs; the wait in
+	/// seconds is sent as `Retry-After`.
+	pub fn rate_limited(detail: impl Into<String>, retry_after: u64) -> Self {
+		ScimError {
+			retry_after: Some(retry_after),
+			..Self::new(StatusCode::TOO_MANY_REQUESTS, detail)
 		}
 	}
 
@@ -94,12 +106,18 @@ impl IntoResponse for ScimError {
 			status: &self.status_text,
 			detail: &self.detail,
 		};
-		(
+		let mut response = (
 			self.status,
 			[(axum::http::header::CONTENT_TYPE, CONTENT_TYPE)],
 			Json(body),
 		)
-			.into_response()
+			.into_response();
+		if let Some(seconds) = self.retry_after {
+			response
+				.headers_mut()
+				.insert(axum::http::header::RETRY_AFTER, seconds.into());
+		}
+		response
 	}
 }
 

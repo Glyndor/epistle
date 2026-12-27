@@ -187,3 +187,16 @@ fn clamd_counters_render_and_snapshot_independently() {
 		assert!(rendered.contains(&format!("mail_{name}_total {count}\n")));
 	}
 }
+
+/// A report count that would carry the failing-rows counter past `u64::MAX`
+/// leaves it at the top of the range, so the alert on it never reads a fall.
+#[test]
+fn report_rows_failing_saturates_instead_of_wrapping() {
+	let metrics = Metrics::new();
+	metrics.report_rows_failing(crate::reports::Kind::Dmarc, 10);
+	metrics.report_rows_failing(crate::reports::Kind::Dmarc, u64::MAX - 4);
+	assert_eq!(
+		metrics.snapshot().get("dmarc_report_rows_failing"),
+		Some(&u64::MAX)
+	);
+}

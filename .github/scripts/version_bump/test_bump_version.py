@@ -64,11 +64,11 @@ class Bump(unittest.TestCase):
         top = read("debian/changelog")
         self.assertTrue(top.startswith(f"epistle ({NEW}) unstable; urgency=medium\n\n  * A new route.\n  * A fix.\n\n -- Glyndor <packages@glyndor.net>  {DATE}\n\nepistle ({OLD}) "), top[:300])
 
-    def test_every_form_of_the_image_tag_of_the_release_moves(self):
-        text = f"a ghcr.io/glyndor/epistle:{OLD}\nb `…:{OLD}-arm64`, `ghcr.io/glyndor/epistle:{OLD}-amd64`\nc ghcr.io/glyndor/epistle:{OLD}0 and epistle:{OLD}.1 and ghcr.io/glyndor/epistle:0.{OLD}\n"
+    def test_the_release_tag_moves_in_both_forms_and_the_per_architecture_tags_of_earlier_releases_stay(self):
+        text = f"a ghcr.io/glyndor/epistle:{OLD}\nb `…:{OLD}`, `ghcr.io/glyndor/epistle:{OLD}-amd64`, `…:{OLD}-arm64`\nc ghcr.io/glyndor/epistle:{OLD}0 and epistle:{OLD}.1 and ghcr.io/glyndor/epistle:0.{OLD}\n"
         out = bump_version.bump_doc(text, OLD, NEW)
         self.assertIn(f"epistle:{NEW}\n", out)
-        self.assertIn(f"`…:{NEW}-arm64`, `ghcr.io/glyndor/epistle:{NEW}-amd64`", out)
+        self.assertIn(f"`…:{NEW}`, `ghcr.io/glyndor/epistle:{OLD}-amd64`, `…:{OLD}-arm64`", out)
         self.assertIn(f"epistle:{OLD}0 and epistle:{OLD}.1 and ghcr.io/glyndor/epistle:0.{OLD}", out)
 
     def test_it_refuses_and_writes_nothing_when_a_file_is_not_what_it_expects(self):

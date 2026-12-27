@@ -43,6 +43,56 @@ pub struct DeliveryRecord {
 	pub published_subdomain_policy: String,
 	/// The `pct=` value of that record; 100 when no record applied.
 	pub pct: u8,
+	/// Whether the SPF result aligned with the From domain under that record.
+	/// `None` in records written before the field existed: the SPF keyword
+	/// then stands for it, as it did.
+	#[serde(default)]
+	pub spf_aligned: Option<bool>,
+	/// Whether a DKIM signature that passed aligned with the From domain.
+	/// `None` in records written before the field existed: the DKIM keyword
+	/// then stands for it, as it did.
+	#[serde(default)]
+	pub dkim_aligned: Option<bool>,
+	/// Every DKIM signature checked, up to [`MAX_AUTH_SIGNATURES`], with its
+	/// result and the domain it signed for. Empty in records written before the
+	/// field existed; `dkim` and `dkim_domain` then stand for the one signature.
+	#[serde(default)]
+	pub dkim_results: Vec<SignatureResult>,
+}
+
+/// The most DKIM signatures one record lists in `<auth_results>`.
+pub const MAX_AUTH_SIGNATURES: usize = 10;
+
+/// One DKIM signature as the report states it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SignatureResult {
+	/// The DKIM result keyword of the signature.
+	pub result: String,
+	/// The `d=` domain the signature was made for.
+	pub domain: String,
+}
+
+/// The DKIM signatures one record checked, as the keyword and the domain each
+/// states. A record without the list states the one signature it kept.
+fn signatures_of(rec: &DeliveryRecord) -> Vec<(&'static str, &str)> {
+	if rec.dkim_results.is_empty() {
+		if rec.dkim_domain.is_empty() {
+			Vec::new()
+		} else {
+			vec![(schema::dkim_result(&rec.dkim), rec.dkim_domain.as_str())]
+		}
+	} else {
+		rec.dkim_results
+			.iter()
+			.filter(|signature| !signature.domain.is_empty())
+			.map(|signature| {
+				(
+					schema::dkim_result(&signature.result),
+					signature.domain.as_str(),
+				)
+			})
+			.collect()
+	}
 }
 
 /// Build a gzip-compressed aggregate XML report (RFC 7489 Appendix C).
@@ -80,7 +130,7 @@ fn generate_xml(
 	domain: &str,
 	records: &[DeliveryRecord],
 ) -> String {
-	use std::collections::HashMap;
+	use std::collections::{BTreeSet, HashMap};
 
 	let mut out = String::with_capacity(2048);
 	out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n");
@@ -133,27 +183,42 @@ fn generate_xml(
 	out.push_str("    <fo>0</fo>\n");
 	out.push_str("  </policy_published>\n");
 
-	// Aggregate: group by (source_ip, disposition, spf, dkim), each already
-	// held to the schema's enumeration.
-	type RowKey = (String, &'static str, &'static str, &'static str);
-	let mut rows: HashMap<RowKey, (u64, &DeliveryRecord)> = HashMap::new();
+	// Aggregate: group by (source_ip, disposition, spf, dkim, alignment), each
+	// result already held to the schema's enumeration.
+	type RowKey = (String, &'static str, &'static str, &'static str, bool, bool);
+	type Signatures<'a> = BTreeSet<(&'static str, &'a str)>;
+	// Each row keeps the first record it counts, and the signatures of all of
+	// them: a row states what every record it counts checked.
+	let mut rows: HashMap<RowKey, (u64, &DeliveryRecord, Signatures<'_>)> = HashMap::new();
 	for rec in records {
 		let key = (
 			rec.source_ip.clone(),
 			schema::disposition(&rec.disposition),
 			schema::spf_result(&rec.spf),
 			schema::dkim_result(&rec.dkim),
+			rec.spf_aligned
+				.unwrap_or(schema::spf_result(&rec.spf) == "pass"),
+			rec.dkim_aligned
+				.unwrap_or(schema::dkim_result(&rec.dkim) == "pass"),
 		);
-		let entry = rows.entry(key).or_insert((0, rec));
-		entry.0 += 1;
+		let (count, _, signatures) = rows.entry(key).or_insert_with(|| (0, rec, BTreeSet::new()));
+		*count += 1;
+		signatures.extend(signatures_of(rec));
 	}
 
 	let mut sorted_rows: Vec<_> = rows.into_iter().collect();
 	sorted_rows.sort_by_key(|(k, _)| k.clone());
 
-	for ((source_ip, disposition, spf, dkim), (count, rec)) in &sorted_rows {
-		// `<policy_evaluated>` only knows pass and fail.
-		let (eval_dkim, eval_spf) = (schema::evaluated(dkim), schema::evaluated(spf));
+	for (
+		(source_ip, disposition, spf, _dkim, spf_aligned, dkim_aligned),
+		(count, rec, signatures),
+	) in &sorted_rows
+	{
+		// `<policy_evaluated>` states whether each identifier aligned.
+		let (eval_dkim, eval_spf) = (
+			schema::evaluated(*dkim_aligned),
+			schema::evaluated(*spf_aligned),
+		);
 		out.push_str("  <record>\n");
 		out.push_str("    <row>\n");
 		out.push_str(&format!(
@@ -182,13 +247,13 @@ fn generate_xml(
 		}
 		out.push_str("    </identifiers>\n");
 		out.push_str("    <auth_results>\n");
-		if !rec.dkim_domain.is_empty() {
+		for &(result, domain) in signatures {
 			out.push_str("      <dkim>\n");
 			out.push_str(&format!(
 				"        <domain>{}</domain>\n",
-				xml_escape(&rec.dkim_domain)
+				xml_escape(domain)
 			));
-			out.push_str(&format!("        <result>{dkim}</result>\n"));
+			out.push_str(&format!("        <result>{result}</result>\n"));
 			out.push_str("      </dkim>\n");
 		}
 		out.push_str("      <spf>\n");

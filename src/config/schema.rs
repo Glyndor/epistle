@@ -484,6 +484,11 @@ pub struct Config {
 	/// one in use. Filled when the file is loaded, never read from it.
 	#[serde(skip)]
 	pub adjusted: Vec<String>,
+	/// The file holds an empty or short `srs_secret`, which loading keeps in
+	/// use and the validation therefore lets through. Set only when a file is
+	/// loaded, so a value written anew is still refused.
+	#[serde(skip)]
+	pub(crate) kept_short_srs_secret: bool,
 	/// What the configuration file itself declares about the hosted domains,
 	/// kept when `<data_dir>/domains.toml` replaces the lists (see
 	/// [`crate::domain::state`]). Filled when the file is loaded, never read

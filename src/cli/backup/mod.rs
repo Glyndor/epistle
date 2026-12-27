@@ -14,7 +14,9 @@ mod gunzip;
 mod keys_note;
 mod restore;
 mod restore_files;
+mod restore_lock;
 mod restore_signals;
+mod restore_stage;
 mod tar_format;
 
 // `restore_files` reads this through `super`.
@@ -25,10 +27,14 @@ pub(super) use create::run;
 pub(super) use create::run_with;
 #[allow(unused_imports)]
 pub(in crate::cli) use restore::refuse_unsafe_targets;
+#[cfg(test)]
 pub(super) use restore::run_restore;
-#[allow(unused_imports)]
+#[cfg(test)]
+pub(in crate::cli) use restore::run_restore_reporting;
+#[cfg(test)]
 pub(super) use restore::run_restore_with;
-pub(in crate::cli) use restore::{RestoreSummary, run_restore_reporting};
+pub(in crate::cli) use restore::{RestoreSummary, run_restore_from, run_restore_reporting_from};
+pub(in crate::cli) use restore_signals::HeldSignals;
 
 // The test files reach all of this through `use super::*;`, as they did
 // when the whole module was one file.
@@ -45,7 +51,8 @@ use {
 	std::process::ExitCode,
 };
 
-/// Build the gzip-compressed archive; see [`tar_format`].
+/// Build the gzip-compressed archive in memory; see [`tar_format`].
+#[cfg(test)]
 pub(in crate::cli) fn tar_gz(entries: &[(String, u32, Vec<u8>)]) -> std::io::Result<Vec<u8>> {
 	tar_format::tar_gz(entries)
 }
@@ -85,6 +92,32 @@ pub(super) use db_dump::run_command_capturing_stdout;
 #[cfg(test)]
 #[allow(unused_imports)]
 pub(crate) use db_dump::{BackupError, CommandSpec, split_url_password};
+
+/// Parse the size an option takes: a byte count, or a count with a binary
+/// suffix (K, M, G or T), as the other options take sizes. The count is never
+/// zero.
+pub(crate) fn parse_size(input: &str) -> Result<u64, String> {
+	const INVALID: &str = "expected a byte count or a count with a binary suffix (K, M, G, T)";
+	let trimmed = input.trim();
+	let digit_end = trimmed
+		.find(|character: char| !character.is_ascii_digit())
+		.unwrap_or(trimmed.len());
+	let (digits, suffix) = trimmed.split_at(digit_end);
+	let multiplier: u64 = match suffix {
+		"" => 1,
+		"K" | "k" => 1 << 10,
+		"M" | "m" => 1 << 20,
+		"G" | "g" => 1 << 30,
+		"T" | "t" => 1 << 40,
+		_ => return Err(INVALID.to_string()),
+	};
+	digits
+		.parse::<u64>()
+		.ok()
+		.and_then(|count| count.checked_mul(multiplier))
+		.filter(|size| *size > 0)
+		.ok_or_else(|| INVALID.to_string())
+}
 
 #[cfg(test)]
 mod tests;

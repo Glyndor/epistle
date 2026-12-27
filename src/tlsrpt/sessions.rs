@@ -2,9 +2,9 @@
 //! domain and UTC day, for the daily TLS-RPT report (RFC 8460 §4).
 //!
 //! One JSON line per delivery attempt under
-//! `data_dir/reports/tlsrpt-outbound/{YYYYMMDD}/{domain}.jsonl`, written with
-//! the same append-only, locked, owner-only discipline as the inbound report
-//! store. Losing a line costs one session in a report, so a write failure is
+//! `data_dir/reports/tlsrpt-outbound/{YYYYMMDD}/{domain}.jsonl`, the name
+//! given by `reports::bounds::distinct_file_component`, written with the same
+//! append-only, locked, owner-only discipline as the inbound report store. Losing a line costs one session in a report, so a write failure is
 //! logged and never holds up delivery.
 
 use std::io::BufRead;
@@ -44,7 +44,7 @@ pub struct Attempt<'a> {
 pub fn record(data_dir: &Path, now: u64, attempt: &Attempt<'_>, outcome: TlsOutcome) {
 	let session = session(attempt, outcome, now);
 	let day = crate::dmarc::aggregate::unix_to_day(now);
-	let file = crate::reports::bounds::file_component(&session.policy_domain);
+	let file = crate::reports::bounds::distinct_file_component(&session.policy_domain);
 	if let Err(error) =
 		crate::reports::store::append_to(data_dir, OUTBOUND_TLSRPT, &day, &file, &session)
 	{

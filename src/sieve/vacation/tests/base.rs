@@ -9,6 +9,7 @@ fn vacation() -> Vacation<'static> {
 		from_name: None,
 		user_address: "alice@example.org",
 		html_body: None,
+		entity_headers: None,
 	}
 }
 
@@ -48,6 +49,7 @@ fn explicit_subject_and_from_override() {
 		from_name: None,
 		user_address: "alice@example.org",
 		html_body: None,
+		entity_headers: None,
 	};
 	let reply = build_response(
 		&vacation,
@@ -93,6 +95,7 @@ fn html_body_produces_multipart_alternative() {
 		from_name: None,
 		user_address: "alice@example.org",
 		html_body: Some("<p>Away.</p>"),
+		entity_headers: None,
 	};
 	let reply = build_response(
 		&vacation,
@@ -179,6 +182,7 @@ fn explicit_subject_with_crlf_is_flattened() {
 		from_name: None,
 		user_address: "alice@example.org",
 		html_body: None,
+		entity_headers: None,
 	};
 	let reply = build_response(
 		&vacation,

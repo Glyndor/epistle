@@ -111,13 +111,36 @@ impl LocalDelivery {
 		(!allowed.is_empty() && allowed.len() == reply.recipients.len()).then_some(reply)
 	}
 
+	/// Whether a Sieve `reject` of `account`, for the copy to `delivered_to`,
+	/// may be reported to the sender of `message`: only a sender SPF or DKIM
+	/// verified, or one that logged in, and only while the forwarding policy
+	/// and limits let the account write to it. The report is charged to the
+	/// limits, as a vacation reply is.
+	pub(super) fn reject_reportable(
+		&self,
+		account: &str,
+		delivered_to: &str,
+		message: &AcceptedMessage,
+	) -> bool {
+		if !message.sender_verified {
+			return false;
+		}
+		let (to_sender, _) =
+			self.permitted_forwards(account, delivered_to, vec![message.reverse_path.clone()]);
+		let (to_sender, _) = self.within_forward_limits(account, delivered_to, to_sender);
+		!to_sender.is_empty()
+	}
+
 	/// Evaluate the account's Sieve filter, if present and valid. Any read,
 	/// lex or parse failure yields `None` so delivery falls back to INBOX
-	/// rather than dropping mail.
+	/// rather than dropping mail. The `envelope` test sees `envelope_to`:
+	/// the recipients that reached this account, not those of the whole
+	/// transaction, so a copy never names a blind recipient of another.
 	pub(super) fn sieve_outcome(
 		&self,
 		account: &str,
 		message: &AcceptedMessage,
+		envelope_to: &[String],
 	) -> Option<crate::sieve::interp::Outcome> {
 		let path = AccountName::new(account)
 			.ok()?
@@ -160,7 +183,7 @@ impl LocalDelivery {
 		// expects.
 		let mut mailboxes = crate::imap::mailbox::list(&self.data_dir, account);
 		let parsed = crate::sieve::interp::Message::parse(&message.data)
-			.with_envelope(message.reverse_path.clone(), message.recipients.clone())
+			.with_envelope(message.reverse_path.clone(), envelope_to.to_vec())
 			.with_mailboxes(&mut mailboxes);
 		let outcome = crate::sieve::interp::evaluate(&commands, &parsed);
 		if outcome.aborted && self.may_say("sieve-aborted", account) {

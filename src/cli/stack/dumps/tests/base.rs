@@ -4,7 +4,7 @@ use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, SystemTime};
 
-use super::{KEEP, keep, newest, remove_update};
+use super::{KEEP, end_attempt, keep, keep_attempt, oldest, pending, remove_update};
 
 fn at(secs: u64) -> SystemTime {
 	SystemTime::UNIX_EPOCH + Duration::from_secs(secs)
@@ -72,9 +72,9 @@ fn only_the_newest_pre_dumps_are_kept() {
 		!left.iter().any(|name| name.starts_with("pre-db-")),
 		"{left:?}"
 	);
-	let newest_dump = newest(dir.path(), "pre-0.12.1-").expect("the newest pre-0.12.1 dump");
-	assert!(newest_dump.to_string_lossy().contains("pre-0.12.1-"));
-	assert!(newest(dir.path(), "pre-9").is_none());
+	let only_dump = oldest(dir.path(), "pre-0.12.1-").expect("the pre-0.12.1 dump");
+	assert!(only_dump.to_string_lossy().contains("pre-0.12.1-"));
+	assert!(oldest(dir.path(), "pre-9").is_none());
 }
 
 #[test]
@@ -101,7 +101,7 @@ fn removing_the_update_dumps_leaves_every_other_file() {
 	assert!(left.contains(&"nightly.tar.gz".to_string()));
 	assert!(left.contains(&"pre-0.9.0.sql.gz".to_string()));
 	assert!(left.iter().any(|name| name.starts_with("pre-db-upgrade-")));
-	assert!(newest(dir.path(), "pre-0.12.").is_none());
+	assert!(oldest(dir.path(), "pre-0.12.").is_none());
 }
 
 #[test]
@@ -144,7 +144,77 @@ fn dumps_named_before_the_id_and_after_it_are_ordered_together() {
 	assert_eq!(left.len(), KEEP, "{left:?}");
 	assert!(!left.iter().any(|name| name.starts_with("pre-0.10.0-")));
 	assert!(left.iter().any(|name| name.starts_with("pre-0.13.0-")));
-	let newest_old = newest(dir.path(), "pre-0.13.0-").expect("the old-format dump");
-	assert!(newest_old.ends_with("pre-0.13.0-20270101T000000Z.sql.gz"));
+	let old_format = oldest(dir.path(), "pre-0.13.0-").expect("the old-format dump");
+	assert!(old_format.ends_with("pre-0.13.0-20270101T000000Z.sql.gz"));
 	assert_eq!(remove_update(dir.path()).unwrap(), KEEP);
+}
+
+#[test]
+fn oldest_is_the_first_dump_of_a_version() {
+	let dir = tempfile::tempdir().unwrap();
+	let first = keep(dir.path(), "pre-0.12.0", b"before", at(1_760_000_000)).unwrap();
+	keep(dir.path(), "pre-0.12.0", b"after", at(1_760_000_100)).unwrap();
+	assert_eq!(oldest(dir.path(), "pre-0.12.0-"), Some(first));
+}
+
+#[test]
+fn a_pending_attempt_hands_its_dump_back_until_it_ends() {
+	let dir = tempfile::tempdir().unwrap();
+	let first = keep_attempt(dir.path(), "pre-0.12.0", b"before", at(1_760_000_000)).unwrap();
+	assert_eq!(pending(dir.path(), "pre-0.12.0-"), Some(first.clone()));
+	end_attempt(dir.path()).unwrap();
+	assert_eq!(pending(dir.path(), "pre-0.12.0-"), None);
+	assert!(first.exists(), "{}", first.display());
+}
+
+#[test]
+fn a_new_attempt_replaces_the_dump_of_an_ended_one() {
+	let dir = tempfile::tempdir().unwrap();
+	let first = keep_attempt(dir.path(), "pre-0.12.0", b"before", at(1_760_000_000)).unwrap();
+	end_attempt(dir.path()).unwrap();
+	let second = keep_attempt(dir.path(), "pre-0.12.0", b"after", at(1_760_000_100)).unwrap();
+	assert!(!first.exists(), "{}", first.display());
+	assert_eq!(oldest(dir.path(), "pre-0.12.0-"), Some(second.clone()));
+	assert_eq!(pending(dir.path(), "pre-0.12.0-"), Some(second));
+}
+
+#[test]
+fn the_first_dump_of_a_version_is_not_pruned_by_later_dumps() {
+	let dir = tempfile::tempdir().unwrap();
+	let first = keep(dir.path(), "pre-0.12.0", b"before", at(1_760_000_000)).unwrap();
+	for index in 0..3 {
+		keep(dir.path(), "pre-0.12.0", b"x", at(1_760_000_001 + index)).unwrap();
+	}
+	assert!(first.exists(), "{}", first.display());
+	assert_eq!(oldest(dir.path(), "pre-0.12.0-"), Some(first));
+	let left = std::fs::read_dir(dir.path().join("backups"))
+		.unwrap()
+		.count();
+	assert_eq!(left, KEEP);
+}
+
+#[test]
+fn a_pending_attempt_of_another_version_keeps_its_dump() {
+	let dir = tempfile::tempdir().unwrap();
+	let earlier = keep_attempt(dir.path(), "pre-0.12.0", b"before", at(1_760_000_000)).unwrap();
+	let later = keep_attempt(dir.path(), "pre-0.12.1", b"after", at(1_760_000_100)).unwrap();
+	assert!(earlier.exists(), "{}", earlier.display());
+	assert_eq!(pending(dir.path(), "pre-0.12.1-"), Some(later));
+}
+
+#[test]
+fn a_pending_attempt_of_the_same_version_is_replaced() {
+	let dir = tempfile::tempdir().unwrap();
+	let first = keep_attempt(dir.path(), "pre-0.12.0", b"before", at(1_760_000_000)).unwrap();
+	let second = keep_attempt(dir.path(), "pre-0.12.0", b"after", at(1_760_000_100)).unwrap();
+	assert!(!first.exists(), "{}", first.display());
+	assert!(second.exists(), "{}", second.display());
+}
+
+#[test]
+fn a_pending_attempt_whose_dump_was_deleted_by_hand_hands_back_nothing() {
+	let dir = tempfile::tempdir().unwrap();
+	let path = keep_attempt(dir.path(), "pre-0.12.0", b"before", at(1_760_000_000)).unwrap();
+	std::fs::remove_file(&path).unwrap();
+	assert_eq!(pending(dir.path(), "pre-0.12.0-"), None);
 }

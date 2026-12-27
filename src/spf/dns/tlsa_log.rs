@@ -14,6 +14,16 @@ pub(super) fn log_absent(name: &str, authorities: &[RecordType]) {
 	let signed = authorities
 		.iter()
 		.any(|kind| matches!(kind, RecordType::NSEC | RecordType::NSEC3));
+	log_signedness(name, signed);
+}
+
+/// A denial the resolver judged an answer: `Secure` is a signed zone whose
+/// proof says there is no TLSA record, `Insecure` a zone that is not signed.
+pub(super) fn log_denied(name: &str, proof: Proof) {
+	log_signedness(name, proof == Proof::Secure);
+}
+
+fn log_signedness(name: &str, signed: bool) {
 	if signed {
 		tracing::debug!("no TLSA for {name}: the zone is signed and proves there is none (secure)");
 	} else {

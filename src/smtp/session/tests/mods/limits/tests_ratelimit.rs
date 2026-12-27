@@ -223,10 +223,10 @@ fn an_unauthenticated_client_over_the_ip_limit_gets_450() {
 }
 
 #[test]
-fn a_sender_over_the_sender_limit_gets_450_from_any_client() {
-	// The per-sender limiter is keyed by the lowercased reverse path: a
-	// fixed sender behind two different client IPs must still hit the cap
-	// across the window.
+fn a_sender_over_the_sender_limit_gets_450_only_from_its_client_block() {
+	// The per-sender limiter is keyed by the client block and the lowercased
+	// reverse path: a sender's budget is spent within one block, so a sender
+	// written by a client elsewhere cannot use up the budget of this one.
 	let limiter = std::sync::Arc::new(crate::smtp::ratelimit::SendLimiter::new(60));
 	let directory = inbound_test_directory();
 	// First peer: sends two messages fitting under the cap of 2.
@@ -245,8 +245,8 @@ fn a_sender_over_the_sender_limit_gets_450_from_any_client() {
 		250,
 		"second send from the same lowercase sender must fit"
 	);
-	// Second peer from another address uses a fresh session, so the per-IP
-	// limit is irrelevant: the per-sender budget is shared across clients.
+	// A peer from another address has another block, so the same sender has
+	// a budget of its own there.
 	let mut session_b = Session::new("mail.example.org")
 		.with_directory(Arc::clone(&directory))
 		.with_inbound_sender_limit(Arc::clone(&limiter), 2);
@@ -254,8 +254,46 @@ fn a_sender_over_the_sender_limit_gets_450_from_any_client() {
 	session_b.set_peer_ip(Some(std::net::IpAddr::from([198, 51, 100, 20])));
 	assert_eq!(
 		reply_code(&session_b.command_line("MAIL FROM:<victim@example.org>")),
+		250,
+		"the same sender from another client block has its own budget"
+	);
+	// The first peer's block is still spent: a third send from it is deferred.
+	let mut session_c = Session::new("mail.example.org")
+		.with_directory(Arc::clone(&directory))
+		.with_inbound_sender_limit(Arc::clone(&limiter), 2);
+	session_c.command_line("EHLO c.example.org");
+	session_c.set_peer_ip(Some(std::net::IpAddr::from([198, 51, 100, 10])));
+	assert_eq!(
+		reply_code(&session_c.command_line("MAIL FROM:<victim@example.org>")),
 		450,
-		"third send across clients must be deferred for the same sender"
+		"the third send from the same client block must be deferred"
+	);
+}
+
+#[test]
+fn an_ipv6_client_is_limited_by_its_whole_slash_64() {
+	// The connection cap groups IPv6 clients by their /64: one host owns the
+	// block, so the per-minute cap counts the block, not each address in it.
+	let limiter = std::sync::Arc::new(crate::smtp::ratelimit::SendLimiter::new(60));
+	let directory = inbound_test_directory();
+	let mut first = Session::new("mail.example.org")
+		.with_directory(Arc::clone(&directory))
+		.with_inbound_ip_limit(Arc::clone(&limiter), 1);
+	first.command_line("EHLO first.example.org");
+	first.set_peer_ip(Some("2001:db8::1".parse().expect("address")));
+	assert_eq!(
+		reply_code(&first.command_line("MAIL FROM:<attacker@example.org>")),
+		250
+	);
+	let mut second = Session::new("mail.example.org")
+		.with_directory(Arc::clone(&directory))
+		.with_inbound_ip_limit(Arc::clone(&limiter), 1);
+	second.command_line("EHLO second.example.org");
+	second.set_peer_ip(Some("2001:db8::2".parse().expect("address")));
+	assert_eq!(
+		reply_code(&second.command_line("MAIL FROM:<attacker@example.org>")),
+		450,
+		"another address of the same /64 is over the same cap"
 	);
 }
 

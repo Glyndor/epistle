@@ -536,6 +536,7 @@ provider; `sudo epistle stack certs disable` returns to one `mail`.
 | `<data_dir>/acme` (certificate, key, renewal request) | read-write | read-only |
 | `<data_dir>/dns-tlsa` (TLSA retry state) | read-write | read-only |
 | `<data_dir>/compose` | not mounted | read-only |
+| `<data_dir>/backups` (dumps taken before an update) | not mounted | read-only |
 | `<data_dir>/dns-handoff` (DKIM record requests) | read-write | read-write |
 | rest of data_dir | not mounted | read-write |
 | ports | none | as before |
@@ -676,11 +677,13 @@ is absent (a bare host deployment without the container stack).
 
 ## Tags
 
-The release job pushes per-arch images plus a multi-arch manifest list with
-three floating tags:
+The release job builds each architecture natively on its own runner and pushes
+it under a tag that names the run that built it, `<version>-<arch>-<run id>-<attempt>`.
+Those tags are not meant to be pulled; the per-arch tags of earlier releases,
+`<version>-amd64` and `<version>-arm64`, stay where they are. The job then
+assembles the two images into a multi-arch manifest list, which the release tags
+point at:
 
-- `ghcr.io/glyndor/epistle:0.19.0-amd64`, `…:0.19.0-arm64` per-arch, built
-  natively on the matching runner.
 - `ghcr.io/glyndor/epistle:0.19.0` the full release.
 - `ghcr.io/glyndor/epistle:0.18` the latest patch release in the `0.18` line.
 - `ghcr.io/glyndor/epistle:0` the latest minor release in the `0.x` line.

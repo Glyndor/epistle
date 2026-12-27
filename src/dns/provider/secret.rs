@@ -30,7 +30,9 @@ impl ScopedSecret {
 	/// accessible (`0600`/`0400`), failing closed otherwise.
 	pub fn from_file(zone: impl Into<String>, path: &Path) -> std::io::Result<Self> {
 		ensure_private(path)?;
-		let token = std::fs::read_to_string(path)?.trim().to_string();
+		let token = crate::privdrop::identity::read_to_string(path)?
+			.trim()
+			.to_string();
 		if token.is_empty() {
 			return Err(std::io::Error::other("secret file is empty"));
 		}
@@ -69,7 +71,9 @@ impl std::fmt::Debug for ScopedSecret {
 #[cfg(unix)]
 fn ensure_private(path: &Path) -> std::io::Result<()> {
 	use std::os::unix::fs::PermissionsExt;
-	let mode = std::fs::metadata(path)?.permissions().mode();
+	let mode = crate::privdrop::identity::metadata(path)?
+		.permissions()
+		.mode();
 	if mode & 0o077 != 0 {
 		return Err(std::io::Error::other(format!(
 			"secret file {} is group/world-accessible (mode {:#o}); restrict it to 0600",

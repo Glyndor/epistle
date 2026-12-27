@@ -95,7 +95,7 @@ impl Host {
 			("loginctl", "exit 0".into()),
 			(
 				"runuser",
-				"printf '%s\\n' \"$*\" >> \"$STUB_STATE/runuser.log\"".into(),
+				"printf '%s\\n' \"$*\" >> \"$STUB_STATE/runuser.log\"; while [ \"$#\" -gt 0 ] && [ \"$1\" != -- ]; do shift; done; [ \"$#\" -gt 0 ] && shift; if [ \"$1\" = mkdir ]; then exec \"$@\"; fi".into(),
 			),
 			("podman", "exit 0".into()),
 			("adduser", "exit 0".into()),

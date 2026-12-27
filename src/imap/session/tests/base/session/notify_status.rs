@@ -39,7 +39,7 @@ fn set_status_reports_each_named_mailbox() {
 	assert_eq!(
 		text(&output),
 		format!(
-			"* STATUS \"box2\" (MESSAGES 1 UIDNEXT 2 UIDVALIDITY {validity} HIGHESTMODSEQ 1)\r\n\
+			"* STATUS \"box2\" (MESSAGES 1 UIDNEXT 2 UIDVALIDITY {validity} HIGHESTMODSEQ 2)\r\n\
 			 n2 OK NOTIFY completed\r\n"
 		)
 	);
@@ -71,6 +71,6 @@ fn status_highestmodseq_item() {
 	let output = session.command_line("s1 STATUS box2 (HIGHESTMODSEQ)");
 	assert_eq!(
 		text(&output),
-		"* STATUS \"box2\" (HIGHESTMODSEQ 1)\r\ns1 OK STATUS completed\r\n"
+		"* STATUS \"box2\" (HIGHESTMODSEQ 2)\r\ns1 OK STATUS completed\r\n"
 	);
 }

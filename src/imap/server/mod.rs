@@ -287,9 +287,12 @@ impl Server {
 			}
 
 			let Ok(line) = String::from_utf8(line) else {
+				// The session answers, so that a command waiting for the rest
+				// of its line is ended by this line.
+				let refusal = session.non_utf8_line();
 				response_writer::write_response(
 					&mut *stream,
-					b"* BAD [CLIENTBUG] non-ASCII command\r\n",
+					&refusal.bytes,
 					&clock,
 					session.is_authenticated(),
 				)
@@ -319,6 +322,8 @@ impl Server {
 				return Ok(());
 			}
 
+			// Each line, before sign-in, is judged against the live directory.
+			session = session.with_directory(self.directory.current());
 			if self.end_if_withdrawn(&mut *stream, &clock, &session).await {
 				return Ok(());
 			}
@@ -442,6 +447,8 @@ impl Server {
 						return Ok(());
 					};
 					let response = String::from_utf8(response).unwrap_or_default();
+					// The last round of an exchange is judged against the live directory too.
+					session = session.with_directory(self.directory.current());
 					output = session.auth_response(&response);
 					continue;
 				}

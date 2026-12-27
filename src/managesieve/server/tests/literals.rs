@@ -156,3 +156,85 @@ async fn preauth_read_timeout_drops_connection() {
 	);
 	let _ = task.await;
 }
+
+/// After the empty challenge of `AUTHENTICATE "PLAIN"`, the client's response
+/// may come as a literal: the server reads it as the answer and signs in.
+#[tokio::test]
+async fn sasl_response_sent_as_a_literal_signs_in() {
+	use base64::Engine;
+
+	let dir = tempfile::tempdir().expect("tempdir");
+	std::fs::create_dir_all(dir.path().join("accounts/alice")).expect("dirs");
+	let (acceptor, _cert) = crate::tls::test_support::acceptor_and_cert();
+	let server = Server::new(dir.path().to_path_buf(), directory(), acceptor);
+	let (mut client, server_stream) = tokio::io::duplex(256 * 1024);
+	let task = tokio::spawn(async move { server.handle_tls_stream_for_test(server_stream).await });
+
+	let _ = read_chunk(&mut client).await;
+	client
+		.write_all(b"AUTHENTICATE \"PLAIN\"\r\n")
+		.await
+		.expect("authenticate");
+	let challenge = read_chunk(&mut client).await;
+	assert_eq!(
+		challenge, "\"\"\r\n",
+		"AUTHENTICATE PLAIN must send an empty challenge"
+	);
+
+	let encoded = base64::engine::general_purpose::STANDARD
+		.encode(format!("\0alice\0{}", fixtures::password()));
+	let header = format!("{{{}+}}\r\n", encoded.len());
+	client
+		.write_all(header.as_bytes())
+		.await
+		.expect("literal header");
+	client
+		.write_all(format!("{encoded}\r\n").as_bytes())
+		.await
+		.expect("literal response");
+	let reply = read_chunk(&mut client).await;
+	assert_eq!(
+		reply, "OK \"Authenticated.\"\r\n",
+		"a SASL response sent as a literal must sign the client in"
+	);
+
+	client.write_all(b"LOGOUT\r\n").await.expect("logout");
+	let _ = read_chunk(&mut client).await;
+	drop(client);
+	task.await.expect("server task").expect("server result");
+}
+
+/// A SASL response sent as a literal is bounded like any other literal: one
+/// over the cap ends the connection before its payload is buffered.
+#[tokio::test]
+async fn a_sasl_response_literal_over_the_cap_is_refused() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	std::fs::create_dir_all(dir.path().join("accounts/alice")).expect("dirs");
+	let (acceptor, _cert) = crate::tls::test_support::acceptor_and_cert();
+	let server = Server::new(dir.path().to_path_buf(), directory(), acceptor).with_max_literal(16);
+	let (mut client, server_stream) = tokio::io::duplex(256 * 1024);
+	let task = tokio::spawn(async move { server.handle_tls_stream_for_test(server_stream).await });
+
+	let _ = read_chunk(&mut client).await;
+	client
+		.write_all(b"AUTHENTICATE \"PLAIN\"\r\n")
+		.await
+		.expect("authenticate");
+	let challenge = read_chunk(&mut client).await;
+	assert_eq!(
+		challenge, "\"\"\r\n",
+		"AUTHENTICATE PLAIN sends an empty challenge"
+	);
+	client
+		.write_all(b"{17+}\r\n")
+		.await
+		.expect("literal header");
+	client
+		.write_all(&[b'a'; 17])
+		.await
+		.expect("literal payload");
+	let reply = read_chunk(&mut client).await;
+	assert!(reply.contains("literal too large"), "{reply}");
+	drop(client);
+	task.await.expect("server task").expect("server result");
+}

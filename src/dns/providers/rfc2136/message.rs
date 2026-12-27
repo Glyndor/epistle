@@ -134,6 +134,12 @@ impl Rfc2136Provider {
 		message
 			.finalize(&self.signer, now)
 			.map_err(|e| ProviderError::Remote(format!("TSIG sign: {e}")))?;
+		// The server signs its reply over the MAC of this request (RFC 8945
+		// section 5.3), so the reply is verified with that MAC as its previous hash.
+		let request_mac = message
+			.signature()
+			.map(|sig| sig.data.mac.clone())
+			.unwrap_or_default();
 
 		let bytes = message
 			.to_vec()
@@ -187,7 +193,7 @@ impl Rfc2136Provider {
 		// confirms the response is for our message. A bad MAC is
 		// BADSIG, mapped to ProviderError::Auth.
 		self.signer
-			.verify_message_byte(&resp_buf, None, true)
+			.verify_message_byte(&resp_buf, Some(request_mac.as_slice()), true)
 			.map_err(|_| ProviderError::Auth)?;
 
 		let response = Message::from_vec(&resp_buf)

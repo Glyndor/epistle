@@ -7,6 +7,7 @@ use std::process::ExitCode;
 
 use clap::Args;
 
+use crate::cli::term::sanitize;
 use crate::migrate::import::Plan;
 use crate::migrate::import::apply::{self, ApplyError, Outcome, Passwords};
 
@@ -43,6 +44,18 @@ pub struct ImportArgs {
 pub(super) fn run(config: &Path, plan: Result<Plan, String>, args: &ImportArgs) -> ExitCode {
 	let mut out = std::io::stdout().lock();
 	let (code, changed) = import(config, plan, args, &mut out);
+	finish(config, code, changed, crate::cli::stack::run)
+}
+
+/// The exit code of an import that wrote `changed` to its configuration
+/// file: the import's `code`, or the failure of the mail restart that
+/// follows the change when that failed.
+fn finish(
+	config: &Path,
+	code: ExitCode,
+	changed: bool,
+	restart: impl FnOnce(&crate::config::Config, crate::cli::stack::StackAction) -> ExitCode,
+) -> ExitCode {
 	if !changed {
 		return code;
 	}
@@ -54,10 +67,11 @@ pub(super) fn run(config: &Path, plan: Result<Plan, String>, args: &ImportArgs) 
 				crate::cli::config_edit::Outcome::Changed,
 				true,
 				&mut crate::cli::style::stderr(),
-				crate::cli::stack::run,
+				restart,
 			)
 		});
 	match restarted {
+		Ok(restart_code) if restart_code != ExitCode::SUCCESS => restart_code,
 		Ok(_) => code,
 		Err(error) => {
 			crate::cli::style::error(error.to_string());
@@ -93,7 +107,12 @@ pub(super) fn import(
 	match apply::apply(&plan, prepared, &passwords) {
 		Ok(outcome) => {
 			print(out, &plan, &outcome, args, Some(&passwords));
-			(ExitCode::SUCCESS, outcome.config_changed)
+			let code = if outcome.failures.is_empty() {
+				ExitCode::SUCCESS
+			} else {
+				ExitCode::FAILURE
+			};
+			(code, outcome.config_changed)
 		}
 		Err(error) => (failed(&error), false),
 	}
@@ -125,12 +144,16 @@ fn print(
 		let _ = crate::cli::json_out::print(out, &value);
 		return;
 	}
-	let _ = writeln!(out, "source: {}", plan.source);
+	let _ = writeln!(out, "source: {}", sanitize(&plan.source));
 	let list = |items: &[String]| {
 		if items.is_empty() {
 			"none".to_string()
 		} else {
-			items.join(", ")
+			items
+				.iter()
+				.map(|item| sanitize(item))
+				.collect::<Vec<_>>()
+				.join(", ")
 		}
 	};
 	let verb = if args.dry_run { "would add" } else { "added" };
@@ -143,19 +166,15 @@ fn print(
 		("aliases", &outcome.aliases_kept),
 	] {
 		if !kept.is_empty() {
-			let _ = writeln!(
-				out,
-				"{what} already here, kept as they are: {}",
-				kept.join(", ")
-			);
+			let _ = writeln!(out, "{what} already here, kept as they are: {}", list(kept));
 		}
 	}
 	for key in &plan.keys {
 		let _ = writeln!(
 			out,
 			"dkim key: {} selector {} ({})",
-			key.domain,
-			key.selector,
+			sanitize(&key.domain),
+			sanitize(&key.selector),
 			serde_json::to_value(key.algorithm)
 				.ok()
 				.and_then(|v| v.as_str().map(str::to_string))
@@ -163,20 +182,28 @@ fn print(
 		);
 	}
 	if let Some(dkim) = &outcome.dkim {
-		let _ = writeln!(out, "[dkim]: {dkim}");
+		let _ = writeln!(out, "[dkim]: {}", sanitize(dkim));
 	}
 	for note in &plan.skipped {
-		let _ = writeln!(out, "skipped {}: {}", note.item, note.reason);
+		let _ = writeln!(
+			out,
+			"skipped {}: {}",
+			sanitize(&note.item),
+			sanitize(&note.reason)
+		);
 	}
 	for note in &outcome.notes {
-		let _ = writeln!(out, "note: {note}");
+		let _ = writeln!(out, "note: {}", sanitize(note));
+	}
+	for failure in &outcome.failures {
+		let _ = writeln!(out, "not done: {}", sanitize(failure));
 	}
 	match passwords {
 		Some(Passwords::File(path)) if !outcome.accounts_added.is_empty() => {
 			let _ = writeln!(
 				out,
 				"passwords: the accounts are disabled for login; their temporary passwords are in {}. \
-				 Hand each one over, then `epistle account enable NAME`",
+                 Hand each one over, then `epistle account enable NAME`",
 				crate::cli::staging::shown(&path.display().to_string())
 			);
 		}
@@ -184,7 +211,7 @@ fn print(
 			let _ = writeln!(
 				out,
 				"passwords: the accounts are disabled for login with no known password. Set each \
-				 with `epistle account password NAME`, then `epistle account enable NAME`"
+                 with `epistle account password NAME`, then `epistle account enable NAME`"
 			);
 		}
 		_ => {}
@@ -192,7 +219,7 @@ fn print(
 	if !plan.manual.is_empty() {
 		let _ = writeln!(out, "to do by hand:");
 		for step in &plan.manual {
-			let _ = writeln!(out, "  - {step}");
+			let _ = writeln!(out, "  - {}", sanitize(step));
 		}
 	}
 }

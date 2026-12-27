@@ -8,4 +8,5 @@ pub(super) mod private_dir;
 #[cfg(all(test, unix))]
 pub(super) mod secret_write;
 pub(super) mod secret_write_concurrency;
+pub(super) mod staging;
 pub(super) mod tenant_writes;

@@ -65,6 +65,7 @@ pub fn run(
 	retention_days: u64,
 	now: u64,
 	mode: Mode,
+	crypto: &MessageCrypto,
 ) -> std::io::Result<Report> {
 	let mut report = Report::default();
 	let mut budget = match mode {
@@ -88,6 +89,7 @@ pub fn run(
 			retention_days,
 			now,
 			mode,
+			crypto,
 			name,
 			&mut budget,
 			&mut report,
@@ -128,6 +130,7 @@ fn clean_account(
 	retention_days: u64,
 	now: u64,
 	mode: Mode,
+	crypto: &MessageCrypto,
 	account: &str,
 	budget: &mut usize,
 	report: &mut Report,
@@ -157,6 +160,7 @@ fn clean_account(
 			cutoff,
 			mode,
 			*budget,
+			crypto,
 		) {
 			Ok(0) => {}
 			Ok(messages) => {
@@ -185,16 +189,9 @@ fn clean_folder(
 	cutoff: u64,
 	mode: Mode,
 	budget: usize,
+	crypto: &MessageCrypto,
 ) -> std::io::Result<u64> {
-	// Nothing is read from a body, so no key is needed.
-	let mut snapshot = Snapshot::open_at(
-		data_dir,
-		account,
-		folder,
-		&MessageCrypto::disabled(),
-		retention_days,
-		now,
-	)?;
+	let mut snapshot = Snapshot::open_at(data_dir, account, folder, crypto, retention_days, now)?;
 	let due: Vec<u32> = snapshot
 		.messages()
 		.filter(|message| entered_before(&snapshot, message, cutoff))

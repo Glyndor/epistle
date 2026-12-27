@@ -22,6 +22,40 @@ pub(crate) mod validate_addresses;
 mod validate_dns_name;
 pub(crate) use validate_dns_name::validate_dns_name;
 
+/// `data_dir` is an absolute path. Also asked, by itself, before a root
+/// server changes anything under it.
+pub(super) fn check_data_dir(data_dir: &std::path::Path) -> Result<(), ConfigError> {
+	if data_dir.as_os_str().is_empty() {
+		return Err(ConfigError::Invalid("data_dir must not be empty".into()));
+	}
+	if !data_dir.is_absolute() {
+		return Err(ConfigError::Invalid(format!(
+			"data_dir \"{}\" must be an absolute path",
+			data_dir.display()
+		)));
+	}
+	Ok(())
+}
+
+/// The names of `[privileges]` are not empty. Asked with [`check_data_dir`].
+pub(super) fn check_privileges(privileges: &super::Privileges) -> Result<(), ConfigError> {
+	if privileges.user.trim().is_empty() {
+		return Err(ConfigError::Invalid(
+			"[privileges] user must not be empty".into(),
+		));
+	}
+	if privileges
+		.group
+		.as_ref()
+		.is_some_and(|g| g.trim().is_empty())
+	{
+		return Err(ConfigError::Invalid(
+			"[privileges] group must not be empty when set".into(),
+		));
+	}
+	Ok(())
+}
+
 impl Config {
 	/// Validate the configuration. Any violation is an error: the server
 	/// refuses to start rather than run with a questionable setup.
@@ -91,6 +125,7 @@ impl Config {
 		if !self.subjectpass.enabled {
 			return Ok(());
 		}
+		self.subjectpass.validate()?;
 		// SubjectPass challenges the uncertain Bayesian band; without a
 		// `[database]` there is no score to test against, so enabling it
 		// without a database is a logical impossibility the operator
@@ -142,24 +177,7 @@ impl Config {
 	}
 
 	fn validate_privileges(&self) -> Result<(), ConfigError> {
-		let Some(privileges) = &self.privileges else {
-			return Ok(());
-		};
-		if privileges.user.trim().is_empty() {
-			return Err(ConfigError::Invalid(
-				"[privileges] user must not be empty".into(),
-			));
-		}
-		if privileges
-			.group
-			.as_ref()
-			.is_some_and(|g| g.trim().is_empty())
-		{
-			return Err(ConfigError::Invalid(
-				"[privileges] group must not be empty when set".into(),
-			));
-		}
-		Ok(())
+		self.privileges.as_ref().map_or(Ok(()), check_privileges)
 	}
 
 	fn validate_webhook(&self) -> Result<(), ConfigError> {
@@ -263,16 +281,7 @@ impl Config {
 	}
 
 	fn validate_data_dir(&self) -> Result<(), ConfigError> {
-		if self.data_dir.as_os_str().is_empty() {
-			return Err(ConfigError::Invalid("data_dir must not be empty".into()));
-		}
-		if !self.data_dir.is_absolute() {
-			return Err(ConfigError::Invalid(format!(
-				"data_dir \"{}\" must be an absolute path",
-				self.data_dir.display()
-			)));
-		}
-		Ok(())
+		check_data_dir(&self.data_dir)
 	}
 
 	/// Whether a listener kind is plaintext-capable: the kind runs in clear

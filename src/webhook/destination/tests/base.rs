@@ -153,6 +153,7 @@ fn a_url_the_transport_refuses_is_left_to_it() {
 async fn the_resolver_keeps_the_private_addresses_out() {
 	let resolver = DestinationResolver {
 		allow_private: false,
+		scripted: None,
 	};
 	let name = Name::from_str("localhost").expect("name");
 	// Either the name resolves to no address the client may reach, or the
@@ -167,6 +168,7 @@ async fn the_resolver_keeps_the_private_addresses_out() {
 async fn the_resolver_keeps_the_private_addresses_when_they_are_allowed() {
 	let resolver = DestinationResolver {
 		allow_private: true,
+		scripted: None,
 	};
 	let name = Name::from_str("localhost").expect("name");
 	// The name may not resolve on this host; when it does, the address

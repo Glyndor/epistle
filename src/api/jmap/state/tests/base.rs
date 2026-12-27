@@ -46,6 +46,23 @@ fn a_state_of_any_other_length_is_refused() {
 }
 
 #[test]
+fn the_kind_bytes_retired_by_renumbering_are_refused() {
+	// Email was 1 and Thread was 3 before they were renumbered.
+	for (retired, kind) in [(1u8, Kind::Email), (3u8, Kind::Thread)] {
+		for payload_len in [17usize, 33] {
+			let mut payload = vec![0u8; payload_len];
+			payload[0] = retired;
+			let wire = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(payload);
+			assert_eq!(
+				State::decode(&wire, kind),
+				None,
+				"byte {retired}, {payload_len} bytes"
+			);
+		}
+	}
+}
+
+#[test]
 fn the_epoch_of_a_new_state_is_a_v7_uuid() {
 	let dir = tempfile::tempdir().expect("tempdir");
 	// The account's directory has to exist for its journal to be started.

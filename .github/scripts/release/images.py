@@ -4,9 +4,9 @@
 An image tag is a name somebody with write access to the registry can move, so
 nothing here trusts one:
 
-  decide   whether an architecture's image has to be built: refuses to replace a
-           tag that already exists, and with images-only accepts one only if its
-           revision label is the verified commit, then reuses it by digest.
+  decide   refuses an image tag that already exists. Each architecture's tag names
+           one run and one attempt, so a tag that exists is never replaced, and
+           its revision label decides nothing.
   digest   checks the shape of a digest handed from a builder to the assembler.
   list     checks that a manifest list holds exactly the digests the builders
            produced, one per architecture.
@@ -19,7 +19,7 @@ Standard library only; skopeo is the registry client and is called with fixed
 arguments.
 
 Usage:
-  images.py decide <image> <tag> <commit> <images-only: true|false>
+  images.py decide <image> <tag>
   images.py digest <value>
   images.py list <manifest.json> <amd64-digest> <arm64-digest>
   images.py promote <image> <version> <digest>   (prints one tag per line)
@@ -30,9 +30,7 @@ import re
 import subprocess
 import sys
 
-REVISION = "org.opencontainers.image.revision"
 DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
-COMMIT = re.compile(r"^[0-9a-f]{40}$")
 STABLE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 IMAGE = re.compile(r"^[a-z0-9.-]+/[a-z0-9._/-]+$")
 
@@ -66,24 +64,12 @@ def inspect(reference):
     return info, raw.stdout
 
 
-def decide(image, tag, commit, images_only):
+def decide(image, tag):
     if not IMAGE.match(image) or not re.match(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$", tag):
         raise Refusal("the image or the tag has characters a registry name does not")
-    if not COMMIT.match(commit):
-        raise Refusal("the commit is not a full SHA-1")
     reference = f"{image}:{tag}"
-    if not exists(reference):
-        return "build", ""
-    if not images_only:
-        raise Refusal(f"{reference} is already published; an image is never replaced, cut a new version")
-    info, _ = inspect(reference)
-    revision = (info.get("Labels") or {}).get(REVISION)
-    if revision != commit:
-        raise Refusal(f"{reference} was built from {revision!r}, not from the verified commit {commit}; it is not replaced")
-    digest = info.get("Digest", "")
-    if not DIGEST.match(digest):
-        raise Refusal(f"{reference} has no usable digest")
-    return "reuse", digest
+    if exists(reference):
+        raise Refusal(f"{reference} already exists; an image tag is never replaced")
 
 
 def check_digest(value):
@@ -145,12 +131,8 @@ def promote(image, version, digest):
 
 def main(argv):
     try:
-        if argv[1:2] == ["decide"] and len(argv) == 6:
-            if argv[5] not in ("true", "false"):
-                raise Refusal("images-only is neither true nor false")
-            action, digest = decide(argv[2], argv[3], argv[4], argv[5] == "true")
-            print(f"action={action}")
-            print(f"digest={digest}")
+        if argv[1:2] == ["decide"] and len(argv) == 4:
+            decide(argv[2], argv[3])
             return 0
         if argv[1:2] == ["digest"] and len(argv) == 3:
             print(check_digest(argv[2]))

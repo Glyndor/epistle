@@ -74,18 +74,18 @@ pub(crate) struct HostsResult {
 /// numbers surface as [`ProviderError::Remote`] with the provider's text.
 const AUTH_ERROR_NUMBERS: &[&str] = &["1012801", "1012802", "2011169"];
 
-/// Pull the hosts list out of an [`ApiResponse`]. Returns an empty `Vec`
-/// when the response has no `CommandResponse` or hosts block.
-pub(crate) fn extract_hosts(api: ApiResponse) -> Vec<Host> {
-	let cmd = match api.command_response {
-		Some(c) => c,
-		None => return Vec::new(),
-	};
-	let hosts_result = match cmd.hosts_result {
-		Some(h) => h,
-		None => return Vec::new(),
-	};
-	hosts_result.hosts
+/// Pull the hosts list out of an [`ApiResponse`]. A response without the
+/// `CommandResponse` or the hosts block is an error: the list is then unknown,
+/// and writing it back would delete every host of the zone. A present block
+/// with no host elements is an empty zone.
+pub(crate) fn extract_hosts(api: ApiResponse) -> Result<Vec<Host>, ProviderError> {
+	let cmd = api.command_response.ok_or_else(|| {
+		ProviderError::Remote("getHosts answer without CommandResponse".to_string())
+	})?;
+	let hosts_result = cmd.hosts_result.ok_or_else(|| {
+		ProviderError::Remote("getHosts answer without DomainDNSGetHostsResult".to_string())
+	})?;
+	Ok(hosts_result.hosts)
 }
 
 /// Read the body with a cap and parse it as an [`ApiResponse`], mapping HTTP

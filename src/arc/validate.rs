@@ -14,8 +14,10 @@ use super::signature::{parse_message_signature, parse_seal};
 use super::{ams, seal};
 
 /// Validate the ARC chain on a raw message. A DNS error while reading a key
-/// counts as a broken chain, which is what a seal needs to say (RFC 8617
-/// section 5.2); [`validate_checked`] tells the two apart.
+/// counts as a broken chain here (RFC 8617 section 5.2), but it is not what
+/// a seal needs to say: a seal that says `cv=fail` closes the chain for ever,
+/// so only a chain known to be broken may be sealed that way.
+/// [`validate_checked`] tells the two apart.
 pub async fn validate(dns: &dyn DnsLookup, raw_message: &[u8]) -> ChainValidation {
 	validate_checked(dns, raw_message)
 		.await
@@ -41,6 +43,11 @@ pub async fn validate_checked(
 		return Ok(ChainValidation::Fail);
 	}
 
+	// A temporary DNS failure does not end the walk: a later signature may
+	// be definitively broken, and that answer is known without the lookup
+	// that failed. The chain is unknown only when no such failure is found.
+	let mut temporary = false;
+
 	// The most recent ARC-Message-Signature must verify against the message.
 	let newest = instances.last().expect("non-empty chain");
 	let Ok(ams) = parse_message_signature(&newest.message_signature) else {
@@ -48,7 +55,7 @@ pub async fn validate_checked(
 	};
 	match ams::verify(dns, &ams, &newest.message_signature, raw_message).await {
 		DkimOutcome::Pass => {}
-		DkimOutcome::TempError => return Err(DnsFailure::Temporary),
+		DkimOutcome::TempError => temporary = true,
 		_ => return Ok(ChainValidation::Fail),
 	}
 
@@ -59,11 +66,14 @@ pub async fn validate_checked(
 		};
 		match seal::verify(dns, &parsed, &instance.seal, &instances).await {
 			DkimOutcome::Pass => {}
-			DkimOutcome::TempError => return Err(DnsFailure::Temporary),
+			DkimOutcome::TempError => temporary = true,
 			_ => return Ok(ChainValidation::Fail),
 		}
 	}
 
+	if temporary {
+		return Err(DnsFailure::Temporary);
+	}
 	Ok(ChainValidation::Pass)
 }
 

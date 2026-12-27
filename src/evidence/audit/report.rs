@@ -18,6 +18,12 @@ pub struct Report {
 	pub open: Vec<Day>,
 	/// Breaks an operator acknowledged; the walk went on after each.
 	pub acknowledged: Vec<Break>,
+	/// Timestamp tokens still being requested, inside their grace; the walk
+	/// went on past each.
+	pub pending: Vec<Break>,
+	/// Day files that are empty and have no checkpoint: no record was ever
+	/// confirmed in them, so the walk leaves them out.
+	pub empty: Vec<Day>,
 	/// The first break nobody acknowledged, when there is one.
 	pub first_break: Option<Break>,
 }

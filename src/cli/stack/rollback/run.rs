@@ -315,7 +315,7 @@ pub(super) fn restore(config: &Config, compose: &Path, podup: &str) -> Result<St
 		return Ok("the stack has no database of its own; nothing to restore".into());
 	};
 	let version = env!("CARGO_PKG_VERSION");
-	let dump = crate::cli::stack::dumps::newest(&config.data_dir, &format!("pre-{version}-"))
+	let dump = crate::cli::stack::dumps::oldest(&config.data_dir, &format!("pre-{version}-"))
 		.ok_or_else(|| {
 			format!(
 				"there is no dump from before {version} under {}; an older binary may not read \
@@ -333,7 +333,11 @@ pub(super) fn restore(config: &Config, compose: &Path, podup: &str) -> Result<St
 			.lines()
 			.filter_map(|line| line.trim().parse().ok())
 			.collect();
+	// From here the old binary runs on this database, so an update that is
+	// retried later must not reuse this dump: its attempt ends with the rollback.
 	if !schema_moved(&migrations_in_dump(&sql), &current) {
+		crate::cli::stack::dumps::end_attempt(&config.data_dir)
+			.map_err(|error| format!("cannot end the update attempt: {error}"))?;
 		return Ok(format!(
 			"the schema has not moved past {}; the database is kept as it is",
 			dump.display()
@@ -341,6 +345,8 @@ pub(super) fn restore(config: &Config, compose: &Path, podup: &str) -> Result<St
 	}
 	crate::cli::backup::load_dump(database, &config.data_dir, sql.as_bytes())
 		.map_err(|error| format!("restoring {} failed: {error}", dump.display()))?;
+	crate::cli::stack::dumps::end_attempt(&config.data_dir)
+		.map_err(|error| format!("cannot end the update attempt: {error}"))?;
 	// The root half reads this line to word its closing message.
 	println!("{}", super::RESTORED);
 	Ok(format!("the database is back to {}", dump.display()))

@@ -229,7 +229,7 @@ fn a_single_label_domain_is_refused_everywhere_it_is_created() {
 			))),
 			Answer::from_message(config_refusal(&format!(
 				"hostname = \"mail.example.org\"\ndata_dir = \"{{data}}\"\ndomains = [\"example.org\"]\n\
-				 srs_secret = \"secret\"\n[[accounts]]\nname = \"torre\"\n\
+				 srs_secret = \"secret-0123456789abcdef\"\n[[accounts]]\nname = \"torre\"\n\
 				 addresses = [\"torre@example.org\"]\nforward = [\"{address}\"]\n"
 			))),
 			// The command line.

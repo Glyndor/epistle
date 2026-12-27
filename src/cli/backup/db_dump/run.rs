@@ -1,11 +1,14 @@
 //! Spawn a [`CommandSpec`] as a child process and capture what it printed.
 
+use std::fs::File;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use crate::cli::backup::restore_signals::spawn_apart;
 
+use super::db_dump_container::{TRANSACTION_CLOSE, TRANSACTION_OPEN};
+use super::spec::Stdin;
 use super::{BackupError, CommandSpec};
 
 /// The output of a child process: stdout, stderr and a flag for the exit
@@ -31,7 +34,7 @@ impl CapturedOutput {
 
 /// Spawn the spec as a child process, capture its stdout and stderr, and
 /// return the captured output. The child's stdin is fed
-/// `spec.stdin_payload()` when one is set. A missing binary surfaces as
+/// `spec.stdin()` when one is set. A missing binary surfaces as
 /// `BackupError::BinaryMissing`; everything else is `BackupError::CommandFailed`
 /// with the child's stderr attached.
 ///
@@ -60,6 +63,18 @@ pub(super) fn run_command_capturing_stdout_with(
 	spec: &CommandSpec,
 	resolver: &dyn Fn(&str) -> Option<PathBuf>,
 ) -> Result<CapturedOutput, BackupError> {
+	run_command_with_stdout(spec, resolver, Stdio::piped())
+}
+
+/// Same as [`run_command_capturing_stdout_with`], with the child's standard
+/// output set to `stdout`. When it is not piped, the output the child wrote
+/// goes to that destination, such as a file, and the `stdout` of the result
+/// is empty; the status and the stderr are reported as before.
+pub(super) fn run_command_with_stdout(
+	spec: &CommandSpec,
+	resolver: &dyn Fn(&str) -> Option<PathBuf>,
+	stdout: Stdio,
+) -> Result<CapturedOutput, BackupError> {
 	let Some((program, args)) = spec.argv().split_first() else {
 		return Err(BackupError::CommandFailed {
 			stderr: "command spec has no argv".to_string(),
@@ -72,12 +87,12 @@ pub(super) fn run_command_capturing_stdout_with(
 	for (key, value) in spec.env() {
 		command.env(key, value);
 	}
-	if spec.stdin_payload().is_some() {
+	if spec.stdin().is_some() {
 		command.stdin(Stdio::piped());
 	} else {
 		command.stdin(Stdio::null());
 	}
-	command.stdout(Stdio::piped());
+	command.stdout(stdout);
 	command.stderr(Stdio::piped());
 	if spawn_apart() {
 		std::os::unix::process::CommandExt::process_group(&mut command, 0);
@@ -99,11 +114,11 @@ pub(super) fn run_command_capturing_stdout_with(
 	// `psql` that prints as it goes) would otherwise fill its stdout pipe
 	// while this thread is still blocked writing its stdin.
 	let output = std::thread::scope(|scope| {
-		if let Some(payload) = spec.stdin_payload()
+		if let Some(input) = spec.stdin()
 			&& let Some(mut stdin) = child.stdin.take()
 		{
 			scope.spawn(move || {
-				let _ = stdin.write_all(payload);
+				let _ = feed(&mut stdin, input);
 			});
 		}
 		child.wait_with_output()
@@ -118,6 +133,19 @@ pub(super) fn run_command_capturing_stdout_with(
 		}
 	};
 	Ok(CapturedOutput::from_status(output))
+}
+
+/// Write a child's standard input: the bytes as they are, or a dump file inside
+/// the transaction a replay runs. The file is read as it is written.
+fn feed(stdin: &mut impl Write, input: &Stdin) -> std::io::Result<()> {
+	match input {
+		Stdin::Bytes(bytes) => stdin.write_all(bytes),
+		Stdin::Dump(path) => {
+			stdin.write_all(TRANSACTION_OPEN)?;
+			std::io::copy(&mut File::open(path)?, stdin)?;
+			stdin.write_all(TRANSACTION_CLOSE)
+		}
+	}
 }
 
 /// Resolve a spec's program name to the path that `Command::new` should

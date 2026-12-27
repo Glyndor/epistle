@@ -26,7 +26,7 @@ token = \"abc\"
 "
 	));
 	let events = super::super::super::super::trace::capture::run_with_capture(|| {
-		super::super::spawn_dkim_rotation(
+		super::super::prepare_dkim_rotation(
 			&config,
 			&None,
 			None,

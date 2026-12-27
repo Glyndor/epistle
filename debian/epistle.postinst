@@ -106,6 +106,16 @@ epistle_install_dir() {
 	fi
 }
 
+# Create directory $1 as glyndor-epistle, which owns its parent. Root does
+# not create it: a link the account put in place between a check and the
+# creation would otherwise get root's owner and mode, since install follows
+# links. mkdir makes the entry itself and never follows a link at its name.
+epistle_make_account_dir() {
+	if ! epistle_retry 5 runuser -u glyndor-epistle -- mkdir -m 0700 -- "$1"; then
+		echo "epistle: could not create $1 for glyndor-epistle; run sudo dpkg-reconfigure epistle to try again" >&2
+	fi
+}
+
 # Warn about directory $1 when it exists but is not owned by the service
 # account or allows more than mode $2. Nothing is changed: the directory may
 # hold mail or credentials, and what to do with it is the operator's call.
@@ -192,6 +202,19 @@ epistle_subid_overlaps() {
 			}
 			exit 1
 		}'
+}
+
+# Return 0 when `epistle move-subids` has work: a move cut short left its
+# journal, which is finished whatever the tables say, or, when $1 names the
+# version being upgraded from, glyndor-epistle shares ids with another account.
+epistle_subid_move_pending() {
+	if [ -e /var/lib/epistle-subid/journal ] || [ -L /var/lib/epistle-subid/journal ]; then
+		return 0
+	fi
+	if [ -z "$1" ]; then
+		return 1
+	fi
+	epistle_subid_overlaps /etc/subuid || epistle_subid_overlaps /etc/subgid
 }
 
 # Print the size of the first range glyndor-epistle holds in the tables named,
@@ -353,7 +376,7 @@ configure)
 		fi
 
 		if [ ! -e /var/lib/glyndor/epistle/data ] && [ ! -L /var/lib/glyndor/epistle/data ]; then
-			epistle_install_dir 0700 /var/lib/glyndor/epistle/data
+			epistle_make_account_dir /var/lib/glyndor/epistle/data
 		else
 			epistle_check_dir /var/lib/glyndor/epistle/data 0700
 		fi
@@ -449,14 +472,20 @@ configure)
 	# move-subids` stops the stack, rewrites only the account's lines, shifts
 	# the owner of its container files, starts the stack again, and puts all
 	# of it back when a step fails. It runs before `stack update` below so the
-	# stack that update restarts is already on the new block.
-	if [ "$account_ok" = true ] && [ -n "${2:-}" ] && { epistle_subid_overlaps /etc/subuid || epistle_subid_overlaps /etc/subgid; }; then
+	# stack that update restarts is already on the new block. A move that was
+	# cut short leaves its journal, and that move is finished whenever the
+	# journal exists, even when the tables no longer overlap.
+	if [ "$account_ok" = true ] && epistle_subid_move_pending "${2:-}"; then
 		subid_size=$(epistle_account_subid_size /etc/subuid /etc/subgid)
 		if ! subid_starts=$(epistle_subid_starts /etc/login.defs /etc/subuid /etc/subgid "$subid_size"); then
-			echo "epistle: glyndor-epistle shares subordinate ids with another account and there is no free block of $subid_size ids within SUB_UID_MIN/MAX and SUB_GID_MIN/MAX to move it to; epistle check subid shows the overlap" >&2
+			echo "epistle: there is no free block of $subid_size ids within SUB_UID_MIN/MAX and SUB_GID_MIN/MAX to move glyndor-epistle to; epistle check subid shows where its ids stand" >&2
 		elif ! epistle move-subids --uid-start "${subid_starts% *}" --gid-start "${subid_starts#* }"; then
 			echo "epistle: could not move the subordinate ids of glyndor-epistle (see the message above for what was left in place); run sudo dpkg-reconfigure epistle to try again" >&2
 		fi
+	elif [ -n "${2:-}" ] && { [ -e /var/lib/glyndor/epistle/.subid-move ] || [ -L /var/lib/glyndor/epistle/.subid-move ]; }; then
+		# The journal an earlier version left in the home is not read, and
+		# `epistle move-subids` is not run for it, so say so here once.
+		echo "epistle: /var/lib/glyndor/epistle/.subid-move is the journal of an earlier version and is not read; check the ranges with epistle check subid, then remove it" >&2
 	fi
 
 	# Only an enabled stack opts into automatic image updates on apt upgrades.

@@ -33,7 +33,9 @@ mod ban;
 mod carried;
 mod domain;
 mod keys;
+mod mail;
 mod queue;
+mod suppression;
 pub use account_edit::{
 	AddressEvent, QuotaEvent, SuspensionEvent, log_address_change, log_privilege_change_by_key,
 	log_quota_change, log_suspension_change,
@@ -43,7 +45,9 @@ pub use ban::{BanEvent, log_ban_change};
 pub use carried::Carried;
 pub use domain::{DomainEvent, log_domain_change};
 pub use keys::{KeyEvent, log_key_change};
+pub use mail::{log_send_cancelled, log_sieve_script_change, log_vacation_change};
 pub use queue::{QueueEvent, log_queue_change, log_queue_removed};
+pub use suppression::{SuppressionEvent, log_suppression_change};
 
 /// A privileged action taken against an account through the management API.
 ///
@@ -51,6 +55,8 @@ pub use queue::{QueueEvent, log_queue_change, log_queue_removed};
 /// tracing event; operators grep/filter on it.
 #[derive(Debug, Clone, Copy)]
 pub enum AuditEvent {
+	/// A dynamic account was created.
+	AccountCreated,
 	/// A dynamic account was removed.
 	AccountRemoved,
 	/// The removal of a dynamic account stopped after part of its footprint
@@ -69,6 +75,10 @@ pub enum AuditEvent {
 	MaskedUpdated,
 	/// A masked email address was removed from an account.
 	MaskedRemoved,
+	/// An account's display name was set or cleared.
+	DisplayNameChanged,
+	/// A message was put back from an account's archive into its mailbox.
+	ArchiveRestored,
 	/// A password-based authentication attempt (PLAIN, LOGIN, IMAP LOGIN,
 	/// WebDAV Basic, ManageSieve PLAIN, the API's credential-verification
 	/// endpoints) accepted the presented credentials and resolved an account.
@@ -93,6 +103,7 @@ impl AuditEvent {
 	/// The stable, dotted identifier written to the `event` field.
 	fn as_str(self) -> &'static str {
 		match self {
+			AuditEvent::AccountCreated => "account.created",
 			AuditEvent::AccountRemoved => "account.removed",
 			AuditEvent::AccountRemovalIncomplete => "account.removal_incomplete",
 			AuditEvent::PasswordReset => "account.password_reset",
@@ -101,6 +112,8 @@ impl AuditEvent {
 			AuditEvent::MaskedCreated => "masked.created",
 			AuditEvent::MaskedUpdated => "masked.updated",
 			AuditEvent::MaskedRemoved => "masked.removed",
+			AuditEvent::DisplayNameChanged => "account.display_name_changed",
+			AuditEvent::ArchiveRestored => "account.archive_restored",
 			AuditEvent::LoginSucceeded => "auth.login_succeeded",
 			AuditEvent::LoginFailed => "auth.login_failed",
 			AuditEvent::AuthBusy => "auth.busy",

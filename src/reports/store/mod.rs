@@ -104,7 +104,9 @@ pub(crate) fn append_to(
 ///
 /// The outbound TLS-RPT journal is ours and is not capped: it holds one
 /// file per recipient domain, and the report built from that file names
-/// the domain its sessions belong to, so two domains cannot share a file.
+/// the domain its sessions belong to. Two domains share a file only when
+/// a journal was written under the shorter name of an older release, and
+/// the TLS-RPT sender drops such a file.
 fn report_path(bucket: &str, dir: &Path, org: &str) -> std::io::Result<std::path::PathBuf> {
 	let path = contained_child(dir, &format!("{org}.jsonl"))?;
 	if bucket == OUTBOUND_TLSRPT || path.exists() || count_names(dir) < MAX_ORG_NAMES {
@@ -186,7 +188,7 @@ pub fn prune(data_dir: &Path, today: &str, days: u32) {
 /// Number of days `day` is before `today`, clamped at 0 when `day` is
 /// not a valid `YYYYMMDD`. We compute it via Unix seconds so the
 /// arithmetic survives month and year boundaries.
-fn day_diff(today: &str, day: &str) -> i64 {
+pub(crate) fn day_diff(today: &str, day: &str) -> i64 {
 	let (Some(t), Some(d)) = (ymd_to_unix(today), ymd_to_unix(day)) else {
 		return 0;
 	};

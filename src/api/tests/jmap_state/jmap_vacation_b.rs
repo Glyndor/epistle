@@ -241,7 +241,6 @@ async fn a_state_that_is_not_the_stored_one_is_a_mismatch() {
 	for stale in [
 		json!("1700000000000000000"),
 		json!("0"),
-		json!(7),
 		json!(uuid::Uuid::now_v7().to_string()),
 	] {
 		let args = json!({
@@ -344,4 +343,52 @@ async fn one_of_several_simultaneous_updates_naming_the_same_state_wins() {
 			"round {round}"
 		);
 	}
+}
+
+/// A number is not a state, so `ifInState` as a number is `invalidArguments`
+/// and changes nothing; a null `ifInState` is no condition.
+#[tokio::test]
+async fn a_number_as_if_in_state_is_invalid_and_null_is_no_condition() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let app = router(test_state(dir.path(), 0));
+	let refused = call(
+		&app,
+		TOKEN.as_str(),
+		"VacationResponse/set",
+		json!({
+			"accountId": "alice",
+			"ifInState": 0,
+			"update": { "singleton": { "subject": "Away" } },
+		}),
+	)
+	.await;
+	assert_eq!(
+		refused,
+		json!(["error", { "type": "invalidArguments" }, "c1"]),
+		"{refused}"
+	);
+	let stored = call(
+		&app,
+		TOKEN.as_str(),
+		"VacationResponse/get",
+		json!({"accountId": "alice"}),
+	)
+	.await;
+	assert!(stored[1]["list"][0]["subject"].is_null(), "{stored}");
+
+	let accepted = call(
+		&app,
+		TOKEN.as_str(),
+		"VacationResponse/set",
+		json!({
+			"accountId": "alice",
+			"ifInState": null,
+			"update": { "singleton": { "subject": "Away" } },
+		}),
+	)
+	.await;
+	assert!(
+		accepted[1]["updated"].get("singleton").is_some(),
+		"{accepted}"
+	);
 }

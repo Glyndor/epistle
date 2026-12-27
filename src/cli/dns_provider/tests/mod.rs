@@ -3,6 +3,8 @@ pub use super::*;
 pub(super) mod base;
 #[cfg(all(test, unix))]
 pub(super) mod secret;
+#[cfg(all(test, unix))]
+pub(super) mod secret_env;
 pub(super) mod set;
 #[cfg(all(test, unix))]
 pub(super) mod split;

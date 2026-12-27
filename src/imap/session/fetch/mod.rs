@@ -89,13 +89,20 @@ impl Session {
 
 			let seen_changed =
 				!*read_only && items.iter().any(sets_seen) && !message.flags.contains(&Flag::Seen);
-			if seen_changed {
-				let mut flags = message.flags.clone();
-				flags.push(Flag::Seen);
-				if snapshot.store_flags(sequence_number, flags).is_err() {
-					return Output::text(format!("{tag} NO [SERVERBUG] cannot store flags\r\n"));
+			// Whether this FETCH itself put \Seen on disk, which is what a refused
+			// answer takes back. A \Seen another session already set is not taken.
+			let seen_added = if seen_changed {
+				match snapshot.update_flags(sequence_number, None, with_seen) {
+					Ok(update) => update.changed(),
+					Err(_) => {
+						return Output::text(format!(
+							"{tag} NO [SERVERBUG] cannot store flags\r\n"
+						));
+					}
 				}
-			}
+			} else {
+				false
+			};
 			let Some(message) = snapshot.by_sequence(sequence_number) else {
 				continue;
 			};
@@ -127,6 +134,8 @@ impl Session {
 				Vec::new()
 			};
 			let parsed = needs_data.then(|| crate::imap::fetch::parse(&data));
+			// PREVIEW parses the message, so it is built once for all its items.
+			let mut preview: Option<String> = None;
 
 			// The items of one message are held together, and a command may
 			// name an item any number of times: they have a cap of their own,
@@ -174,7 +183,8 @@ impl Session {
 						parts.push(format!("SAVEDATE \"{dt}\"").into_bytes());
 					}
 					FetchItem::Preview => {
-						parts.push(format!("PREVIEW \"{}\"", preview_text(&data)).into_bytes())
+						let text = preview.get_or_insert_with(|| preview_text(&data));
+						parts.push(format!("PREVIEW \"{text}\"").into_bytes());
 					}
 					_ => {
 						if let Some(parsed) = &parsed {
@@ -199,14 +209,12 @@ impl Session {
 			}
 			if over_budget {
 				// Nothing of this message is sent, so it stays unread.
-				if seen_changed {
-					let mut flags = message.flags.clone();
-					flags.retain(|flag| *flag != Flag::Seen);
-					if snapshot.store_flags(sequence_number, flags).is_err() {
-						return Output::text(format!(
-							"{tag} NO [SERVERBUG] cannot store flags\r\n"
-						));
-					}
+				if seen_added
+					&& snapshot
+						.update_flags(sequence_number, None, without_seen)
+						.is_err()
+				{
+					return Output::text(format!("{tag} NO [SERVERBUG] cannot store flags\r\n"));
 				}
 				return refused(
 					bytes,
@@ -258,6 +266,24 @@ fn refused(mut bytes: Vec<u8>, tag: &str, why: &str) -> Output {
 		bytes,
 		..Output::text(String::new())
 	}
+}
+
+/// The flags `current` holds, with \Seen added.
+fn with_seen(current: &[Flag]) -> Vec<Flag> {
+	let mut flags = current.to_vec();
+	if !flags.contains(&Flag::Seen) {
+		flags.push(Flag::Seen);
+	}
+	flags
+}
+
+/// The flags `current` holds, without \Seen.
+fn without_seen(current: &[Flag]) -> Vec<Flag> {
+	current
+		.iter()
+		.filter(|flag| **flag != Flag::Seen)
+		.cloned()
+		.collect()
 }
 
 fn sets_seen(item: &FetchItem) -> bool {

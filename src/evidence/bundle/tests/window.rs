@@ -9,8 +9,15 @@ fn failed_checks(gen_time: u64) -> Vec<String> {
 	let kept = kept_stamped_at(false, gen_time);
 	let out = tempfile::tempdir().expect("tempdir");
 	let bundle = out.path().join("bundle");
-	let selector = Selector::MessageId("<kept@example.org>".into());
-	super::super::export(kept.dir.path(), &kept.crypto, &selector, &bundle).expect("export");
+	let selector = super::base::of_message("<kept@example.org>");
+	super::super::export(
+		kept.dir.path(),
+		&kept.crypto,
+		&selector,
+		&bundle,
+		at(DAY + 3, 12),
+	)
+	.expect("export");
 	super::base::failures(
 		&check(&bundle, &[kept.tsa.anchor], &[key_of(kept.dir.path())]).expect("check"),
 	)

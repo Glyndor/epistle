@@ -248,6 +248,36 @@ fn mode_of(path: &std::path::Path) -> u32 {
 		& 0o7777
 }
 
+/// An upload tightens the partition and the two shards above its file when an
+/// older version left them looser, also for an account without an identifier.
+#[cfg(unix)]
+#[test]
+fn an_upload_tightens_the_directories_above_its_file() {
+	use std::os::unix::fs::PermissionsExt;
+
+	let dir = tmp_data_dir();
+	let backend = FsBackend::new(dir.path().to_path_buf());
+	let rt = runtime();
+	let (identified, _) = owner_and_other();
+	let unidentified = BlobAccount::new("bob").expect("bob");
+	for account in [identified, unidentified] {
+		let blob_id = Uuid::now_v7();
+		let put = rt.block_on(async { backend.put(&account, blob_id, "", b"x").await });
+		assert!(put.is_ok(), "{put:?}");
+		let payload = payload_path(dir.path(), &account, blob_id);
+		let above: Vec<_> = payload.ancestors().skip(1).take(3).collect();
+		for directory in &above {
+			std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o775))
+				.expect("loose");
+		}
+		let put = rt.block_on(async { backend.put(&account, blob_id, ".type", b"x").await });
+		assert!(put.is_ok(), "{put:?}");
+		for directory in above {
+			assert_eq!(mode_of(directory), 0o700, "{}", directory.display());
+		}
+	}
+}
+
 /// A payload and its sidecars are written owner-only, and the three directories
 /// above them are `0700`. The helpers set the modes themselves, so the umask of
 /// the process cannot widen them, and nothing here changes the umask.

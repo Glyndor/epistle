@@ -165,6 +165,14 @@ pub(super) const NOT_A_ROW: &[(&str, &str)] = &[
 		"internal: the APPENDLIMIT it advertises is the message size cap (max-message-size)",
 	),
 	(
+		"imap::threads::keys::MAX_SAVED_REFERENCES",
+		"internal: the references of one message the thread store keeps, the first, the root and the nearest ones",
+	),
+	(
+		"imap::threads::store::MAX_CACHED",
+		"internal: the accounts whose threads stay in memory",
+	),
+	(
 		"managesieve::server::DEFAULT_MAX_LITERAL",
 		"the same number as managesieve-script-size",
 	),
@@ -279,6 +287,30 @@ pub(super) const NOT_A_ROW: &[(&str, &str)] = &[
 	(
 		"api::jmap::email_build::parts::MAX_DEPTH",
 		"internal: how deep a built message nests",
+	),
+	(
+		"imap::threads::keys::MAX_SAVED_REFERENCES",
+		"internal: the references of one message saved for threading",
+	),
+	(
+		"imap::threads::store::MAX_CACHED",
+		"internal: the accounts whose threads stay in memory",
+	),
+	(
+		"imap::command::parse::MAX_LITERAL_COMMAND_LINE",
+		"internal: worked out from imap-command-line and imap-command-literal",
+	),
+	(
+		"api::jmap::objects::mime::values::MAX_BODY_OCTETS_PER_CALL",
+		"described under JMAP bounds in docs/limits.md",
+	),
+	(
+		"api::jmap::push_subscription::MAX_SUBSCRIPTION_BYTES",
+		"described under JMAP bounds in docs/limits.md",
+	),
+	(
+		"spf::evaluator::MAX_DOMAIN_OCTETS",
+		"internal: where an expanded SPF domain is cut, the length of any domain name",
 	),
 	(
 		"util::header::MAX_HEADER_VALUE_LEN",

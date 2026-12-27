@@ -8,6 +8,8 @@
 
 use serde_json::{Value, json};
 
+use crate::imap::threads::Threads;
+
 use super::super::Principal;
 use super::super::state::ApiState;
 use super::objects;
@@ -140,12 +142,15 @@ pub(super) fn mailbox_get(
 		return json!(["error", { "type": "requestTooLarge" }, call_id]);
 	}
 	let existing: std::collections::HashSet<&str> = names.iter().map(String::as_str).collect();
+	let Ok(threads) = Threads::current(data_dir, account, state.crypto()) else {
+		return json!(["error", { "type": "serverUnavailable" }, call_id]);
+	};
 	let list: Vec<Value> = names
 		.iter()
 		.filter(|name| wanted.as_ref().is_none_or(|ids| ids.contains(name)))
 		.map(|name| {
 			let parent = mailbox_path::nearest_parent(name, |other| existing.contains(other));
-			objects::mailbox_object(data_dir, account, name, parent)
+			objects::mailbox_object(data_dir, account, name, parent, state.crypto(), &threads)
 		})
 		.collect();
 
@@ -154,45 +159,6 @@ pub(super) fn mailbox_get(
 	json!([
 		"Mailbox/get",
 		{ "accountId": account, "state": mailbox_state, "list": list, "notFound": [] },
-		call_id,
-	])
-}
-
-/// `Thread/get` (RFC 8621 §3): each email is its own singleton thread (no
-/// server-side threading yet), so a thread's id and its one email id match.
-pub(super) fn thread_get(
-	state: &ApiState,
-	principal: &Principal,
-	args: &Value,
-	call_id: &str,
-) -> Value {
-	let Some(account) = args.get("accountId").and_then(Value::as_str) else {
-		return json!(["error", { "type": "invalidArguments" }, call_id]);
-	};
-	let Some(view) = state.accounts().into_iter().find(|a| a.name == account) else {
-		return json!(["error", { "type": "accountNotFound" }, call_id]);
-	};
-	if !principal.admits_account(&view.name, &view.addresses) {
-		return json!(["error", { "type": "accountNotFound" }, call_id]);
-	}
-	let mut list = Vec::new();
-	let mut not_found = Vec::new();
-	if let Some(ids) = args.get("ids").and_then(Value::as_array) {
-		for id in ids.iter().filter_map(Value::as_str) {
-			if objects::find_email(state.data_dir(), account, id, state.crypto(), &Value::Null)
-				.is_some()
-			{
-				list.push(json!({ "id": id, "emailIds": [id] }));
-			} else {
-				not_found.push(Value::String(id.to_string()));
-			}
-		}
-	}
-	let thread_state =
-		state::thread_get_state(state.data_dir(), account).unwrap_or_else(|| "0".to_string());
-	json!([
-		"Thread/get",
-		{ "accountId": account, "state": thread_state, "list": list, "notFound": not_found },
 		call_id,
 	])
 }
@@ -268,12 +234,34 @@ pub(super) fn email_get(
 		})
 		.unwrap_or_default();
 
+	let found = objects::find_emails(state.data_dir(), account, &requested, state.crypto(), args);
 	let mut list = Vec::new();
 	let mut not_found = Vec::new();
-	for id in requested {
-		match objects::find_email(state.data_dir(), account, &id, state.crypto(), args) {
+	for (id, email) in requested.into_iter().zip(found) {
+		match email {
 			Some(email) => list.push(email),
 			None => not_found.push(Value::String(id)),
+		}
+	}
+	let unread = not_found.iter().filter_map(Value::as_str);
+	if objects::may_exist(state.data_dir(), account, unread) {
+		return json!(["error", { "type": "serverFail" }, call_id]);
+	}
+	// After the messages were read: every one of them has its thread by now.
+	if !list.is_empty() {
+		let Ok(threads) = Threads::current(state.data_dir(), account, state.crypto()) else {
+			return json!(["error", { "type": "serverUnavailable" }, call_id]);
+		};
+		for email in &mut list {
+			let thread = email["id"]
+				.as_str()
+				.and_then(|id| uuid::Uuid::parse_str(id).ok())
+				.and_then(|id| threads.of(id));
+			// No answer without a saved thread.
+			let Some(thread) = thread else {
+				return json!(["error", { "type": "serverUnavailable" }, call_id]);
+			};
+			email["threadId"] = json!(thread.to_string());
 		}
 	}
 	let email_state =

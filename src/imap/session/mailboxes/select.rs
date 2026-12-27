@@ -158,7 +158,7 @@ impl Session {
 		self.state = State::Selected {
 			account,
 			mailbox: mailbox.to_string(),
-			snapshot,
+			snapshot: Box::new(snapshot),
 			read_only,
 		};
 		// RFC 5182 §2.1: a successful SELECT resets the search result

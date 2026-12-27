@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::DnsWrite;
+use super::dns_write::Rotation;
 use crate::config::Config;
 
 /// Which `[[dkim.domain]]` keys the server rotates.
@@ -71,21 +72,22 @@ pub fn decide_domain_rotation(config: &Config, write: &DnsWrite) -> DomainRotati
 	plan
 }
 
-/// Spawn one rotation task per domain whose key [`decide_domain_rotation`]
+/// Make one rotation task, not yet started, per domain whose key [`decide_domain_rotation`]
 /// says rotates. `signers` are the live signers of the domains, the ones
 /// the delivery sink signs with.
 ///
 /// `write` says where the records go: the provider this process holds, or
 /// the hand-off the certificates container serves.
-pub fn spawn_domain_rotations(
+pub fn prepare_domain_rotations(
 	config: &Config,
 	signers: &[crate::dkim::DomainSigner],
 	webhook: Option<Arc<crate::webhook::Webhook>>,
 	write: &DnsWrite,
 	live: &Arc<crate::editable::LiveConfig>,
-) {
+) -> Vec<Rotation> {
+	let mut rotations: Vec<Rotation> = Vec::new();
 	let Some(dkim) = &config.dkim else {
-		return;
+		return rotations;
 	};
 	let plan = decide_domain_rotation(config, write);
 	if !plan.unmanaged.is_empty() {
@@ -95,7 +97,7 @@ pub fn spawn_domain_rotations(
 		);
 	}
 	if plan.rotating.is_empty() {
-		return;
+		return rotations;
 	}
 	// One write at a time across every domain: a provider that rewrites a
 	// whole record set could lose one of two concurrent changes.
@@ -106,7 +108,7 @@ pub fn spawn_domain_rotations(
 				tracing::warn!(
 					"per-domain DKIM rotation is disabled: the [dns] provider cannot be built"
 				);
-				return;
+				return rotations;
 			};
 			// Built again at the start of every cycle of a rotation, so a
 			// token file that changed is read again.
@@ -121,7 +123,7 @@ pub fn spawn_domain_rotations(
 		Ok(resolver) => Arc::new(resolver),
 		Err(error) => {
 			tracing::warn!(%error, "per-domain DKIM rotation is disabled: no system resolver to confirm new keys in DNS");
-			return;
+			return rotations;
 		}
 	};
 	let mut reserved = dkim.kept_selectors();
@@ -129,7 +131,7 @@ pub fn spawn_domain_rotations(
 		Ok(selectors) => reserved.extend(selectors),
 		Err(error) => {
 			tracing::warn!(%error, "per-domain DKIM rotation is disabled: the [dkim] key's selectors cannot be read");
-			return;
+			return rotations;
 		}
 	}
 	for domain in plan.rotating {
@@ -191,8 +193,9 @@ pub fn spawn_domain_rotations(
 				watched.store(true, Ordering::SeqCst);
 			}
 		});
-		tokio::spawn(run(rotator, stop));
+		rotations.push(Box::pin(run(rotator, stop)));
 	}
+	rotations
 }
 
 /// Wake every minute so an operator's request is served promptly; the

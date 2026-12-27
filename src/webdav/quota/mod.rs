@@ -325,6 +325,13 @@ pub(super) fn tree_cost(path: &Path, include_self: bool) -> u64 {
 			continue;
 		};
 		if meta.is_file() {
+			// A file being written, or one a crash left behind, is not counted.
+			if next
+				.file_name()
+				.is_some_and(|name| super::sync::is_staging(&name.to_string_lossy()))
+			{
+				continue;
+			}
 			let size = if next
 				.file_name()
 				.is_some_and(|name| name == super::sync::CHANGELOG)

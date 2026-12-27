@@ -70,13 +70,13 @@ pub(super) async fn literal_or_close<S: AsyncRead + AsyncWrite + Unpin + ?Sized>
 	}
 }
 
-/// Whether a command line announces a non-synchronizing literal above the
-/// per-listener APPENDLIMIT, which ends the connection. Its payload is
-/// already on the wire and draining an arbitrary announced size is not
-/// worth it. A synchronizing one goes on to the session, which answers
-/// `NO [TOOBIG]` (RFC 7889 §3) before the client sends any of it.
+/// Whether a command line of any command announces a non-synchronizing
+/// literal above the per-listener APPENDLIMIT, which ends the connection.
+/// Its payload is already on the wire and draining an arbitrary announced
+/// size is not worth it. A synchronizing one goes on to the session, which
+/// answers `NO [TOOBIG]` (RFC 7889 §3) before the client sends any of it.
 pub(super) fn oversized_sent_literal(line: &str, append_limit: usize) -> bool {
-	crate::imap::command::literal_announcement_in_line(line)
+	crate::imap::command::literal_announcement_in_tail(line)
 		.is_some_and(|literal| literal.size > append_limit && !literal.synchronizing)
 }
 

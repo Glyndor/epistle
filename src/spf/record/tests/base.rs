@@ -111,3 +111,45 @@ fn all_qualifiers_parse() {
 		]
 	);
 }
+
+/// A domain-spec keeps the case it was written with, since an upper case
+/// macro letter in it means something (RFC 7208 section 7.3). The keywords
+/// are still matched without case.
+#[test]
+fn a_domain_spec_keeps_the_case_it_was_written_with() {
+	let record = parse(
+		"v=spf1 INCLUDE:_SPF.%{S}.Example.ORG A:Mail.Example.ORG/24 exists:%{L}.Example.ORG -ALL redirect=_Spf.Example.ORG",
+	)
+	.expect("valid");
+	assert_eq!(
+		record.directives[0].1,
+		Mechanism::Include {
+			domain: "_SPF.%{S}.Example.ORG".into()
+		}
+	);
+	assert_eq!(
+		record.directives[1].1,
+		Mechanism::A {
+			domain: Some("Mail.Example.ORG".into()),
+			prefix4: 24,
+			prefix6: 128
+		}
+	);
+	assert_eq!(
+		record.directives[2].1,
+		Mechanism::Exists {
+			domain: "%{L}.Example.ORG".into()
+		}
+	);
+	assert_eq!(record.directives[3], (Qualifier::Fail, Mechanism::All));
+	assert_eq!(record.redirect.as_deref(), Some("_Spf.Example.ORG"));
+}
+
+/// A mechanism name holding a multi-octet character is a record error, and
+/// the reading of its first octets does not split that character.
+#[test]
+fn a_non_ascii_mechanism_name_is_a_record_error() {
+	assert!(parse("v=spf1 ip4é -all").is_err());
+	assert!(parse("v=spf1 é -all").is_err());
+	assert!(parse("v=spf1 ééééé -all").is_err());
+}

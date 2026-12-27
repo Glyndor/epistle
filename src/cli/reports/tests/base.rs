@@ -231,3 +231,126 @@ fn json_summary_carries_the_totals_and_the_failing_sources() {
 		})
 	);
 }
+
+/// Store `report` as the one JSONL line of its org under `day` in the DMARC
+/// bucket of `data_dir`.
+fn write_dmarc_report(data_dir: &std::path::Path, day: &str, report: &DmarcReport) {
+	let dir = data_dir.join("reports").join("dmarc").join(day);
+	std::fs::create_dir_all(&dir).expect("mkdir");
+	let line = serde_json::to_string(report).expect("ser");
+	std::fs::write(dir.join("google.com.jsonl"), format!("{line}\n")).expect("write");
+}
+
+/// The window counts calendar days, so a report from the last day of the
+/// previous month or year is inside it.
+#[test]
+fn the_window_reaches_back_across_month_and_year_ends() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	write_dmarc_report(dir.path(), "20261130", &google_report());
+	let (total, aggregates) = summarise(dir.path(), Kind::Dmarc, 20261201, 7).expect("summary");
+	assert_eq!((total, aggregates.len()), (1, 1));
+	let dir = tempfile::tempdir().expect("tempdir");
+	write_dmarc_report(dir.path(), "20261229", &google_report());
+	let (total, _) = summarise(dir.path(), Kind::Dmarc, 20270102, 7).expect("summary");
+	assert_eq!(total, 1);
+}
+
+/// Within a month the window still keeps the seventh day back and drops the
+/// eighth.
+#[test]
+fn the_window_keeps_seven_days_and_drops_the_eighth() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	write_dmarc_report(dir.path(), "20261203", &google_report());
+	write_dmarc_report(dir.path(), "20261202", &google_report());
+	let (total, aggregates) = summarise(dir.path(), Kind::Dmarc, 20261210, 7).expect("summary");
+	assert_eq!(total, 1);
+	assert_eq!(aggregates.len(), 1);
+}
+
+/// The text summary escapes the bidirectional and invisible characters a
+/// sender wrote into a report, so they cannot reorder what the operator reads.
+#[test]
+fn the_text_summary_escapes_format_characters_from_the_report() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let mut report = google_report();
+	report.org_name = "google\u{202E}.com".into();
+	report.records = vec![dmarc_row(
+		"203.0.113.7\u{200B}",
+		3,
+		"fail",
+		"fail",
+		"reject",
+	)];
+	write_dmarc_report(dir.path(), &today_unix_days().to_string(), &report);
+	let mut out = Vec::new();
+	let _ = run(&load_test_config(dir.path()), DEFAULT_DAYS, false, &mut out);
+	let output = String::from_utf8(out).expect("utf8");
+	assert!(!output.contains('\u{202E}'), "{output}");
+	assert!(!output.contains('\u{200B}'), "{output}");
+	assert!(output.contains("google\\u{202e}.com"), "{output}");
+	assert!(output.contains("203.0.113.7\\u{200b}"), "{output}");
+}
+
+/// Totals in the summary stop at `u64::MAX` for both kinds instead of
+/// wrapping to a small number.
+#[test]
+fn the_summary_totals_saturate_for_both_kinds() {
+	let mut report = google_report();
+	report.records = vec![
+		dmarc_row("203.0.113.7", u64::MAX, "fail", "fail", "reject"),
+		dmarc_row("203.0.113.7", 5, "fail", "fail", "reject"),
+	];
+	let mut agg = Aggregate::default();
+	agg.add_dmarc(&report);
+	assert_eq!(agg.total_rows, u64::MAX);
+	assert_eq!(agg.failing_by_ip.get("203.0.113.7"), Some(&u64::MAX));
+
+	let mut tls = tlsrpt_report();
+	let failure = tls.policies[0].failure_details[0].clone();
+	tls.policies[0].failure_details = vec![
+		crate::reports::tlsrpt::Failure {
+			failed_session_count: u64::MAX,
+			..failure.clone()
+		},
+		crate::reports::tlsrpt::Failure {
+			failed_session_count: 5,
+			..failure
+		},
+	];
+	let mut agg = Aggregate::default();
+	agg.add_tlsrpt(&tls);
+	assert_eq!(agg.total_rows, u64::MAX);
+	assert_eq!(agg.failing_by_ip.get("192.0.2.10"), Some(&u64::MAX));
+	assert_eq!(
+		agg.failing_by_result.get("starttls-not-supported"),
+		Some(&u64::MAX)
+	);
+}
+
+/// The aggregate text escapes a bidirectional character in the domain and in
+/// a TLS-RPT result type: the summary line and the failing-session line show
+/// the escaped form and never the raw character.
+#[test]
+fn a_domain_and_a_result_type_are_escaped_in_the_aggregate_text() {
+	let mut agg = Aggregate {
+		domain: "google\u{202E}.com".into(),
+		total_rows: 1,
+		..Default::default()
+	};
+	agg.failing_by_result
+		.insert("starttls-not-supported\u{202E}".into(), 2);
+	let mut out = Vec::new();
+	write_aggregate(&mut out, Kind::TlsRpt, &agg).expect("write");
+	let text = String::from_utf8(out).expect("utf8");
+	assert!(!text.contains('\u{202E}'), "{text}");
+	assert!(text.contains("  domain google\\u{202e}.com"), "{text}");
+	assert!(text.contains("starttls-not-supported\\u{202e}"), "{text}");
+}
+
+/// A day directory whose name is not a calendar date is kept when it comes
+/// after today, as it always was: `20261332` is a day after `20261225`.
+#[test]
+fn a_day_after_today_is_kept_even_when_its_name_is_not_a_date() {
+	assert!(!outside_window(20261225, "20261332", 7));
+	assert!(outside_window(20261225, "20261201", 7));
+}

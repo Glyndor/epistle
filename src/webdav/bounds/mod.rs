@@ -8,7 +8,8 @@
 //! usable: it can be read, listed, changed and deleted; only creating another
 //! entry in it is refused. The entry count of a collection is kept for a
 //! minute, raised by each create and dropped by each removal, so a create does
-//! not list its collection.
+//! not list its collection. The names the server keeps for itself (the change
+//! log and staging files) are not entries and are not counted.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -17,6 +18,8 @@ use std::time::{Duration, Instant};
 
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
+
+use super::sync;
 
 /// The most entries one collection holds.
 pub const MAX_MEMBERS: usize = 50_000;
@@ -120,7 +123,13 @@ fn check_now(
 		.filter(|(_, at)| at.elapsed() < COUNT_TTL)
 		.map(|(count, _)| *count);
 	let count = kept.unwrap_or_else(|| {
-		std::fs::read_dir(parent).map_or(0, |entries| entries.take(members + 1).count())
+		std::fs::read_dir(parent).map_or(0, |entries| {
+			entries
+				.flatten()
+				.filter(|entry| !sync::is_internal(&entry.file_name().to_string_lossy()))
+				.take(members + 1)
+				.count()
+		})
 	});
 	if count >= members {
 		counts.insert(parent.to_path_buf(), (count, Instant::now()));

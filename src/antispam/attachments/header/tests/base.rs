@@ -170,3 +170,22 @@ fn the_extended_and_quoted_forms_of_a_charset_are_read() {
 		3000
 	);
 }
+
+#[test]
+fn a_block_keeps_at_most_256_parameters_and_is_ambiguous_past_that() {
+	let params: String = (0..1000).map(|i| format!(";p{i}=v")).collect();
+	let header = parse(format!("Content-Type: text/plain{params}\r\n").as_bytes());
+	assert_eq!(header.content_type_params.len(), 256);
+	assert!(
+		header.ambiguous,
+		"a dropped parameter makes the part ambiguous"
+	);
+}
+
+#[test]
+fn a_block_of_256_parameters_keeps_them_all_and_is_not_ambiguous() {
+	let params: String = (0..256).map(|i| format!(";p{i}=v")).collect();
+	let header = parse(format!("Content-Type: text/plain{params}\r\n").as_bytes());
+	assert_eq!(header.content_type_params.len(), 256);
+	assert!(!header.ambiguous);
+}

@@ -36,6 +36,7 @@ mod key_set;
 pub mod lexer;
 pub mod message;
 pub mod parser;
+mod support;
 pub mod vacation;
 mod vars;
 

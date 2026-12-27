@@ -348,7 +348,7 @@ after 5 s. `--config` defaults to `/etc/epistle/mail.toml`.
 
 | Area | `ok` | `warn` | `fail` |
 |---|---|---|---|
-| `config` | file loads | restart pending: `mail.toml` is newer than the `mail` container's start (needs the compose stack; skipped with a note otherwise); a directory under `<data_dir>/accounts/` with files in it belongs to no account of any origin (`mail.toml`, `accounts.toml`, the SQL directory, LDAP): the finding names it and the command that deletes it, `epistle account purge-trace NAME`; an origin that cannot be read is a warning too, and no directory is named | does not load |
+| `config` | file loads | restart pending: `mail.toml` is newer than the `mail` container's start (needs the compose stack; skipped with a note otherwise); a directory under `<data_dir>/accounts/` with files in it belongs to no account of any origin (`mail.toml`, `accounts.toml`, the SQL directory, LDAP): the finding names it and the command that deletes it, `epistle account purge-trace NAME`; an origin that cannot be read is a warning too, and no directory is named; on a split stack, a certificates configuration that does not name every hosted domain of `domains.toml` (`epistle stack update` writes it again) | does not load |
 | `ports` | the same check as `epistle probe`: every enabled listener answers on loopback with its greeting (SMTP `220`, IMAP `* OK`, POP3 `+OK`, ManageSieve `OK`, HTTP status line), and TLS listeners present the configured certificate | no listeners | a listener refuses, is silent, greets wrongly or presents another certificate, or `podup ps` does not list a running `mail` container (during a restart, for example) |
 | `tls` | 21 days or more left, hostname in the certificate, the TLSA record (when DNSSEC publishes one) matches it | under 21 days, under 14 days with nothing renewing it (no `[acme]`), the certificates container is down or does not settle (a split stack renews in it), a certificates container the compose file does not name is still running, the TLSA lookup failed | under 7 days, expired, or hostname not in the certificate; unreadable file; a TLSA record that does not match the certificate in use |
 | `dns` | published records match | a lookup was inconclusive, a public address is listed in a DNS blocklist or its blocklist lookup failed (`[own_ip_blocklist]`), or `dkim-rotation.json` is unreadable and the server signs with the last good state in `dkim-rotation.json.bak` | a record is missing, or the published DKIM `p=` is not the public key of the key actually signing (the rotation state in `<data_dir>/dkim-rotation.json` when present, else `[dkim] key_file`) |
@@ -480,14 +480,25 @@ postinst moves a block the account shares with another one:
    image layers, container directories and named volumes (the database among
    them) under the account's home and Podman runtime directory, and the
    storage, volume and `data_dir` paths when they live elsewhere. Set-id bits
-   and file capabilities, which `chown` clears, are put back.
+   and file capabilities, which `chown` clears, are put back. A tree is
+   shifted only when it is a directory, not a link, owned by the account or
+   by an id of its block, with no directory above it that anyone but root and
+   the account can change. `/`, `/etc`, `/usr`, `/var`, `/home`, `/root`,
+   `/boot`, `/srv` and `/opt` are never shifted. A `data_dir` or storage path
+   that fails these checks stops the move before anything changes.
 5. It starts the user manager again (linger brings back the units enabled for
    it) and whatever else was running.
 
 Any step that fails undoes the ones before it, and the message says the old
-ranges are back in place. A move that was killed half way leaves a journal at
-`/var/lib/glyndor/epistle/.subid-move`, and the next run undoes it before it
-tries again. To run the move again, for example after freeing room in
+ranges are back in place. A move that was killed half way leaves a journal in
+`/var/lib/epistle-subid/journal`, a directory only root can enter. When the
+first move creates that directory, its parent is synced too, so the new name
+survives a power loss. The next run undoes it before it tries again, and the postinst runs that run whether or
+not the two tables still overlap, so `sudo dpkg-reconfigure epistle` finishes
+an interrupted move. A journal that an earlier version wrote to
+`/var/lib/glyndor/epistle/.subid-move` is not read: `epistle move-subids` and
+`epistle check subid` report it, and it can be removed once the ranges are
+checked. To run the move again, for example after freeing room in
 `/etc/login.defs`:
 
 ```sh
@@ -503,7 +514,7 @@ sudo epistle check subid
 | `epistle serve --role mail\|certs` | Run one half of a stack whose certificate work has its own container (see [the split plan](operations/container-split.md)). `mail` binds the listeners, renews nothing and reloads the ACME pair from `<data_dir>/acme` when it changes; `certs` binds nothing and runs only the ACME renewal with `dns-01` through `[dns]` and the TLSA refresh, with the account key read from `secrets/acme_account.key` beside data_dir. `certs` reads its own configuration, `<data_dir>/certs-config/mail.toml`, which epistle writes from the one `mail` serves and which holds no account, password hash, API token hash or DKIM key path. `certs` refuses to start without `[acme] challenge = "dns-01"` and a `[dns]` provider. The default, `all`, is both in one process. |
 | `epistle mta-sts-serve --policy-dir DIR --cert FILE --key FILE [--listen ADDR]` | Serve the public MTA-STS policy over HTTPS. |
 | `epistle config-check` | Validate the configuration and exit. Values an older release accepted that the current rules refuse (`public_ipv4`, `public_ipv6`, an alias `list_id`) are ignored with a warning rather than failing; any other validation error fails, and so it does for `backup`, `restore`, `stack rollback` and `serve`. `status` alone still reads such a file and reports the reason in its `config` area. |
-| `epistle verify` | Check on-disk data integrity (run before an upgrade). |
+| `epistle verify` | Check on-disk data integrity (run before an upgrade). An accounts directory, a folders directory or a mailbox directory that exists but cannot be read is reported as a problem, and the command exits 1. A link in one of those places is not followed and is not reported. With `[storage.blobs]` set to S3 it also sets each existing usage ledger again from the listing of the bucket (see [quota and expiry with S3](configuration.md#quota-and-expiry-with-s3)); a listing that fails exits 1. |
 | `epistle local --dir DIR [--port-base N]` | Self-contained loopback test harness. NOT a deployment: see below. |
 | `epistle init` | First-run setup: answers, keys, config. See below. |
 
@@ -572,8 +583,8 @@ stack.
 | `queue-retry-base` | Wait after a recipient's first failed attempt, doubling after each failure, default 1 minute, at least 1 minute. |
 | `queue-retry-cap` | Longest wait between attempts, default 1 hour, not below `queue-retry-base`. |
 | `queue-delay-warning` | Message age of the "delivery delayed" DSN, default 4 hours, below `queue-give-up`. |
-| `inbound-rate-per-ip` | Inbound messages per minute per client IP, default disabled. |
-| `inbound-rate-per-sender` | Inbound messages per minute per envelope sender, default disabled. |
+| `inbound-rate-per-ip` | Inbound messages per minute per client block (IPv4 address, or IPv6 /64), default disabled. |
+| `inbound-rate-per-sender` | Inbound messages per minute per envelope sender from one client block, default disabled. |
 | `max-connections-per-listener` | Concurrent connections, default depends on the protocol. |
 | `max-recipients` | Recipients one message may name, on SMTP, REST send and JMAP submission, default 100. Not below 100 (RFC 5321 §4.5.3.1.8), and `limits set` refuses less. |
 | `max-message-size` | Per-instance cap, default 25 MiB. Applied to SMTP, JMAP `Email/set` create, JMAP upload body limit, REST `POST /api/v1/send`. Refused above `message-memory-budget`. |
@@ -583,7 +594,7 @@ stack.
 | `max-connections-per-account-total` | Authenticated connections one account may hold across every client IP on the same listeners, default 50. |
 | `min-data-rate` | Minimum average rate of one inbound message, in bytes per second (`K`/`M`/`G` suffixes), default 10240 (a 25 MiB message has about 43 minutes). Measured over the whole `DATA` or `BDAT` transaction, time between chunks included; below it the client gets `421 4.4.2` and is disconnected. `0` turns it off and shows as `disabled`. |
 | `data-rate-grace` | Time from the start of a message before `min-data-rate` applies, once per transaction, default 120 seconds, between 1 second and 1 hour. |
-| `junk-command-limit` | Commands without progress (`NOOP`, `RSET`, `VRFY`, unknown commands, a repeated `EHLO`, an empty `BDAT` chunk, `AUTH` response lines) one SMTP session may send before `421 4.7.0` and a disconnect, default 100, never reset during the session; refused commands count against the same limit since the last accepted message. `0` turns it off and shows as `disabled`; otherwise between 10 and 10000. |
+| `junk-command-limit` | Commands without progress (`NOOP`, `RSET`, `VRFY`, unknown commands, a repeated `EHLO`, a `RCPT TO` naming a recipient the transaction already has, an empty `BDAT` chunk, `AUTH` response lines) one SMTP session may send before `421 4.7.0` and a disconnect, default 100, never reset during the session; refused commands count against the same limit since the last accepted message. `0` turns it off and shows as `disabled`; otherwise between 10 and 10000. |
 | `max-session-time` | How long one SMTP session may last before `421 4.4.2` at the next command boundary, default 1800 seconds; a message body being received is never cut. `0` turns it off and shows as `disabled`; otherwise between 1 minute and 1 day. |
 | `preauth-timeout` | How long an IMAP, POP3 or ManageSieve client gets, from the start of the connection, to sign in, default 60 seconds, between 5 seconds and 1 hour. One deadline covers the TLS handshake and everything before authentication; slow bytes and repeated cheap commands do not extend it. A signed-in session is not held to it. It acts as at most 600 seconds on POP3 and 1800 on IMAP, their idle timeouts. |
 | `max-mailbox-connections-per-ip` | Concurrent connections one client (IPv6: per /64) may hold on each IMAP, POP3 and ManageSieve listener, default 200 (ManageSieve 40, whose listener holds 100). Extra ones get `* BYE`, `-ERR` or `BYE` and are closed. Behind a proxy or a bridge network every client shares one address, so raise it there. `0` is the default, not "no limit", and `limits set` says so. |
@@ -714,9 +725,9 @@ the value. `test` lists the zone's records through the provider (a read only cal
 
 On a generated stack, `set` also writes the Compose file, so the credential
 reaches the container: a `--token-file` is mounted read-only into `mail` at the
-same path, a `--token-env` is forwarded as `${NAME}`, and the mount and the
-environment entry the previous setting left behind are removed. `mail` is
-recreated so the new mount is in the container. `--dry-run` previews the
+same path, a `--token-env`, a `--secret-key-env` and a `--consumer-key-env` are forwarded as
+`${NAME}`, and the mount and the environment entries the previous setting left behind are
+removed. `mail` is recreated so the new mount is in the container. `--dry-run` previews the
 configuration change and the Compose change, and writes neither. The preview
 hides the credentials of the configuration over the TOML tree, so a value that
 spans several lines is hidden whole.
@@ -957,7 +968,7 @@ The list is a registry in the code, and a test fails the build when a secret fie
 Without `--dry-run` the command rotates what this server can rotate by itself, in this order:
 
 1. every API key in `api_keys.toml` gets a new secret (scopes, domains, expiry and range stay; an evidence class follows the key to its new secret);
-2. every app password gets a new secret;
+2. every app password gets a new secret, and an evidence class bound to it follows the new secret;
 3. the secret of the server's `[webhook]` is replaced;
 4. every `[[srs_domain]]` gets a new secret, the old one kept as `previous_secret` so the return addresses already out keep verifying for 14 days;
 5. every account in `accounts.toml` that holds a password or a TOTP secret is reset (below);
@@ -966,9 +977,9 @@ Without `--dry-run` the command rotates what this server can rotate by itself, i
 
 **The reset of the accounts.** Each account's password is replaced by the hash of a random secret nobody is given, and its SCRAM verifier and TOTP secret are deleted. From then on it signs in nowhere: IMAP, POP3, SMTP AUTH, JMAP, ManageSieve, WebDAV, the API and the panel refuse it as they refuse a wrong password, whatever the proof (password, app password, SCRAM, OAuth token, client certificate), and an API key bound to it gets `403`. It keeps its mail and keeps receiving. An administrator unlocks it by setting a new password (`epistle account password N`, the panel or the API); an account that had a second factor also needs a new one, enrolled from the panel or the API (`POST /api/v1/accounts/N/totp`), or removed on purpose with `epistle account 2fa disable N`. A static `[[accounts]]` password, the SQL directory and `[ldap]` are not reset; the notes name them. `epistle rotate --accounts-only` runs this step and the restart alone, with the same journal; with `--dry-run` it lists the accounts it would reset and writes nothing. A cut run of one form is finished by the same form before the other starts.
 
-Before it changes anything it checks what each step will check, so a refusal (a DKIM rotation state that cannot be read, a store that cannot be read) stops the command with nothing changed. A DKIM key the server would not rotate yet is not a refusal: the `[dkim]` key when it already rotated today, and a domain's key while the selector its last rotation replaced is still published. The command leaves that key alone and says so in the notes, with the date after which `dkim rotate --domain` works again, and rotates everything else. Then it asks once, naming what stops working: every client of an old API key or app password, and the webhook receiver until it has the new secret. Without a terminal it is refused with exit code 2 unless `--yes` is given. At the end it prints the new API key, app password and webhook secrets once (the SRS secrets never leave the server), what was queued, and what is left to the operator: the notes about what this server could not rotate (a `[dkim]` key no `[dns]` entry publishes, a webhook secret read from the environment, a tenant's `[tenant.webhook] secret`, domains on the shared `srs_secret`, the static `[api] token_hash`), and every registry row the command does not carry out, with how to do it. `--json` prints one object: `steps` (each `kind`, `item`, `owner` and `result`: `rotated`, `queued`, `reset` or the restart's `reload`), `secrets`, `reload`, `accounts_reset`, `notes`, `then` and `remaining`.
+Before it changes anything it checks what each step will check, so a refusal (a DKIM rotation state that cannot be read, a store that cannot be read) stops the command with nothing changed. A DKIM key the server would not rotate yet is not a refusal: the `[dkim]` key when it already rotated today, and a domain's key while the selector its last rotation replaced is still published. The command leaves that key alone and says so in the notes, with the date after which `dkim rotate --domain` works again, and rotates everything else. Then it asks once, naming what stops working: every client of an old API key or app password, and the webhook receiver until it has the new secret. Without a terminal it is refused with exit code 2 unless `--yes` is given. At the end it prints the new API key, app password and webhook secrets once (the SRS secrets never leave the server), what was queued, and what is left to the operator: the notes about what this server could not rotate (a `[dkim]` key no `[dns]` entry publishes, a webhook secret read from the environment, a tenant's `[tenant.webhook] secret`, domains on the shared `srs_secret`, the static `[api] token_hash`), and every registry row the command does not carry out, with how to do it. `--json` prints one object: `steps` (each `kind`, `item`, `owner` and `result`: `rotated`, `queued`, `reset`, `gone` or the restart's `reload`), `secrets`, `reload`, `accounts_reset`, `notes`, `then` and `remaining`.
 
-**A run cut short is continued, not repeated.** Each step first writes to a journal, `<data_dir>/rotate/journal.json`, the value it will leave (the hash of the new secret, or the DKIM selector in service), then makes the change, then marks itself done. A new secret is written to `<data_dir>/rotate/secrets.json` before the store or the file that will hold its hash changes. Both files are owner-only, and until the run finishes the new secrets stay in `secrets.json`, so finish an interrupted run soon. Of `<data_dir>/rotate/` a backup archives only `journal.json` and `last-run.json`, never the secrets or their staging copies, and while a rotation runs a backup is refused (and, on a server that has run a rotation before, a rotation is refused while a backup reads the data directory). If the command is killed, or a step fails, the next `epistle rotate --all` asks to continue the same run: a step whose value is already on disk is marked done without being applied again, so no secret is rotated twice and none is left with a hash whose secret nobody was given. The run stops at the first failure and names the step. When every step is done and the secrets are printed, the journal is kept as `last-run.json` and the secrets file is deleted, so the next `rotate --all` is a new rotation. Each step carries an id (a UUID v7) under which its new secret is kept, so two credentials whose account or label holds a `:` never share one. A journal written by an earlier release has no ids and is continued as long as no two of its steps would keep their secret under the same name; if two would, the command stops before it changes anything, and the credentials of those steps have to be rotated by hand. A journal this version cannot read stops the command; it is not replaced. Two runs at once are refused.
+**A run cut short is continued, not repeated.** Each step first writes to a journal, `<data_dir>/rotate/journal.json`, the value it will leave (the hash of the new secret, or the DKIM selector in service), then makes the change, then marks itself done. A new secret is written to `<data_dir>/rotate/secrets.json` before the store or the file that will hold its hash changes. Both files are owner-only, and until the run finishes the new secrets stay in `secrets.json`, so finish an interrupted run soon. Of `<data_dir>/rotate/` a backup archives only `last-run.json`, never the journal, the secrets or their staging copies. A backup is refused while a rotation runs and while a `journal.json` is there, from the first step until the report is written, since the steps of such a journal would be restored without their secrets. A run that was cut short leaves its `journal.json` behind with no run alive, and the refusal then says to finish it with `epistle rotate --all`, after which the backup can be taken (and, on a server that has run a rotation before, a rotation is refused while a backup reads the data directory). If the command is killed, or a step fails, the next `epistle rotate --all` asks to continue the same run: a step whose value is already on disk is marked done without being applied again, so no secret is rotated twice and none is left with a hash whose secret nobody was given. A step whose new secret is missing from `secrets.json`, as after a backup restored without that file, is made again with a new secret, and a step already done whose API key, app password or webhook secret is gone from the secrets file is rotated again, unless every step of the journal is done; an SRS secret already in place stays as it is, since it never leaves the server. An API key revoked, or an SRS domain removed, after the run planned it is left out, with a note, since the revocation or the removal already did its job; its step is listed with the result `gone`. An app password whose label no longer exists, because it was revoked, renamed or removed with its account after the run planned it, is left out the same way, with a note, and its step is listed with the result `gone`; a renamed one keeps its hash and is not rotated under its new label, so the rest of the run goes on. A journal whose steps are all done is finished as it is: its secrets were printed before the run removed them, so none is made again. The run stops at the first failure and names the step. When every step is done and the secrets are printed, the journal is kept as `last-run.json` and the secrets file is deleted, so the next `rotate --all` is a new rotation. Each step carries an id (a UUID v7) under which its new secret is kept, so two credentials whose account or label holds a `:` never share one. A journal written by an earlier release has no ids and is continued as long as no two of its steps would keep their secret under the same name; if two would, the command stops before it changes anything, and the credentials of those steps have to be rotated by hand. A journal this version cannot read stops the command; it is not replaced. Two runs at once are refused.
 
 ## Web panel (`epistle panel`)
 
@@ -1028,6 +1039,13 @@ after that, edits to those lists in the configuration file are ignored, the
 server says so in its log, and `domain import` copies them in again. Only
 `set --quota` and `set --submission-rate` still edit the configuration file
 and restart `mail`, since the per-domain limits live there.
+
+On a split stack (the certificates container runs), a change that adds or
+removes a hosted domain or an alias says on stderr that the certificates
+container learns it at the next `epistle stack update`: that container reads
+its own copy of the names, which `stack update` writes again (see
+[splitting `mail` into containers](operations/container-split.md)). `set`
+changes neither, so it prints no such line.
 
 `list` writes every configured domain with the domains that target it
 (`ALIASES TO`) and the domains it targets (`ALIASES FROM`). `show` writes
@@ -1124,12 +1142,13 @@ time; the key's rotation is scheduled at the next start of `serve`.
 
 `remove` walks every account (static `[accounts]` plus `<data_dir>/accounts.toml`),
 every `[alias]` and its members and senders, every domain alias, every
-masked address on disk, `[acme] domains` and every `[[tenant]]`. If any of
+masked address on disk, the catch-all domains of every account (static and
+dynamic), `[acme] domains` and every `[[tenant]]`. If any of
 those still uses the domain, the command fails with a message that lists each
 offender by category (`account alice@example.org`, `alias team@example.org`,
 `domain_aliases maps alias.example.org to example.org`,
-`masked address ...`). The file is only written after every offender
-has been cleaned up.
+`masked address ...`, `account bob catches example.org`). The file is only
+written after every offender has been cleaned up.
 
 `domain alias remove` drops a single key. Both removals ask first (see
 [Prompts and `--yes`](#prompts-and---yes)).
@@ -1378,11 +1397,11 @@ sequence and its exit code becomes epistle's exit code.
 | `sudo epistle stack restart [SERVICE]` | Restarts the stack or one service, then checks the boot unit like `apply`. |
 | `sudo epistle stack apply` | Applies what commands run with `--no-restart` left waiting: `podup up -d` to recreate what changed, then one restart of `mail`. |
 | `sudo epistle stack stop [SERVICE]` / `sudo epistle stack start [SERVICE]` | Stop or start the whole stack, or one service, without removing containers. `stop` leaves the autostart unit as it is. `start` starts the containers that exist and never recreates, builds or pulls, and then installs the boot unit if it is missing, disabled or out of date. `stack stop mail` is how to take the mail server down for `epistle restore` while the database stays up to receive the dump. |
-| `sudo epistle stack update` | Renders `compose.yaml` again with this release's code, shows what changed and replaces it, then runs `podup up -d` so only changed services are recreated. In default mode it also restarts `mail`, and `certs` when the stack runs it, if `up` did not recreate them, so they run the host binary the new .deb installed, and fails unless each started during the update and reports the installed version (a service whose definition, with `compose.override.yaml` merged in, no longer mounts the host's `/usr/bin/epistle` anywhere is left out of both, and the update says which); in custom image mode it runs `podup pull` first. Before any of that it dumps the stack's database to `<data_dir>/backups/pre-<version>-<timestamp>-<id>.sql.gz`, where `<id>` is a UUID v7 that keeps two dumps taken in the same second apart (mode 0600, the newest three `pre-*` dumps kept while the update runs), because the new server migrates the schema when it starts; a failed dump stops the update before anything changes. On a stack that runs the certificates container, the update then writes `<data_dir>/certs-config/mail.toml` again from the configuration `mail` serves, so a missing or stale file is regenerated before the compose file that mounts it; `certs` reads the file at start, so when `up` did not recreate the container the update restarts `certs` (whether or not this run changed the file) and then waits for it to settle. A stack whose compose file predates the read-only mount of `<data_dir>/certs-config` in `mail` has `mail` stopped first, and it comes back with the new mount. Afterwards it waits up to five minutes for `mail` to report healthy and runs the `config`, `ports` and `db` checks of `epistle status`; on a stack that runs the certificates container it also waits for `certs` to settle, judged the way `stack certs` judges it (two `podup ps` looks fifteen seconds apart, with the same start in both), and runs the `tls` check as well, since that is the check that reports the container; a failure names the area and exits non-zero, and the apt upgrade prints it framed with the rollback command. When all of that passes, it deletes the `pre-<version>-*` dumps it took (a dump `db upgrade` took stays) and the images the previous compose file named and the new one does not, such as an older ClamAV digest or the version-tagged epistle image of a stack created by an earlier release. An image is removed only when no container of the service account uses it, so one that is still in use, or that carries another name, stays and the update says so; a failed update keeps the dumps and the images. Data and volumes are kept. Before it writes the new file it moves the storage and OAuth signing keys out of data_dir (when the configuration is a symlink, the file it points to is the one that is updated and the link stays), and once `db` runs it takes SUPERUSER away from an `epistle` role an older release created (see [the container stack](operations/container.md#the-database-roles)). |
+| `sudo epistle stack update` | Renders `compose.yaml` again with this release's code, shows what changed and replaces it, then runs `podup up -d` so only changed services are recreated. In default mode it also restarts `mail`, and `certs` when the stack runs it, if `up` did not recreate them, so they run the host binary the new .deb installed, and fails unless each started during the update and reports the installed version (a service whose definition, with `compose.override.yaml` merged in, no longer mounts the host's `/usr/bin/epistle` anywhere is left out of both, and the update says which); in custom image mode it runs `podup pull` first. Before any of that it dumps the stack's database to `<data_dir>/backups/pre-<version>-<timestamp>-<id>.sql.gz` (unless an earlier attempt at this version kept that dump and has neither come back healthy nor been rolled back, which is then used and no new one is taken; otherwise the dumps an earlier attempt left are removed first), where `<id>` is a UUID v7 that keeps two dumps taken in the same second apart (mode 0600, the newest three `pre-*` dumps kept while the update runs, and the oldest dump of each version never pruned; an attempt at another version that is still pending keeps its dump), because the new server migrates the schema when it starts; a failed dump stops the update before anything changes. On a stack that runs the certificates container, the update then writes `<data_dir>/certs-config/mail.toml` again from the configuration `mail` serves, so a missing or stale file is regenerated before the compose file that mounts it; `certs` reads the file at start, so when `up` did not recreate the container the update restarts `certs` (whether or not this run changed the file) and then waits for it to settle. A stack whose compose file predates the read-only mount of `<data_dir>/certs-config` in `mail` has `mail` stopped first, and it comes back with the new mount. Afterwards it waits up to five minutes for `mail` to report healthy and runs the `config`, `ports` and `db` checks of `epistle status`; on a stack that runs the certificates container it also waits for `certs` to settle, judged the way `stack certs` judges it (two `podup ps` looks fifteen seconds apart, with the same start in both), and runs the `tls` check as well, since that is the check that reports the container; a failure names the area and exits non-zero, and the apt upgrade prints it framed with the rollback command. When all of that passes, it deletes the `pre-<version>-*` dumps it took (a dump `db upgrade` took stays) and the images the previous compose file named and the new one does not, such as an older ClamAV digest or the version-tagged epistle image of a stack created by an earlier release. An image is removed only when no container of the service account uses it, so one that is still in use, or that carries another name, stays and the update says so; a failed update keeps the dumps and the images. Data and volumes are kept. Before it writes the new file it moves the storage and OAuth signing keys out of data_dir (when the configuration is a symlink, the file it points to is the one that is updated and the link stays), and once `db` runs it takes SUPERUSER away from an `epistle` role an older release created (see [the container stack](operations/container.md#the-database-roles)). |
 | `sudo epistle stack resources [--json]` | Lists each service's `mem_limit` and `pids_limit` from `compose.yaml`, and their sum. Does not run `podup`. |
 | `sudo epistle stack resources set SERVICE [--memory SIZE] [--pids N] [--json]` | Changes the limit of `mail`, `db`, `clamav` or `freshclam` (`SIZE` is a whole number with `k`, `m` or `g`) in `compose.yaml`; `mail` is refused less than five messages of `max_message_size` and 256 MiB (381 MiB at the default 25 MiB), so the budget derived from its limit holds one message, where `init` records answered limits, so `stack update` keeps it. The running container keeps its old limit until `sudo epistle stack update` recreates it. `set` and `stack update` take the same lock on `compose.yaml` (`.compose.yaml.lock` beside it), so one waits for the other and neither loses the other's change. |
 | `sudo epistle stack certs enable\|disable [--yes]` | Asks before it changes anything (`--yes` skips the question). `enable` moves the ACME renewal, the TLSA refresh and the DNS credential into a `certs` container and recreates `mail` without the credential or the ACME account key; it refuses a configuration without `[acme] challenge = "dns-01"` and a `[dns]` provider, and it refuses a DNS credential it cannot read and an install with no ACME account key anywhere, before it touches the stack. The account key is copied to `secrets/acme_account.key` beside data_dir and the copy under `<data_dir>/acme` is removed only once `mail` and `certs` are up; a failure puts the previous `compose.yaml` back. No command creates an account key: a key that is nowhere is refused, because a new key is a new account with the authority. The compose file is rewritten under the lock beside it (`.compose.yaml.lock`), the same one `stack update`, `stack resources set` and `dns provider set` take, so one waits for the other and none loses the other's change. `enable` also writes the configuration the `certs` container starts with (and, on a stack that already runs `certs`, writes it again when it is missing or stale and restarts the container), `<data_dir>/certs-config/mail.toml` (mode 0600, no password hash, no API token hash, no DKIM key path), before the compose file that mounts it; `disable` deletes it, copies the key back and returns to one `mail` that renews. See [the split plan](operations/container-split.md). |
-| `sudo epistle stack rollback [--to VERSION] [--yes]` | Asks before it changes anything (`--yes` skips the question; without a terminal and without `--yes` it exits 2). Puts back the binary the last upgrade replaced (the preinst keeps the two newest under `/var/lib/epistle-rollback`, root:root mode 0700) and, when the new release already migrated the schema, restores the dump `stack update` took before the restart. A stack running the certificates container is first returned to one `mail` with `stack certs disable`, since an older binary may not know `serve --role`. See [Rolling back an upgrade](#rolling-back-an-upgrade). |
+| `sudo epistle stack rollback [--to VERSION] [--yes]` | Asks before it changes anything (`--yes` skips the question; without a terminal and without `--yes` it exits 2). Puts back the binary the last upgrade replaced (the preinst keeps the two newest under `/var/lib/epistle-rollback`, root:root mode 0700) and, when the new release already migrated the schema, restores the first dump `stack update` took before the restart for that version. A stack running the certificates container is first returned to one `mail` with `stack certs disable`, since an older binary may not know `serve --role`. See [Rolling back an upgrade](#rolling-back-an-upgrade). |
 
 ### Boot unit: what starts the stack, and what each command does
 
@@ -1595,7 +1614,7 @@ carries the identifier of an account, because it drops the field and then
 finds the record different from the line on disk, so the rollback is refused
 while the chain holds one of them, and nothing is stopped, prepared or
 replaced. It asks for confirmation,
-stops `mail`, compares the migrations in the database with those in the newest
+stops `mail`, compares the migrations in the database with those in the oldest
 `pre-<this version>-*.sql.gz` dump, and restores the dump only when the schema moved past it. It then copies the
 kept binary over `/usr/bin/epistle` with one rename and starts `mail` on it.
 Its closing message says whether the database was restored or kept.
@@ -1665,7 +1684,7 @@ image the stack runs and says so; the move is a separate, explicit step:
 sudo epistle db upgrade
 ```
 
-It counts the rows of every table, stops `mail`, dumps the database into
+It stops `mail`, counts the rows of every table, dumps the database into
 `<data_dir>/backups/pre-db-upgrade-<old>-to-<new>-<timestamp>-<id>.sql.gz`, stops
 `db`, switches its image, starts it, loads the dump in one transaction and
 counts again. The images from PostgreSQL 18 on keep each major's cluster in
@@ -1692,6 +1711,17 @@ without failing the upgrade. When `mail` or a check fails, the command exits
 non-zero with the database already on the new major, and keeps the old
 cluster, the dump and the image, naming where they are.
 
+While the move runs, the command keeps a record in `<data_dir>/db-upgrade.json`
+(mode 0600), written before `mail` stops and removed once the new major is
+verified or the old one is back. It names the two majors, the dump taken and the
+compose file as it was before the move. A run that is cut short, by a dropped
+SSH session, a reboot or an out-of-memory kill, leaves the record behind:
+`epistle serve` and every `stack` command that starts, restarts or recreates mail (`up`, `update`, `apply`, `restart`, `start`, `recreate`, `certs`, `rollback`) refuse to run while it is there, and `ps`, `logs`, `stop` and `down` still run,
+and the next `sudo epistle db upgrade` first puts PostgreSQL back from it and
+then starts the move again. The command holds SIGINT, SIGTERM and SIGHUP from
+the record until it is removed, so a stop signal ends it once the move has
+finished.
+
 ### Looking at the database
 
 ```sh
@@ -1712,9 +1742,10 @@ second backup command next to `epistle backup`, is not offered here.
 
 `epistle backup --config F` writes a gzip-compressed tar to stdout
 (the same archive the `Backup` table at the top of this document
-describes) and `epistle restore [--force] [--dry-run] [--yes|-y] --config F`
+describes) and `epistle restore [--force] [--dry-run] [--yes|-y] [--max-size SIZE] --config F`
 replays one back onto the data directory. `--dry-run` lists the
-entries the restore would write and changes nothing. Without it,
+entries the restore would write and changes nothing: it creates no folder
+and keeps no copy of the archive. Without it,
 `restore` asks on the terminal first; `--yes` answers that question and
 never stands in for `--force`. Both detect the container stack by looking for
 `<data_dir>/compose/compose.yaml` and route the database work
@@ -1730,13 +1761,20 @@ works on the host and inside the container deployment:
   pg_dump's closing marker (`-- PostgreSQL database dump complete`) is
   a hard error: the run exits non-zero with a one-line stderr message
   that names the cause. A dump cut short with a clean exit status is
-  refused too, so a truncated `database.sql` never reaches the archive.
+  refused too, so a truncated `database.sql` never reaches the archive. A host
+  restore runs `psql -v ON_ERROR_STOP=1 -X -f -` on the same transaction as the
+  container restore (`BEGIN;`, the dump, `COMMIT;`), and counts it only when
+  `psql` prints the `COMMIT` tag.
 - **container** (compose file present): the dump runs through
   `podup -f <compose> exec -T db sh -c <script>`. Restore sends the SQL to
   `psql -f -` on the standard input of that exec, inside a transaction the
-  stream carries itself: `BEGIN;`, the dump, `COMMIT;`. Nothing is copied to a
-  file on the host or in the `db` container; the dump holds the credential
-  hashes of every account and exists only in the pipe. `psql` is not run with
+  stream carries itself: `BEGIN;`, the dump, `COMMIT;`. While the restore
+  reads the archive, the dump is copied to a file of its own in the staging folder
+  of the restore (`.epistle-restore-staging` inside `data_dir`, the file mode
+  `0600`); `psql` reads it from there, and nothing is written in the `db`
+  container. The copy is removed when the restore returns, also when it fails or
+  stops on a signal. The dump holds the credential hashes of every
+  account. `psql` is not run with
   `-1`, because `psql -1` commits whatever it was given when the input ends:
   a sender that died after a whole statement would leave a prefix of the dump
   committed with exit status 0. With the transaction in the stream, the server
@@ -1765,6 +1803,16 @@ an error before they touch anything, instead of dumping or overwriting the
 stack's database in its place. To back up an external database, move the
 compose directory away, or point `url` at the stack's database.
 
+One restore at a time writes a data directory. A restore locks the directory
+before it checks that it can take the archive and keeps the lock until it
+ends, so a second restore into it is refused, with a message that names the
+directory, also with `--force`. A restore that dies releases the lock.
+`--dry-run` takes none.
+
+A restore keeps the `compose/compose.yaml` already in place and does not apply
+the archived one, because an archive taken before an upgrade may name an older
+database image. The restore says so in its status output.
+
 The archive's `database.sql` has to end with the closing marker `pg_dump`
 writes, as the backup requires; a restore refuses one that does not before it
 touches anything. The marker only catches a truncated dump: it is plain text,
@@ -1772,7 +1820,7 @@ so whoever writes an archive can write it too. The SQL is replayed as it is,
 by `psql`, with the rights of the `epistle` database role (and `psql` runs its
 own backslash commands from the file), so restore only archives you made or
 that come from a source you trust. The database is loaded before the files are laid down, and
-the archive is checked against `data_dir` first. A dump that `psql` rejects
+the archive is checked against `data_dir` first. Before anything is written, the whole archive is read once, which compares the checksum and the length its gzip trailer records: a damaged or cut archive is refused, and a large archive costs one extra read of it. `--max-size SIZE` sets the most the archive may expand to and the most it may record as its own size: a byte count, or a count with K, M, G or T (1 TiB by default). An archive past it is refused before anything is written, and the refusal names the option. Data after the end of the gzip member is refused too. A dump that `psql` rejects
 therefore leaves both the database and the files as they were. When the load
 ends without a `psql` exit (the exec was cut), the message says it is not
 known whether the dump was committed and points at `epistle db status`. If the
@@ -1794,6 +1842,26 @@ treat the keys themselves: store it offline, encrypt it at rest, restrict
 who can read it, and never leave a copy on a shared host. Delete the
 archive file once `restore` has been verified.
 
+`backup` reads the data directory while the server runs. A file that is removed
+before its turn comes (a message delivered and then removed, for example) is
+left out of the archive, and the backup reports how many it left out.
+
+Neither `backup` nor `restore` holds the mail store in memory: each file is
+read, or written, as the archive reaches it. The database dump is written to a
+file of mode `0600` beside `data_dir` (inside `.epistle-restore-staging` when
+the parent cannot be written), checked for its closing marker there, and
+removed when the backup returns, also on an error or a stop signal. A backup
+refuses to start a dump with less than 64 MiB free on that filesystem. A
+restore holds the dump in memory. A restore reads the archive twice, so it decompresses it
+twice, and it first copies the archive to a file beside `data_dir`. That copy
+takes as much disk space as the archive. When the parent of `data_dir` cannot be
+written, as when `data_dir` is a mount point, the copy goes into a
+`.epistle-restore-staging` folder inside `data_dir` instead; `backup` leaves that
+folder out of the archive. The copy is removed when the restore returns, and the
+folder with it. A restore that is killed before then leaves a `.epistle-restore-*`
+file there, which holds the archive's credentials, and the operator deletes it by
+hand.
+
 Restore writes every credential at `0600` regardless of what the
 archive recorded: the private-key material, everything under `secrets/`,
 `accounts.toml`, and the per-account credential stores. An archive that
@@ -1808,6 +1876,16 @@ Every directory the restore creates lands at `0700`, whatever umask the
 host runs with, and so does `data_dir` itself when the restore is the
 one that created it. A `data_dir` the operator already had keeps the
 mode they gave it.
+
+Over a live mailbox, a restore whose archived UID counter (`.uidnext`) is
+lower than the one in place would hand out UIDs that IMAP clients already
+hold for other messages. Such a folder gets a new, larger UIDVALIDITY, so a
+client discards what it cached for the folder and resyncs it. A folder whose
+counter does not go back keeps its UIDVALIDITY. A folder with no UIDVALIDITY
+on disk gets one from the clock when its counter goes back. An archived
+counter that is not a number, or one longer than 64 bytes, refuses the restore
+before anything is written. Every file is synced to disk before the restore
+reports success.
 
 ## `epistle mta-sts-serve`
 
@@ -2057,6 +2135,18 @@ and the file mtime does not change. A run that changes every answer the
 operator can change (hostname, domains, services, mode) does not regenerate a
 single key.
 
+A re-run keeps the values the configuration already sets in `[tls]`, `[dkim]`
+and `[acme]`, such as a `client_ca`, a certificate or key path, a DKIM selector
+or an ACME directory, even where they differ from the ones `init` would write.
+`[acme] domains` gains the names `init` asks for and keeps the ones it has, so
+a name the operator added stays listed, except a name of a domain the
+configuration no longer hosts: a re-run that drops a domain from `domains`
+drops that domain's names from `[acme] domains` too, so the configuration still
+loads. A key file `init` wrote under the old `data_dir` (`keys/cert.pem`,
+`keys/key.pem`, `keys/s1.pem` or `keys/s2.pem`) moves to the new `data_dir` when
+a re-run changes `data_dir`; any other path the operator set stays where it is.
+To have `init`'s other values back, the operator sets them by hand.
+
 An `init` that stops part way (killed, or a step that failed once the keys were
 written) leaves what it had finished and no `mail.toml`: the keys, the
 self-signed pair and the passwords are in place, because each file is written
@@ -2085,7 +2175,7 @@ scope here):
 |---|---|
 | `epistle dns-records [--json]` | Print the DNS records this deployment should publish: SPF, DKIM, DMARC, MTA-STS, MX, and a DANE TLSA record when a certificate is present. Reads the configuration only; nothing is queried or changed. A group `[dns_publish] skip` names is not published, so it holds no record in the list; the groups are named on stderr. The management API lists the same set at `GET /api/v1/dns/records` ([DNS in the API guide](api.md#dns)). |
 | `epistle verify-dns [--json]` | Look the same records up in DNS and report drift. Read-only. Exits 1 when a record is missing or differs. See [DNS](dns.md). `GET /api/v1/dns/verify` returns the same `--json` result ([DNS in the API guide](api.md#dns)). |
-| `epistle probe [--json]` | Dial each enabled listener on loopback and read its greeting. Exits 0 when every listener answers and 1 when one is down or greets wrongly. It is the container healthcheck, and the `ports` area of `status` runs the same check. |
+| `epistle probe [--json]` | Dial each enabled listener on loopback and read its greeting. Exits 0 when every listener answers and 1 when one is down or greets wrongly. A plain IMAP, SMTP or ManageSieve listener at its connection cap answers its refusal line, which counts as answering: its line reads `ok <kind> <addr>: at its connection limit`, and `--json` marks it with `"at_limit": true`. It is the container healthcheck, and the `ports` area of `status` runs the same check. |
 
 All three take `--config FILE`.
 
@@ -2109,7 +2199,7 @@ The API keys made with `epistle api-key` open the HTTP API, described in the [HT
 | `epistle dkim rotate [--dry-run]` | Rotate the Ed25519 key now, and with dual signing the RSA key in the same step (new selector `rsa<day>`). Refuses what the server refuses: no `[dkim]` or `[dns]`, a signing domain outside every `[dns]` zone, a provider that cannot be built, a second rotation on the same UTC day. With the certificates container on, the DNS credential is in that container and this host never reads it, so the command does not refuse for a credential it cannot build: the request it queues is served by the server, which publishes the records through the hand-off the two containers share. Domains with a `[[dkim.domain]]` key are not signing domains of the default key. `--dry-run` prints the selectors and the TXT names and changes nothing. `--domain D` rotates `D`'s own `[[dkim.domain]]` key instead, to `own<day>` (and `ownrsa<day>` when the entry dual-signs; `x2`, `x3` after the name when it is taken), and only that domain's records are written. It refuses what the server's rotation of `D` refuses: no `[[dns]]` entry that can publish at `D`, an unreadable rotation state of `D`, and a rotation while the selector the last one replaced is still in its overlap window (the refusal gives the date it retires; after it the rotation retires it first). A domain that signs with the `[dkim]` key is refused and pointed at `dkim rotate` without `--domain`. The request goes to `<data_dir>/keys/dkim/<D>/rotate.request`. |
 | `epistle dkim split [--dry-run] [--wait SECONDS] [--restarted] [--finish [--skip-overlap-check]]` | Give every domain that signs with the `[dkim]` key a key of its own, for installs made before each domain had one. One domain keeps `[dkim]` (the first in `domains` that signs with it); each other gets an Ed25519 key (and an RSA one when `[dkim]` signs with both) under `<data_dir>/keys/dkim/<domain>/`, with the selectors `own<day>` and `ownrsa<day>` (`...x2`, `x3` when the shared key is published under that very name: a new record never replaces one a key that is still signing is published under). The records are published through `[dns]` for the domains inside its zone and printed for the rest (`publish by hand: ...`); the command then asks a resolver (about every 5 seconds, `--wait` seconds in all, default 120, `0` asks once) until every record shows the right key. When the wait ends with records still missing, the command asks the zone's own nameservers what they serve and names the cause under each `not visible yet` line: `the zone's authoritative servers publish it; the host's resolver holds a cached negative answer (good for up to N s)`, `the zone's authoritative servers publish it; the host's resolver does not show it`, `the zone's authoritative servers do not agree: some publish it and the rest do not answer with it`, `no authoritative server of the zone publishes it: the record has not reached the zone` or `the zone's authoritative servers could not be asked, so the reason is unknown`. The cause is reported, not acted on: the signature still switches only when the host's resolver shows the record. Only then does it write the `[[dkim.domain]]` entries (after recording the move, and the shared key's selectors, in `<data_dir>/dkim-split.json`) and restart the server, so no message is ever signed with a key receivers cannot look up, a published record counts only if a verifier could use it (the same key and type, no `h=`/`s=` that excludes it, no repeated tag), one run at a time per data directory (a lock file beside the state, taken in the `data_dir` the run acts on, even if the configuration changes while it waits; a second one is refused), and a run that stops before that changes nothing about signing: running it again reuses the keys. `--dry-run` prints the plan and makes no key, publishes nothing and writes nothing (not even the lock file: it waits for a run in progress and creates no file). Refused while a rotation is in progress. The shared key is still published at the domains that left it, so whoever holds it can still sign as them: the report lists those records with their full names (`stale after the switch: s1._domainkey.b.example.org ...`, and `stale_records` in `--json`; it covers the configured pair, the selector in service and the one a rotation is retiring), and `dkim show`, `status` and `check` warn `split incomplete` while any is published, and say so when they could not check (`stale_unchecked` in `dkim show --json`). `--finish` is the follow-up, and it removes nothing it has not shown to be the shared key's. A record counts as the shared key's only when its `p=` is the public key of a key this host knows is the shared one (the configured pair, the selector in service, the one a rotation retires); any other record at the name is printed as `not ours, left alone` and kept, and a record is deleted with the exact value that was read. A lookup that fails, or a record with no `p=` to compare, makes the command fail (exit 1) before it removes anything: "could not read" is never taken for "gone". The domain's own record must resolve with its own key first. The server must be confirmed to run the new key: `split` records that only when the restart it makes succeeds. Without a stack, or if the restart failed, it says `NOT confirmed` and exits 4, running `epistle dkim split` again repeats the restart, and `epistle dkim split --restarted` records one you made by hand; until then `--finish` retires nothing, and `--skip-overlap-check` does not lift that. A domain that is split again starts over (the earlier restart does not count for the new key), and a record of a move with no `[[dkim.domain]]` entry in the file is never confirmed. With several `[[dns]]` zones each record goes through the entry that serves its name, and the other names are printed. The 14-day overlap runs from that confirmed restart (`dkim-split.json`); a domain with no recorded move, or one whose overlap has not passed, is refused with an error that names the record (and the date), unless `--skip-overlap-check` is given, which retires them anyway and warns. `--finish` also retires the shared key's selectors that the split recorded and a later rotation has since dropped from the rotation state. Every value of the shared key at a name is removed, one by one and by exact value (`delete_exact`), and then the resolver is asked again (every 5 seconds for `--wait` seconds): the command fails (exit 1) if the shared `p=` is still visible, or if a record that is not ours at that name is gone. Google Cloud DNS (a change whose deletions must match exactly), Route 53 (one batch that deletes the record set as read and creates it again without the value, refused by Route 53 if the set changed in between) and RFC 2136 (an UPDATE that names the RDATA) remove a value without being able to take another record with it, and Bunny, Cloudflare, DigitalOcean, DNSimple, OVH, Porkbun and Spaceship match the value in their own listing and delete that one record by id. deSEC and GoDaddy replace the whole record set with what they read and Namecheap rewrites the zone, none with a precondition, so a record added or changed between their read and their write would be lost. For all of those, and for a domain outside every `[[dns]]` zone, the records are printed as `remove by hand: NAME VALUE` and nothing is deleted. A record whose shared key's file is missing from this host cannot be told from somebody else's, so it makes the command fail rather than count as "not ours". It only ever looks at domains that have a `[[dkim.domain]]` entry, so the domain that kept the `[dkim]` key never loses its record; `--dry-run` lists what it would remove and what is held. `--json` gives `keeps`, `moves` and `stale_records` with `result` `split`, `waiting` (with `missing` and, per missing record, its `causes` entry: the `name`, the `cause` (`cached-negative`, `not-shown`, `partly-served`, `not-served` or `unknown`) and the `negative_ttl` the resolver gave) or `dry-run`, and for `--finish` `retired` and `manual` with `result` `retired`. |
 | `epistle dkim cleanup [--dry-run] [--yes]` | List the `dkim-ed<day>.key` and `dkim-rsa<day>.key` files and `ed<day>._domainkey` and `rsa<day>._domainkey` TXT records of the signing domains that neither the active, the previous, a pending nor a configured selector (`[dkim]` or `[[dkim.domain]]`) uses (left by crashes in older releases), ask for confirmation and queue their removal. `--dry-run` only lists; `--yes` skips the question. Refused when the rotation state cannot be read, and nothing is queued when the server does not rotate keys for this configuration. The TXT records are only removed by the server that serves the request, and only if it can read the zone: with the certificates container on it holds no DNS credential, so the records are not checked, the command says so (`TXT records not checked`, `records_unchecked` in `--json`), leaves them published and exits with a failure; the leftover key files are removed all the same, because they are found from the rotation state alone. |
-| `epistle tls show [--json]` | The certificate the server presents (the ACME pair when `[acme]` is set and `<data_dir>/acme/{cert,key}.pem` is usable, otherwise the pair the `[tls]` section names, otherwise the bootstrap pair `init` wrote in `<data_dir>/keys/`): subject, names, issuer, expiry as an RFC 3339 UTC date (for example `2026-12-31T23:59:59Z`), days left, and `acme` or `static` as the source. JSON adds `not_after_utc` and keeps the epoch-second `not_after` field. The time a renewal was requested for is an RFC 3339 UTC instant as well. `serve`, `probe` and this command resolve it the same way. |
+| `epistle tls show [--json]` | The certificate the server presents (the ACME pair when `[acme]` is set and `<data_dir>/acme/{cert,key}.pem` is usable, otherwise the previous ACME pair `<data_dir>/acme/prev/{cert,key}.pem` when that one is an issued certificate that has not expired, otherwise the pair the `[tls]` section names, otherwise the bootstrap pair `init` wrote in `<data_dir>/keys/`): subject, names, issuer, expiry as an RFC 3339 UTC date (for example `2026-12-31T23:59:59Z`), days left, and `acme` or `static` as the source. JSON adds `not_after_utc` and keeps the epoch-second `not_after` field. The time a renewal was requested for is an RFC 3339 UTC instant as well. `serve`, `probe` and this command resolve it the same way. |
 | `epistle tls renew [--force]` | Ask the server to renew the ACME certificate. Without `--force` nothing is queued while the ACME pair is usable, its certificate is issued by an authority, and it is outside its `renew_before_days` window. An unusable pair or a self-issued certificate is due regardless of that window. |
 | `epistle api-key rotate LABEL` | Replace the secret of an API key and print the new one once. Scopes, domains, expiry and CIDR stay; the old secret stops working in the same write, when the running server's file watcher reloads `api_keys.toml`. |
 
@@ -2148,7 +2238,7 @@ Only `epistle init` turns one into the other: it derives the name from the addre
 | Where | Account name | Address, alias or member |
 |---|---|---|
 | `epistle init` | derived from the address (dots to hyphens); refused when the local part cannot give a name | as typed, lowercase, must be in a served domain |
-| `epistle account add N --address A` | `N` must obey the name rule, refused naming the character, nothing derived | any RFC 5322 address in a served domain, dots allowed |
+| `epistle account add N --address A` | `N` must obey the name rule, refused naming the character, nothing derived | any RFC 5322 address in a served domain, dots allowed, not one an alias or a masked address already holds |
 | `epistle account address add N A` | `N` must exist | same as above |
 | `epistle alias add`, `alias member\|sender add` | an alias has no name | any RFC 5322 address; the alias address must be in a served domain and unused |
 | `POST /api/v1/accounts` | `name` obeys the name rule, `400` naming the character | `addresses` as above, dots allowed |
@@ -2209,8 +2299,8 @@ without the flag the output, text or JSON, is exactly what it was.
 
 | Command | What it does |
 |---|---|
-| `epistle export --account N [--maildir DIR]` | Export an account's mailboxes as an mbox stream on stdout, or as a Maildir tree where `Work/Project` is the Maildir++ folder `.Work.Project`. |
-| `epistle import --account N [--maildir DIR]` | Import an mbox stream from stdin, or a Maildir tree. Maildir++ folders become nested folders: `.Work.Project` is `Work/Project`. An entry over the message size limit (`max_message_size`, the same limit the server applies to what it receives) is refused, named and counted, the import carries on with the rest, and the command exits 1. |
+| `epistle export --account N [--maildir DIR]` | Export an account's mailboxes as an mbox stream on stdout, or as a Maildir tree where `Work/Project` is the Maildir++ folder `.Work.Project`. A message or a mailbox that cannot be read or decrypted (a missing or wrong key, an I/O or permission error) is named on stderr and counted, the export carries on with the rest, and the command exits 1. A folders directory that cannot be read, and a link among the folders (which is not followed), is named the same way. A message removed while the export runs is left out without a failure. |
+| `epistle import --account N [--maildir DIR]` | Import an mbox stream from stdin, or a Maildir tree. Maildir++ folders become nested folders: `.Work.Project` is `Work/Project`. An entry over the message size limit (`max_message_size`, the same limit the server applies to what it receives) is refused, named and counted, the import carries on with the rest, and the command exits 1. An entry the store cannot take (a full disk, a quota, a permission error) is named and counted the same way, and the import carries on: a full disk makes it read and try to store every remaining entry before it exits 1. A link inside a Maildir that leads outside it is not followed: it is named and counted as a failure, and a link that stays inside is imported. The first 20 failures are named, the others counted. An account name that is not one plain directory name is refused before anything is read: the reason goes to stderr, nothing is printed on stdout (not even the JSON result), and the command exits 1. |
 | `epistle migrate imap --account N --host H --user U` | Copy a remote IMAP account, resumably. See [migration](operations/migration.md). |
 | `epistle migrate mox --from DIR` / `migrate stalwart --from FILE` (a v0.15 `config.toml`, or the plan file `stalwart-cli snapshot` exports from v0.16 and later) | Import domains, accounts, aliases and DKIM keys. Needs `--passwords-out FILE` (a new file, mode 0600, one `account<TAB>password` line per new account) or `--password-reset`, except with `--dry-run`. `--merge` keeps what already exists and adds the rest; `--json` prints the plan and the changes. |
 | `epistle queue` | List the outbound delivery queue (same as `queue list`). See [Outbound queue](#outbound-queue). |
@@ -2382,7 +2472,7 @@ not exist is refused.
 | Command | What it does |
 |---|---|
 | `epistle masked list <account> [--json]` | One line per address (address, label, `enabled` or `disabled`), or a JSON array. |
-| `epistle masked add <account> [--label L] [--domain D]` | Mint a new address and print it. The domain defaults to that of the account's first address; `--domain` must be a configured domain. |
+| `epistle masked add <account> [--label L] [--domain D]` | Mint a new address and print it. The label is at most 64 bytes. The domain defaults to that of the account's first address; `--domain` must be a configured domain. |
 | `epistle masked remove <account> <address> [--yes\|-y]` | Delete the address. Asks first; `--yes` skips the question. |
 | `epistle masked disable <account> <address>` | Stop delivery to the address (it is refused like an unknown user) without deleting it. |
 | `epistle masked enable <account> <address>` | Deliver to it again. |
@@ -2497,7 +2587,8 @@ basic code when it has none:
 
 | Reply | Outcome | Suppressed |
 |---|---|---|
-| 5.1.x (bad mailbox, bad domain, null MX), 551, 553 | bounced now | yes |
+| 5.1.x (bad mailbox, bad domain), 551, 553, answering the recipient's own `RCPT TO` or the final dot of a lone recipient | bounced now | yes |
+| Null MX (RFC 7505) from the MX lookup, no reply of a server | bounced now | no |
 | 5.2.1 mailbox disabled, other 5.x.x, bare 550 or 554 | bounced now | no |
 | X.2.2 mailbox full, bare 552 | retried until the message expires, then bounced | no |
 | 5.3.4 / 5.2.3 message too big | bounced now | no |

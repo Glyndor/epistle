@@ -16,6 +16,7 @@ fn request() -> VacationRequest {
 		subject: None,
 		from: None,
 		days: 7,
+		entity: None,
 	}
 }
 

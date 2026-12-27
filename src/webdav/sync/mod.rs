@@ -64,7 +64,12 @@ async fn lock_collection(collection: &Path) -> OwnedMutexGuard<()> {
 /// Whether `name` is one of the log's own files or a file being written, which
 /// are bookkeeping and never a member of the collection.
 pub fn is_internal(name: &str) -> bool {
-	name == CHANGELOG || name == CHANGELOG_TMP || name.ends_with(STAGING_SUFFIX)
+	name == CHANGELOG || name == CHANGELOG_TMP || is_staging(name)
+}
+
+/// Whether `name` is a file being written, under the staging suffix.
+pub fn is_staging(name: &str) -> bool {
+	name.ends_with(STAGING_SUFFIX)
 }
 
 /// The ending of the name a file has while it is being written, before a

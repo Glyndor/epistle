@@ -60,6 +60,27 @@ async fn the_policy_the_server_writes_is_the_one_the_endpoint_serves() {
 }
 
 #[tokio::test]
+async fn the_running_server_serves_the_policy_file_in_the_directory() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let config = config(Some(dir.path()));
+	crate::mtasts::publish::write_policy(&config).expect("policy written at start");
+	let live = crate::editable::LiveConfig::new(config);
+	let request = Request::get(PATH).body(Body::empty()).expect("request");
+	let response = super::router_live(&live)
+		.oneshot(request)
+		.await
+		.expect("response");
+	assert_eq!(response.status(), StatusCode::OK);
+	let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+		.await
+		.expect("body");
+	assert_eq!(
+		String::from_utf8(bytes.to_vec()).expect("utf-8"),
+		"version: STSv1\nmode: testing\nmx: mail.example.org\nmax_age: 4321\n"
+	);
+}
+
+#[tokio::test]
 async fn without_a_policy_directory_the_path_answers_404() {
 	let (status, _, _) = call(&config(None), Method::GET).await;
 	assert_eq!(status, StatusCode::NOT_FOUND);

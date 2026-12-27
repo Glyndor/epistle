@@ -21,7 +21,20 @@ control, its test and the residual risks, see the [threat model](threat-model.md
   a remote with a self-signed or expired certificate and no DANE or MTA-STS
   policy is deferred. `opportunistic`, which accepts any certificate, is an
   opt-in; MTA-STS enforce, DANE, or a sender's REQUIRETLS authenticate the
-  certificate under either setting.
+  certificate under either setting. A message that asked for REQUIRETLS is
+  delivered directly to a recipient's mail server only when that server is
+  DNSSEC-validated or covered by an MTA-STS enforce policy, and only over a
+  session that offers REQUIRETLS, which is then requested on `MAIL FROM`. A
+  configured relay rule does not lower the request: the relay must offer
+  STARTTLS and REQUIRETLS, but the DNSSEC and MTA-STS condition applies to
+  direct delivery only. The connection to an unverified mail server is opened
+  before it is turned away, so each such exchanger is connected to and sent no
+  command. Copies made by forwards and redirects keep the request, and
+  so does a bounce that comes back through SRS, and the failure report and
+  the delay warning of the message. A failure
+  report is sent with a null return path, so one that cannot be delivered this
+  way is dropped at expiry without a notice. Otherwise the message waits, and
+  when it expires it is returned with `5.7.30`.
 - **`TLS-Required: No`** (RFC 8689) lets one of your own senders deliver a
   message where MTA-STS or DANE would refuse an unverified connection, for
   instance to tell a domain its certificate expired. The queue still uses
@@ -142,10 +155,18 @@ control, its test and the residual risks, see the [threat model](threat-model.md
   what a wrong password on a real account costs. For SCRAM, a login nobody
   holds, an account without a verifier and an account the rules refuse get the
   same server-first message as a real account: the salt is a keyed hash of the
-  login (stable for that login, not computable by the client) and the iteration
-  count is the current one, and the exchange ends at the proof like a wrong
-  password. Before 0.12.2 an unknown login was refused at the first message,
-  instantly, while a real one was challenged, and a failed IMAP or SMTP password
+  login under the key in `<data_dir>/scram-decoy.key` (created `0600` on the
+  first start), so it is the same for that login across attempts and restarts
+  and cannot be computed by a client. The iteration count is the one a new
+  verifier gets. An account whose verifier was derived with an older count
+  therefore still shows that count, and a login nobody holds shows the current
+  one; the difference stays visible until the account's password changes, or
+  until a successful PLAIN or LOGIN sign-in rewrites its verifier. The exchange
+  ends at the proof like a wrong password. A data directory that refuses the
+  file does not stop the server: it keeps a key of its own for the process, logs
+  a warning, and the salts then change at each start. Before 0.12.2 an unknown
+  login was refused at the first message, instantly, while a real one was
+  challenged, and a failed IMAP or SMTP password
   check for an unknown login returned in microseconds.
   A right password, or a right app password, for an account whose
   `allowed_protocols` leaves this protocol out is refused after the same hashes
@@ -161,8 +182,17 @@ control, its test and the residual risks, see the [threat model](threat-model.md
   moves no strike in the ban store and does not count as a failed login. It is
   counted in `mail_auth_hash_gate_rejected_total` and the log says so at most
   every 30 seconds (`auth.hash_gate_full`). The answer depends on the load and
-  never on the login, so it tells nothing about an account. The REST API keeps
-  its own gate for bearer tokens. What is left:
+  on the strike locks of the login presented, and never on whether the login
+  exists or what state it is in, so it tells nothing about an account. A SCRAM
+  proof, a refused one included, queues behind the sign-ins that share its client
+  and account in the same way (a line of its own, in the strike locks), and a
+  full line gives it the same temporary failure. Each SCRAM exchange holds those
+  locks across its ban-store questions and its strike, which are several round
+  trips with the PostgreSQL ban store, and the waiting line is shared by the
+  whole process. A SCRAM exchange of a banned login also holds the locks of the account the
+login resolves to, so it waits with that account's sign-ins, and the two take
+their locks in one order. The REST API keeps its own gate for bearer tokens. What is
+  left:
   - While a burst lasts, a legitimate sign-in waits behind it, and with the
     line full it is told to try again. A distributed flood of about
     `17 x places` simultaneous attempts keeps the line full; a client that
@@ -333,6 +363,21 @@ Inbound mail is checked with **SPF**, **DKIM**, **DMARC** (with aggregate
 reports), and **ARC**; outbound is **DKIM-signed**, with **MTA-STS**, **DANE**
 and **TLS-RPT** for transport authentication. See the [DNS guide](dns.md).
 
+SPF expands its macros with an upper case macro letter URL-escaping its
+expansion, as RFC 7208 section 7.3 describes, and domain names are compared
+without case. `%{p}` is always `unknown`, because epistle makes no reverse-name
+validation; RFC 7208 section 7.3 would give a validated name when the client has
+one, so this differs from the RFC for such hosts.
+
+DMARC judges the From field as a reader sees it. A From that names one domain
+is judged against that domain's policy. A From that names several domains,
+in one field or in several, is judged against the policy of each, and the
+strictest policy among those that fail applies; more than ten distinct
+domains count as unreadable. A From whose domain cannot be read gets
+`dmarc=permerror` and is filed in Junk, as a quarantine policy would file it;
+it is not refused. A trailing dot on a domain is not part of it, and domains
+are compared in their A-label (punycode) form.
+
 An inbound ARC chain is verified with the algorithm each of its headers
 declares: `a=ed25519-sha256` with Ed25519 over the SHA-256 digest of the
 signed data, `a=rsa-sha256` with RSA over a key whose modulus is at least
@@ -354,7 +399,10 @@ instead of being read as whichever primitive the verifier happened to use.
   rather than bounces; the counters live under the same
   `mail_messages_rejected_total{reason="rate_limit"}` line as the other
   inbound rejections. Bounces use the null reverse-path and are skipped
-  from the per-sender charge.
+  from the per-sender charge. The per-IP count is kept per client block
+  (an IPv4 address, or the /64 of an IPv6 address), and the per-sender count
+  per client block and sender, so a sender written by another client does
+  not defer this one's mail.
 - **Shared authentication ban table** (requires `[database]`). Every
   listener (SMTP submission, IMAP, POP3, ManageSieve, the API, OAuth
   device and PKCE grants) records every password-authentication outcome
@@ -543,10 +591,16 @@ instead of being read as whichever primitive the verifier happened to use.
   recipients alike. A detection is refused (`554 5.7.1` on SMTP), logged
   with the account's pseudonym and the signature, counted in
   `outbound_virus` and announced with the `outbound_virus` webhook event, so
-  the operator learns that the account may be compromised. The scan fails
-  open when clamd cannot be reached, like the inbound one, and `epistle
-  status` warns while scans keep failing, so an antivirus that is silently
-  not scanning does not go unnoticed.
+  the operator learns that the account may be compromised. A submission that
+  cannot get a turn at the scanner is answered `451 4.7.1` and retried, never
+  sent unscanned: the scan queue is full, the account holds its share of the
+  scanner, or the scanner did not take the job within its deadline, which is
+  the clamd timeout plus a few seconds. The scan's own deadline starts when the
+  scanner takes the job, so a job taken late can wait one more such deadline
+  for its answer: a queued submission waits up to about twice the clamd timeout
+  plus a few seconds before it is answered. The scan fails open when clamd cannot
+  be reached, like the inbound one, and `epistle status` warns while scans keep
+  failing, so an antivirus that is silently not scanning does not go unnoticed.
 - **A webhook per tenant.** Event payloads carry addresses, subjects and
   remote replies, so a tenant's receiver must not see another tenant's. The
   hosted domain an event belongs to picks its one webhook, and the server
@@ -572,8 +626,13 @@ instead of being read as whichever primitive the verifier happened to use.
   instead of going round, on top of the `Received` hop limit.
 - **Outbound suppression**: a reply proving the address bad (5.1.x, 551,
   553) suppresses that recipient so the server stops sending to dead
-  addresses, protecting the sending IP's reputation. Policy refusals, full or
-  disabled mailboxes and oversized messages never suppress.
+  addresses, protecting the sending IP's reputation. Only the remote's answer
+  to that recipient's own `RCPT TO`, or to the final dot when it was the only
+  recipient accepted, counts. A refusal at the greeting, EHLO, STARTTLS or
+  `MAIL FROM` concerns the sender and never suppresses an address. A null MX
+  (RFC 7505) bounces the message at once and does not suppress either, since
+  no recipient was asked. Policy refusals, full or disabled mailboxes and
+  oversized messages never suppress.
 - The outbound queue gives up by **message age** (5 days), not a low attempt
   count, so transient outages don't lose mail; a delay-warning DSN is sent once.
 - **ARF** abuse reports can be generated for offending messages
@@ -616,7 +675,9 @@ instead of being read as whichever primitive the verifier happened to use.
   and signed with an HMAC key held on disk under `data_dir/subjectpass.key`
   (`0600`, generated on first use), so a stolen token gains one pair for one
   day. The check runs after DNSBL, SPF, DMARC and the scanner hook, so a
-  valid token never overrides a hard rejection. Opt-in
+  valid token never overrides a hard rejection. The Subject is decoded (RFC 2047)
+  before the token is searched: the first 1 MiB of it is decoded, and the first
+  4 KiB of the result is searched. Opt-in
   (`subjectpass.enabled = true`) because it changes what remote senders see,
   and requires `[database]` because the band needs the Bayesian score to test
   against. **Cost:** one bounce and one resend for unknown legitimate senders
@@ -624,7 +685,9 @@ instead of being read as whichever primitive the verifier happened to use.
   whose bounces nobody reads. The reply text (`550 5.7.1 this message needs a
   human; resend it with EP-XXXXXXXXXXXX anywhere in the subject`) is what a
   person will read; keep it short and human, because the alternative is a
-  real person hitting a wall.
+  real person hitting a wall. Without an LLM the challenge is limited to the
+  configured band (`0.35` to `0.65` by default) and to a trained corpus, so a
+  message scored as clearly ham, or scored on an untrained corpus, is delivered.
 
 ### Allow and deny lists of an account or an alias
 
@@ -688,6 +751,8 @@ encrypted with ChaCha20-Poly1305. Enable it with `encrypt_at_rest = true` in
 the server holds the key in memory and decrypts on every read, so it cannot
 defend against a live-server compromise — its value is that a stolen disk or
 backup, on its own, yields only ciphertext.
+
+The grouping of an account's messages into conversations is metadata that stays in the clear next to the mail, like the number, the size and the dates of the messages.
 
 The outbound spool envelope (sender, recipients, per-recipient state, last
 error string) is sealed with the same key and bound to the message id as
@@ -889,6 +954,7 @@ clients when replacing a credential, and retain decryption keys for old backups.
 | Webhook: `[webhook] secret`, and `[tenant.webhook] secret` of each tenant that has one | Plaintext HMAC signing secrets, one per webhook; no two may be equal | Replace at both sender configuration and receiver, restart; a tenant's secret signs only that tenant's events |
 | LLM scanner: `[antispam_llm] api_key_env` | Plaintext provider key in process environment | Rotate at provider, update service environment and restart |
 | SubjectPass: `subjectpass.key`; log pseudonyms: `log-pseudonym.key` | Raw per-server HMAC keys | Stop the server, securely retire the relevant file and restart to generate a new one; outstanding retry tokens or historical log mappings cease to work |
+| SCRAM decoy salts: `scram-decoy.key` | Raw per-server HMAC key | Stop the server, retire the file and restart to generate a new one; the salts shown for logins nobody holds change once, and no account or verifier is affected |
 | SRS: `[[srs_domain]] secret` per hosted domain, and `srs_secret` in `mail.toml` for the domains without one | Plaintext HMAC secrets | `epistle srs rotate DOMAIN` moves the old secret to `previous_secret`, which keeps verifying the return addresses already out; remove it after 14 days. Replacing `srs_secret` alone stops the older addresses from verifying; `epistle srs split` first, and keep it until they expire |
 | Bayesian corpus: `bayes-corpus.key` | Raw HMAC key for token pseudonyms | Preserve with the corpus; to replace, reset/retrain the corpus under a new key while stopped, then restart |
 | Evidence: `<evidence>/key.pk8`, staged `key.next.pk8` | Ed25519 PKCS#8 private keys | `epistle evidence key rotate`; retain public keys and signed hand-over records so historical evidence verifies |

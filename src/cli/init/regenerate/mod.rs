@@ -105,11 +105,21 @@ pub(crate) fn regenerate_in(
 	let running_certs = document["services"]
 		.get("certs")
 		.filter(|certs| certs.is_object());
+	// A configuration that cannot be read stops the update here: rendering
+	// without its key variables would drop them from the container.
+	let key_envs = super::compose::dns_credentials::key_envs(&config_path)
+		.map_err(|error| format!("cannot read {}: {error}", config_path.display()))?;
 	// The token the configuration names for a single `[dns]` table is the
 	// one in effect: what the compose file carried is only the fallback for
 	// a configuration that cannot be read or names none.
-	let forwarding = super::compose::dns_credentials::single_table(&config_path)
-		.or_else(|| dns_forwarding(running_certs.unwrap_or(mail), &config_dir, data_dir));
+	let forwarding = super::compose::dns_credentials::single_table(&config_path).or_else(|| {
+		dns_forwarding(
+			running_certs.unwrap_or(mail),
+			&config_dir,
+			data_dir,
+			&key_envs,
+		)
+	});
 	let mut answers = Answers {
 		mode: Mode::Manual,
 		hostname: String::new(),
@@ -168,7 +178,13 @@ pub(crate) fn regenerate_in(
 		.as_ref()
 		.map(|_| super::compose::PANEL_PORT);
 	let published_ports = published(listeners, &narrow, None, challenge, panel_port);
-	let composed = ComposeFile::build(&answers, published_ports.clone(), database, listeners);
+	let composed = ComposeFile::build(
+		&answers,
+		published_ports.clone(),
+		database,
+		listeners,
+		&key_envs,
+	);
 	let mut text = render_document(&composed).map_err(|error| error.to_string())?;
 	let mut notes = panel_notes;
 	// A publication this release takes off every address of the host is named
@@ -225,11 +241,18 @@ pub(in crate::cli::init) fn served_config(mail: &Value) -> Result<PathBuf, Strin
 /// passed through as `${NAME}`, or a file bound read-only at its own path
 /// that is neither the config directory, the host binary nor a directory a
 /// split stack shares.
-fn dns_forwarding(service: &Value, config_dir: &Path, data_dir: &Path) -> Option<DnsAnswers> {
+fn dns_forwarding(
+	service: &Value,
+	config_dir: &Path,
+	data_dir: &Path,
+	key_envs: &[String],
+) -> Option<DnsAnswers> {
 	let mail = service;
 	// The directories `certs` shares with `mail` and owns are bound at their
-	// own path too; they are not a token.
+	// own path too, as are the folders every `mail` sees read-only; they are
+	// not a token.
 	let shared = [
+		crate::cli::stack::dumps::dir(data_dir),
 		crate::acme::renew::pair_dir(data_dir),
 		crate::dns::tlsa::state_path(data_dir)
 			.parent()
@@ -241,10 +264,15 @@ fn dns_forwarding(service: &Value, config_dir: &Path, data_dir: &Path) -> Option
 			.unwrap_or_default(),
 		crate::cli::init::certs_config::dir(data_dir),
 	];
+	// A variable a `[dns]` entry reads its secret or consumer key from is
+	// forwarded the same way as the token, and is not the token.
 	let token_env = mail["environment"].as_object().and_then(|environment| {
 		environment
 			.iter()
-			.find(|(name, value)| value.as_str() == Some(&format!("${{{name}}}")))
+			.find(|(name, value)| {
+				value.as_str() == Some(&format!("${{{name}}}"))
+					&& !key_envs.iter().any(|key| key.as_str() == name.as_str())
+			})
 			.map(|(name, _)| name.clone())
 	});
 	let token_file = mail["volumes"].as_array().and_then(|volumes| {

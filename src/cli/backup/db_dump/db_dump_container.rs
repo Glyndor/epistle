@@ -8,9 +8,16 @@ use std::path::{Path, PathBuf};
 use crate::cli::init::{DATABASE_NAME, DATABASE_PASSWORD_FILE, DATABASE_USER};
 
 use super::super::restore_signals::stop_if_arrived;
+use super::spec::Stdin;
 use super::{
 	BackupError, CommandSpec, default_program_resolver, run_command_capturing_stdout_with,
 };
+
+/// The text a replay opens its transaction with, before the dump.
+pub(super) const TRANSACTION_OPEN: &[u8] = b"BEGIN;\n";
+
+/// The text a replay closes its transaction with, after the dump.
+pub(super) const TRANSACTION_CLOSE: &[u8] = b"\nCOMMIT;\n";
 
 /// The container-side `pg_dump` invocation. The shell reads the mounted
 /// secret into `PGPASSWORD` inside `db`, then executes the client against
@@ -54,10 +61,11 @@ fn db_sh_spec(compose: &Path, script: String) -> Result<CommandSpec, BackupError
 /// rolls the work back when the connection ends. The dump is `pg_dump -Fp`
 /// output, which has no transaction statements of its own.
 pub(super) fn transaction(sql: &[u8]) -> Vec<u8> {
-	let mut payload = Vec::with_capacity(sql.len() + 16);
-	payload.extend_from_slice(b"BEGIN;\n");
+	let mut payload =
+		Vec::with_capacity(sql.len() + TRANSACTION_OPEN.len() + TRANSACTION_CLOSE.len());
+	payload.extend_from_slice(TRANSACTION_OPEN);
 	payload.extend_from_slice(sql);
-	payload.extend_from_slice(b"\nCOMMIT;\n");
+	payload.extend_from_slice(TRANSACTION_CLOSE);
 	payload
 }
 
@@ -78,13 +86,22 @@ pub(crate) fn container_psql_load_spec(
 	compose: &Path,
 	sql: &[u8],
 ) -> Result<CommandSpec, BackupError> {
+	container_psql_replay_spec(compose, Stdin::Bytes(transaction(sql)))
+}
+
+/// The container-side `psql` invocation for a replay of either kind: the
+/// standard input is `input`, which is written to `psql` as it is.
+pub(super) fn container_psql_replay_spec(
+	compose: &Path,
+	input: Stdin,
+) -> Result<CommandSpec, BackupError> {
 	Ok(db_sh_spec(
 		compose,
 		format!(
 			r#"PGPASSWORD="$(cat '{DATABASE_PASSWORD_FILE}')" exec psql -v ON_ERROR_STOP=1 -X -f - -h '/var/run/postgresql' -U '{DATABASE_USER}' -d '{DATABASE_NAME}'"#
 		),
 	)?
-	.with_stdin(transaction(sql)))
+	.with_stdin(input))
 }
 
 /// Load the SQL into the database through the container path.
@@ -117,11 +134,20 @@ pub(super) fn load_dump_container_with(
 	sql: &[u8],
 	resolver: &dyn Fn(&str) -> Option<PathBuf>,
 ) -> Result<(), BackupError> {
+	load_dump_container_replay_with(compose, Stdin::Bytes(transaction(sql)), resolver)
+}
+
+/// Same as [`load_dump_container_with`] for a replay input of either kind.
+pub(super) fn load_dump_container_replay_with(
+	compose: &Path,
+	input: Stdin,
+	resolver: &dyn Fn(&str) -> Option<PathBuf>,
+) -> Result<(), BackupError> {
 	// A held stop signal ends the restore here, before anything is loaded and
 	// never once `psql` has started.
 	stop_if_arrived()?;
 	let output =
-		run_command_capturing_stdout_with(&container_psql_load_spec(compose, sql)?, resolver)?;
+		run_command_capturing_stdout_with(&container_psql_replay_spec(compose, input)?, resolver)?;
 	if !output.status_ok {
 		// `psql` committed and the exec failed after it (podup lost the
 		// connection while relaying the end): the dump is in the database,

@@ -331,5 +331,5 @@ async fn a_size_the_account_file_cannot_hold_is_refused() {
 	// Deleting a domain that accounts use stays refused.
 	let config_less = crate::directory_store::dynamic_addresses_on_disk(world._dir.path())
 		.expect("the file still reads");
-	assert!(config_less.iter().any(|(name, _)| name == "alice"));
+	assert!(config_less.iter().any(|(name, _, _)| name == "alice"));
 }

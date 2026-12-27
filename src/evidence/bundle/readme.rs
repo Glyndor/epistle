@@ -11,6 +11,20 @@ pub(super) fn write(out: &Path, exported: &Exported) -> std::io::Result<()> {
 		.iter()
 		.map(|id| format!("- `{id}`"))
 		.collect();
+	let expired = if exported.expired.is_empty() {
+		String::new()
+	} else {
+		let ids: Vec<String> = exported
+			.expired
+			.iter()
+			.map(|id| format!("- `{id}`"))
+			.collect();
+		format!(
+			"\nThe retention of these kept messages has passed, so their bytes were removed as\n\
+			 designed and this bundle leaves them out. Their records are in this bundle:\n\n{}\n",
+			ids.join("\n")
+		)
+	};
 	let text = format!(
 		r#"# Evidence of sending
 
@@ -18,7 +32,7 @@ This bundle was exported by an epistle mail server. It holds the records
 of {records} evidence entries about these messages:
 
 {messages}
-
+{expired}
 It shows that each record below existed, unchanged, when its day was
 sealed, and when a timestamp authority stamped that seal. It is not
 "correo electronico certificado": it does not come from an ONAC-accredited
@@ -84,7 +98,8 @@ messages it does not contain.
 ## 6. The message itself
 
 When the message was kept, `messages/<id>.eml` holds its exact bytes:
-their SHA-256 is the `sha256` of its `accepted` record.
+their SHA-256 is the `sha256` of its `accepted` record. A kept message listed
+as left out above has no file: its retention passed before the export.
 
     sha256sum messages/<id>.eml
 "#,

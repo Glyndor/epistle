@@ -10,6 +10,29 @@
 //! The value of the variable is never read into a message. Only its name
 //! is, because a token printed in a terminal is a token in a log.
 
+/// The variables a `[dns]` entry reads from the environment: its token, its
+/// secret access key and its consumer key.
+pub(super) fn of_entry(dns: &crate::config::Dns) -> impl Iterator<Item = &str> {
+	[
+		dns.token_env.as_deref(),
+		dns.secret_key_env.as_deref(),
+		dns.consumer_key_env.as_deref(),
+	]
+	.into_iter()
+	.flatten()
+}
+
+/// The variables `dns provider set` was given to read from the environment.
+pub(super) fn of_args(args: &super::ProviderArgs) -> impl Iterator<Item = &str> {
+	[
+		args.token_env.as_deref(),
+		args.secret_key_env.as_deref(),
+		args.consumer_key_env.as_deref(),
+	]
+	.into_iter()
+	.flatten()
+}
+
 /// Whether `name` is set in this process's environment and carries
 /// something: an empty variable resolves no credential either, the same way
 /// the token reader in `crate::config::dns` reads it.

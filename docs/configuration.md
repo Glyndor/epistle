@@ -31,8 +31,12 @@ url = "postgres://mail:${MAIL_DB_PASSWORD}@db/mail"
 ```
 
 Substitution happens before the TOML is parsed, so a substituted value must not
-contain TOML metacharacters (`"`, newlines) — percent-encode such characters in
-a connection URL.
+contain TOML metacharacters (`"`, newlines, and `\` inside a double-quoted
+string) — percent-encode such characters in a connection URL. A file that does
+not parse is reported with the line and the column of the error, counted in the
+text after the `${VAR}` values are substituted, and with its message, in which
+each value is replaced by its `${VAR}` reference, also where the parser shows it
+escaped. The source line is not shown.
 
 ## Top-level keys
 
@@ -52,8 +56,8 @@ a connection URL.
 | `dnsbl_url_zones` | list | `[]` | URI blocklist zones queried with the host of every URL found in the body (RFC 5782 §2.3). Empty disables the URL-host screen. |
 | `first_time_sender_delay_secs` | int | `0` | Delay a first-time (no-reputation) unauthenticated sender before accepting. Requires `[database]`. `0` disables. |
 | `greylist_delay_secs` | int | `0` | Seconds an unseen (client, sender, recipient) triplet is greylisted (451) before a retry is accepted. `0` disables. Every recipient of a message has a triplet of its own, and one that is new defers the message. How clients are grouped and how long a triplet lives are `greylist_mask_v4`, `greylist_mask_v6` and `greylist_lifetime_secs` in [`[antispam]`](#antispam-clamd-scanner-and-bayesian-thresholds); a peer in `[smtp] trusted_networks` is never greylisted. |
-| `srs_secret` | string | unset | Server-wide secret for Sender Rewriting Scheme on forwarded mail (SPF survives the next hop). Signs every domain that has no `[[srs_domain]]` of its own, and keeps verifying the addresses it signed. Absent disables SRS for those domains. See [`[[srs_domain]]`](#srs_domain). |
-| `quota_bytes` | int | 5 GiB | Default per-account mailbox quota (RFC 9208), used when an account has no per-account or per-domain quota. Absent means 5 GiB; `0` means no limit, here and in `domain_quotas` or an account's own `quota_bytes`. IMAP QUOTA, JMAP `Quota/get` and `epistle limits show` report the same limit (none when it is `0`). Enforced on every path, measured as IMAP QUOTA reports it (archived mail included): IMAP APPEND answers `NO [OVERQUOTA]`; SMTP refuses a full mailbox at `RCPT TO` with `452 4.2.2` for that recipient only, and a message that would overfill one is accepted for the other recipients with a DSN to the sender, or refused with `452 4.2.2`, as at `RCPT TO`, when it fits none, so the sender retries; `POST /api/v1/send` answers `507 mailbox_full` and JMAP `EmailSubmission/set` `overQuota`, with nothing queued. |
+| `srs_secret` | string | unset | Server-wide secret for Sender Rewriting Scheme on forwarded mail (SPF survives the next hop). Signs every domain that has no `[[srs_domain]]` of its own, and keeps verifying the addresses it signed. Absent disables SRS for those domains; an empty one, or one shorter than 16 characters, fails the load. See [`[[srs_domain]]`](#srs_domain). |
+| `quota_bytes` | int | 5 GiB | Default per-account mailbox quota (RFC 9208), used when an account has no per-account or per-domain quota. Absent means 5 GiB; `0` means no limit, here and in `domain_quotas` or an account's own `quota_bytes`. IMAP QUOTA, JMAP `Quota/get` and `epistle limits show` report the same limit (none when it is `0`). Enforced on every path, measured as IMAP QUOTA reports it (archived mail included): IMAP APPEND answers `NO [OVERQUOTA]`; SMTP refuses a full mailbox at `RCPT TO` with `452 4.2.2` for that recipient only, and a message that would overfill one is accepted for the other recipients with a DSN to the sender, or refused with `452 4.2.2`, as at `RCPT TO`, when it fits none, so the sender retries; in that case the other recipients stored in the same attempt get a second copy on the retry, a duplicate accepted over a copy that is lost; `POST /api/v1/send` answers `507 mailbox_full` and JMAP `EmailSubmission/set` `overQuota`, with nothing queued. |
 | `domain_quotas` | table | `{}` | `domain → bytes`: default mailbox quota for accounts in a domain (overridden by a per-account `quota_bytes`). `0` means no limit. |
 | `submission_rate_limit_per_min` | int | unset | Recipients an authenticated account may submit per minute, on SMTP, `POST /api/v1/send` and JMAP `EmailSubmission/set` together: one budget per account whatever the protocol, app password or sender address. A message costs one unit per recipient: on SMTP every `RCPT TO` the server accepted, on the API every `to`, `cc` and `bcc` address, on JMAP the envelope `rcptTo` or, without an envelope, the deduplicated `To`, `Cc` and `Bcc` (RFC 8621). It is charged once, when the message is accepted, all of it or none: a transaction ended by `RSET`, a message over the limit and one refused on the way out cost nothing. Over the limit: SMTP `450 4.7.1 sending rate limit exceeded; retry later` (at `MAIL FROM` once the budget is spent, at the end of the data when the message has more recipients than are left), REST `429` `rate_limited` with the message `sending rate limit exceeded; retry later`, JMAP `SetError` `rateLimit` with the same description. Absent disables it (the default); `epistle limits` refuses `0`, which the server reads as no limit. Changes apply when the server restarts. |
 | `new_recipients_per_day` | int | unset | Cap on first-time recipients an authenticated account may write to in a rolling 24h window. Refused: SMTP `450 4.7.1 too many new recipients today; retry tomorrow`, REST `429 rate_limited`, JMAP `tooManyRecipients`. While a configured cap cannot be checked, submissions are deferred: SMTP `451 4.3.0`, REST `503 unavailable`, JMAP `serverUnavailable`. Absent disables the cap (the default); it stays disabled until the operator sets it (`epistle limits set new-recipients-per-day <N>`). |
@@ -67,19 +71,19 @@ a connection URL.
 | `organization_header` | bool | `true` | Write the `Organization` of the sending domain on a submission, using `domain_organization`. The configured value replaces whatever the client wrote. `false` leaves the field alone. |
 | `domain_organization` | table | `{}` | `domain → name`: the `Organization` each domain publishes (RFC 2369). The key is a DNS name, the value printable ASCII with no control character. A domain with no entry gets no `Organization` from the server. |
 | `domain_submission_limits` | table | `{}` | `domain → recipients/min`: per-domain override for `submission_rate_limit_per_min`, counted and refused the same way. An account picks up its own domain's entry when one is set; otherwise the server-wide default applies; otherwise no limit. The domain is taken from the account's own addresses (the same walk `domain_quotas` performs), not from the first configured domain; an account with addresses in several limited domains gets the strictest entry. Edited through `epistle limits set submission-rate --domain <NAME> <N>`. |
-| `inbound_rate_limit_per_ip_per_min` | int | unset | Max messages an unauthenticated client IP may start per minute. Sessions that authenticate are charged against the submission limiters instead; bounces (null sender) are not charged against the per-sender limit. A send over the cap is deferred with `450 4.7.1 too many messages from this client; retry later`; the temporary code lets a real burst (a mailing list, a resend after an outage) retry rather than bounce. Absent disables the per-IP limit. |
-| `inbound_rate_limit_per_sender_per_min` | int | unset | Max messages a single envelope sender may start per minute across all clients (lowercased reverse path). Excludes the null sender used by bounces. A send over the cap is deferred with `450 4.7.1 too many messages from this sender; retry later`. Absent disables the per-sender limit. |
+| `inbound_rate_limit_per_ip_per_min` | int | unset | Max messages an unauthenticated client block may start per minute. The client block is an IPv4 address, or the /64 of an IPv6 address, the grouping the connection cap uses. Sessions that authenticate are charged against the submission limiters instead; bounces (null sender) are not charged against the per-sender limit. A send over the cap is deferred with `450 4.7.1 too many messages from this client; retry later`; the temporary code lets a real burst (a mailing list, a resend after an outage) retry rather than bounce. Absent disables the per-IP limit. |
+| `inbound_rate_limit_per_sender_per_min` | int | unset | Max messages a single envelope sender may start per minute from one client block (lowercased reverse path, with the client block as above). The same sender from another block has a budget of its own. Excludes the null sender used by bounces. A send over the cap is deferred with `450 4.7.1 too many messages from this sender; retry later`. Absent disables the per-sender limit. |
 | `masked_addresses_max` | int | `100` | Per-account cap on server-generated masked email addresses (the disposable aliases at `POST /api/v1/accounts/{name}/masked`). `0` turns masked addresses off (every request is refused); the request that would go above it returns `409 conflict`. |
 | `max_message_size` | int | 25 MiB | Per-instance message-size cap; `0` means the default. Not below 64 KiB: RFC 5321 §4.5.3.1.7 makes 64K octets the least a server may accept. A smaller value in the file is raised to 65536 bytes when it loads, with a warning that names both values, in the log, in `epistle config-check` and in `epistle status`; `epistle limits set max-message-size 64k` writes the floor into the file, and `limits set` refuses anything smaller. It may not exceed the effective `message_memory_budget` unless the budget is `0`: the server refuses to start (and `epistle limits set` refuses the change) rather than accept a size it could never receive. The same number is the SMTP `SIZE` extension value, the `MAIL FROM` SIZE parameter cap, the per-line running size check, the end-of-DATA check, the per-chunk BDAT cap, the JMAP upload route's body limit, the JMAP `Email/set` create builder cap, and the REST `POST /api/v1/send` body limit. The cap is advertised in EHLO `SIZE` and the JMAP Session resource (`maxSizeUpload`, `maxSizeAttachmentsPerEmail`). Oversize is refused with `552 5.3.4 message exceeds maximum size` (SMTP), the JMAP `limit` problem (`maxSizeUpload`), or the REST `413 message_too_large`. |
-| `max_connections_per_listener` | int | per-protocol | Max concurrent connections per listener, at most 1000000; excess are dropped. Absent uses the built-in default (SMTP 1000, IMAP 500, POP3 500, ManageSieve 100). |
+| `max_connections_per_listener` | int | per-protocol | Max concurrent connections per listener, at most 1000000; excess are answered and closed: SMTP with `421 4.7.0 too many connections, try again later`, IMAP, POP3 and ManageSieve with their listener-full line. Absent uses the built-in default (SMTP 1000, IMAP 500, POP3 500, ManageSieve 100). The mail listeners and the HTTPS autoconfig listener keep 4 places beyond the cap for loopback peers, so the container's own health check still gets in while remote clients hold every place. |
 | `max_connections_per_ip` | int | 20 | Max concurrent connections from a single client IP per SMTP listener (IMAP, POP3, ManageSieve and plain HTTP have their own, below). A peer over the cap is answered `421 4.7.0 too many connections from your address` and closed; the per-listener semaphore still bounds the total. An IPv6 client is counted by its /64, and an IPv4-mapped address as the IPv4 address. No peer is exempt. `0` uses the built-in default. Behind a proxy or NAT that hides the client address (Podman rootless bridge networking reports every client as one gateway address) every client shares one count. |
 | `message_memory_budget` | int | derived | Shared byte budget every SMTP `DATA` / `BDAT` reservation draws from. When the cap is exhausted a new transaction is refused with `452 4.3.1 insufficient system resources; try again later` (a refused `BDAT` chunk is still read and discarded). A `BDAT` chunk is charged as its octets arrive, like a `DATA` body, never for the size it announces, so a client that announces a large chunk and sends it slowly holds only what it has sent. One client (an IPv4 address or an IPv6 /64) may hold at most a quarter of the budget, and never less than one message of `max_message_size`. An accepted body stays counted until its delivery is over; reservations are released on every path that drops the body (reply, `RSET`, `EHLO`, disconnect, timeout, panic). Must be at least `max_message_size`. `0` disables the cap (every reservation succeeds, the historical unbounded behaviour). Unset, it is a fifth, in whole MiB, of the memory the `mail` container may use (its cgroup v2 `memory.max`, else the `mem_limit` of `mail` in the generated `compose.yaml`, else 1 GiB), at least `max_message_size` and at most 1 GiB: a message in flight peaks at about 2.9 times its body, so a full budget costs about three times its size, 60% of the limit. A set budget whose triple is more than 70% of that limit is kept, with a warning at start-up and in `epistle status` (area `resources`). See [Sizing](operations/container.md#sizing). |
 | `min_data_rate` | int | 10240 | Minimum average transfer rate of one inbound message, in bytes per second. The clock runs over the whole transaction: from the `354` of `DATA`, or from the first `BDAT` chunk, until the final dot or the `LAST` chunk. The time between chunks counts, commands sent in it and replies the client leaves unread included, and octets past `max_message_size` buy no time. Once `data_rate_grace` is over, a client whose average since that start is below the floor gets `421 4.4.2 transfer too slow, closing connection` and is disconnected; its memory reservation is released at once and its per-IP slot when the connection closes (a client that does not read the 421 is dropped when the 300 s write timeout runs out). At the default a 25 MiB message has about 43 minutes. `0` turns the check off (only the 300 s idle timeout per read remains). At most 1 GiB/s. |
 | `data_rate_grace` | int | 120 | Seconds from the start of a message transaction before `min_data_rate` applies, given once per transaction, not per chunk. Between 1 and 3600. |
-| `junk_command_limit` | int | 100 | Commands without progress one SMTP session may send before it gets `421 4.7.0 too many commands without progress, closing connection` and is disconnected (the same default as Postfix). Two counts share the limit. Commands that never move a message count for the whole session: `NOOP`, `RSET` and `VRFY` whatever their reply, unknown commands (`EXPN`, `HELP`, `ETRN`), a repeated `EHLO` or `HELO` (the one after the banner and the one after `STARTTLS` are free), a `BDAT 0` chunk that is not `LAST`, and every `AUTH` response line; a delivered message or a successful login does not reset them, and a logged-in session has the same limit, so a client that sends `RSET` before each message reconnects after about a hundred. Refused commands (syntax errors, refused `MAIL` and `RCPT`, commands out of sequence) count only since the last message the server accepted (after every check on its body), as Postfix forgives earlier errors once a message is received: a relay delivering a list with many recipients that no longer exist keeps its connection while its messages are accepted, and a client that only collects refusals is cut. Runs of consecutive refusals are bounded separately (20). `0` turns it off; otherwise between 10 and 10000. |
+| `junk_command_limit` | int | 100 | Commands without progress one SMTP session may send before it gets `421 4.7.0 too many commands without progress, closing connection` and is disconnected (the same default as Postfix). Two counts share the limit. Commands that never move a message count for the whole session: `NOOP`, `RSET` and `VRFY` whatever their reply, unknown commands (`EXPN`, `HELP`, `ETRN`), a repeated `EHLO` or `HELO` (the one after the banner and the one after `STARTTLS` are free), a `BDAT 0` chunk that is not `LAST`, a `RCPT TO` naming a recipient the transaction already has, and every `AUTH` response line; a delivered message or a successful login does not reset them, and a logged-in session has the same limit, so a client that sends `RSET` before each message reconnects after about a hundred. Refused commands (syntax errors, refused `MAIL` and `RCPT`, commands out of sequence) count only since the last message the server accepted (after every check on its body), as Postfix forgives earlier errors once a message is received: a relay delivering a list with many recipients that no longer exist keeps its connection while its messages are accepted, and a client that only collects refusals is cut. Runs of consecutive refusals are bounded separately (20). `0` turns it off; otherwise between 10 and 10000. |
 | `max_session_time` | int | 1800 | Seconds one SMTP session may last. Past it the client gets `421 4.4.2 session time limit reached` and is disconnected at the next command boundary: while the server waits for a command or an `AUTH` response line, or before it runs one. A message body being received (`DATA`, or the chunks of a `BDAT` transaction) is never cut, since `min_data_rate` bounds it; the command after it is, except `QUIT`, and a client whose body ended past the limit has one 300 s idle timeout to send it. `0` turns it off; otherwise between 60 and 86400. |
 | `preauth_timeout` | int | 60 | Seconds an IMAP, POP3 or ManageSieve client gets, from the start of the connection, to sign in. One deadline covers the TLS handshake, every command and every literal (or `AUTHENTICATE` response) before authentication; bytes arriving slowly and a stream of harmless commands (`NOOP`, `CAPABILITY`) do not move it. At the deadline IMAP answers `* BYE idle timeout` and ManageSieve `BYE`, POP3 closes. A signed-in session is not held to it: it gets the idle timeout of its protocol (30 minutes IMAP and ManageSieve, 10 minutes POP3) for each command, counted from the moment the server starts waiting for it, and `IDLE` keeps its own limit. A client that signs in with a very slow password hash or over a very slow link needs a longer value. From 5 to 3600, but on IMAP and POP3 the phase never outlasts the idle timeout of the protocol, so a value above 600 acts as 600 on POP3 and above 1800 acts as 1800 on IMAP. ManageSieve uses the configured pre-authentication deadline without this idle-timeout cap. |
-| `max_mailbox_connections_per_ip` | int | 200 (ManageSieve 40) | Max concurrent connections one client may hold on each IMAP, POP3 and ManageSieve listener. A client over the cap is answered `* BYE too many connections from your address` (IMAP), `-ERR [SYS/TEMP] too many connections from your address` (POP3) or `BYE "too many connections from your address"` (ManageSieve) and closed before any handshake or session is set up; a listener that is full gets `... too many connections, try again later`. On the implicit-TLS ports (993, 995) the line arrives in clear, ahead of a TLS handshake that never starts. An IPv6 client is counted by its /64, an IPv4-mapped address as the IPv4 address, and no peer is exempt. The count is released when the connection ends, however it ends. `0` uses the default. A mail client keeps several connections open (three to six, one per folder it watches with `IDLE`), so at four per device and two devices a user holds about eight: 200 serves about 25 active users behind one address, and an office or a mobile carrier sharing one address with more people needs a higher value. 200 is also 40% of the IMAP and POP3 listener (500), so three such addresses can fill it. ManageSieve defaults to 40 because its listener holds 100 and a script editor keeps one or two connections: a cap above the listener's would never act. A value you set applies to the three protocols alike. Behind a proxy or NAT that hides the client address, and with a bridge network or `rootlessport` instead of `pasta` (Podman rootless reports every client as one gateway address), every client shares one count and the ceiling of the listener falls from 500 connections to this value, about 25 users: raise it to about the listener's `max_connections_per_listener`. |
+| `max_mailbox_connections_per_ip` | int | 200 (ManageSieve 40) | Max concurrent connections one client may hold on each IMAP, POP3 and ManageSieve listener. A client over the cap is answered `* BYE too many connections from your address` (IMAP), `-ERR [SYS/TEMP] too many connections from your address` (POP3) or `BYE "too many connections from your address"` (ManageSieve) and closed before any handshake or session is set up; a listener that is full gets `... too many connections, try again later`, and a loopback peer, which is the container's own health check, takes one of the 4 places kept beyond the cap. On the implicit-TLS ports (993, 995) the line arrives in clear, ahead of a TLS handshake that never starts. An IPv6 client is counted by its /64, an IPv4-mapped address as the IPv4 address, and no peer is exempt. The count is released when the connection ends, however it ends. `0` uses the default. A mail client keeps several connections open (three to six, one per folder it watches with `IDLE`), so at four per device and two devices a user holds about eight: 200 serves about 25 active users behind one address, and an office or a mobile carrier sharing one address with more people needs a higher value. 200 is also 40% of the IMAP and POP3 listener (500), so three such addresses can fill it. ManageSieve defaults to 40 because its listener holds 100 and a script editor keeps one or two connections: a cap above the listener's would never act. A value you set applies to the three protocols alike. Behind a proxy or NAT that hides the client address, and with a bridge network or `rootlessport` instead of `pasta` (Podman rootless reports every client as one gateway address), every client shares one count and the ceiling of the listener falls from 500 connections to this value, about 25 users: raise it to about the listener's `max_connections_per_listener`. |
 | `max_connections_per_account_per_ip` | int | 10 | Max concurrent authenticated connections one account may hold from one client IP, on the IMAP, POP3 and JMAP listeners together. Applied after sign-in: a connection over the cap is answered `NO [LIMIT]` (IMAP), `-ERR [IN-USE]` (POP3) or `429` (JMAP) and closed. `0` uses the default. The singular `max_connections_per_account` is refused. |
 | `max_connections_per_account_total` | int | 50 | Max concurrent authenticated connections one account may hold across every client IP, on the same listeners and with the same replies. `0` uses the default. |
 | `max_recipients` | int | 100 | Recipients one message may name, on SMTP (advertised as `LIMITS RCPTMAX`), `POST /api/v1/send` and JMAP `EmailSubmission/set`. Not below 100, the least RFC 5321 §4.5.3.1.8 lets a server offer, and at most 10000. |
@@ -150,8 +154,11 @@ enabled = true
 - **Live and at the next start.** A reload reaches mail acceptance, who may
   send as a domain, logins, DKIM signing with the domain's own key, SRS,
   autoconfig and autodiscover, the management API and the DNS reconcile loop.
-  The rotation schedule of a new domain's own key, and what the certificates
-  container accepts to publish for it, follow at the next start of `serve`.
+  The rotation schedule of a new domain's own key follows at the next start of
+  `serve`. In a split stack the certificates container learns the hosted names
+  at the next `epistle stack update`, so what it accepts to publish for a new
+  domain, and what it renews for a name under it, follows then; `epistle domain`
+  says so when it applies (see [splitting `mail` into containers](operations/container-split.md)).
 - The file holds secrets and is written `0600`. Back it up with the data
   directory; `epistle backup` includes it.
 
@@ -161,14 +168,14 @@ enabled = true
 |---|---|---|---|
 | `clamd_socket` | path | unset | Unix socket for clamd, for example `/run/clamav/clamd.sock` on a shared volume. Setting it enables scanning of unauthenticated inbound mail, and of what local accounts submit (see `scan_authenticated`). Cannot be combined with the top-level `scanner_hook_url`: only one scanner per server. |
 | `clamd_on_found` | `quarantine` or `reject` | `quarantine` | Quarantine a detected message in the Rejects mailbox, or reject it during SMTP delivery. Other values are invalid. |
-| `clamd_on_error` | `accept` or `defer` | `accept` | What a scan clamd could not run does. `accept` lets the message through unscanned; `defer` answers `451 4.7.1 content scan unavailable, try again later`, inbound and on submission, so the sender retries and nothing passes unscanned. A message clamd can never take (see `clamd_max_bytes`) is refused for good with `552 5.3.4`, not retried. `epistle init` writes `defer` into a new configuration with clamd; an existing configuration without the key keeps `accept`. |
-| `clamd_timeout_secs` | integer | `30` | Deadline in seconds for the entire connection, write, and reply exchange. |
-| `clamd_max_bytes` | integer | `26279936` (25 MiB + 64 KiB) | Messages above this size are not sent to clamd. With `clamd_on_error = "accept"` they are accepted unscanned; with `defer` they are refused with `552 5.3.4 message too large for the content scan`. The size counts the trace and authentication headers the server adds, so `defer` requires at least `max_message_size` + 64 KiB (the configuration is refused otherwise). A message exactly at the limit is scanned. |
+| `clamd_on_error` | `accept` or `defer` | `accept` | What a scan clamd could not run does. `accept` lets the message through unscanned; `defer` answers `451 4.7.1 content scan unavailable, try again later`, inbound and on submission, so the sender retries and nothing passes unscanned. A message clamd can never take (see `clamd_max_bytes`) is refused for good with `552 5.3.4`, not retried. A submission that gets no turn at the scanner in time is answered `451` whatever this is set to, and is never sent unscanned. `epistle init` writes `defer` into a new configuration with clamd; an existing configuration without the key keeps `accept`. |
+| `clamd_timeout_secs` | integer | `30` | Deadline in seconds for the entire connection, write, and reply exchange. A submission waiting for the scanner can wait up to about twice this, plus a few seconds: one deadline for its turn and one for the answer. Zero fails the load while `clamd_socket` is set. |
+| `clamd_max_bytes` | integer | `26279936` (25 MiB + 64 KiB) | Messages above this size are not sent to clamd. With `clamd_on_error = "accept"` they are accepted unscanned; with `defer` they are refused with `552 5.3.4 message too large for the content scan`. The size counts the trace and authentication headers the server adds, so `defer` requires at least `max_message_size` + 64 KiB (the configuration is refused otherwise). A message exactly at the limit is scanned. While `clamd_socket` is set, a value below 64 KiB (65536) fails the load, zero included: that is the room the server needs for its own headers. |
 | `scan_authenticated` | boolean | `true` | Also scan what this server's own accounts send: SMTP submission after AUTH, `/api/v1/send` and JMAP `EmailSubmission/set`, to local and remote recipients alike. A detection is always refused, whatever `clamd_on_found` says. Only the antivirus runs on that mail, never the Bayesian filter, reputation, DNSBL or greylisting. On the antivirus it has an effect only with `clamd_socket` set; the attachment policy applies to the submissions it covers with or without clamd. |
 | `bayes_junk_at` | float in `[0.0, 1.0]` | `0.95` | Score at or above which an unauthenticated message is delivered to the recipient's Junk mailbox with `X-Spam-Status: Yes` and the score in `X-Spam-Score`. Authenticated mail is never scored this way. A corpus below `MIN_TRUSTED_MESSAGES` (200) ham AND spam does not decide anything: a threshold acts only on a trained corpus: the account's own, or the shared one for an account with too little of its own, an alias or a list. |
 | `bayes_reject_at` | float in `[0.0, 1.0]` | unset | Score at or above which an unauthenticated message is refused during DATA with `550 5.7.1 message rejected as spam`. Absent disables the rejection path (default). When set, must be at least `bayes_junk_at` so the rejected band is a subset of the junked one. |
 
-| `scanner_hook_on_error` | `accept` or `defer` | `accept` | What a call to `scanner_hook_url` that fails does: the connection breaks, the deadline passes, the answer is over 64 KiB or it is not a JSON verdict. `accept` lets the message through unscanned (what the hook always did); `defer` answers `451 4.7.1 content scan unavailable, try again later`, so nothing passes unscanned while the scanner is down. A verdict the hook does not know (`"action": "maybe"`) is an answer, not an error, and accepts. |
+| `scanner_hook_on_error` | `accept` or `defer` | `accept` | What a call to `scanner_hook_url` that fails does: the connection breaks, the deadline passes, the answer is over 64 KiB, it is a redirect (never followed) or it is not a JSON verdict. `accept` lets the message through unscanned (what the hook always did); `defer` answers `451 4.7.1 content scan unavailable, try again later`, so nothing passes unscanned while the scanner is down. A verdict the hook does not know (`"action": "maybe"`) is an answer, not an error, and accepts. |
 | `scanner_hook_timeout_secs` | integer | `30` | Deadline of one call to `scanner_hook_url`, from 1 to 120; the sender's connection waits it out. Outside the range the file is refused. |
 | `greylist_mask_v4` | integer | `32` | Leading bits of an IPv4 client address that greylisting tells apart, from 24 to 32. `24` makes the hosts of one /24 share a triplet, so a sender whose retry leaves from another of its outgoing servers is recognised. Below 24 the file is refused: a wider group lets a neighbour's retry release a stranger's message. The default keeps every stored triplet valid. |
 | `greylist_mask_v6` | integer | `128` | The same for IPv6, from 48 to 128. `64` treats a subscriber network as one client. |
@@ -418,7 +425,7 @@ Outbound DKIM signing. Ed25519 is primary; an RSA selector is also required from
 
 Key rotation is **automatic and always on** when a `[dns]` provider is configured: the server rotates the signing key every **90 days** and keeps the previous selector's TXT published for a **14-day overlap** so in-flight mail still verifies. A new key starts signing only after the system resolver shows its TXT record, with that key, for every signing domain; the server checks for about an hour, and if the record never shows it withdraws the new selector, keeps signing with the current key, and reports it in `epistle dkim show`, the log and the `dkim_rotation_failed` webhook event. The interval is a property of the server, not a per-deployment preference, and is fixed in code (aligned with the 90-day TLS certificate cycle). When `[dns]` is absent, rotation cannot publish the new selector's TXT and is therefore inactive; a notice is logged once at startup.
 
-With the certificates container on (`epistle stack certs enable`, see [splitting `mail` into containers](operations/container-split.md)), the rotation keeps running: the keys stay in `mail` and the records are written by the container that holds the DNS credential, through the hand-off directory `<data_dir>/dns-handoff` the two containers share. `mail` asks for a record to be published or withdrawn, `certs` performs it and answers whether it happened, and a request that is not answered within a minute is taken back: the rotation withdraws what it published, the key in service keeps signing, and the next tick finishes the rotation when the other container answers. The other container refuses anything that is not a DKIM key record of a domain this installation serves, so the request cannot be used to rewrite the zone.
+With the certificates container on (`epistle stack certs enable`, see [splitting `mail` into containers](operations/container-split.md)), the rotation keeps running: the keys stay in `mail` and the records are written by the container that holds the DNS credential, through the hand-off directory `<data_dir>/dns-handoff` the two containers share. `mail` asks for a record to be published or withdrawn, `certs` performs it and answers whether it happened, and a request that is not answered within a minute is taken back: the rotation withdraws what it published, the key in service keeps signing, and the next tick finishes the rotation when the other container answers. The other container refuses anything that is not a DKIM key record of a domain this installation serves, so the request cannot be used to rewrite the zone. The other container takes the names of the hosted domains from the configuration it starts with, not these selectors: the selectors set under `[dkim]` and `[[dkim.domain]]` are not carried to it, and a request for one of them is refused there, while the selectors of the rotation are accepted.
 
 A rotation survives a crash or a kill at any step. It is written to `<data_dir>/dkim-rotation.json` as `pending` before its key exists, and the next tick (or start) either finishes it, reusing the key already written, or withdraws its TXT records and key file; the current key signs until the new one is committed. A rotation that never put a key in service leaves no state file behind: a `dkim-rotation.json` that names no key is read as an absent state, not as a corrupt one, and the configured key keeps signing. `epistle dkim show` lists a rotation in progress. Every save of the state is synced to disk and keeps the state it replaces as `dkim-rotation.json.bak`. If the state cannot be read, the server signs with the key the `.bak` names (its TXT is still published), logs a warning, `epistle status` reports it, and rotation stays stopped until the file is restored, for example by copying the `.bak` over it. Key files and TXT records that no rotation names, left by crashes in older releases, are logged when the rotation task starts and removed only through `epistle dkim cleanup`.
 
@@ -828,7 +835,8 @@ and `.jmap_lock`); it is trimmed to its newer half past 1 MiB.
   instead of trusting positions the restore rewound. The header names the
   journal's generation with a UUID; a state carries it, so a state from
   another generation or another account is refused. A journal started with a
-  numeric generation keeps it, and the states clients hold stay valid.
+  numeric generation keeps it, and the `Mailbox` states clients hold stay
+  valid; `Email` and `Thread` states from before [threads](#threads) do not.
 - Push over an event source (RFC 8620 §7.3) is served at
   `/jmap/eventsource?types=..&closeafter=..&ping=..`. It reads the same
   journal once a second for every account the key reaches, sends a
@@ -837,6 +845,51 @@ and `.jmap_lock`); it is trimmed to its newer half past 1 MiB.
   are sent; a reconnecting client catches up with `/changes`. One
   credential holds at most 4 streams open at once; the next answers 429
   with the JMAP `limit` error.
+
+### Threads
+
+A message is given its thread when it is stored, and keeps it: a later
+message never moves it, and one that links two threads does not merge them.
+A message joins the thread of the first message it references (`References`,
+or `In-Reply-To` without it) that the account holds with the same base
+subject, or a thread that already referenced the same ids under that subject,
+which covers a parent that arrives after its replies. Otherwise it starts a
+thread named by its own id. A copy or a move of a message (IMAP `COPY` and
+`MOVE`, a JMAP change of mailbox or `Email/copy` inside the account) and a
+restore from the archive stay in the thread of the source.
+
+Each account keeps its threads in `<data_dir>/accounts/<name>/`:
+
+- `.threads`: one line per message, its id and the id of its thread. It is
+  the only record of them, so keep it with the mail in backups.
+- `.thread_keys`: digests of the `Message-ID`, the references and the base
+  subject of each message, which find the thread of the next one. With
+  encryption at rest every line is sealed like the mail of the account. A
+  line that can no longer be opened, after a key was removed, is worked out
+  again from the message.
+- `.threads_pending`: copies not yet written to `.threads`.
+- `.threads_pending_taken`: the copies being written there; one is left only
+  when the server stops meanwhile, and is taken up again.
+- `.threads_lock`, `.threads_pending_lock`: the locks of the two.
+
+SMTP delivery, IMAP and command line imports store a message even when its
+thread cannot be saved (the lock stays busy for a quarter of a second, or the
+disk refuses the write); the warning is logged once per mailbox, and the thread is
+saved by the next JMAP read. JMAP never answers with a thread that is not
+saved. `Email/set` create and `Email/copy` store nothing in that case. A
+message that cannot be read or decrypted gets a thread of its own, saved
+like any other, so load every key before the server starts.
+
+Mail stored before threads were saved gets them when the server starts with
+an API listener, in the background and parents before replies, or at the
+first JMAP read that needs them. The `threadId` of an older reply changes
+with that upgrade, once, so `Email` and `Thread` states issued before answer
+`cannotCalculateChanges` and a client fetches again.
+
+One JMAP call gives a thread to at most 500 of the messages that lack one, the
+emails it names among them. While an account has more than that and the pass
+at start has not reached them, `Thread/get`, the thread counts of a mailbox and
+`collapseThreads` answer from the threads saved so far.
 
 ### `/scim/v2` (SCIM 2.0 provisioning)
 Mounted under `/scim/v2` when the management API listener is enabled.
@@ -1118,7 +1171,10 @@ inherit the previous user's training.
 
 With the queue policy set to discard, the submissions undo send is
 holding for the account are taken back too, so none is delivered after
-the account is gone, and they are counted among the discarded. With
+the account is gone, and they are counted among the discarded. Mail the
+account submits while the removal runs is discarded too. If that last walk
+fails, the account is removed all the same, the entries it did not reach stay
+queued under the name, and the server logs a warning. With
 drain they stay and are counted among those left. A submission already
 claimed for release is past recall and is counted as left.
 
@@ -1137,12 +1193,15 @@ Automatic TLS certificates for the mail protocols (not the panel's web TLS).
 - `tls-alpn-01` (RFC 8737): the CA opens TLS to port 443 with the `acme-tls/1` ALPN. Requires a listener that terminates TLS on port 443 (`submissions`, `imaps` or `pop3s` with `port = 443`); the start is refused otherwise. While an order is pending that listener answers `acme-tls/1` with the challenge certificate; ordinary handshakes keep the normal certificate. TLS listeners then negotiate ALPN and offer `acme-tls/1`, `imap`, `pop3`, `managesieve` and `smtp`, so a client that offers only some other ALPN identifier is refused.
 - `dns-01`: the server publishes `_acme-challenge.<domain>` TXT through the `[dns]` provider, waits until every authoritative server of the zone returns it (up to 5 minutes, then the attempt fails with a message naming the record), asks the CA to validate, and removes the record afterwards whether the order succeeded or not. Requires a `[dns]` provider other than `manual`; the start is refused otherwise. Each record is written to `<data_dir>/acme/dns01-pending.json` before it is published and leaves that file once the provider removed it. On SIGTERM the server removes the records still published while connections drain, within the same deadline; a record it could not remove (killed, crashed, or past the deadline) is removed at the next start, from the zone the file names. A publish whose entry cannot be written to that file is not attempted.
 - The certificate the authority issues is written to `<data_dir>/acme/cert.pem` and its key to `<data_dir>/acme/key.pem`; the running server reloads it in memory and the next start presents it in place of the `[tls]` pair. Nothing else lives at that path. A certificate nobody vouches for (one that is its own issuer, such as the bootstrap an older `init` wrote there) is replaced on the next boot, however far its expiry is: no authority issues such a certificate, so the renewal loop asks for the real one instead of waiting for an expiry that never comes.
-- A server whose ACME pair cannot be used still comes up with the bootstrap pair `init` wrote in `<data_dir>/keys/` until the authority answers. A missing or unreadable certificate, a missing or invalid key, or a key that does not match the certificate makes issuance due without waiting for `renew_before_days`; a usable issued pair keeps its expiry-based renewal window.
+- A server whose ACME pair cannot be used first presents the pair the renewal kept before the one in place (`<data_dir>/acme/prev/cert.pem` and `key.pem`), when that pair is a certificate an authority issued and has not expired. Otherwise it still comes up with the bootstrap pair `init` wrote in `<data_dir>/keys/` until the authority answers. A missing or unreadable certificate, a missing or invalid key, or a key that does not match the certificate makes issuance due without waiting for `renew_before_days`; a usable issued pair keeps its expiry-based renewal window.
 - A CA that refuses a request is reported with the reason it gave: the type and the detail of its problem document (RFC 8555 §6.7), such as `urn:ietf:params:acme:error:unauthorized` and the TXT record it did not find. An answer that is not a problem document (a proxy in front of the CA) is reported with its status and the first bytes of its body. A registration that created no account fails there, instead of going on with no account.
 - The URLs the authority names are checked before the client uses them: they must be `https` (plain `http` is admitted only when `directory_url` is plain `http` too, as in a local test CA), they may not point at the loopback interface, a private network or the cloud metadata address unless `directory_url` already names an address of that kind, and a redirect is never followed.
 
 ### `[arc]`
 ARC sealing of inbound mail (RFC 8617), so authentication survives forwarders.
+A seal says `cv=fail` only for a chain that is known to be broken. When a DNS
+lookup needed to check the chain fails temporarily, the message is delivered
+without a seal of this server, so the chain is never closed on a guess.
 
 | Key | Meaning |
 |---|---|
@@ -1274,7 +1333,7 @@ no epistle scope and are judged by their identity.
 | `allow_unverified_email` | Accept a token whose `email` claim has no `email_verified` claim at all. Default `false`: the address in a token names the mailbox only when the identity provider says it verified it (`true`, or the string `"true"`), and a token that says `false` is refused either way. The `sub` claim of an external provider is never read as an identity, and the address must be the exact address of an account: a catch-all, a masked address or a sub-address does not match. Set this only for a provider that does not emit `email_verified` but confirms every address it issues tokens for. A refused token is logged with its reason (`bearer token refused: ...`), never with a value from the token. |
 | `idp_enforces_second_factor` | Declare that the identity provider enforces a second factor itself before it issues a token. Default `false`: a bearer token cannot carry a TOTP code, so an account that has a TOTP secret cannot sign in with OAUTHBEARER or XOAUTH2 (the same refusal SCRAM gets; the log says so), and its owner uses a password plus code instead. When `true`, a valid token stands for the second factor as well, for every account. It has no effect with `signing_key`: tokens of the built-in authorization server are matched by `sub` and always count as having passed the second factor, because the server asks for the code when it issues them. `epistle config-check`, `epistle status` and the startup log warn when an external provider is configured, accounts have a TOTP secret and this is `false`; `status` and the log also carry a plain line about `email_verified` for an external provider, which is not a warning. |
 | `access_token_ttl_secs` | Lifetime of an access token the built-in authorization server issues (needs `signing_key` or `signing_key_file`; the loader refuses it otherwise). Default `3600`. Floor and ceiling the loader enforces: `60` to `86400`. A token is only checked against the revocation list and its account, never renewed, so a long lifetime is how long a revoked grant keeps working elsewhere; lowering the value later also refuses the tokens issued under the old one that outlive the new one. |
-| `refresh_token_ttl_secs` | Turns on refresh tokens (RFC 6749 section 6) and sets their lifetime, for example `2592000` for 30 days (needs `signing_key` or `signing_key_file`). Default unset: no refresh token is issued and `grant_type=refresh_token` answers `unsupported_grant_type`, as before. Floor and ceiling: `3600` to `31536000`, and not shorter than `access_token_ttl_secs`. With it set, every grant also returns a `refresh_token`, and each use of one returns a new one and retires the old one (rotation); the new one lives the full lifetime again, so an idle client stays signed in for that long. The scope of a refresh can be narrowed, never widened. A retired token that comes back means two parties hold it: the whole family of tokens that came from that grant is deleted and both are signed out. A family also ends when the account is disabled, removed or locked, when its password is changed or reset (any path: API, CLI, SCIM, `epistle rotate`), when its second factor is set, replaced or removed, and when `POST /oauth/revoke` receives one of its tokens. This is told by a digest of the credentials the account holds, kept with each family: the password hash (and for dynamic accounts the second-factor secret) of the accounts file or the SQL directory, and the password hash of accounts in the configuration file. An account that gives no such marker, such as one of the LDAP directory (its password lives outside epistle) or a receive-only one, is issued the access token alone and never a refresh token, and a refresh token is refused for it, because a password change could not be seen. Only a hash of each token is stored, in `oauth_refresh.json` under `data_dir`; an account keeps at most 50 families, the one that expires first making room for a new one. |
+| `refresh_token_ttl_secs` | Turns on refresh tokens (RFC 6749 section 6) and sets their lifetime, for example `2592000` for 30 days (needs `signing_key` or `signing_key_file`). Default unset: no refresh token is issued and `grant_type=refresh_token` answers `unsupported_grant_type`, as before. Floor and ceiling: `3600` to `31536000`, and not shorter than `access_token_ttl_secs`. With it set, every grant also returns a `refresh_token`, and each use of one returns a new one and retires the old one (rotation); the new one lives the full lifetime again, so an idle client stays signed in for that long. The scope of a refresh can be narrowed, never widened. A retired token that comes back means two parties hold it: the whole family of tokens that came from that grant is deleted and both are signed out of the refresh side. The access tokens that family gave that have not expired yet are revoked with it, at once. A family also ends when the account is disabled, removed or locked, when its password is changed or reset (any path: API, CLI, SCIM, `epistle rotate`), when its second factor is set, replaced or removed, and when `POST /oauth/revoke` receives one of its tokens; each of these ends its access tokens too. A family holds at most 64 live access tokens: a refresh that would make a 65th is refused with `invalid_grant`, so none is left out of the revocation. The access tokens given before this version are not among those, and stay valid until they expire. Only the cap on families below ends a family and leaves its access tokens valid until they expire. This is told by a digest of the credentials the account holds, kept with each family: the password hash (and for dynamic accounts the second-factor secret) of the accounts file or the SQL directory, and the password hash of accounts in the configuration file. An account that gives no such marker, such as one of the LDAP directory (its password lives outside epistle) or a receive-only one, is issued the access token alone and never a refresh token, and a refresh token is refused for it, because a password change could not be seen. Only a hash of each token is stored, in `oauth_refresh.json` under `data_dir`; an account keeps at most 50 families, the one that expires first making room for a new one. |
 
 ### `[webhook]`
 Outbound event notifications. The URL must be `https://` (or a loopback `http://`).
@@ -1313,7 +1372,7 @@ the local error when no server answered; `remote` is the server that answered
 `policy_rejected`, `too_big`, `other`:
 
 ```json
-{"event":"delivery_failed","recipient":"carol@example.net","reason":"550 5.1.1 no such user","class":"invalid_address","remote":"mx.example.net"}
+{"event_id":"0194a5f0-7c00-7000-8000-000000000001","event":"delivery_failed","recipient":"carol@example.net","reason":"550 5.1.1 no such user","class":"invalid_address","remote":"mx.example.net"}
 ```
 
 `test` is sent only by `epistle webhook test`, once, to check reachability and
@@ -1321,7 +1380,7 @@ signature verification. It has a single fixed field, so receivers can acknowledg
 it and otherwise ignore it:
 
 ```json
-{"event":"test","message":"epistle webhook test: connectivity check, no mail activity"}
+{"event_id":"0194a5f0-7c00-7000-8000-000000000002","event":"test","message":"epistle webhook test: connectivity check, no mail activity"}
 ```
 
 #### A webhook per tenant: `[tenant.webhook]`
@@ -1386,18 +1445,25 @@ secret = "…"                       # signs only acme's events
 LLM-assisted screening for the **uncertain band** — the slice of mail where the
 local Bayesian classifier is not confident in either direction. Outside the band
 the local classifier is trusted and the LLM is not paid for; inside it, the
-server POSTs a minimal excerpt of the message (only `From`, `Subject`,
-`Reply-To`, plus a truncated body) to a chat-completions endpoint and parses
-the reply. Requires `[database]` so the Bayesian score can be computed.
+server POSTs a minimal excerpt of the message to a chat-completions endpoint and
+reads the verdict from the content of the first choice of the reply. The
+excerpt holds only `From`, `Subject` and `Reply-To`, and the text the message
+shows a reader (its text parts, decoded), cut to the body limit. Attachments,
+their file names and the messages a message encloses are not sent. Requires
+`[database]` so the Bayesian score can be computed.
 
-Fails open on any failure (transport, timeout, parse, shape): the message is
-accepted, a warning is logged, and `mail_llm_failed_total` increments. The LLM
-is never trusted to reject mail outright — its strongest action is quarantine
-to the `Rejects` mailbox.
+A transport error or a timeout is logged as a warning and counted in
+`mail_llm_failed_total`; the message is then left to what the server does
+without the model, so an LLM outage does not block mail. A reply whose envelope
+has no choice, or whose first choice does not hold the verdict JSON, is counted
+the same way and is never an acceptance. With `[subjectpass]` on, a message in
+the uncertain band whose consultation failed is challenged, as it is without the
+model. The LLM is never trusted to reject mail outright — its
+strongest action is quarantine to the `Rejects` mailbox.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `endpoint` | string | — (required) | Chat-completions URL (any OpenAI-compatible API). |
+| `endpoint` | string | — (required) | Chat-completions URL (any OpenAI-compatible API). A redirect is not followed: a `3xx` answer is a failed call. |
 | `api_key_env` | string | — (required) | Name of the env var that carries the API key; the server reads it at start and refuses to start if unset. |
 | `model` | string | — (required) | Model identifier sent in every request body. |
 | `uncertain_low` | float | `0.35` | Inclusive lower bound of the uncertain band. Scores below this skip the LLM. |
@@ -1437,11 +1503,21 @@ mail lands in the band, so the operator opts in. Requires `[database]`
 (without a Bayesian score there is no band to challenge). The key is held
 under `data_dir/subjectpass.key` (`0600` on disk, generated on first use);
 a token issued yesterday still verifies today, so a sender who resends past
-midnight still passes.
+midnight still passes. Only the first 4 KiB of the `Subject:` is read, and
+only the first 8 occurrences of `EP-` in it are checked, so a token has to
+sit within that part of the subject.
+
+Without `[antispam_llm]`, SubjectPass challenges only the band between
+`uncertain_low` and `uncertain_high`, and only while the corpus that scored
+the message is trained (the sender's own corpus when it is trained, the shared
+one otherwise). An untrained corpus scores every message alike, so it never
+drives a challenge. With `[antispam_llm]` configured, the LLM band decides.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `enabled` | bool | `false` | Whether to issue and verify SubjectPass tokens on the uncertain band. |
+| `uncertain_low` | float | `0.35` | Inclusive lower bound of the band challenged without an LLM. Must be below `uncertain_high`. |
+| `uncertain_high` | float | `0.65` | Inclusive upper bound of the band challenged without an LLM. |
 
 Example:
 
@@ -1458,10 +1534,11 @@ The challenge text the sender sees:
 ### `[[alerts]]`
 Metric alerts. Each block is one rule; an empty list (the default) disables
 the engine entirely. Every `window_secs` the engine reads the chosen counter,
-compares the per-window delta against `op threshold`, and on a fire either
-posts a webhook event (when `webhook = true` and `[webhook]` is configured)
-or queues an email through the outbound spool (one copy per address in
-`email`). The reverse-path of an alert email is
+compares the per-window delta against `op threshold`, and on a fire posts a
+webhook event (when `webhook = true` and `[webhook]` is configured) and queues
+an email through the outbound spool (one copy per address in `email`). The two
+channels are independent: a webhook that is not active does not stop the email.
+The reverse-path of an alert email is
 `epistle-alerts@<hostname>`, so a DSN from a stuck MX comes back to the
 server.
 
@@ -1642,6 +1719,10 @@ DMARC. It also keeps the per-IP connection cap off the peer, as before.
 
 A message that fails DMARC is refused when the domain publishes `p=reject`,
 and accepted and filed in the Junk folder when it publishes `p=quarantine`.
+When the From names several domains, the policy of each is applied and the
+strictest one among those that fail counts. A From whose domain cannot be read
+(more than ten domains included) gets `dmarc=permerror` and is filed in Junk,
+never refused.
 Outside the published `pct` sample, the next lower policy applies: reject
 becomes quarantine, and quarantine becomes none (RFC 7489 section 6.6.4).
 Quarantined mail is filed where the spam filter files its own: in `Junk`, in
@@ -1701,6 +1782,10 @@ customer's domain; the script of the account cannot change it.
   `hosted-only` only a sender in a hosted domain is answered, and each reply
   is one unit. The reply markers are still written, so the same sender is
   not answered again during the reply period.
+- A Sieve `reject` is reported to its sender under the same policy and limits,
+  and only when that sender is verified: SPF or DKIM passed for it, or it
+  logged in. For any other sender nothing is sent, and the message is kept
+  in `Junk` with a line in the log.
 - The limits are counted in memory, one count per process, and start over
   with it.
 - These stay fixed whatever the settings: a bounce (null sender) is never
@@ -1908,6 +1993,26 @@ Drop OS privileges after binding ports (run the daemon unprivileged).
 | `user` | Unprivileged user to switch to (must exist). |
 | `group` | Optional; defaults to the user's primary group. |
 
+At start the server hands `user` the files and folders of its own that an
+earlier run left to root under `data_dir`, so nothing needs doing for those.
+
+It does not hand over mail. If mail under `data_dir` belongs to another user,
+for instance after running without `[privileges]` or restoring a copy as root,
+the start stops instead of running unable to read it, and changes nothing. Stop
+the service, run this with the configured user, group and folder, and start
+again:
+
+```sh
+chown -R user:group <data_dir>
+```
+
+`data_dir` may be a link that you made; the start also stops if the service user
+could change that link. Links inside `data_dir` are not followed: each one is
+logged and left as it is. A `spool` moved to another disk by a link does not
+start: mount that disk on `<data_dir>/spool` instead, and give it to the service
+user (`chown -R user:group <data_dir>/spool`). A new mount belongs to root, and
+the start stops until you do.
+
 ### `[storage]`
 Optional at-rest encryption of stored message files and retention of expunged
 messages. Defaults to off for encryption (relying on full-disk encryption) and
@@ -1925,7 +2030,7 @@ guide's "Data at rest".
 | `encryption_key_file` | Path to a file holding the base64 32-byte key (ideally outside `data_dir`); takes precedence over `encryption_key_env`. |
 | `tenant_keys` | Seal each account's new mail and JMAP blobs with the key of its `[[tenant]]` when every address of the account is in that one tenant and the tenant has an `encryption_key_file` (default `false`). Needs `encrypt_at_rest = true` and filesystem blobs. Rejected with `backend = "s3"` until a backend-aware migration exists. Mail already stored keeps its key until `epistle storage tenant-keys migrate`. See the security guide's "Keys per tenant". |
 | `retired_key_files` | Previous server keys, each a `0600` file, kept only to read what they sealed while `epistle storage tenant-keys migrate` moves it under the current key. Nothing is written with them, and one equal to the current key is refused. |
-| `deleted_retention_days` | Days to keep expunged messages in `<account>/.archive/` before the hourly sweeper removes them (default `0`). Setting this to a positive value moves expunged messages into the archive instead of deleting them; restore with `epistle archive restore` or `POST /api/v1/accounts/{name}/archive/{id}/restore`. Archived messages count toward the account's quota. The purge runs only on a clock the server's time reference believes. |
+| `deleted_retention_days` | Days to keep expunged messages in `<account>/.archive/` before the hourly sweeper removes them (default `0`). Setting this to a positive value moves expunged messages into the archive instead of deleting them; restore with `epistle archive restore` or `POST /api/v1/accounts/{name}/archive/{id}/restore`. Archived messages count toward the account's quota, so under retention a POP3 `DELE` or a JMAP `Email/set` destroy frees its quota only when the purge removes the archived copy; a POP3 `DELE` keeps the mail for the window, as an IMAP EXPUNGE does. A message that a MOVE, a JMAP move or a REPLACE (RFC 8508) takes away is not archived, even when a REPLACE brings other bytes: the copy in the target, or the replacement, holds the mail. A version before this one archived the source of a MOVE and of a REPLACE, and left `<id>.modseq` files in `new/` after an expunge. Those archived copies stay in `.archive/` and count toward the quota until the purge, and `epistle archive restore` returns a second copy of mail still in its target; the stray `.modseq` files are not removed. The purge runs only on a clock the server's time reference believes. |
 | `delivery_log_days` | Days to keep one line of per-recipient delivery state under `<data_dir>/deliverylog/YYYY-MM-DD.jsonl` (default `30`; `0` turns the log off). The log is metadata only; the hourly sweep removes files older than this window. Records cover delivered, deferred (one per recipient per message for each distinct reply, at most eight: a retry deferred for the same reason as the one before adds no record), failed, suppressed and canceled outcomes, each with the number of the attempt it came from, never the subject or body, and never a message body. Read with `epistle delivery list` or `GET /api/v1/deliveries`. |
 | _DMARC / TLS-RPT report retention_ | The constant `reports::RETENTION_DAYS` (90 days) controls how long ingested reports live under `data_dir/reports/{dmarc,tlsrpt}/YYYYMMDD/` before the hourly sweeper removes them. The retention ceiling is hard-coded: `epistle reports --days N` cannot read past it. The same sweep covers `data_dir/reports/tlsrpt-outbound/`, the TLS sessions of our own deliveries kept for the TLS-RPT reports we send (see `[queue] tlsrpt_reports`); a day there is normally deleted once its reports went out. |
 
@@ -2065,7 +2170,7 @@ available. See [Keys per tenant](security.md#keys-per-tenant).
 |---|---|
 | `backend` | Either `"fs"` (default; same as omitting the section) or `"s3"`. |
 | `endpoint` | S3 endpoint URL (`https://s3.us-east-1.amazonaws.com`, or a compatible service like MinIO at `http://minio.local:9000`). Required when `backend = "s3"`. |
-| `bucket` | Bucket name. Object keys are the raw blob id (`<uuid>` for the payload and `<uuid>.type` / `<uuid>.owner` for the sidecars). |
+| `bucket` | Bucket name. Object keys are the raw blob id (`<uuid>` for the payload and `<uuid>.type` / `<uuid>.owner` for the sidecars). The bucket is named in the request path, and the `Host` is the endpoint's. An object an older release stored under a key that starts with the bucket name is still read and deleted. Because of it, a read that finds nothing under the current key, and each delete, sends one more request for the older key, also on a bucket that holds no such object. |
 | `region` | AWS region used for SigV4 signing (e.g. `us-east-1`). Setting it wrong returns `SignatureDoesNotMatch` from the server. |
 | `access_key_id` | Public access key id. Not a secret, so it lives in the config file. |
 | `secret_access_key_env` | Name of an env var holding the secret access key. The secret never appears in the config file. |
@@ -2089,12 +2194,38 @@ SDK dependency; the AWS SDK tree would be heavier than the four HTTP
 calls). A bucket that returns 401 or 403 surfaces as
 `BlobError::Auth`, never as "object not found", so an operator chasing
 wrong credentials is not led to chase a phantom missing blob. When
-`backend = "s3"` is set, nothing new is written to the local filesystem, but
-the reclaim sweep (`reclaim_blobs`) and the `/api/v1/accounts/{name}/quota`
-path still walk the local blob tree, so blobs left on disk from before the
-switch keep counting against the quota. The quota itself is enforced by the
-configured per-account limit, and the operator manages bucket lifecycle on
-the S3 side.
+`backend = "s3"` is set, no blob is written to the local filesystem. Blobs left
+on disk from before the switch keep counting against the quota.
+
+#### Quota and expiry with S3
+
+The quota of an account, and the storage cap of a tenant, count what the account
+holds in the bucket from a ledger kept at
+`<data_dir>/blobs/accounts/<account>/remote-usage.json`. Only accounts with such
+a limit have one, and with no limit the bucket is never listed: the ledger of an
+account whose limit was lifted is removed. A stored blob is added to the ledger. The listing of the account's prefix sets it again: at the
+start of the server, once a day after it, at the first upload of an account that
+has none, and on `epistle verify`, which lists the accounts that have one.
+
+- While the first listing of an account has not ended, its upload waits up to
+  five seconds and is then answered `503` (`serverUnavailable`); the listing goes
+  on. A JMAP `Email/set` or `Email/copy` create of an account with a quota waits
+  the same way and then answers `serverUnavailable` for each message.
+- A listing that fails leaves the ledger as it was. After a failed first listing,
+  requests are refused for five minutes without starting another; the hourly
+  pass of the server tries it too.
+- A write to the bucket goes on when the client disconnects, and is counted. When
+  a write fails, the server removes what may have reached the bucket. If that
+  removal fails too, the bytes stay counted, for the account and for its tenant,
+  until the next listing: up to a day.
+- The daily listing also deletes the blobs written more than 24 hours earlier,
+  with their sidecars, as the sweep of the local folders does. A blob therefore
+  lives between 24 and 48 hours. An account with no limit is not listed, and its
+  blobs are left to the lifecycle rules of the bucket.
+- The listing covers the partition of the account (and the key an older release
+  stored it under). Objects in the shared pool at the root of the bucket are not
+  counted and do not expire.
+- The credentials need `s3:ListBucket` as well as the object verbs.
 
 ### `[otel]`
 Ignored. epistle exported traces over OTLP/HTTP through this section up to 0.18.1, and no longer does. A configuration that still has the section loads, and `serve` warns that it does nothing; remove the section to silence the warning.
@@ -2597,7 +2728,7 @@ extra_txt = [{ name = "example.org", value = "google-site-verification=..." }]  
 | `skip` | `[]` | The named groups of records automatic mode must not publish. An unknown name is refused when the file is read, and the error names the groups that exist. |
 | `dane` | `false` | Whether the DANE TLSA record may be published. Turn it on for a zone that is signed with DNSSEC; while it is off the record is left out of the wanted set and the certificate refresh publishes none. |
 | `senders` | `[]` | Names that send mail besides the hosted domains. `epistle dns lockdown` leaves each of them its own SPF and gives every other name under a hosted domain, at any depth, a null SPF and a null MX (except a name with an SPF or MX of its own, a CNAME or a delegation). Each entry is an ASCII DNS name, once, at or under a hosted domain; only the exact name is a sender, not the names under it. |
-| `null_records` | `false` | Keep the null SPF and null MX that `epistle dns lockdown` publishes true in automatic mode. Each run covers a name added to the zone since, at any depth, and withdraws the records epistle published at a name that became a sender, got an SPF or MX of its own or was delegated; a record somebody else wrote is never touched. They go into the ledger like the other records. The DMARC policy ramp stays a command you run. |
+| `null_records` | `false` | Keep the null SPF and null MX that `epistle dns lockdown` publishes true in automatic mode. Each run covers a name added to the zone since, at any depth, and withdraws the records epistle published at a name that became a sender, got an SPF or MX of its own or was delegated; a null record at a name that got an SPF or MX of its own is withdrawn by its value, and where the provider cannot remove one value the warning names the value to delete by hand. A record somebody else wrote is never touched. They go into the ledger like the other records. The DMARC policy ramp stays a command you run. |
 | `extra_txt` | `[]` | TXT records you supply: a domain verification token (the one Google Postmaster Tools asks for) or any other TXT epistle does not derive from the configuration. Each entry is `{ name = "...", value = "..." }`, a DNS name at or under a hosted domain and a value that is not empty; a name outside the hosted domains, an empty value, or a value that starts with the version tag of a record epistle publishes itself (`v=spf1`, `v=DMARC1`, `v=DKIM1`, `v=STSv1`, `v=TLSRPTv1`) is refused when the file is read. A value longer than 255 bytes is split into TXT strings the way the derived records are. The records are wanted like the ones epistle derives: `epistle dns-records` prints them, `epistle dns publish` writes them, and they stay published while they are in the list. |
 
 `skip` names a group of records, not a DNS type: `autoconfig` is a CNAME and
@@ -2715,7 +2846,7 @@ A multi-target alias: one address that delivers to several local accounts. These
 | `list_id` | Treat the alias as a **mailing list**: delivered copies gain `List-Id` (this value), `List-Post`, and `List-Unsubscribe` headers (RFC 2369/2919). Absent means a plain alias. The value is written between angle brackets as it stands, so it has to be an identifier those brackets can carry: a dot-atom of non-empty `atext` atoms joined by single dots, as in `team.example.org`. Anything else is refused at load, brackets and whitespace included; RFC 2919 puts a description outside the brackets (`Team List <team.example.org>`) and this server does not compose one |
 
 ### Masked email addresses
-Per-account disposable aliases, surfaced under `/api/v1/accounts/{name}/masked`. The server picks the random suffix (8 lowercase base32 chars from the CSPRNG); the client only supplies a human-readable label. The local part of every mask is `<label-slug>.<random>`; its domain is the account's first address domain, falling back to the first configured domain only when the account has no address. Disabled masks reject exactly like unknown users (no leak that one existed). Creating a mask for a disabled domain returns `409 conflict`. The per-account cap is `masked_addresses_max` (default 100); going over returns `409 conflict`.
+Per-account disposable aliases, surfaced under `/api/v1/accounts/{name}/masked`. The server picks the random suffix (8 lowercase base32 chars from the CSPRNG); the client only supplies a human-readable label. The local part of every mask is `<label-slug>.<random>`, at most 64 octets: a label is at most 64 bytes, and a slug too long for the local part is cut. Its domain is the account's first address domain, falling back to the first configured domain only when the account has no address. Disabled masks reject exactly like unknown users (no leak that one existed). Creating a mask for a disabled domain returns `409 conflict`. The per-account cap is `masked_addresses_max` (default 100); going over returns `409 conflict`.
 
 ### `[[tenant]]`
 A tenant is a named group of domains with optional aggregate caps. Tenancy is what makes a resellable deployment work: each tenant gets its own per-account cap (already covered by `quota_bytes` / `domain_quotas`) plus aggregate caps the operator can promise to the tenant without having to revisit per-account limits. With no `[[tenant]]` block the server behaves exactly as it always has; the empty list is the identity.
@@ -3124,23 +3255,24 @@ Rules:
 - A domain with an entry puts its own name in the address, `SRS0.<hosted>=<hash>=<ts>=<domain>=<local>@<hostname>`, and the name is part of what is signed. The bounce selects the domain's secret by that name, then its `previous_secret`, and nothing else: another domain's secret and `srs_secret` never verify it. A domain's address retagged as another's does not verify, even under identical secrets.
 - An address in the first shape, made before a domain got its secret, verifies with `srs_secret` alone. Keep `srs_secret` for 14 days after `epistle srs split` so the bounces of mail forwarded before the split still return, then remove it. Removing it earlier drops those bounces; the sender is not told.
 - Two domains that share a secret fail to load, and so does a domain whose secret is `srs_secret` or another domain's `previous_secret`. The message names both.
+- A secret shorter than 16 characters fails the load, `srs_secret` included; an empty `srs_secret` is refused the same way.
 - While two or more hosted domains still sign with `srs_secret`, `epistle status` and `epistle config-check` warn about it.
 - An account that forwards needs `srs_secret` or an entry for each of its domains; without either the file fails to load.
 - `epistle domain add` keeps the new domain's secret in the [domain state file](#the-domain-state-file) (an entry here wins over it), an entry for a domain that is no longer hosted is ignored, and a new `epistle init` writes one per domain. An existing installation moves with `epistle srs split` (every hosted domain without an entry) and `epistle srs rotate DOMAIN`.
 - Naming the hosted domain makes the return address longer. RFC 5321 limits a local part to 64 octets, and a receiver that enforces it refuses a longer sender, as it would refuse a long SRS address without the name.
 
 ### `[[transport]]`
-Outbound routing rules. Each rule matches by sender `account` (the envelope sender's local part) **or** recipient `domain`; a rule with neither is the catch-all. The most specific match wins (account > domain > catch-all). With no rule, mail is delivered directly via MX. Empty `[[transport]]` keeps that default.
+Outbound routing rules. Each rule matches by sender `account` (the envelope sender's local part) **or** recipient `domain`, never both (the configuration is refused otherwise); a rule with neither is the catch-all. The most specific match wins (account > domain > catch-all). With no rule, mail is delivered directly via MX. Empty `[[transport]]` keeps that default.
 
 | Key | Meaning |
 |---|---|
 | `account` | Match mail from this local sender account. |
 | `domain` | Match mail to this recipient domain. |
 | `kind` | `direct` (MX, the default), `relay` (smarthost), or `fail` (refuse). |
-| `host`, `port` | Smarthost address (required for `relay`). |
-| `starttls` | Upgrade to TLS before AUTH/mail on a relay. Required when AUTH is set. |
-| `username`, `password` | SMTP AUTH for the relay (submission). Sent only over TLS — never in plaintext (fail closed). |
-| `socks_proxy` | `host:port` of a SOCKS5 proxy to reach the smarthost through. |
+| `host`, `port` | Smarthost address (required for `relay`). Only a `relay` rule takes them: a `direct` or `fail` rule that sets them still loads, the fields are ignored, and the log and `epistle config-check` name each one. |
+| `starttls` | Upgrade to TLS before AUTH/mail on a relay. Required when AUTH is set. Only a `relay` rule takes it. |
+| `username`, `password` | SMTP AUTH for the relay (submission). Sent only over TLS — never in plaintext (fail closed). Only a `relay` rule takes them. |
+| `socks_proxy` | `host:port` of a SOCKS5 proxy to reach the smarthost through. Only a `relay` rule takes it. |
 | `enabled` | Default `true`. With `false` the rule stays in the file but is never selected: its mail goes by the next rule that matches, or direct to the recipient's MX when none does. Only a `relay` rule may be switched off; a `fail` rule is a refusal and is removed, not paused. `epistle relay disable\|enable` edits it. |
 
 ### `[queue]`
@@ -3149,8 +3281,8 @@ Outbound queue settings. Absent keeps the secure defaults.
 | Key | Meaning |
 |---|---|
 | `outbound_tls` | STARTTLS certificate authentication for a hop that is **not** otherwise mandated or DANE-protected. `strict` (the default) verifies the certificate against the public trust anchors and the MX hostname, exactly like a browser — a self-signed/expired certificate with no DANE/MTA-STS defers the message. `opportunistic` completes the handshake with any certificate (encryption without authentication): it stops passive eavesdropping but not an active man-in-the-middle, and is the historical SMTP norm. |
-| `tlsrpt_reports` | Send TLS-RPT reports (RFC 8460) about our outbound TLS, default `true`. Each direct delivery to a recipient MX records its TLS outcome (success, or the failure type: `starttls-not-supported`, `certificate-expired`, `certificate-host-mismatch`, `certificate-not-trusted`, `tlsa-invalid`, `sts-policy-invalid`, `validation-failure`) under `data_dir/reports/tlsrpt-outbound/`. Once a UTC day is over, every domain with sessions that publishes a `_smtp._tls` TXT record gets one report per `rua=`: `mailto:` as a message from `postmaster@<hostname>` with the gzip report attached, queued and DKIM-signed like other mail; `https:` as a POST with `Content-Type: application/tlsrpt+gzip` (30 s timeout, no redirects, at most 1 MiB). Domains without the record get nothing, and the day's sessions are deleted once reported. The `report-id` of each report is a fresh UUID version 7 (one per report, the same for every `rua=` of it), and the `Message-ID` of the message is `<report-id@hostname>`. Mail through a `[[transport]]` relay is not recorded. `false` records and sends nothing. |
-| `dmarc_reports` | Send DMARC aggregate reports (RFC 7489) about the mail we receive, default `true`. Every inbound message with one From domain leaves one delivery record under `data_dir/dmarc-reports/{YYYYMMDD}/{from domain}.jsonl`. Once a UTC day is over, the records of each domain that asks for reports (`rua=`) become one gzip XML report per `rua=`, queued like any other outbound mail; the report quotes the `p=`, `sp=` and `pct=` of the record that was evaluated, so the receiver sees what its own record says. The disposition of each record is what was applied: none, quarantine or reject. The `report_id` of each report is a fresh UUID version 7 (one per report, the same for every `rua=` of it), and the `Message-ID` of the message is `<report_id@hostname>`. A `rua=` on another domain only receives the report when the policy domain authorizes it (RFC 7489 section 7.1). `false` records nothing and sends nothing; a journal written before the switch was turned off stays on disk until reports are turned back on. |
+| `tlsrpt_reports` | Send TLS-RPT reports (RFC 8460) about our outbound TLS, default `true`. Each direct delivery to a recipient MX records its TLS outcome (success, or the failure type: `starttls-not-supported`, `certificate-expired`, `certificate-host-mismatch`, `certificate-not-trusted`, `tlsa-invalid`, `sts-policy-invalid`, `validation-failure`) under `data_dir/reports/tlsrpt-outbound/`. Once a UTC day is over, every domain with sessions that publishes a `_smtp._tls` TXT record gets one report per `rua=`, for at most five distinct URIs of its record, taken in the order of the record (a repeated URI counts once: its scheme and host are compared in any case, its userinfo, path and query, and the local part of a `mailto:` address, as written): `mailto:` as a message from `postmaster@<hostname>` with the gzip report attached, queued and DKIM-signed like other mail; `https:` as a POST with `Content-Type: application/tlsrpt+gzip` (30 s timeout, no redirects, at most 1 MiB). Domains without the record get nothing, and the day's sessions are deleted once reported. The `report-id` of each report is a fresh UUID version 7 (one per report, the same for every `rua=` of it), and the `Message-ID` of the message is `<report-id@hostname>`. Mail through a `[[transport]]` relay is not recorded. `false` records and sends nothing. |
+| `dmarc_reports` | Send DMARC aggregate reports (RFC 7489) about the mail we receive, default `true`. Every inbound message with one From domain leaves one delivery record under `data_dir/dmarc-reports/{YYYYMMDD}/{from domain}.jsonl`. A subdomain that publishes no record of its own is reported under the record of its organisational domain, which is the policy domain the report names. A day's file is kept for a later run, up to seven days, while a destination cannot be checked or handed off yet; the destinations already served are listed beside the file, so they are not sent the same records again, and the file is removed once every destination is served or given up. Once a UTC day is over, the records of each domain that asks for reports (`rua=`) become one gzip XML report per `rua=`, queued like any other outbound mail; the report quotes the `p=`, `sp=` and `pct=` of the record that was evaluated, so the receiver sees what its own record says. The disposition of each record is what was applied: none, quarantine or reject. `<policy_evaluated>` says whether SPF and DKIM each aligned with the From domain, so an unaligned pass reads as `fail`, and `<auth_results>` lists every DKIM signature whose `d=` domain could be read, up to ten per message, for every message the row counts. The `report_id` of each report is a fresh UUID version 7 (one per report, the same for every `rua=` of it), and the `Message-ID` of the message is `<report_id@hostname>`. A `rua=` on another domain only receives the report when the policy domain authorizes it (RFC 7489 section 7.1). `false` records nothing and sends nothing; a journal written before the switch was turned off stays on disk until reports are turned back on. |
 | `dmarc_report_from` | Address the DMARC aggregate reports come from, and the contact the report XML names. Absent uses `postmaster@<hostname>`. It must be one plain mailbox (`local@domain`, printable ASCII, no display name, quotes, spaces, commas or angle brackets) with a valid domain name: the value goes into the `From:` header, so anything else is refused when the configuration loads. The envelope sender of the queued message stays `postmaster@<hostname>`, so a report sent from another domain still leaves from the server's own domain. |
 | `concurrency` | Outbound SMTP conversations running at once, all destinations together, default `8`, between 1 and 1024. A slow or silent destination holds its own conversations and no others. Read and change it with `epistle limits show` and `epistle limits set queue-concurrency N`. |
 | `per_domain_concurrency` | Outbound conversations running at once with any one recipient domain, default `2`, between 1 and `concurrency`. The cap covers every exchanger of the domain together. `epistle limits set queue-per-domain-concurrency N`. |
@@ -3169,7 +3301,7 @@ How the queue delivers:
 - **Timeouts** (RFC 5321 section 4.5.3.2, fixed): connect 30 s per exchanger (at most two of its addresses, 15 s each), greeting 5 min, EHLO, MAIL and other commands 5 min, each RCPT 5 min, DATA 2 min, each 64 KiB block of the message 3 min, the reply to the final dot 10 min, the STARTTLS handshake 60 s, QUIT 30 s. One whole delivery attempt to a domain, every exchanger and step together, ends after 1 hour. A timeout defers the recipients to their retry schedule.
 - **Next exchanger.** A failure before the mail transaction begins (a refused or silent connection, a `4xx` or silent greeting, a failed TLS handshake) moves on to the next MX in the same attempt, at most five per attempt, still only those MTA-STS permits and with DANE checked per host. Once `MAIL` is sent, the replies are about the message and stand.
 - **Slowing down.** A `421`, any `4.7.x` reply, or a `451`/`452` about a rate or a limit makes the recipients of that conversation wait for the next step of `backoff_steps` (an attempt counted), and holds their domain and the exchanger host that answered while they wait: no conversation starts with a held domain, every other message to it waits too (no attempt counted), and no other domain served by a held exchanger connects to that host either, so many domains hosted by one provider share its hold. The spool is the only record: each such recipient keeps its next attempt at the end of the wait and counts its slow-down deferrals in a row, which pick the next step and only go back to zero with any other answer, so the backoff grows across holds that ran out and starts over only after a delivery. There is no separate hold table to fill, evict or lose: a restart reads the holds back from the spool. `epistle queue destinations` lists them and `epistle queue release-destination` makes the waiting recipients due at once. A `452 4.5.3` (too many recipients) only sends the recipients left over in another transaction at once.
-- **Local failures.** A failure on this side of the conversation, with no reply of a server to quote, carries an enhanced status code and one fixed sentence that names the cause, in the delivery log, in `reason` of the webhook events and as `Diagnostic-Code: X-epistle; <sentence>` in the report to the sender. TLS required (MTA-STS enforce, DANE, `REQUIRETLS`) and not offered is `X.7.10`; a failed handshake, a certificate that matches no TLSA record, a TLSA lookup that fails, an MTA-STS policy that allows none of the mail servers and a DNSSEC failure are `X.7.5`; an unreachable mail server is `X.4.1`; a failed MX lookup is `X.4.3`. They are always retried (an MTA-STS or DANE failure never falls back to plain delivery), so the delay notice says `4.x.y` and the failure notice sent at expiry says `5.x.y`. Fixed behaviour, no setting. The list is also in [headers.md](headers.md).
+- **Local failures.** A failure on this side of the conversation, with no reply of a server to quote, carries an enhanced status code and one fixed sentence that names the cause, in the delivery log, in `reason` of the webhook events and as `Diagnostic-Code: X-epistle; <sentence>` in the report to the sender. TLS required (MTA-STS enforce, DANE, `REQUIRETLS`) and not offered is `X.7.10`; a failed handshake, a certificate that matches no TLSA record, a TLSA lookup that fails, an MTA-STS policy that allows none of the mail servers and a DNSSEC failure are `X.7.5`; a `REQUIRETLS` that the mail server cannot be verified for, or that the server does not offer after STARTTLS, is `X.7.30`; an unreachable mail server is `X.4.1`; a failed MX lookup is `X.4.3`. They are always retried (an MTA-STS or DANE failure never falls back to plain delivery), so the delay notice says `4.x.y` and the failure notice sent at expiry says `5.x.y`. Fixed behaviour, no setting. The list is also in [headers.md](headers.md).
 
 These keys are read when the server starts: after `epistle limits set` the command restarts the mail service of a stack it manages, or says the server must be restarted.
 
@@ -3197,9 +3329,9 @@ delay_secs = 0    # ann's mail is not held
 How it works:
 
 - **What is held.** Only mail an authenticated account submits: SMTP submission after `AUTH`, `POST /api/v1/send` and JMAP `EmailSubmission/set`. Mail that arrives from elsewhere, the reports and bounces the server writes, and mail of class `transactional` (whose acceptance is recorded as evidence when it is queued) are never held.
-- **What waits.** Everything: local recipients are not delivered either, and nothing is queued, until the time. The held message is a sealed file under `data_dir/undo/pending`, written with the same guarantees as the spool (owner-only, synced, encrypted when `[storage]` encrypts), with its release time in the file name. Nothing sleeps: a restart keeps every hold and its time, and what is due goes out at once.
+- **What waits.** Everything: local recipients are not delivered either, and nothing is queued, until the time. The held message is a sealed file under `data_dir/undo/pending`, written with the same guarantees as the spool (owner-only, synced, encrypted when `[storage]` encrypts), with its due time in the file name: the release time, or the time of its next attempt after a failure. Nothing sleeps: a restart keeps every hold and its time, and what is due goes out at once. Beside `pending`, `data_dir/undo` holds `inflight` (claimed for release), `handed` (handed on, its queue entry not yet queued) and `released` (the record of what went out).
 - **Taking it back.** The account that sent it, or an unconfined key or the operator, cancels it until its release time: `DELETE /api/v1/send/{id}`, a JMAP `EmailSubmission/set` update with `undoStatus: "canceled"`, or `epistle queue undo cancel ID`. A cancelled message is never delivered. At or after the release time nothing can take it back: the answer is `409 already_sent` (JMAP `cannotUnsend`). The record that a message was handed on is kept for a day, so a late cancel by its sender says "already sent" and by anyone else says "not found".
-- **At release.** The message goes through the same routing as an ordinary submission, under the id the sender was given, so the queue entry carries that id. If it cannot be handed on, a transient fault retries every second for up to a day; a refusal that would come again (a mailbox that is full, a virus found) is reported to the sender as a failure notice. A crash exactly between handing the message on and forgetting it can deliver it twice.
+- **At release.** The message goes through the same routing as an ordinary submission, under the id the sender was given, so the queue entry carries that id. If it cannot be handed on, a transient fault is retried for up to a day, each retry after a longer wait than the one before (2 seconds, doubling, up to an hour). A recipient that was already handed on, a local copy for instance, is not handed on again: a retry only hands on the rest. A refusal that would come again (a mailbox that is full, a virus found) is reported to the sender as a failure notice. The entry for the remote recipients is first staged under `data_dir/spool/tmp`, the local copies are stored, the submission moves to `handed`, and only then is the entry queued. A server that stops in the middle takes it up at the next start, before it accepts connections and before the queue worker runs, and each recipient, local or remote, gets one copy. What the local delivery itself sends on (a forward, a Sieve redirect, a vacation reply, a failure notice) can be sent twice after such a stop.
 - **Counted once.** Rate limits, the new-recipient cap and the `Sent` copy are applied when the message is accepted, not at release. A cancelled message keeps its `Sent` copy and does not give its rate-limit units back.
 - **Turning it off.** Setting every delay to `0` and restarting stops new holds; what is still held goes out at its time.
 
@@ -3323,7 +3455,40 @@ runtime worker.
 | `sieveExtensions` | `fileinto envelope vacation imap4flags relational variables reject ereject copy body date mailbox subaddress comparator-i;octet comparator-i;ascii-casemap comparator-i;ascii-numeric`, the list ManageSieve puts in `SIEVE` | `sieveExtensions` |
 
 `notificationMethods` and `externalLists` are `null`: `enotify` and
-`extlists` are not run. **Known deviations from RFC 9661:** an empty script is
+`extlists` are not run. A script is refused on upload when it names a test or
+action the interpreter does not run, uses a tag the interpreter does not read
+(a test tag such as `:content` or `:index`, or an action tag that is not one of
+its extension's, such as `:bogus` on `fileinto`), gives `set` two modifiers of
+the same precedence, gives a `hasflag` a variable list, gives a `:comparator`
+that is not one of the three in the `sieveExtensions` list, or gives a test
+arguments it does not read: `string`, `header`, `address` or `envelope` with
+fewer than a names group and a key list; `date` or `currentdate` with a date
+part RFC 5260 does not list, or with a list where the header name or the part
+goes; `size` without one number and one of `:over` and `:under`; `:zone` with
+anything other than `+hhmm` or `-hhmm`. The refusal names the line, and the
+tag, name or comparator. A part or zone written with a variable is judged when
+the script runs.
+
+A script stored before that is still loaded, and its run is unsure: a
+`discard` or a `reject` never happens in it, so the message is kept and no
+bounce is sent. Its other actions run as they did in 0.19.0: a `redirect` goes
+out and the local copy is kept as well, a `vacation` is sent, and a `fileinto`
+files the message and cancels the implicit keep, so the copy in the folder is
+the only one. An action tag the interpreter does not read is ignored, and the
+server logs it once for each message the script runs on.
+
+A test expands `${...}` only in a script that requires `variables` or sets a
+variable. In such a script, a key that names a variable never set is empty, and
+the run is unsure for that reason too; a `${...}` that is not a variable name
+(RFC 5229 section 3) stays as it is written.
+
+`vacation :mime` (RFC 5230 section 4.2) is run: the reason is a MIME entity,
+and its Content-Type, Content-Transfer-Encoding, Content-Disposition,
+Content-Language and MIME-Version fields, each on one line of at most 998
+octets with no control character, are written before its body. A reason that
+does not parse as an entity is sent as plain text. The modifiers of `set`
+(`:lower`, `:upper`, `:lowerfirst`, `:upperfirst`, `:quotewildcard`, `:length`)
+and `:flags` on `keep` and `fileinto` (RFC 5232) are run. **Known deviations from RFC 9661:** an empty script is
 accepted, as ManageSieve accepts it (the RFC asks for at least one
 character), so that the one check is the same for both protocols. The 512
 octets the RFC asks for are all available: a name longer than 200 octets is

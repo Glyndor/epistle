@@ -33,7 +33,7 @@ fn table(text: &str) -> toml::Table {
 /// secrets `mail` keeps reaches the file.
 #[test]
 fn the_minimal_configuration_carries_no_hash_no_key_and_no_account() {
-	let text = render(&full(Path::new("/var/lib/epistle"))).expect("render");
+	let text = render(&full(Path::new("/var/lib/epistle")), None).expect("render");
 	for needle in [
 		"password_hash",
 		"token_hash",
@@ -56,7 +56,7 @@ fn the_minimal_configuration_carries_no_hash_no_key_and_no_account() {
 
 #[test]
 fn the_minimal_configuration_keeps_what_the_role_needs() {
-	let text = render(&full(Path::new("/var/lib/epistle"))).expect("render");
+	let text = render(&full(Path::new("/var/lib/epistle")), None).expect("render");
 	let parsed = table(&text);
 	let mut keys: Vec<&str> = parsed.keys().map(String::as_str).collect();
 	keys.sort_unstable();
@@ -80,6 +80,7 @@ fn the_minimal_configuration_keeps_the_account_it_drops_to_and_the_aliases() {
 		"hostname = 'mail.example.org'\ndata_dir = '/d'\n\
 		 [privileges]\nuser = 'epistle'\n\
 		 [domain_aliases]\n'old.example.org' = 'example.org'\n",
+		None,
 	)
 	.expect("render");
 	let parsed = table(&text);
@@ -92,11 +93,11 @@ fn the_minimal_configuration_keeps_the_account_it_drops_to_and_the_aliases() {
 
 #[test]
 fn a_configuration_without_a_host_name_or_a_data_dir_is_refused() {
-	let error = render("data_dir = '/d'\n").expect_err("no hostname");
+	let error = render("data_dir = '/d'\n", None).expect_err("no hostname");
 	assert!(error.contains("hostname"), "{error}");
-	let error = render("hostname = 'mail.example.org'\n").expect_err("no data_dir");
+	let error = render("hostname = 'mail.example.org'\n", None).expect_err("no data_dir");
 	assert!(error.contains("data_dir"), "{error}");
-	let error = render("hostname = [").expect_err("not TOML");
+	let error = render("hostname = [", None).expect_err("not TOML");
 	assert!(error.contains("not valid TOML"), "{error}");
 }
 
@@ -115,6 +116,74 @@ fn the_certificates_role_can_start_from_the_minimal_file() {
 	assert!(config.api.is_none(), "no API token hash");
 	assert!(config.dkim.is_none(), "no DKIM key path");
 	crate::cli::serve::certs_requirements(&config).expect("what the role renews with is there");
+}
+
+/// The domains a `domain add` writes to the state file are the ones `mail`
+/// serves, and the container reads a file of its own. The names and aliases
+/// of the state file are written into that file, so the container accepts an
+/// `[acme]` name under a domain the state file adds.
+#[test]
+fn the_domains_the_state_file_hosts_are_written_for_the_container() {
+	let root = tempfile::tempdir().expect("tempdir");
+	let data_dir = root.path().join("data");
+	std::fs::create_dir_all(&data_dir).expect("data dir");
+	std::fs::write(
+		crate::domain::state::path(&data_dir),
+		"[[domain]]\nname = 'example.org'\n\n[[domain]]\nname = 'new.example'\n\n\
+		 [aliases]\n'alias.example' = 'new.example'\n",
+	)
+	.expect("state file");
+	let mail_config = root.path().join("mail.toml");
+	std::fs::write(
+		&mail_config,
+		full(&data_dir).replace(
+			"domains = ['mail.example.org']",
+			"domains = ['mail.example.org', 'mta-sts.new.example']",
+		),
+	)
+	.expect("config");
+	write(&data_dir, &mail_config).expect("write");
+	// The container mounts its own directory and not the data directory, so
+	// it reads the file as it is there, with no state file beside it.
+	let container = root.path().join("container");
+	std::fs::create_dir_all(&container).expect("container dir");
+	let text = std::fs::read_to_string(file(&data_dir))
+		.expect("read")
+		.replace(
+			&data_dir.display().to_string(),
+			&container.display().to_string(),
+		);
+	let container_file = container.join(NAME);
+	std::fs::write(&container_file, text).expect("copy");
+	std::fs::set_permissions(&container_file, std::fs::Permissions::from_mode(0o600))
+		.expect("mode");
+	let config =
+		crate::config::Config::load(&container_file).expect("the container's loader accepts it");
+	assert!(
+		config.domains.iter().any(|domain| domain == "new.example"),
+		"{:?}",
+		config.domains
+	);
+	assert_eq!(
+		config
+			.domain_aliases
+			.get("alias.example")
+			.map(String::as_str),
+		Some("new.example")
+	);
+}
+
+/// Without a state file the names the configuration file lists are written,
+/// and no alias table is added.
+#[test]
+fn without_a_state_file_the_configuration_names_are_written() {
+	let root = tempfile::tempdir().expect("tempdir");
+	let data_dir = root.path().join("data");
+	let text = render(&full(&data_dir), None).expect("render");
+	let parsed = table(&text);
+	assert_eq!(parsed["domains"].as_array().map(Vec::len), Some(1));
+	assert_eq!(parsed["domains"][0].as_str(), Some("example.org"));
+	assert!(!parsed.contains_key("domain_aliases"), "{text}");
 }
 
 #[test]
@@ -317,19 +386,19 @@ fn a_relative_provider_file_is_refused_by_name() {
 			"hostname = 'mail.example.org'\ndata_dir = '/d'\n[dns]\nprovider = 'gcloud'\nzone = 'example.org'\n{line}\n"
 		)
 	};
-	let error = render(&with("token_file = 'rel/token'")).expect_err("relative");
+	let error = render(&with("token_file = 'rel/token'"), None).expect_err("relative");
 	assert!(
 		error.contains("example.org")
 			&& error.contains("token_file")
 			&& error.contains("rel/token"),
 		"{error}"
 	);
-	let error = render(&with("credentials_file = 'sa.json'")).expect_err("relative");
+	let error = render(&with("credentials_file = 'sa.json'"), None).expect_err("relative");
 	assert!(
 		error.contains("credentials_file") && error.contains("absolute"),
 		"{error}"
 	);
-	render(&with("credentials_file = '/etc/epistle/sa.json'")).expect("absolute");
+	render(&with("credentials_file = '/etc/epistle/sa.json'"), None).expect("absolute");
 }
 
 /// A credential written inline in `[dns]` belongs to the container that
@@ -350,4 +419,56 @@ fn an_inline_credential_is_named_when_the_file_is_written() {
 		.expect("write")
 		.expect("line");
 	assert!(line.contains("inline"), "{line}");
+}
+
+/// An `[acme] domains` name under a domain the state file no longer hosts is
+/// left out of the container's file, as the merge of `init` leaves it out;
+/// the host name and the names under a hosted domain stay.
+#[test]
+fn acme_names_under_a_domain_no_longer_hosted_are_left_out() {
+	let root = tempfile::tempdir().expect("tempdir");
+	let data_dir = root.path().join("data");
+	std::fs::create_dir_all(&data_dir).expect("data dir");
+	std::fs::write(
+		crate::domain::state::path(&data_dir),
+		"[[domain]]\nname = 'example.org'\n",
+	)
+	.expect("state file");
+	let mail_config = root.path().join("mail.toml");
+	std::fs::write(
+		&mail_config,
+		full(&data_dir).replace(
+			"domains = ['mail.example.org']",
+			"domains = ['mail.example.org', 'mta-sts.gone.example', 'mta-sts.example.org']",
+		),
+	)
+	.expect("config");
+	write(&data_dir, &mail_config).expect("write");
+	let parsed = table(&std::fs::read_to_string(file(&data_dir)).expect("container file"));
+	let names: Vec<&str> = parsed["acme"]["domains"]
+		.as_array()
+		.expect("acme domains")
+		.iter()
+		.filter_map(toml::Value::as_str)
+		.collect();
+	assert_eq!(names, ["mail.example.org", "mta-sts.example.org"]);
+}
+
+/// A state file that cannot be parsed is an error that names its path, and
+/// the container file already on disk is left byte-identical.
+#[test]
+fn an_unreadable_state_file_leaves_the_container_file_as_it_was() {
+	let root = tempfile::tempdir().expect("tempdir");
+	let (data_dir, mail_config) = stage(root.path());
+	write(&data_dir, &mail_config).expect("first write");
+	let before = std::fs::read(file(&data_dir)).expect("container file");
+	let state_path = crate::domain::state::path(&data_dir);
+	std::fs::write(&state_path, "[[domain]\nname = ").expect("state file");
+	let error = write(&data_dir, &mail_config).expect_err("an unparsable state file");
+	assert!(error.contains("cannot read"), "{error}");
+	assert!(error.contains(&state_path.display().to_string()), "{error}");
+	assert_eq!(
+		std::fs::read(file(&data_dir)).expect("container file"),
+		before
+	);
 }

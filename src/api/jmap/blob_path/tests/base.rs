@@ -324,6 +324,26 @@ fn a_claim_leaves_the_partition_of_another_account_alone() {
 	);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_claim_tightens_a_partition_an_older_version_left_loose() {
+	use std::os::unix::fs::PermissionsExt;
+
+	let dir = tempfile::tempdir().expect("tempdir");
+	let alice = BlobAccount::new_with_id("alice", Some(AccountId::new())).expect("alice");
+	claim_partition(dir.path(), &alice).expect("claim");
+	let partition = partition_dir(dir.path(), &alice);
+	// An older version left the partition readable by the group and the world.
+	std::fs::set_permissions(&partition, std::fs::Permissions::from_mode(0o775)).expect("loose");
+	claim_partition(dir.path(), &alice).expect("claim");
+	let mode = std::fs::metadata(&partition)
+		.expect("metadata")
+		.permissions()
+		.mode()
+		& 0o777;
+	assert_eq!(mode, 0o700, "the partition is tightened to owner-only");
+}
+
 #[test]
 fn an_account_without_an_identifier_claims_no_partition() {
 	let dir = tempfile::tempdir().expect("tempdir");

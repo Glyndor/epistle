@@ -18,6 +18,7 @@ use std::process::ExitCode;
 use crate::config::Config;
 use crate::dmarc::aggregate::unix_to_day;
 use crate::reports::Kind;
+use crate::reports::store::day_diff;
 
 fn dir_name(kind: Kind) -> &'static str {
 	match kind {
@@ -131,8 +132,7 @@ fn summarise(
 			Ok(s) if s.len() == 8 && s.chars().all(|c| c.is_ascii_digit()) => s,
 			_ => continue,
 		};
-		let day_num: u32 = day.parse().unwrap_or(0);
-		if today.saturating_sub(day_num) > days {
+		if outside_window(today, &day, days) {
 			continue;
 		}
 		for org_entry in crate::util::fs_walk::rooted::read_dir(data_dir, entry.path())
@@ -189,9 +189,9 @@ impl Aggregate {
 		self.domain = report.policy_published.domain.clone();
 		self.reporters.insert(report.org_name.clone());
 		for row in &report.records {
-			self.total_rows += row.count;
+			self.total_rows = self.total_rows.saturating_add(row.count);
 			if is_dmarc_failing(row) {
-				*self.failing_by_ip.entry(row.source_ip.clone()).or_insert(0) += row.count;
+				add_count(&mut self.failing_by_ip, &row.source_ip, row.count);
 			}
 		}
 	}
@@ -208,15 +208,10 @@ impl Aggregate {
 				self.domain = policy.policy_domain.clone();
 			}
 			for failure in &policy.failure_details {
-				self.total_rows += failure.failed_session_count;
-				*self
-					.failing_by_ip
-					.entry(failure.sending_mta_ip.clone())
-					.or_insert(0) += failure.failed_session_count;
-				*self
-					.failing_by_result
-					.entry(failure.result_type.clone())
-					.or_insert(0) += failure.failed_session_count;
+				let count = failure.failed_session_count;
+				self.total_rows = self.total_rows.saturating_add(count);
+				add_count(&mut self.failing_by_ip, &failure.sending_mta_ip, count);
+				add_count(&mut self.failing_by_result, &failure.result_type, count);
 			}
 		}
 	}
@@ -225,6 +220,12 @@ impl Aggregate {
 fn is_dmarc_failing(row: &crate::reports::dmarc::Row) -> bool {
 	matches!(row.disposition.as_str(), "quarantine" | "reject")
 		|| (row.dkim == "fail" && row.spf == "fail")
+}
+
+/// Add `count` to the total kept for `key`, stopping at `u64::MAX`.
+fn add_count(counts: &mut HashMap<String, u64>, key: &str, count: u64) {
+	let total = counts.entry(key.to_string()).or_insert(0);
+	*total = total.saturating_add(count);
 }
 
 /// Walk the bucket and aggregate every JSONL line under the matching day
@@ -247,8 +248,7 @@ fn read_aggregates(
 			Ok(s) if s.len() == 8 && s.chars().all(|c| c.is_ascii_digit()) => s,
 			_ => continue,
 		};
-		let day_num: u32 = day.parse().unwrap_or(0);
-		if today.saturating_sub(day_num) > days {
+		if outside_window(today, &day, days) {
 			continue;
 		}
 		for org_entry in crate::util::fs_walk::rooted::read_dir(data_dir, day_entry.path())
@@ -320,28 +320,32 @@ fn write_aggregate(
 	let reporters = if agg.reporters.is_empty() {
 		"(none)".to_string()
 	} else {
-		agg.reporters.iter().cloned().collect::<Vec<_>>().join(", ")
+		agg.reporters
+			.iter()
+			.map(|reporter| super::term::sanitize(reporter))
+			.collect::<Vec<_>>()
+			.join(", ")
 	};
-	writeln!(out, "  domain {}", agg.domain)?;
+	writeln!(out, "  domain {}", super::term::sanitize(&agg.domain))?;
 	writeln!(out, "    reporters: {reporters}")?;
 	writeln!(out, "    total rows: {}", agg.total_rows)?;
 	if matches!(kind, Kind::Dmarc) && !agg.failing_by_ip.is_empty() {
 		writeln!(out, "    failing rows by source_ip:")?;
 		for (ip, count) in top_n(&agg.failing_by_ip) {
-			writeln!(out, "      {count:>8}  {ip}")?;
+			writeln!(out, "      {count:>8}  {}", super::term::sanitize(&ip))?;
 		}
 	}
 	if matches!(kind, Kind::TlsRpt) {
 		if !agg.failing_by_result.is_empty() {
 			writeln!(out, "    failing sessions by result_type:")?;
 			for (rt, count) in top_n(&agg.failing_by_result) {
-				writeln!(out, "      {count:>8}  {rt}")?;
+				writeln!(out, "      {count:>8}  {}", super::term::sanitize(&rt))?;
 			}
 		}
 		if !agg.failing_by_ip.is_empty() {
 			writeln!(out, "    failing sessions by sending_mta_ip:")?;
 			for (ip, count) in top_n(&agg.failing_by_ip) {
-				writeln!(out, "      {count:>8}  {ip}")?;
+				writeln!(out, "      {count:>8}  {}", super::term::sanitize(&ip))?;
 			}
 		}
 	}
@@ -357,6 +361,13 @@ fn top_n(counts: &HashMap<String, u64>) -> Vec<(String, u64)> {
 		.take(TOP_N)
 		.map(|(k, v)| (k.clone(), *v))
 		.collect()
+}
+
+/// Whether the day directory `day` (`YYYYMMDD`) lies more than `days` calendar
+/// days before `today`, which is `YYYYMMDD` as a number. The days are counted
+/// on the calendar, so the window reaches back across month and year ends.
+fn outside_window(today: u32, day: &str, days: u32) -> bool {
+	day_diff(&format!("{today:08}"), day) > i64::from(days)
 }
 
 fn today_unix_days() -> u32 {

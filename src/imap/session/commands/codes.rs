@@ -85,21 +85,17 @@ pub(in crate::imap::session) fn copyuid_code(
 	target: &str,
 	source_uids: &[u32],
 	dest_ids: &[uuid::Uuid],
+	crypto: &crate::storage::MessageCrypto,
 ) -> String {
 	if dest_ids.is_empty() {
 		return String::new();
 	}
-	let mut validity = 0;
-	let mut dest_uids = Vec::with_capacity(dest_ids.len());
-	for id in dest_ids {
-		match mailbox::appenduid(data_dir, account, target, *id) {
-			Some((uid_validity, uid)) => {
-				validity = uid_validity;
-				dest_uids.push(uid);
-			}
-			None => return String::new(),
-		}
-	}
+	// One opening of the target maps every copy to its UID.
+	let Some((validity, dest_uids)) =
+		mailbox::appenduids(data_dir, account, target, dest_ids, crypto)
+	else {
+		return String::new();
+	};
 	if dest_uids.len() != source_uids.len() {
 		return String::new();
 	}

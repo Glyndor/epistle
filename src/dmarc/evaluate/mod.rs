@@ -1,8 +1,12 @@
 //! DMARC evaluation: alignment of SPF/DKIM results with the From domain.
 
+use std::pin::Pin;
+use std::task::Poll;
+
 use crate::dkim::{DkimOutcome, DkimResult};
 use crate::spf::{DnsFailure, DnsLookup, SpfOutcome};
 
+use super::author;
 use super::record::{Alignment, Policy, Record};
 
 /// DMARC outcome for `Authentication-Results` and policy enforcement.
@@ -46,9 +50,11 @@ impl DmarcOutcome {
 /// Multiple From headers, a From naming more than one domain, or no
 /// parseable address yield `None` (see [`super::author::author_domain`]).
 pub fn from_domain(raw: &[u8]) -> Option<String> {
-	match super::author::author_domain(raw) {
-		super::author::AuthorDomain::One(domain) => Some(domain),
-		super::author::AuthorDomain::Missing | super::author::AuthorDomain::Multiple => None,
+	match author::author_domain(raw) {
+		author::AuthorDomain::One(domain) => Some(domain),
+		author::AuthorDomain::Missing
+		| author::AuthorDomain::Unreadable
+		| author::AuthorDomain::Multiple(_) => None,
 	}
 }
 
@@ -67,6 +73,16 @@ pub struct PublishedPolicy {
 	pub pct: u8,
 }
 
+/// The identifiers that aligned with the From domain under the record that was
+/// evaluated. Both are false when no record applied.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Aligned {
+	/// The SPF result was a pass for a domain that aligned with the From.
+	pub spf: bool,
+	/// A DKIM signature passed and was signed for a domain that aligned.
+	pub dkim: bool,
+}
+
 /// Evaluate DMARC for a message: `from_domain` is the RFC5322.From domain,
 /// `spf` the SPF result with the domain it was evaluated on.
 pub async fn evaluate(
@@ -76,6 +92,86 @@ pub async fn evaluate(
 	dkim: &[DkimResult],
 ) -> DmarcOutcome {
 	evaluate_inner(dns, from_domain, spf, dkim, sample_pct()).await
+}
+
+/// Evaluate DMARC for one From domain and report the policy the record
+/// published and which identifiers aligned, so the aggregate report can state
+/// both.
+pub async fn evaluate_aligned(
+	dns: &dyn DnsLookup,
+	from_domain: &str,
+	spf: (SpfOutcome, Option<&str>),
+	dkim: &[DkimResult],
+) -> (DmarcOutcome, Option<PublishedPolicy>, Aligned) {
+	evaluate_full(dns, from_domain, spf, dkim, sample_pct()).await
+}
+
+/// The DMARC outcome of a message whose From names several domains. The
+/// policy of each domain is evaluated, all of them together, and the strictest
+/// of the outcomes is applied. A domain with no record does not apply, and a
+/// domain whose lookup fails temporarily ranks below one that passes, so a
+/// message another domain passes is not held back by that failure. Returns
+/// that outcome and the policy of the domain it came from.
+pub async fn evaluate_domains(
+	dns: &dyn DnsLookup,
+	domains: &[String],
+	spf: (SpfOutcome, Option<&str>),
+	dkim: &[DkimResult],
+) -> (DmarcOutcome, Option<PublishedPolicy>) {
+	let evaluations: Vec<_> = domains
+		.iter()
+		.map(|domain| evaluate_full(dns, domain, spf, dkim, sample_pct()))
+		.collect();
+	let mut chosen: Option<(DmarcOutcome, Option<PublishedPolicy>)> = None;
+	for (outcome, published, _) in join_all(evaluations).await {
+		let stricter = match chosen {
+			None => true,
+			Some((best, _)) => strictness(outcome) > strictness(best),
+		};
+		if stricter {
+			chosen = Some((outcome, published));
+		}
+	}
+	chosen.unwrap_or((DmarcOutcome::None, None))
+}
+
+/// How strictly an outcome is applied, the strictest highest. A transient
+/// error ranks below a pass: it says nothing about the policy of the domain.
+fn strictness(outcome: DmarcOutcome) -> u8 {
+	match outcome {
+		DmarcOutcome::Reject => 6,
+		DmarcOutcome::Quarantine => 5,
+		DmarcOutcome::Fail => 4,
+		DmarcOutcome::PermError => 3,
+		DmarcOutcome::Pass => 2,
+		DmarcOutcome::TempError => 1,
+		DmarcOutcome::None => 0,
+	}
+}
+
+/// Polls every future to completion on the current task and returns their
+/// outputs in order. The futures borrow what they need, so no task is spawned.
+async fn join_all<F: Future>(futures: Vec<F>) -> Vec<F::Output> {
+	let mut futures: Vec<Pin<Box<F>>> = futures.into_iter().map(Box::pin).collect();
+	let mut outputs: Vec<Option<F::Output>> = futures.iter().map(|_| None).collect();
+	std::future::poll_fn(|cx| {
+		let mut pending = false;
+		for (future, output) in futures.iter_mut().zip(outputs.iter_mut()) {
+			if output.is_none() {
+				match future.as_mut().poll(cx) {
+					Poll::Ready(value) => *output = Some(value),
+					Poll::Pending => pending = true,
+				}
+			}
+		}
+		if pending {
+			Poll::Pending
+		} else {
+			Poll::Ready(())
+		}
+	})
+	.await;
+	outputs.into_iter().flatten().collect()
 }
 
 /// Evaluate DMARC and report the policy the record published, so the
@@ -137,10 +233,26 @@ async fn evaluate_detailed(
 	dkim: &[DkimResult],
 	pct_roll: u8,
 ) -> (DmarcOutcome, Option<PublishedPolicy>) {
+	let (outcome, published, _) = evaluate_full(dns, from_domain, spf, dkim, pct_roll).await;
+	(outcome, published)
+}
+
+/// The evaluation, the policy the evaluated record published and the
+/// identifiers that aligned.
+async fn evaluate_full(
+	dns: &dyn DnsLookup,
+	from_domain: &str,
+	spf: (SpfOutcome, Option<&str>),
+	dkim: &[DkimResult],
+	pct_roll: u8,
+) -> (DmarcOutcome, Option<PublishedPolicy>, Aligned) {
+	let from_domain =
+		author::a_label(from_domain).unwrap_or_else(|| from_domain.to_ascii_lowercase());
+	let from_domain = from_domain.as_str();
 	let (record, applied_policy) = match fetch_record(dns, from_domain).await {
 		Ok(Some(found)) => found,
-		Ok(None) => return (DmarcOutcome::None, None),
-		Err(outcome) => return (outcome, None),
+		Ok(None) => return (DmarcOutcome::None, None, Aligned::default()),
+		Err(outcome) => return (outcome, None, Aligned::default()),
 	};
 	let published = PublishedPolicy {
 		policy: record.policy.as_str(),
@@ -160,8 +272,12 @@ async fn evaluate_detailed(
 			.1
 			.is_some_and(|domain| aligned(record.spf_alignment, domain, from_domain));
 
+	let aligned = Aligned {
+		spf: spf_aligned,
+		dkim: dkim_aligned,
+	};
 	if dkim_aligned || spf_aligned {
-		return (DmarcOutcome::Pass, Some(published));
+		return (DmarcOutcome::Pass, Some(published), aligned);
 	}
 	let not_sampled = record.pct < 100 && pct_roll > record.pct;
 	let outcome = match applied_policy {
@@ -183,7 +299,7 @@ async fn evaluate_detailed(
 			}
 		}
 	};
-	(outcome, Some(published))
+	(outcome, Some(published), aligned)
 }
 
 /// Fetch `_dmarc.<domain>`, falling back to the organizational domain for
@@ -227,8 +343,9 @@ async fn lookup(dns: &dyn DnsLookup, domain: &str) -> Result<Option<Record>, Dma
 
 /// Identifier alignment (RFC 7489 section 3.1).
 fn aligned(mode: Alignment, identifier: &str, from_domain: &str) -> bool {
-	let identifier = identifier.to_ascii_lowercase();
-	let from_domain = from_domain.to_ascii_lowercase();
+	let identifier = author::a_label(identifier).unwrap_or_else(|| identifier.to_ascii_lowercase());
+	let from_domain =
+		author::a_label(from_domain).unwrap_or_else(|| from_domain.to_ascii_lowercase());
 	match mode {
 		Alignment::Strict => identifier == from_domain,
 		Alignment::Relaxed => {
@@ -243,17 +360,16 @@ fn aligned(mode: Alignment, identifier: &str, from_domain: &str) -> bool {
 /// policy domain for the external-destination check (RFC 7489 §7.1).
 pub(crate) fn organizational_domain(domain: &str) -> String {
 	use psl::Psl;
+	let domain = author::a_label(domain).unwrap_or_else(|| domain.to_ascii_lowercase());
 	if let Some(d) = psl::List.domain(domain.as_bytes())
 		&& let Ok(s) = std::str::from_utf8(d.as_bytes())
 	{
 		return s.to_ascii_lowercase();
 	}
-	// Fallback: two-label heuristic (covers plain TLDs like .com, .org).
+	// Fallback: two-label heuristic (covers plain TLDs like .com, .org). A
+	// domain of at most two labels is its own organisational domain.
 	let labels: Vec<&str> = domain.split('.').collect();
-	if labels.len() <= 2 {
-		return domain.to_string();
-	}
-	labels[labels.len() - 2..].join(".")
+	labels[labels.len().saturating_sub(2)..].join(".")
 }
 
 #[cfg(test)]

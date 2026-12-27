@@ -98,6 +98,30 @@ fn remove_deletes_named_messages() {
 	backend.remove("nobody", &["whatever".to_string()]);
 }
 
+#[test]
+fn remove_ignores_a_uid_that_is_not_a_uuid_and_removes_the_valid_one() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let backend = backend(dir.path());
+	for body in [b"x\r\n", b"y\r\n"] {
+		crate::imap::mailbox::append(
+			dir.path(),
+			"alice",
+			"INBOX",
+			&[],
+			body,
+			&MessageCrypto::disabled(),
+		)
+		.expect("append");
+	}
+	let messages = backend.list("alice");
+	assert_eq!(messages.len(), 2);
+	let uid = messages[0].0.clone();
+	backend.remove("alice", &["not-a-uuid".to_string(), uid.clone()]);
+	let left = backend.list("alice");
+	assert_eq!(left.len(), 1, "only the valid uid is removed");
+	assert_ne!(left[0].0, uid);
+}
+
 /// A POP3 delete is an expunge JMAP clients must learn about.
 #[test]
 fn remove_records_the_destroyed_message_for_jmap() {
@@ -230,4 +254,90 @@ fn list_returns_no_more_than_its_limit() {
 fn the_limit_of_a_backend_is_the_session_maximum() {
 	let dir = tempfile::tempdir().expect("tempdir");
 	assert_eq!(backend(dir.path()).listed_limit, MAX_SESSION_MESSAGES);
+}
+
+/// Every file of `dir` whose name starts with `id`.
+fn files_named_after(dir: &std::path::Path, id: uuid::Uuid) -> Vec<String> {
+	std::fs::read_dir(dir)
+		.map(|entries| {
+			entries
+				.flatten()
+				.map(|entry| entry.file_name().to_string_lossy().into_owned())
+				.filter(|name| name.starts_with(&id.to_string()))
+				.collect()
+		})
+		.unwrap_or_default()
+}
+
+#[test]
+fn a_dele_archives_the_message_under_retention() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let backend = backend(dir.path()).with_retention_days(30);
+	let id = crate::imap::mailbox::append(
+		dir.path(),
+		"alice",
+		"INBOX",
+		&[],
+		b"x\r\n",
+		&MessageCrypto::disabled(),
+	)
+	.expect("append");
+	backend.remove("alice", &[id.to_string()]);
+
+	let account = dir.path().join("accounts").join("alice");
+	assert!(files_named_after(&account.join("new"), id).is_empty());
+	assert!(
+		account.join(".archive").join(format!("{id}.eml")).exists(),
+		"a POP3 DELE is archived like an IMAP EXPUNGE under retention",
+	);
+}
+
+#[test]
+fn a_dele_without_retention_deletes_the_message_at_once() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let backend = backend(dir.path());
+	let id = crate::imap::mailbox::append(
+		dir.path(),
+		"alice",
+		"INBOX",
+		&[],
+		b"x\r\n",
+		&MessageCrypto::disabled(),
+	)
+	.expect("append");
+	backend.remove("alice", &[id.to_string()]);
+
+	let account = dir.path().join("accounts").join("alice");
+	assert!(files_named_after(&account.join("new"), id).is_empty());
+	assert!(
+		!account.join(".archive").exists(),
+		"retention 0 must not start archiving on its own",
+	);
+}
+
+#[test]
+fn a_dele_leaves_no_sidecar_and_logs_the_vanish_for_qresync() {
+	use crate::imap::mailbox::{Flag, Snapshot};
+	let dir = tempfile::tempdir().expect("tempdir");
+	let backend = backend(dir.path());
+	let id = crate::imap::mailbox::append(
+		dir.path(),
+		"alice",
+		"INBOX",
+		&[],
+		b"x\r\n",
+		&MessageCrypto::disabled(),
+	)
+	.expect("append");
+	let mut snapshot =
+		Snapshot::open(dir.path(), "alice", "INBOX", &MessageCrypto::disabled()).expect("snapshot");
+	snapshot.store_flags(1, vec![Flag::Seen]).expect("flag");
+	let uid = snapshot.messages().next().expect("message").uid;
+	let before = snapshot.highest_modseq();
+
+	backend.remove("alice", &[id.to_string()]);
+
+	let account = dir.path().join("accounts").join("alice");
+	assert!(files_named_after(&account.join("new"), id).is_empty());
+	assert_eq!(snapshot.vanished_since(before), vec![uid]);
 }

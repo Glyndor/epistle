@@ -7,13 +7,15 @@ pub(in super::super) fn email(raw: &[u8]) -> Value {
 	let inbox = dir.path().join("accounts/alice/new");
 	std::fs::create_dir_all(&inbox).expect("inbox");
 	std::fs::write(inbox.join(format!("{ID}.eml")), raw).expect("message");
-	super::find_email(
+	super::find_emails(
 		dir.path(),
 		"alice",
-		ID,
+		&[ID.to_string()],
 		&crate::storage::MessageCrypto::disabled(),
 		&Value::Null,
 	)
+	.pop()
+	.flatten()
 	.expect("email")
 }
 

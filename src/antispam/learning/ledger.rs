@@ -102,7 +102,7 @@ impl BayesStore {
 		// Read and hashed before anything is locked, so the work that grows
 		// with the message never holds the lock.
 		let started = Instant::now();
-		let reduced = scoring_text(raw);
+		let reduced = crate::util::blocking::may_block(|| scoring_text(raw));
 		if reduced.unread {
 			tracing::warn!("a message that could not be read was not learned from");
 			return (Ok(LearnOutcome::Unread), started.elapsed());

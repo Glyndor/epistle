@@ -26,6 +26,7 @@ const SALT_LEN: usize = 16;
 /// time the account authenticates with a cleartext password mechanism.
 pub const SCRAM_ITERATIONS: u32 = 600_000;
 
+pub mod decoy;
 pub mod iterations;
 
 /// The per-account SCRAM credentials, derived from the password at set time.

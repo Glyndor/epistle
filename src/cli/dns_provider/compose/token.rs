@@ -5,6 +5,7 @@ use std::path::Path;
 use crate::cli::config_edit::Companion;
 use crate::config::Config;
 
+use super::super::token_env;
 use super::describe::{holder_lines, other_lines};
 use super::overrides::{override_carries, override_path};
 use super::services::{
@@ -24,7 +25,11 @@ use super::{TokenChange, TokenSource, TokenUpdate, credential_service};
 /// taken away, and one file shared by two entries is mounted once.
 ///
 /// `dropped` names the environment variables that are not read any more: the
-/// one the configuration carried and the one the command was given.
+/// ones the configuration carried and the ones the command was given.
+///
+/// `keys` names the variables the entry reads its secret access key and its
+/// consumer key from. The container forwards them as `${NAME}`, as it does
+/// the token variable.
 ///
 /// The credential goes to the service that holds it: `certs` when the stack
 /// runs the certificates container, `mail` otherwise. The service the split
@@ -41,6 +46,7 @@ pub(in crate::cli::dns_provider) fn with_token(
 	source: Option<TokenSource<'_>>,
 	credentials: Option<&Path>,
 	dropped: &[&str],
+	keys: &[&str],
 ) -> Result<TokenChange, String> {
 	let path = crate::cli::init::compose_file_path(&config.data_dir);
 	// The read happens with the common lock in hand, so it goes through the
@@ -67,7 +73,7 @@ pub(in crate::cli::dns_provider) fn with_token(
 		.filter(|name| {
 			!others
 				.iter()
-				.any(|dns| dns.token_env.as_deref() == Some(*name))
+				.any(|dns| token_env::of_entry(dns).any(|own| own == *name))
 		})
 		.collect();
 	let dropped = dropped.as_slice();
@@ -119,7 +125,11 @@ pub(in crate::cli::dns_provider) fn with_token(
 	{
 		let service = service_mut(&mut document, holder)?;
 		drop_environment(service, dropped);
-		if let Some(TokenSource::Env(name)) = source {
+		let source_env = match source {
+			Some(TokenSource::Env(name)) => Some(name),
+			_ => None,
+		};
+		for name in keys.iter().copied().chain(source_env) {
 			let environment = service
 				.entry("environment")
 				.or_insert_with(|| serde_json::json!({}));
@@ -191,6 +201,7 @@ pub(in crate::cli::dns_provider) fn with_token(
 	if let Some(TokenSource::Env(name)) = source {
 		needles.push(name.to_string());
 	}
+	needles.extend(keys.iter().map(|name| name.to_string()));
 	// The operator's override is merged with the file this writes, so a
 	// credential it hands back to `mail` is a credential the container that
 	// takes SMTP still has, and nothing in the generated file says so.

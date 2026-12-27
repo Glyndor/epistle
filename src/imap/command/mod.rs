@@ -35,7 +35,11 @@ pub use fetch_section::{FetchSection, SectionKind};
 pub use list::{ListAttribute, ListCommand};
 pub use literal::LiteralAnnouncement;
 pub use notify::{NotifyEvent, NotifyGroup, NotifyMailboxes, NotifyRequest};
-pub use parse::{DEFAULT_APPEND_LIMIT, MAX_COMMAND_LINE, parse};
+pub(crate) use parse::valid_tag;
+pub use parse::{
+	DEFAULT_APPEND_LIMIT, MAX_COMMAND_LINE, MAX_COMMAND_LITERAL, MAX_COMMAND_LITERALS,
+	MAX_LITERAL_COMMAND_LINE, MAX_PRE_AUTH_LITERAL_OCTETS, parse,
+};
 pub use search::{ReturnOpt, SearchScope, SortKey, ThreadAlgorithm};
 pub use search_key::SearchKey;
 pub use sequence_set::SequenceSet;
@@ -44,7 +48,9 @@ pub use store::StoreMode;
 pub use syntax::{Command, Tagged};
 
 pub(crate) use date_time::parse as parse_date_time;
+pub(crate) use fetch::MAX_FETCH_ITEMS;
 pub(crate) use literal::{literal_announcement_in_line, literal_announcement_in_tail};
+pub(crate) use search::MAX_SEARCH_KEYS;
 pub(crate) use search_key::MAX_SEARCH_DEPTH;
 
 // The two shared parsers the sibling modules and the tests reach through

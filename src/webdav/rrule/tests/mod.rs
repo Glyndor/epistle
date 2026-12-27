@@ -1,6 +1,7 @@
 pub use super::*;
 
 pub(super) mod base;
+pub(super) mod lists;
 pub(super) mod select;
 
 /// Expand with the default budget and keep only the occurrences. The tests

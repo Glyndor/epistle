@@ -16,6 +16,7 @@ fn stored(root: &std::path::Path, account: &str) -> Vec<u8> {
 	let files = fs::read_dir(root.join("accounts").join(account).join("new"))
 		.expect("inbox")
 		.map(|entry| entry.expect("entry").path())
+		.filter(|path| path.extension().is_some_and(|ext| ext == "eml"))
 		.collect::<Vec<_>>();
 	assert_eq!(files.len(), 1, "the member must receive one copy");
 	std::fs::read(&files[0]).expect("read the stored copy")

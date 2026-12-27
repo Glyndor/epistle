@@ -277,3 +277,65 @@ async fn excessive_listener_cap_still_sends_the_smtp_greeting() {
 	assert!(String::from_utf8_lossy(&greeting[..n]).starts_with("220 "));
 	task.abort();
 }
+
+/// A test accept loop fed one connection at a time, each with the peer it
+/// comes from, so one test can mix remote and loopback clients.
+struct PeerFed {
+	streams: Mutex<tokio::sync::mpsc::UnboundedReceiver<(DuplexStream, SocketAddr)>>,
+}
+
+impl Accept for PeerFed {
+	type Stream = DuplexStream;
+
+	async fn accept(&self) -> std::io::Result<(DuplexStream, SocketAddr)> {
+		match self.streams.lock().await.recv().await {
+			Some(connection) => Ok(connection),
+			None => std::future::pending().await,
+		}
+	}
+}
+
+#[tokio::test]
+async fn a_full_listener_answers_421_and_keeps_a_place_for_loopback() {
+	// Cap 1: one remote client takes the place, a second remote client is
+	// answered 421 instead of a silent close, and a loopback client, the
+	// health check, still gets in on the place kept for loopback peers.
+	let (feed, streams) = tokio::sync::mpsc::unbounded_channel();
+	let accept = PeerFed {
+		streams: Mutex::new(streams),
+	};
+	let server = Arc::new(
+		Server::new(
+			"mail.example.org",
+			Arc::new(MemorySink::new()) as Arc<dyn MessageSink>,
+		)
+		.with_max_connections(1)
+		.with_max_connections_per_ip(100),
+	);
+	let _serve = tokio::spawn(async move {
+		let _ = server.serve_on(accept).await;
+	});
+	let mut clients = Vec::new();
+	for peer in ["203.0.113.1:4000", "203.0.113.2:4001", "127.0.0.1:4002"] {
+		let (client, server_side) = tokio::io::duplex(64 * 1024);
+		feed.send((server_side, peer.parse().expect("peer")))
+			.expect("feed");
+		clients.push(client);
+	}
+	let mut first = clients.remove(0);
+	let mut second = clients.remove(0);
+	let mut third = clients.remove(0);
+	assert!(
+		expect_greeting_or_421(&mut first).await.starts_with("220 "),
+		"the first remote client is admitted"
+	);
+	let refusal = expect_greeting_or_421(&mut second).await;
+	assert!(
+		refusal.starts_with("421 4.7.0 too many connections, try again later"),
+		"a full listener answers 421: {refusal}"
+	);
+	assert!(
+		expect_greeting_or_421(&mut third).await.starts_with("220 "),
+		"a loopback client gets a place kept for loopback peers"
+	);
+}

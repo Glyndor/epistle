@@ -7,6 +7,7 @@
 //! default install must work with zero external services.
 
 pub(crate) mod blob_backend;
+pub(crate) mod blob_usage;
 pub mod correspondents;
 mod crypto;
 mod delivery;
@@ -15,11 +16,13 @@ pub(crate) mod lock;
 #[cfg(test)]
 mod lock_order;
 pub(crate) mod locked;
+pub(crate) mod owner;
 mod private_dir;
 pub mod rekey;
 mod routing;
 pub(crate) mod save_sent;
 mod spool;
+mod staging;
 pub mod undo;
 pub(crate) mod unshared;
 pub(crate) mod vacation_markers;
@@ -31,7 +34,8 @@ pub mod vacation_store;
 // "file_len - OVERHEAD". They were pub inside a private module, so a reader
 // could see the promise and not the value it refers to.
 pub use blob_backend::{
-	BlobAccount, BlobBackend, BlobError, FsBackend, S3Backend, build as build_blob_backend,
+	BlobAccount, BlobBackend, BlobError, FsBackend, RemoteBlob, S3Backend,
+	build as build_blob_backend,
 };
 pub use correspondents::{CapOutcome, CorrespondentStore, Recorded};
 pub use crypto::{
@@ -44,6 +48,7 @@ pub use delivery_log::{DEFAULT_DELIVERY_LOG_DAYS, DeliveryLog, DeliveryOutcome, 
 
 #[cfg(test)]
 mod tests;
+pub(crate) use delivery::sync_up_to;
 pub(crate) use private_dir::create_private_dir;
 pub use routing::{SplitDelivery, SrsSlot};
 pub use save_sent::{
@@ -51,10 +56,12 @@ pub use save_sent::{
 	store_copy as save_sent_copy,
 };
 pub use spool::leftovers::Leftover;
+pub(crate) use spool::write_sync;
 pub use spool::{
 	Budget, Envelope, FsSpool, Listed, MOST_QUEUE_BYTES, PendingOutcome, RecipientState,
 	RecipientStatus, SpoolEntry, StoreOptions,
 };
+pub use staging::sweep as sweep_staging;
 pub use vacation_store::{
 	MAX_BODY_BYTES, VacationSetting, clear as clear_vacation, read as read_vacation,
 	write as write_vacation,

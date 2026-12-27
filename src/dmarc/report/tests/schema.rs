@@ -18,6 +18,9 @@ pub(super) fn record() -> DeliveryRecord {
 		published_policy: "none".to_string(),
 		published_subdomain_policy: "none".to_string(),
 		pct: 100,
+		spf_aligned: Some(false),
+		dkim_aligned: Some(false),
+		dkim_results: Vec::new(),
 	}
 }
 

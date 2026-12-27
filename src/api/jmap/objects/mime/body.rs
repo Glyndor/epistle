@@ -104,33 +104,59 @@ fn parse_structure<'a>(
 	}
 }
 
+/// The preview is at most this many characters.
+const PREVIEW_CHARS: usize = 256;
+
+/// The preview reads the text parts in order and stops once it is full, so a
+/// message of many text parts decodes only the ones that reach the preview.
 pub(super) fn preview(message: &Message<'_>, text: &[&Value]) -> String {
 	let parts: Vec<_> = message.root().parts().collect();
-	let content = text
-		.iter()
-		.filter_map(|part| {
-			let index = part["partId"].as_str()?.parse::<usize>().ok()?;
-			let mime_part = parts.get(index)?;
-			let text = mime_part.text()?;
-			match part["type"].as_str()? {
-				"text/html" => Some(mail_parser::decoders::html::html_to_text(&text)),
-				"text/plain" => Some(
-					String::from_utf8_lossy(&crate::util::mail_parser::unfold_flowed(
-						text.as_bytes(),
-						mime_part
-							.content_type()
-							.into_iter()
-							.flat_map(|content_type| content_type.attributes()),
-					))
-					.into_owned(),
-				),
-				_ => None,
-			}
-		})
-		.collect::<Vec<_>>()
-		.join(" ");
-	content
-		.split_whitespace()
+	let mut content = String::new();
+	for part in text {
+		let Some(piece) = piece_text(&parts, part) else {
+			continue;
+		};
+		let piece = normalize(&piece);
+		if piece.is_empty() {
+			continue;
+		}
+		if !content.is_empty() {
+			content.push(' ');
+		}
+		content.push_str(&piece);
+		if content.chars().count() >= PREVIEW_CHARS {
+			break;
+		}
+	}
+	content.chars().take(PREVIEW_CHARS).collect()
+}
+
+/// The decoded text of one text part, HTML as text.
+fn piece_text(parts: &[mail_parser::MessagePart<'_>], part: &Value) -> Option<String> {
+	let index = part["partId"].as_str()?.parse::<usize>().ok()?;
+	let mime_part = parts.get(index)?;
+	let text = mime_part.text()?;
+	match part["type"].as_str()? {
+		"text/html" => Some(mail_parser::decoders::html::html_to_text(&text)),
+		"text/plain" => Some(
+			String::from_utf8_lossy(&crate::util::mail_parser::unfold_flowed(
+				text.as_bytes(),
+				mime_part
+					.content_type()
+					.into_iter()
+					.flat_map(|content_type| content_type.attributes()),
+			))
+			.into_owned(),
+		),
+		_ => None,
+	}
+}
+
+/// Whitespace collapsed, invisible characters removed, whitespace collapsed
+/// again. Joining normalised pieces with one space gives the same text as
+/// normalising their join.
+fn normalize(text: &str) -> String {
+	text.split_whitespace()
 		.collect::<Vec<_>>()
 		.join(" ")
 		.chars()
@@ -139,9 +165,6 @@ pub(super) fn preview(message: &Message<'_>, text: &[&Value]) -> String {
 		.split_whitespace()
 		.collect::<Vec<_>>()
 		.join(" ")
-		.chars()
-		.take(256)
-		.collect()
 }
 
 /// How many distinct content ids are collected from the HTML bodies, and how

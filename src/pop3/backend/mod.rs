@@ -23,6 +23,8 @@ pub struct MailboxBackend {
 	crypto: MessageCrypto,
 	/// Messages [`Backend::list`] returns; the newest when there are more.
 	listed_limit: usize,
+	/// Days a deleted message stays in the archive; `0` deletes it at once.
+	retention_days: u64,
 }
 
 impl MailboxBackend {
@@ -121,6 +123,7 @@ impl MailboxBackend {
 			data_dir,
 			crypto,
 			listed_limit: MAX_SESSION_MESSAGES,
+			retention_days: 0,
 		}
 	}
 
@@ -129,6 +132,51 @@ impl MailboxBackend {
 	pub(crate) fn with_listed_limit(mut self, limit: usize) -> Self {
 		self.listed_limit = limit;
 		self
+	}
+
+	/// Archive a deleted message for this many days, as IMAP EXPUNGE does.
+	pub fn with_retention_days(mut self, days: u64) -> Self {
+		self.retention_days = days;
+		self
+	}
+
+	/// Delete the inbox messages `uids` name, through the removal an IMAP
+	/// EXPUNGE takes: the archive when retention is set, every sidecar, and the
+	/// QRESYNC and JMAP records of the vanish.
+	fn remove_messages(&self, account: &str, uids: &[String]) {
+		let ids: std::collections::HashSet<uuid::Uuid> = uids
+			.iter()
+			.filter_map(|uid| uuid::Uuid::parse_str(uid).ok())
+			.collect();
+		if ids.is_empty() {
+			return;
+		}
+		let Ok(mut snapshot) = crate::imap::mailbox::Snapshot::open_at(
+			&self.data_dir,
+			account,
+			"INBOX",
+			&self.crypto,
+			self.retention_days,
+			crate::imap::archive::current_unix_time(),
+		) else {
+			tracing::error!(
+				account = %crate::log_id::account(account),
+				"cannot open the inbox to remove the messages deleted over POP3",
+			);
+			return;
+		};
+		let doomed: Vec<u32> = snapshot
+			.messages()
+			.filter(|message| ids.contains(&message.id()))
+			.map(|message| message.uid)
+			.collect();
+		if let Err(error) = snapshot.remove_uids(&doomed) {
+			tracing::error!(
+				%error,
+				account = %crate::log_id::account(account),
+				"could not remove a message deleted over POP3; it stays in the inbox",
+			);
+		}
 	}
 }
 
@@ -209,27 +257,7 @@ impl Backend for MailboxBackend {
 	}
 
 	fn remove(&self, account: &str, uids: &[String]) {
-		use crate::imap::changelog::{Change, Op};
-		let Some(dir) = mailbox_dir(&self.data_dir, account, "INBOX") else {
-			return;
-		};
-		let mut changes = Vec::new();
-		for uid in uids {
-			if std::fs::remove_file(dir.join(format!("{uid}.eml"))).is_ok()
-				&& let Ok(id) = uuid::Uuid::parse_str(uid)
-			{
-				changes.push(Change::email(Op::Destroyed, id));
-			}
-		}
-		if !changes.is_empty() {
-			changes.push(Change::mailbox(Op::Updated, "INBOX"));
-			if let Some(root) = crate::util::path_component::AccountName::new(account)
-				.ok()
-				.and_then(|name| name.root(&self.data_dir).ok())
-			{
-				crate::imap::changelog::note(root.as_path(), &changes);
-			}
-		}
+		crate::util::blocking::may_block(|| self.remove_messages(account, uids));
 	}
 }
 

@@ -155,3 +155,31 @@ fn a_mox_file_brings_its_directory() {
 		"messages about the staged directory name the operator's"
 	);
 }
+
+#[test]
+fn a_stalwart_file_brings_the_key_files_beside_it() {
+	let (home, source) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+	let config = source.path().join("stalwart");
+	write(
+		&config.join("config.toml"),
+		"private-key = \"%{file:dkim.key}%\"\n",
+		0o640,
+	);
+	write(&config.join("dkim.key"), "key", 0o600);
+	let file = config.join("config.toml");
+	let line = os(&[
+		"migrate",
+		"stalwart",
+		"--from",
+		file.to_str().unwrap(),
+		"--password-reset",
+	]);
+	let stage = Stage::prepare(&line, home.path(), me(), &Owner::default().chown()).unwrap();
+	let staged = stage.dir.as_ref().unwrap().path.join("0/stalwart");
+	assert_eq!(stage.args()[3], staged.join("config.toml").as_os_str());
+	assert_eq!(
+		fs::read_to_string(staged.join("dkim.key")).unwrap(),
+		"key",
+		"the key the configuration names is staged with it"
+	);
+}

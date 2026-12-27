@@ -199,7 +199,7 @@ impl NamecheapProvider {
 		let mut params = self.global_params("namecheap.domains.dns.getHosts");
 		params.push(("SLD".into(), sld));
 		params.push(("TLD".into(), tld));
-		Ok(extract_hosts(self.call(&params).await?))
+		extract_hosts(self.call(&params).await?)
 	}
 
 	/// `setHosts` against Namecheap: "All host records that are not

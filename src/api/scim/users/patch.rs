@@ -20,8 +20,8 @@ use crate::directory_store::{AccountChanges, NewPassword};
 
 use super::audit::Changes;
 use super::{
-	answer_in_scope, check_password, derive_scram, hash_password, is_the_same_account,
-	lookup_in_scope, path_target, render_user, scim_resource, store_to_scim,
+	answer_in_scope, check_password, derive_credentials, is_the_same_account, lookup_in_scope,
+	path_target, render_user, scim_resource, store_to_scim,
 };
 
 /// One checked operation, ready to be written.
@@ -35,7 +35,7 @@ enum Step {
 }
 
 /// Check one operation and prepare what it writes.
-fn plan_operation(state: &ApiState, op: &PatchOperation) -> Result<Step, ScimError> {
+async fn plan_operation(state: &ApiState, op: &PatchOperation) -> Result<Step, ScimError> {
 	match (op.op.as_str(), op.path.as_deref()) {
 		("remove", _) => Err(ScimError::invalid("`remove` operations are not supported")),
 		("replace", Some("active")) | ("add", Some("active")) => op
@@ -49,8 +49,7 @@ fn plan_operation(state: &ApiState, op: &PatchOperation) -> Result<Step, ScimErr
 				.as_str()
 				.ok_or_else(|| ScimError::invalid("password must be a string"))?;
 			check_password(plain)?;
-			let hash = hash_password(plain, state.store())?;
-			let scram = derive_scram(plain, state.store())?;
+			let (hash, scram) = derive_credentials(state, plain).await?;
 			Ok(Step::Password { hash, scram })
 		}
 		// Checked here, operation by operation: a later one on the same field
@@ -147,7 +146,7 @@ pub async fn patch_user(
 	// the first one is written.
 	let mut plan = Vec::new();
 	for op in &body.operations {
-		plan.push(plan_operation(&state, op)?);
+		plan.push(plan_operation(&state, op).await?);
 	}
 	// The plan is written in one go. The key is read again and asked about the
 	// account as it is under the store's lock: both were last checked before

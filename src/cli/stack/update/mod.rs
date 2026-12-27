@@ -293,7 +293,7 @@ impl execute::UpdateHost for Live<'_> {
 
 	fn keep_dump(&mut self, sql: &[u8]) -> Result<std::path::PathBuf, String> {
 		let name = format!("pre-{}", env!("CARGO_PKG_VERSION"));
-		super::dumps::keep(
+		super::dumps::keep_attempt(
 			&self.config.data_dir,
 			&name,
 			sql,
@@ -302,7 +302,17 @@ impl execute::UpdateHost for Live<'_> {
 		.map_err(|error| error.to_string())
 	}
 
+	fn earlier_dump(&self) -> Option<std::path::PathBuf> {
+		super::dumps::pending(
+			&self.config.data_dir,
+			&format!("pre-{}-", env!("CARGO_PKG_VERSION")),
+		)
+	}
+
 	fn discard_dumps(&mut self) -> Result<usize, String> {
+		// The attempt ends before its dumps go, so no later update reuses one
+		// that outlives this call.
+		super::dumps::end_attempt(&self.config.data_dir).map_err(|error| error.to_string())?;
 		super::dumps::remove_update(&self.config.data_dir).map_err(|error| error.to_string())
 	}
 
@@ -352,6 +362,9 @@ impl execute::UpdateHost for Live<'_> {
 	}
 
 	fn write_compose(&mut self, text: &str) -> Result<(), String> {
+		let dumps = super::dumps::dir(&self.config.data_dir);
+		super::dumps::ensure_dir(&self.config.data_dir)
+			.map_err(|error| format!("cannot create {}: {error}", dumps.display()))?;
 		crate::storage::write_secret(self.compose, text.as_bytes())
 			.map_err(|error| format!("cannot write {}: {error}", self.compose.display()))
 	}

@@ -12,6 +12,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use ring::signature::Ed25519KeyPair;
 use std::collections::HashMap;
 
+use crate::dkim::signature::strip_b;
 use crate::dkim::{Algorithm, Canon, DkimOutcome, canon};
 use crate::spf::{DnsFailure, DnsLookup};
 
@@ -172,23 +173,6 @@ fn lowest_unused(headers: &[(String, String)], used: &[bool], name: &str) -> Opt
 		.rev()
 		.find(|(i, (header_name, _))| !used[*i] && header_name.eq_ignore_ascii_case(name))
 		.map(|(i, _)| i)
-}
-
-/// Remove the value after `b=`, keeping the tag (RFC 6376 §3.7).
-pub(crate) fn strip_b(value: &str) -> String {
-	value
-		.split(';')
-		.map(|tag| {
-			let trimmed = tag.trim_start();
-			if trimmed.starts_with("b=") {
-				let prefix = tag.len() - trimmed.len();
-				format!("{}b=", &tag[..prefix])
-			} else {
-				tag.to_string()
-			}
-		})
-		.collect::<Vec<_>>()
-		.join(";")
 }
 
 /// Headers `(name, value)` with original folding, plus the message body.

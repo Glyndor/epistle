@@ -17,6 +17,21 @@ pub(in crate::cli::limits) const MORE: &[FixedEntry] = &[
 		"count"
 	),
 	own!(
+		"caldav-query-read-bytes",
+		crate::webdav::caldav_filter::MAX_REQUEST_READ_BYTES,
+		"octets"
+	),
+	own!(
+		"caldav-filter-components",
+		crate::webdav::caldav_filter::MAX_FILTER_COMPONENTS,
+		"count"
+	),
+	own!(
+		"caldav-filter-properties",
+		crate::webdav::caldav_filter::MAX_FILTER_PROPERTIES,
+		"count"
+	),
+	own!(
 		"caldav-freebusy-window",
 		crate::webdav::caldav_busy::MAX_WINDOW_SECS,
 		"seconds"
@@ -60,6 +75,13 @@ pub(in crate::cli::limits) const MORE: &[FixedEntry] = &[
 	number!(
 		"sieve-header-name-length",
 		crate::sieve::message::MAX_NAME,
+		"octets",
+		Own,
+		"RFC 5322 §2.1.1 (lines of 998 octets)"
+	),
+	number!(
+		"sieve-vacation-mime-line-length",
+		crate::sieve::vacation::entity::MAX_LINE,
 		"octets",
 		Own,
 		"RFC 5322 §2.1.1 (lines of 998 octets)"

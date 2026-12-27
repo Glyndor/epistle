@@ -12,6 +12,7 @@
 
 use std::path::{Path, PathBuf};
 
+use super::marker::{self, Marker};
 use crate::cli::init::images::major;
 use crate::cli::stack::images::{Change, Outcome};
 
@@ -48,6 +49,14 @@ pub(crate) trait Stack {
 	fn remove_dump(&mut self, path: &Path) -> Result<(), String>;
 	/// Remove the images `change` retired that nothing uses.
 	fn discard_images(&mut self, change: &Change) -> Result<Outcome, String>;
+	/// The record a move that was cut short left behind, if there is one.
+	fn marker(&mut self) -> Result<Option<Marker>, String>;
+	/// Write the record, replacing the one before it. The stop signals are
+	/// held from the read of a record left behind, or else from the first
+	/// write, until [`Stack::end_marker`].
+	fn write_marker(&mut self, record: &Marker) -> Result<(), String>;
+	/// Remove the record and let the stop signals through again.
+	fn end_marker(&mut self) -> Result<(), String>;
 	/// Report a step to the operator.
 	fn log(&mut self, line: &str);
 }
@@ -55,7 +64,15 @@ pub(crate) trait Stack {
 /// Move the stack's database to the major of `target`. Each step and the
 /// closing summary go to the operator through [`Stack::log`]; `Err` says
 /// what failed and that the old major is running again.
+///
+/// A record left by a move that was cut short is put back first, and the
+/// move starts over. The record is written before mail stops and removed once
+/// the restored database has passed its row counts, before mail starts on the
+/// new major, or once the old one is back.
 pub(crate) fn upgrade(stack: &mut impl Stack, target: &str) -> Result<(), String> {
+	if let Some(record) = stack.marker()? {
+		put_back_cut_move(stack, &record)?;
+	}
 	let compose = stack.compose()?;
 	let document: serde_json::Value = serde_json::from_str(&compose)
 		.map_err(|error| format!("compose.yaml is not the JSON epistle init writes: {error}"))?;
@@ -79,20 +96,36 @@ pub(crate) fn upgrade(stack: &mut impl Stack, target: &str) -> Result<(), String
 			"the stack runs PostgreSQL {from} and this release pins {to}; a dump does not go back to an older major"
 		));
 	}
-	let before = stack.counts()?;
+	let upgraded = compose.replace(&format!("\"{running}\""), &format!("\"{target}\""));
 	// Asked of the old server while it runs: the directory a verified move
 	// removes is the one it reported, never one derived from its major.
 	let old_dir = stack.data_directory()?;
-	let upgraded = compose.replace(&format!("\"{running}\""), &format!("\"{target}\""));
+	// Written before mail stops: a run cut from here on leaves the record that
+	// the next `db upgrade` puts back, and that serve and stack up refuse on.
+	let mut record = Marker {
+		version: marker::VERSION,
+		from,
+		to,
+		dump: None,
+		compose: compose.clone(),
+	};
+	stack.write_marker(&record)?;
 	stack.log(&format!(
 		"moving the database from PostgreSQL {from} to {to}; mail is stopped meanwhile"
 	));
-	stack.podup(&["stop", "mail"])?;
+	if let Err(error) = stack.podup(&["stop", "mail"]) {
+		return Err(unrecord(stack, error));
+	}
 	let mut swapped = false;
 	let result = (|| -> Result<PathBuf, String> {
+		// Counted once mail is stopped, so the rows it writes until then are
+		// part of the counts the restore has to reproduce.
+		let before = stack.counts()?;
 		let sql = stack.dump()?;
 		let saved = stack.keep_dump(&format!("pre-db-upgrade-{from}-to-{to}"), &sql)?;
 		stack.log(&format!("dump kept at {}", saved.display()));
+		record.dump = Some(saved.clone());
+		stack.write_marker(&record)?;
 		stack.podup(&["stop", "db"])?;
 		swapped = true;
 		stack.write_compose(&upgraded)?;
@@ -109,13 +142,32 @@ pub(crate) fn upgrade(stack: &mut impl Stack, target: &str) -> Result<(), String
 	})();
 	match result {
 		Ok(saved) => {
-			stack.podup(&["up", "-d"])?;
+			// Removed before mail starts: `epistle serve` in the mail container
+			// refuses to start while the record is there, and the restored
+			// database has just passed its row counts.
+			stack.end_marker().map_err(|why| {
+				format!(
+					"the database runs on PostgreSQL {to} with every table's row count unchanged, but \
+					 the upgrade record cannot be removed ({why}), so `epistle serve` and `stack up` \
+					 refuse until it is, and mail is not started"
+				)
+			})?;
+			if let Err(error) = stack.podup(&["up", "-d"]) {
+				return Err(format!(
+					"the database runs on PostgreSQL {to} with every table's row count unchanged and \
+					 the upgrade record is removed, but the stack did not start again ({error}); \
+					 PostgreSQL {from} was not removed: its cluster stays at {old_dir} in the \
+					 epistle-pgdata volume, its image in the storage and the dump at {}",
+					saved.display()
+				));
+			}
 			if let Err(why) = verify(stack) {
 				return Err(format!(
 					"the database runs on PostgreSQL {to} with every table's row count unchanged, \
-					 but {why}. Nothing of PostgreSQL {from} was removed: its cluster stays at \
-					 {old_dir} in the epistle-pgdata volume, its image in the storage and the dump \
-					 at {}",
+					 but {why}. The upgrade record is already removed. Nothing of PostgreSQL {from} \
+					 was removed: its cluster stays at {old_dir} in the epistle-pgdata volume, its \
+					 image in the storage and the dump at {}; `sudo epistle db upgrade` does not put \
+					 PostgreSQL {from} back, because the stack already runs PostgreSQL {to}",
 					saved.display()
 				));
 			}
@@ -138,17 +190,57 @@ pub(crate) fn upgrade(stack: &mut impl Stack, target: &str) -> Result<(), String
 				stack.podup(&["up", "-d"])
 			})();
 			match back {
-				Ok(()) => Err(format!(
-					"{error}; PostgreSQL {from} is running again on its own data"
+				Ok(()) => Err(unrecord(
+					stack,
+					format!("{error}; PostgreSQL {from} is running again on its own data"),
 				)),
 				Err(back) => Err(format!(
 					"{error}; putting PostgreSQL {from} back failed too ({back}); its data is untouched \
-					 at /var/lib/postgresql/{from}, restore compose.yaml's db image to {running} and run \
-					 `sudo epistle stack up`"
+					 at /var/lib/postgresql/{from}; the upgrade record stays, so `sudo epistle db upgrade` \
+					 puts it back again before the move starts over, and `stack up` refuses until then"
 				)),
 			}
 		}
 	}
+}
+
+/// Remove the record of a move that is over, and return `message`. When the
+/// record cannot be removed, the message says so and that the commands which
+/// start the stack refuse until it is.
+fn unrecord(stack: &mut impl Stack, message: String) -> String {
+	match stack.end_marker() {
+		Ok(()) => message,
+		Err(why) => format!(
+			"{message}; the upgrade record cannot be removed ({why}), so `epistle serve` and `stack up` refuse until it is"
+		),
+	}
+}
+
+/// Put back a move that a previous run was cut short in, the way the branch
+/// of [`upgrade`] does for a move that failed, so the move that follows starts
+/// from the old major. The record goes only once the old major runs again.
+fn put_back_cut_move(stack: &mut impl Stack, record: &Marker) -> Result<(), String> {
+	let (from, to) = (record.from, record.to);
+	stack.log(&format!(
+		"a database upgrade from PostgreSQL {from} to {to} was cut short; PostgreSQL {from} is put back and the upgrade starts again"
+	));
+	if let Some(dump) = &record.dump {
+		stack.log(&format!(
+			"the dump taken before the cut stays at {}",
+			dump.display()
+		));
+	}
+	let back = (|| -> Result<(), String> {
+		let _ = stack.podup(&["stop", "db"]);
+		stack.write_compose(&record.compose)?;
+		stack.podup(&["up", "-d"])
+	})();
+	back.map_err(|error| {
+		format!(
+			"cannot put PostgreSQL {from} back after the cut ({error}); the upgrade record stays, and `stack up` refuses until `sudo epistle db upgrade` succeeds"
+		)
+	})?;
+	stack.end_marker()
 }
 
 /// Whether the stack came back healthy on the new major: `mail` reports

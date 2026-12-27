@@ -8,7 +8,7 @@
 
 use super::store::{MAX_SCRIPT_BYTES, StoreError};
 use crate::sieve::ast::{Argument, Command};
-use crate::sieve::lexer::{self, LexError};
+use crate::sieve::lexer::{self, LexError, Token};
 use crate::sieve::parser::{self, ParseError};
 
 /// Script text that has passed the check every protocol makes. Only [`Validated::new`] makes one,
@@ -40,20 +40,47 @@ pub(super) fn check(script: &str) -> Result<(), StoreError> {
 	}
 	let located = lexer::tokenize_located(script)
 		.map_err(|(error, at)| invalid(script, at, lex_reason(&error)))?;
-	let commands = parser::parse_located(&located.tokens).map_err(|(error, index)| {
-		let at = located.starts.get(index).copied().unwrap_or(0);
-		invalid(script, at, parse_reason(&error))
-	})?;
+	let (commands, unsupported) =
+		parser::parse_checked(&located.tokens).map_err(|(error, index)| {
+			let at = located.starts.get(index).copied().unwrap_or(0);
+			invalid(script, at, parse_reason(&error))
+		})?;
 	if let Some(problem) = crate::sieve::analysis::pattern_problem(&commands) {
 		return Err(StoreError::InvalidScript(problem));
 	}
 	enforce_known_extensions(&commands)?;
-	enforce_mailbox_require(&commands)
+	enforce_mailbox_require(&commands)?;
+	if let Some(index) = unsupported {
+		let at = located.starts.get(index).copied().unwrap_or(0);
+		return Err(invalid(
+			script,
+			at,
+			unsupported_reason(located.tokens.get(index)),
+		));
+	}
+	if crate::sieve::analysis::unsupported(&commands) {
+		return Err(StoreError::InvalidScript(
+			"a test or action is given arguments in a form the interpreter does not run".into(),
+		));
+	}
+	Ok(())
 }
 
 fn invalid(script: &str, at: usize, reason: String) -> StoreError {
 	let line = lexer::line_of(script, at);
 	StoreError::InvalidScript(format!("line {line}: {reason}"))
+}
+
+/// The reason for a command, test or tag the interpreter does not run.
+fn unsupported_reason(token: Option<&Token>) -> String {
+	let what = match token {
+		Some(Token::Tag(tag)) => format!(":{}", shown(tag)),
+		Some(Token::Identifier(name) | Token::QuotedString(name) | Token::MultiLine(name)) => {
+			format!("\"{}\"", shown(name))
+		}
+		_ => "this".to_string(),
+	};
+	format!("{what} is not supported")
 }
 
 fn lex_reason(error: &LexError) -> String {
@@ -87,7 +114,9 @@ fn enforce_known_extensions(commands: &[Command]) -> Result<(), StoreError> {
 			match command {
 				Command::Action { name, args } if name == "require" => {
 					for extension in args.iter().flat_map(argument_strings) {
-						if !crate::sieve::extensions().any(|known| known == extension) {
+						if !crate::sieve::extensions()
+							.any(|known| known.eq_ignore_ascii_case(extension))
+						{
 							return Err(StoreError::InvalidScript(format!(
 								"extension \"{}\" is not supported",
 								shown(extension)
@@ -203,7 +232,11 @@ fn declares_mailbox_require(commands: &[crate::sieve::ast::Command]) -> bool {
 	}
 	commands.iter().any(|command| match command {
 		Command::Action { name, args } => {
-			name == "require" && args.iter().flat_map(arg_names).any(|s| s == "mailbox")
+			name == "require"
+				&& args
+					.iter()
+					.flat_map(arg_names)
+					.any(|s| s.eq_ignore_ascii_case("mailbox"))
 		}
 		Command::If(_) => false,
 	})

@@ -26,6 +26,10 @@ pub(in super::super) struct MockState {
 	pub(in super::super) total: Option<i64>,
 	/// Leave `total` out of the answer, as a degraded one does.
 	pub(in super::super) omit_total: bool,
+	/// Answer every PUT with 429, as a rate limit does.
+	pub(in super::super) refuse_put: bool,
+	/// Answer every DELETE with 429, as a rate limit does.
+	pub(in super::super) refuse_delete: bool,
 }
 
 pub(in super::super) type Shared = Arc<Mutex<MockState>>;
@@ -93,6 +97,9 @@ async fn save_records(
 	record_call(&state, axum::http::Method::PUT, &headers, &zone, &query);
 	let mut s = state.lock().unwrap();
 	s.bodies.push(body.clone());
+	if s.refuse_put {
+		return axum::http::StatusCode::TOO_MANY_REQUESTS;
+	}
 	// Decode and store, mimicking Spaceship's overwrite-under-force:true.
 	if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&body)
 		&& let Some(items) = parsed.get("items").and_then(|v| v.as_array())
@@ -120,6 +127,9 @@ async fn delete_records(
 	record_call(&state, axum::http::Method::DELETE, &headers, &zone, &query);
 	let mut s = state.lock().unwrap();
 	s.bodies.push(body.clone());
+	if s.refuse_delete {
+		return axum::http::StatusCode::TOO_MANY_REQUESTS;
+	}
 	// Each entry carries (type, name) and optionally a value.
 	// When `value` is present, the deletion matches by (type, name,
 	// value); when absent, every record at (type, name) is dropped
@@ -134,7 +144,8 @@ async fn delete_records(
 			};
 			match item.get("value").and_then(|v| v.as_str()) {
 				Some(v) => {
-					s.records.remove(&format!("{item_type}|{item_name}|{v}"));
+					s.records
+						.retain(|k, _| !k.starts_with(&format!("{item_type}|{item_name}|{v}#")));
 				}
 				None => {
 					let prefix = format!("{item_type}|{item_name}|");
@@ -156,9 +167,9 @@ async fn delete_records(
 
 pub(in super::super) async fn mock(records: Vec<serde_json::Value>) -> (SpaceshipProvider, Shared) {
 	let mut map = std::collections::HashMap::new();
-	for r in records {
+	for (index, r) in records.into_iter().enumerate() {
 		let key = format!(
-			"{}|{}|{}",
+			"{}|{}|{}#{index}",
 			r.get("type").and_then(|v| v.as_str()).unwrap_or(""),
 			r.get("name").and_then(|v| v.as_str()).unwrap_or(""),
 			r.get("value").and_then(|v| v.as_str()).unwrap_or(""),
@@ -281,7 +292,7 @@ async fn upsert_at_apex_uses_at_for_relative_name() {
 }
 
 #[tokio::test]
-async fn upsert_when_record_exists_replaces_via_delete_then_put() {
+async fn upsert_when_record_exists_adds_then_removes_the_old_value() {
 	let existing = vec![serde_json::json!({
 		"type": "TXT", "name": "_dmarc", "ttl": 1800, "value": "v=DMARC1; p=none"
 	})];
@@ -298,11 +309,22 @@ async fn upsert_when_record_exists_replaces_via_delete_then_put() {
 	let put_count = s.calls.iter().filter(|c| c.starts_with("PUT")).count();
 	assert_eq!(delete_count, 1, "calls: {:?}", s.calls);
 	assert_eq!(put_count, 1, "calls: {:?}", s.calls);
-	// Final body carries the new value, not the old one.
-	let final_body = s.bodies.last().expect("body");
+	let put = s
+		.calls
+		.iter()
+		.position(|c| c.starts_with("PUT"))
+		.expect("a PUT");
+	let delete = s
+		.calls
+		.iter()
+		.position(|c| c.starts_with("DELETE"))
+		.expect("a DELETE");
+	assert!(put < delete, "the new value is added first: {:?}", s.calls);
+	// The body of the add, sent first, carries the new value and not the old.
+	let put_body = s.bodies.first().expect("body");
 	assert!(
-		final_body.contains("\"value\":\"v=DMARC1; p=reject\""),
-		"{final_body}"
+		put_body.contains("\"value\":\"v=DMARC1; p=reject\""),
+		"{put_body}"
 	);
 }
 
@@ -465,3 +487,27 @@ async fn mx_upsert_sends_the_null_mx_with_the_root_target() {
 }
 
 mod exact;
+mod order;
+mod zone_scope;
+
+/// A provider that holds one zone lists that zone and no other: a name under
+/// it, or any other zone, is `ZoneNotFound` with no API call; the held name
+/// listed in another spelling is the held zone.
+#[tokio::test]
+async fn a_listing_of_another_zone_is_refused_without_network() {
+	let (provider, state) = mock(vec![serde_json::json!({
+		"type": "TXT", "name": "_dmarc", "value": "v=DMARC1; p=none", "ttl": 3600
+	})])
+	.await;
+	let refused = provider.list("mail.example.org").await;
+	assert_eq!(
+		refused,
+		Err(ProviderError::ZoneNotFound("mail.example.org".into()))
+	);
+	assert!(state.lock().unwrap().calls.is_empty());
+	let listed = provider
+		.list("Example.ORG.")
+		.await
+		.expect("the held zone lists");
+	assert_eq!(listed.len(), 1, "{listed:?}");
+}

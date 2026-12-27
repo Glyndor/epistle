@@ -17,22 +17,64 @@ use super::syntax::Tagged;
 /// nesting, so the bound limits memory and work per line, not stack depth.
 pub const MAX_COMMAND_LINE: usize = 32 * 1024;
 
+/// Most literals one command other than APPEND or REPLACE may carry.
+pub const MAX_COMMAND_LITERALS: usize = 64;
+
+/// Largest literal, in octets, that a command other than APPEND or REPLACE
+/// may carry. APPEND and REPLACE are bounded by APPENDLIMIT instead.
+pub const MAX_COMMAND_LITERAL: usize = 8 * 1024;
+
+/// Literal octets a connection may send before it has signed in, in all.
+pub const MAX_PRE_AUTH_LITERAL_OCTETS: usize = 4 * 1024;
+
+/// Longest command line once its literals are written into it as quoted
+/// strings: the line itself is at most [`MAX_COMMAND_LINE`], and every octet
+/// of each literal may take two once it is escaped. `split_line` applies
+/// this bound to the line with its literals folded in; the connection reader
+/// applies [`MAX_COMMAND_LINE`] to the physical line, which carries the
+/// literal markers and not their content.
+pub const MAX_LITERAL_COMMAND_LINE: usize =
+	MAX_COMMAND_LINE + MAX_COMMAND_LITERALS * 2 * MAX_COMMAND_LITERAL;
+
 /// Default per-listener APPENDLIMIT (RFC 7889) when no
 /// `max_message_size` is configured: the SMTP `MAX_MESSAGE_SIZE` it shares.
 pub const DEFAULT_APPEND_LIMIT: usize = crate::smtp::session::MAX_MESSAGE_SIZE;
 
+/// Whether `line` holds a control character that RFC 9051 does not allow at
+/// that place. A quoted string opens at a `"` that starts an argument and ends
+/// at the next `"` that is not escaped; a TAB is allowed inside one, as
+/// QUOTED-CHAR allows it. Every other control character is refused.
+fn has_refused_control(line: &str) -> bool {
+	let mut quoted = false;
+	let mut escaped = false;
+	let mut previous = ' ';
+	for c in line.chars() {
+		if c.is_ascii_control() && !(c == '\t' && quoted) {
+			return true;
+		}
+		if quoted {
+			if escaped {
+				escaped = false;
+			} else if c == '\\' {
+				escaped = true;
+			} else if c == '"' {
+				quoted = false;
+			}
+		} else if c == '"' && matches!(previous, ' ' | '(') {
+			quoted = true;
+		}
+		previous = c;
+	}
+	false
+}
+
 /// Split a line into its validated tag, verb and argument text.
 pub(super) fn split_line(line: &str) -> Result<(String, &str, &str), ParseError> {
-	if line.len() > MAX_COMMAND_LINE || line.chars().any(|c| c.is_ascii_control()) {
+	if line.len() > MAX_LITERAL_COMMAND_LINE || has_refused_control(line) {
 		return Err(ParseError::Malformed);
 	}
 	let (tag, rest) = line.split_once(' ').ok_or(ParseError::Malformed)?;
-	let valid_tag = !tag.is_empty()
-		&& tag.len() <= 32
-		&& tag
-			.chars()
-			.all(|c| c.is_ascii_alphanumeric() || ".-_+".contains(c));
-	if !valid_tag {
+	if !valid_tag(tag) {
 		return Err(ParseError::Malformed);
 	}
 	let (verb, args) = match rest.split_once(' ') {
@@ -40,6 +82,17 @@ pub(super) fn split_line(line: &str) -> Result<(String, &str, &str), ParseError>
 		None => (rest, ""),
 	};
 	Ok((tag.to_string(), verb, args))
+}
+
+/// Whether `tag` is a tag the server accepts: one to 32 characters of
+/// `A-Za-z0-9.-_+`. The tag of every answer is one of these, whatever the
+/// client wrote.
+pub(crate) fn valid_tag(tag: &str) -> bool {
+	!tag.is_empty()
+		&& tag.len() <= 32
+		&& tag
+			.chars()
+			.all(|c| c.is_ascii_alphanumeric() || ".-_+".contains(c))
 }
 
 /// Parse one command line. LOGIN and AUTHENTICATE carry credentials and are
@@ -192,7 +245,8 @@ fn no_args(tag: &str, args: &str, command: Command) -> Result<Command, ParseErro
 	}
 }
 
-/// An astring: quoted string or bare atom. Literals are not supported yet.
+/// An astring: quoted string or bare atom. A literal reaches this parser
+/// already written as a quoted string, see `session::commands::literal_args`.
 pub(super) fn parse_astring(input: &str) -> Option<(String, &str)> {
 	let input = input.trim_start();
 	if let Some(rest) = input.strip_prefix('"') {

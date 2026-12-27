@@ -125,3 +125,78 @@ fn a_message_with_a_low_file_name_arriving_late_is_numbered_last() {
 		"the sequence numbers must follow the UIDs: {fetch}"
 	);
 }
+
+/// A FETCH that sets \Seen changes only that flag on disk: a flag another
+/// session set after this one selected the mailbox is kept.
+#[test]
+fn fetch_setting_seen_keeps_a_flag_another_session_set() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	deliver(dir.path(), b"Subject: one\r\n\r\nbody\r\n");
+	let mut reader = logged_in(dir.path());
+	let select = text(&reader.command_line("a1 SELECT INBOX"));
+	assert!(select.contains("a1 OK"), "{select}");
+	let mut writer = logged_in(dir.path());
+	writer.command_line("a1 SELECT INBOX");
+	let store = text(&writer.command_line("a2 STORE 1 +FLAGS (\\Flagged)"));
+	assert!(store.contains("a2 OK"), "{store}");
+
+	// The reader has not polled since its SELECT, so its copy has no \Flagged.
+	let fetch = text(&reader.command_line("a2 FETCH 1 (BODY[])"));
+	assert!(fetch.contains("a2 OK"), "{fetch}");
+
+	let mut checker = logged_in(dir.path());
+	checker.command_line("a1 SELECT INBOX");
+	let flags = text(&checker.command_line("a2 FETCH 1 (FLAGS)"));
+	assert!(flags.contains("\\Flagged"), "\\Flagged was lost: {flags}");
+	assert!(flags.contains("\\Seen"), "\\Seen was not stored: {flags}");
+}
+
+/// A FETCH refused for its size takes back only a \Seen it added itself: a
+/// \Seen another session set after this one selected the mailbox stays.
+#[test]
+fn refused_fetch_keeps_a_seen_flag_another_session_set() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let body = "x".repeat(1024 * 1024);
+	deliver(
+		dir.path(),
+		format!("Subject: one\r\n\r\n{body}\r\n").as_bytes(),
+	);
+	let mut reader = logged_in(dir.path());
+	reader.command_line("a1 SELECT INBOX");
+	let mut writer = logged_in(dir.path());
+	writer.command_line("a1 SELECT INBOX");
+	let store = text(&writer.command_line("a2 STORE 1 +FLAGS (\\Seen)"));
+	assert!(store.contains("a2 OK"), "{store}");
+
+	// Each partial carries nearly the whole message again, so the items of this
+	// one message pass the 32 MiB that one message may take in an answer. They
+	// differ in their offset, as an item named twice is answered once.
+	let items = (0..40)
+		.map(|offset| format!("BODY[]<{offset}.1048576>"))
+		.collect::<Vec<_>>()
+		.join(" ");
+	let fetch = text(&reader.command_line(&format!("a2 FETCH 1 ({items})")));
+	assert!(fetch.contains("a2 NO [LIMIT]"), "the answer is refused");
+
+	let mut checker = logged_in(dir.path());
+	checker.command_line("a1 SELECT INBOX");
+	let flags = text(&checker.command_line("a2 FETCH 1 (FLAGS)"));
+	assert!(flags.contains("\\Seen"), "\\Seen was taken back: {flags}");
+}
+
+/// A FETCH that peeks at the body does not set \Seen, so the flags on disk
+/// stay as they are.
+#[test]
+fn fetch_peek_leaves_seen_unset() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	deliver(dir.path(), b"Subject: one\r\n\r\nbody\r\n");
+	let mut reader = logged_in(dir.path());
+	reader.command_line("a1 SELECT INBOX");
+	let fetch = text(&reader.command_line("a2 FETCH 1 (BODY.PEEK[])"));
+	assert!(fetch.contains("a2 OK"), "{fetch}");
+
+	let mut checker = logged_in(dir.path());
+	checker.command_line("a1 SELECT INBOX");
+	let flags = text(&checker.command_line("a2 FETCH 1 (FLAGS)"));
+	assert!(!flags.contains("\\Seen"), "BODY.PEEK set \\Seen: {flags}");
+}

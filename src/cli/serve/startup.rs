@@ -3,6 +3,28 @@
 use crate::config::Config;
 use std::sync::Arc;
 
+/// What the data directory needs before anything reads it: the key the decoy
+/// salts come from, and the removal of the staging files a crash left.
+pub(super) fn prepare_data_dir(data_dir: &std::path::Path) {
+	// A data directory that refuses the key file still starts the server: the
+	// process keeps its own decoy key, so the salts shown for logins nobody
+	// holds change at each start, as they did before the file existed.
+	if let Err(error) = crate::smtp::scram::decoy::init(data_dir) {
+		tracing::warn!(
+			%error,
+			"scram-decoy.key cannot be opened; decoy salts change at each start"
+		);
+	}
+	// Staging files that have sat for long enough are left by a crash and will
+	// never be renamed into place; a newer one may be a write in progress by
+	// a process that shares the store, and is kept.
+	match crate::storage::sweep_staging(data_dir) {
+		Ok(0) => {}
+		Ok(removed) => tracing::info!(removed, "staging files left by a crash were removed"),
+		Err(error) => tracing::warn!(%error, "staging files could not be swept"),
+	}
+}
+
 pub(super) fn api_keys(config: &Config) -> Arc<crate::api::ApiKeySet> {
 	// A file an earlier build wrote may hold keys that a rollback would widen;
 	// this writes them the way 0.15.0 does, and writes nothing when they are.
@@ -57,7 +79,8 @@ pub(super) fn subjectpass(
 	if !config.subjectpass.enabled || !has_database {
 		return Ok(None);
 	}
+	let band = config.subjectpass;
 	crate::antispam::subjectpass::SubjectPass::open(&config.data_dir)
-		.map(Some)
+		.map(|pass| Some(pass.with_band(band.uncertain_low, band.uncertain_high)))
 		.inspect_err(|error| eprintln!("error: cannot open subjectpass key: {error}"))
 }

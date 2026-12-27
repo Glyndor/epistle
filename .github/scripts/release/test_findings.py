@@ -25,6 +25,7 @@ SCRIPTS = HERE.parent
 IMAGE = "ghcr.io/glyndor/epistle"
 TAG = "v1.2.3"
 COMMIT = "a" * 40
+REVISION_LABEL = "org.opencontainers.image.revision"
 D1, D2, D3 = ("sha256:" + c * 64 for c in "123")
 
 
@@ -318,38 +319,68 @@ PY
         self.state.write_text(json.dumps({"images": images or {}, "tags": list(tags), "down": down}))
 
     def published(self, tag, digest, revision):
-        return {f"{IMAGE}:{tag}": {"digest": digest, "raw": {}, "labels": {images.REVISION: revision}}}
+        return {f"{IMAGE}:{tag}": {"digest": digest, "raw": {}, "labels": {REVISION_LABEL: revision}}}
 
-    # Finding 3: images-only must not publish a version again with another commit
-    def test_a_tag_that_exists_is_never_replaced_by_a_normal_release(self):
-        self.registry(self.published("1.2.3-amd64", D1, COMMIT))
+    # Finding 3: an image is never built under a tag that exists, and no image is reused
+    def test_a_tag_of_this_run_that_exists_is_refused_and_never_replaced(self):
+        self.registry(self.published("1.2.3-amd64-7-1", D1, COMMIT))
         with self.assertRaises(images.Refusal) as caught:
-            images.decide(IMAGE, "1.2.3-amd64", COMMIT, False)
+            images.decide(IMAGE, "1.2.3-amd64-7-1")
         self.assertIn("never replaced", str(caught.exception))
 
-    def test_images_only_reuses_an_image_built_from_the_verified_commit_and_refuses_another(self):
-        self.registry(self.published("1.2.3-amd64", D1, COMMIT))
-        self.assertEqual(images.decide(IMAGE, "1.2.3-amd64", COMMIT, True), ("reuse", D1))
-        self.registry(self.published("1.2.3-amd64", D1, "b" * 40))
+    def test_the_revision_label_of_an_existing_tag_decides_nothing(self):
+        self.registry(self.published("1.2.3-amd64-7-1", D1, COMMIT))
         with self.assertRaises(images.Refusal):
-            images.decide(IMAGE, "1.2.3-amd64", COMMIT, True)
+            images.decide(IMAGE, "1.2.3-amd64-7-1")
+        self.registry(self.published("1.2.3-amd64-7-1", D1, "b" * 40))
+        with self.assertRaises(images.Refusal):
+            images.decide(IMAGE, "1.2.3-amd64-7-1")
+
+    def test_a_run_builds_both_architectures_although_the_tags_of_older_runs_exist(self):
+        self.registry({**self.published("1.2.3-amd64", D1, COMMIT), **self.published("1.2.3-arm64", D2, COMMIT)},
+                      tags=["1.2.3-amd64", "1.2.3-arm64"])
+        self.assertIsNone(images.decide(IMAGE, "1.2.3-amd64-7-1"))
+        self.assertIsNone(images.decide(IMAGE, "1.2.3-arm64-7-1"))
+
+    # The command line takes the image and the tag, and nothing else: the old
+    # six-argument form is refused for its usage, and the four-argument form decides.
+    def test_the_command_line_takes_exactly_the_image_and_the_tag(self):
+        self.registry()
+        self.assertEqual(images.main(["images.py", "decide", IMAGE, "1.2.3-amd64-7-1"]), 0)
+        self.assertNotEqual(
+            images.main(["images.py", "decide", IMAGE, "1.2.3-amd64-7-1", COMMIT, "true"]), 0
+        )
 
     def test_a_missing_tag_is_built_and_a_registry_that_cannot_answer_builds_nothing(self):
         self.registry()
-        self.assertEqual(images.decide(IMAGE, "1.2.3-arm64", COMMIT, False), ("build", ""))
+        self.assertIsNone(images.decide(IMAGE, "1.2.3-arm64-7-1"))
         self.registry(down=True)
         with self.assertRaises(images.Refusal):
-            images.decide(IMAGE, "1.2.3-arm64", COMMIT, True)
+            images.decide(IMAGE, "1.2.3-arm64-7-1")
 
-    def test_hostile_names_and_commits_are_refused_before_the_registry_is_asked(self):
+    def test_hostile_names_are_refused_before_the_registry_is_asked(self):
         self.registry()
         for tag in ("1.2.3 -x", "../x", "a;b", ""):
             with self.assertRaises(images.Refusal):
-                images.decide(IMAGE, tag, COMMIT, False)
+                images.decide(IMAGE, tag)
         with self.assertRaises(images.Refusal):
-            images.decide(IMAGE, "1.2.3-amd64", "main", False)
-        with self.assertRaises(images.Refusal):
-            images.decide("--help", "1.2.3-amd64", COMMIT, False)
+            images.decide("--help", "1.2.3-amd64-7-1")
+
+    # Finding 3, in the workflow: each architecture's image is pushed under a tag of its run
+    def test_each_architecture_is_pushed_under_a_tag_of_its_run_and_no_step_reuses_an_image(self):
+        job = jobs()["image-build"]
+        self.assertEqual(job["env"]["RUN_IDENTITY"], "${{ github.run_id }}-${{ github.run_attempt }}")
+        self.assertNotIn("IMAGES_ONLY", job["env"])
+        steps = job["steps"]
+        for step in steps:
+            self.assertNotIn("reuse", str(step), step.get("name"))
+            self.assertNotIn("if", step, step.get("name"))
+        decide = next(s for s in steps if s.get("name") == "Refuse an image tag of this run that already exists")["run"]
+        self.assertIn('images.py decide "$REGISTRY_IMAGE" "${VERSION#v}-${ARCH}-${RUN_IDENTITY}"', decide)
+        build = next(s for s in steps if s.get("name") == "Build the image")["run"]
+        self.assertIn('-t "${REGISTRY_IMAGE}:${crate_version}-${ARCH}-${RUN_IDENTITY}"', build)
+        push = next(s for s in steps if s.get("name") == "Push the image and take its digest")["run"]
+        self.assertIn('podman push --digestfile "$RUNNER_TEMP/digest" "${REGISTRY_IMAGE}:${crate_version}-${ARCH}-${RUN_IDENTITY}"', push)
 
     # Finding 4: the list holds the digests the builders produced, nothing resolved again by tag
     def test_a_manifest_list_that_holds_another_image_is_refused(self):

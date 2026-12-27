@@ -131,14 +131,14 @@ fn the_token_is_found_anywhere_in_the_subject_and_case_insensitively() {
 	// Lowercase prefix, somewhere in the middle of the subject.
 	let subject = format!("Re: photos {token} (fwd)");
 	assert!(
-		p.accepts(Some(&subject), sender, recipient, day),
+		p.accepts_subject(Some(&subject), sender, recipient, day),
 		"should accept lowercase subject containing the token"
 	);
 	// Mixed case prefix still matches.
 	let mixed = format!("Re: photos {} (fwd)", token.to_ascii_lowercase());
-	assert!(p.accepts(Some(&mixed), sender, recipient, day));
+	assert!(p.accepts_subject(Some(&mixed), sender, recipient, day));
 	// Uppercase prefix at the start.
-	assert!(p.accepts(
+	assert!(p.accepts_subject(
 		Some(&format!("{token} introduction")),
 		sender,
 		recipient,
@@ -146,11 +146,11 @@ fn the_token_is_found_anywhere_in_the_subject_and_case_insensitively() {
 	));
 	// Token at the end, lowercase.
 	let end_lc = format!("hello there {}", token.to_ascii_lowercase());
-	assert!(p.accepts(Some(&end_lc), sender, recipient, day));
+	assert!(p.accepts_subject(Some(&end_lc), sender, recipient, day));
 	// No token in the subject: false.
-	assert!(!p.accepts(Some("hi bob"), sender, recipient, day));
+	assert!(!p.accepts_subject(Some("hi bob"), sender, recipient, day));
 	// Absent subject: false.
-	assert!(!p.accepts(None, sender, recipient, day));
+	assert!(!p.accepts_subject(None, sender, recipient, day));
 }
 
 #[test]
@@ -160,12 +160,12 @@ fn an_invalid_token_is_ignored_not_an_error() {
 	let recipient = "bob@example.org";
 	let day = 20_000;
 	// The prefix alone is not a valid token (suffix length too short).
-	assert!(!p.accepts(Some("EP-ABC"), sender, recipient, day));
+	assert!(!p.accepts_subject(Some("EP-ABC"), sender, recipient, day));
 	// The suffix is the right length but the wrong bytes.
-	assert!(!p.accepts(Some("EP-ABCDEFGHIJKL"), sender, recipient, day));
+	assert!(!p.accepts_subject(Some("EP-ABCDEFGHIJKL"), sender, recipient, day));
 	// A random valid-shape token that does not match: still false, no panic.
 	let bad = "EP-ZZZZZZZZZZZZ";
-	assert!(!p.accepts(Some(bad), sender, recipient, day));
+	assert!(!p.accepts_subject(Some(bad), sender, recipient, day));
 }
 
 /// Wrap the plain `plain` text plus `token` in an RFC 2047 encoded-word
@@ -213,11 +213,11 @@ fn a_token_inside_an_rfc_2047_encoded_subject_is_accepted() {
 	// would dump the token in the (Base64-decodable) B form
 	// and in the (Q-decodable) Q form straight into the CI log.
 	assert!(
-		p.accepts(Some(&b_subject), sender, recipient, day),
+		p.accepts_subject(Some(&b_subject), sender, recipient, day),
 		"B-encoded subject must still verify the token"
 	);
 	assert!(
-		p.accepts(Some(&q_subject), sender, recipient, day),
+		p.accepts_subject(Some(&q_subject), sender, recipient, day),
 		"Q-encoded subject must still verify the token"
 	);
 	// The same subjects with one token byte changed must NOT verify.
@@ -234,8 +234,8 @@ fn a_token_inside_an_rfc_2047_encoded_subject_is_accepted() {
 	bad_token.push(last);
 	let b_bad = encoded_subject("hello", &bad_token, 'B');
 	let q_bad = encoded_subject("hello", &bad_token, 'Q');
-	assert!(!p.accepts(Some(&b_bad), sender, recipient, day));
-	assert!(!p.accepts(Some(&q_bad), sender, recipient, day));
+	assert!(!p.accepts_subject(Some(&b_bad), sender, recipient, day));
+	assert!(!p.accepts_subject(Some(&q_bad), sender, recipient, day));
 }
 
 #[test]
@@ -260,8 +260,8 @@ fn token_prefix_is_lowercase_in_subject_input() {
 	let token = p.issue(sender, recipient, day);
 	// Both upper- and lowercase prefixes are accepted (the verifier
 	// normalises the suffix, so the prefix is the only case-sensitive bit).
-	assert!(p.accepts(Some(&token.to_ascii_lowercase()), sender, recipient, day));
-	assert!(p.accepts(Some(&token), sender, recipient, day));
+	assert!(p.accepts_subject(Some(&token.to_ascii_lowercase()), sender, recipient, day));
+	assert!(p.accepts_subject(Some(&token), sender, recipient, day));
 }
 
 #[test]
@@ -311,7 +311,7 @@ fn the_word_in_the_challenge_reply_is_the_token_and_passes() {
 	);
 	let subject = format!("Re: hello {word}");
 	assert!(
-		p.accepts(Some(&subject), sender, recipient, day),
+		p.accepts_subject(Some(&subject), sender, recipient, day),
 		"the pasted token must verify"
 	);
 }

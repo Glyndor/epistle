@@ -10,6 +10,8 @@
 //! account or alias refuses the whole import; with it, existing ones are
 //! kept as they are and reported.
 
+mod state;
+
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -21,6 +23,7 @@ use super::{Key, Plan};
 use crate::cli::config_edit::ConfigDocument;
 use crate::config::Config;
 use crate::directory_store::{AccountStore, DynamicAccount};
+use crate::util::address::normalize;
 use crate::util::path_containment::contained_child;
 
 /// How imported accounts get a password.
@@ -55,6 +58,9 @@ pub(crate) struct Outcome {
 	pub(crate) dkim: Option<String>,
 	/// Things the operator has to know.
 	pub(crate) notes: Vec<String>,
+	/// What was planned and not done, each with the reason. Any entry makes
+	/// the import fail after the rest of it is written.
+	pub(crate) failures: Vec<String>,
 	/// Whether the configuration file changed (the server then needs a
 	/// restart).
 	#[serde(skip)]
@@ -80,6 +86,7 @@ pub(crate) struct Prepared {
 	config: Config,
 	new_accounts: Vec<super::Account>,
 	key_paths: Vec<(PathBuf, usize)>,
+	pending: state::Pending,
 }
 
 /// Decide what the import changes, refusing conflicts unless `merge`.
@@ -93,12 +100,28 @@ pub(crate) fn prepare(
 	let store = open_store(&config, &config.domains)?;
 	let mut outcome = Outcome::default();
 	let mut conflicts = Vec::new();
+	// A state file that exists holds the domains and aliases a started server
+	// uses, so they are added to it rather than to the configuration file.
+	let domains_in_state = state::domains_in_state(&config);
+	let aliases_in_state = state::aliases_in_state(&config);
+	let mut pending = state::Pending::default();
 
 	let mut domains = config.domains.clone();
+	// The domains the state file holds are configured too: a planned domain
+	// already in it is kept, as one in the configuration file is.
+	let state_domains = if domains_in_state {
+		crate::domain::state::file::DomainsFile::read(&crate::domain::state::path(&config.data_dir))
+			.map_err(io_failed)?
+			.map(|file| file.names())
+			.unwrap_or_default()
+	} else {
+		Vec::new()
+	};
 	// Each plan entry is looked up in a set, not scanned for in the list:
 	// the plan comes from a file somebody else wrote and may be long.
 	let mut known: std::collections::HashSet<String> = domains
 		.iter()
+		.chain(state_domains.iter())
 		.map(|domain| domain.to_ascii_lowercase())
 		.collect();
 	for domain in &plan.domains {
@@ -106,12 +129,16 @@ pub(crate) fn prepare(
 			conflicts.push(format!("domain {domain} is already configured"));
 			outcome.domains_kept.push(domain.clone());
 		} else {
-			domains.push(domain.clone());
+			if domains_in_state {
+				pending.add_domain(domain);
+			} else {
+				domains.push(domain.clone());
+			}
 			outcome.domains_added.push(domain.clone());
 		}
 	}
-	let existing: std::collections::HashSet<String> =
-		store.account_views().into_iter().map(|v| v.0).collect();
+	let views = store.account_views();
+	let existing: std::collections::HashSet<String> = views.iter().map(|v| v.0.clone()).collect();
 	let mut new_accounts = Vec::new();
 	for account in &plan.accounts {
 		if existing.contains(&account.name) {
@@ -122,6 +149,20 @@ pub(crate) fn prepare(
 			new_accounts.push(account.clone());
 		}
 	}
+	// A member is delivered to only when it is an account of this server:
+	// one already here or one this import creates. Any other member would be
+	// stored and never receive mail, so it is left out and the outcome says so.
+	// Both sides are compared in the form delivery looks addresses up by.
+	let local: std::collections::HashSet<String> = views
+		.iter()
+		.flat_map(|view| view.1.iter())
+		.chain(
+			new_accounts
+				.iter()
+				.flat_map(|account| account.addresses.iter()),
+		)
+		.map(|address| normalize(address))
+		.collect();
 	for alias in &plan.aliases {
 		if config
 			.alias
@@ -132,18 +173,40 @@ pub(crate) fn prepare(
 			outcome.aliases_kept.push(alias.address.clone());
 			continue;
 		}
-		let members = toml_edit::Array::from_iter(alias.members.iter().map(String::as_str));
-		document
-			.upsert_element(
-				"alias",
-				"address",
-				&alias.address,
-				&[
-					("members", toml_edit::Value::Array(members)),
-					("hidden", toml_edit::Value::from(alias.hidden)),
-				],
-			)
-			.map_err(ApplyError::Failed)?;
+		let (members, left_out): (Vec<String>, Vec<String>) = alias
+			.members
+			.iter()
+			.map(|member| normalize(member))
+			.partition(|member| local.contains(member));
+		for member in &left_out {
+			outcome.notes.push(format!(
+				"alias {}: member {member} is not an account of this server, so it was left out",
+				alias.address
+			));
+		}
+		if members.is_empty() {
+			outcome.failures.push(format!(
+				"alias {} was not created: none of its members is an account of this server",
+				alias.address
+			));
+			continue;
+		}
+		if aliases_in_state {
+			pending.add_alias(&alias.address, members, alias.hidden);
+		} else {
+			let members = toml_edit::Array::from_iter(members.iter().map(String::as_str));
+			document
+				.upsert_element(
+					"alias",
+					"address",
+					&alias.address,
+					&[
+						("members", toml_edit::Value::Array(members)),
+						("hidden", toml_edit::Value::from(alias.hidden)),
+					],
+				)
+				.map_err(ApplyError::Failed)?;
+		}
 		outcome.aliases_added.push(alias.address.clone());
 	}
 	if !conflicts.is_empty() && !merge {
@@ -152,10 +215,13 @@ pub(crate) fn prepare(
 			conflicts.join("; ")
 		)));
 	}
-	let array = toml_edit::Array::from_iter(domains.iter().map(String::as_str));
-	document
-		.replace_top_array("domains", array)
-		.map_err(ApplyError::Failed)?;
+	state::check(&config, &pending).map_err(ApplyError::Refused)?;
+	if !domains_in_state {
+		let array = toml_edit::Array::from_iter(domains.iter().map(String::as_str));
+		document
+			.replace_top_array("domains", array)
+			.map_err(ApplyError::Failed)?;
+	}
 
 	let key_dir = contained_child(&config.data_dir, "dkim-migrated").map_err(io_failed)?;
 	let mut key_paths = Vec::new();
@@ -181,6 +247,7 @@ pub(crate) fn prepare(
 		config,
 		new_accounts,
 		key_paths,
+		pending,
 	})
 }
 
@@ -196,17 +263,21 @@ pub(crate) fn apply(
 		config,
 		new_accounts,
 		key_paths,
+		pending,
 	} = prepared;
 	// Everything that can fail because of the arguments or the destination
 	// comes first and writes nothing the operator has to clean up: the
 	// passwords, the account store, and the password file, which is created
 	// exclusively with mode 0600 before the configuration is touched.
-	let domains = document.config().map_err(ApplyError::Failed)?.domains;
+	// `edited` is the configuration as the import left it, with the domains
+	// the configuration file gains. The store is opened on it, so an alias the
+	// import adds is held against the accounts too.
+	let edited = document.config().map_err(ApplyError::Failed)?;
 	let mut secrets: Vec<(String, Zeroizing<String>)> = new_accounts
 		.iter()
 		.map(|account| Ok((account.name.clone(), temporary_password()?)))
 		.collect::<Result<_, ApplyError>>()?;
-	let store = open_store(&config, &domains)?;
+	let store = open_store(&edited, &edited.domains)?;
 	let password_file = match passwords {
 		Passwords::File(path) => {
 			write_passwords(path, &secrets)?;
@@ -220,10 +291,8 @@ pub(crate) fn apply(
 		}
 		document.commit().map_err(ApplyError::Failed)
 	})();
-	match written {
-		Ok(changed) => {
-			outcome.config_changed = changed == crate::cli::config_edit::Outcome::Changed;
-		}
+	let changed = match written {
+		Ok(changed) => changed,
 		Err(error) => {
 			// The file was made for this run and no account exists yet:
 			// leaving it would hand out passwords for nothing.
@@ -232,7 +301,13 @@ pub(crate) fn apply(
 			}
 			return Err(error);
 		}
-	}
+	};
+	outcome.config_changed = changed == crate::cli::config_edit::Outcome::Changed;
+	let store = if pending.is_empty() {
+		store
+	} else {
+		write_state(&config, &edited, &pending, store, &mut outcome)
+	};
 	let policy = crate::password::Policy::from_config(&config.auth);
 	for (account, (_, secret)) in new_accounts.iter().zip(secrets.iter_mut()) {
 		let created = DynamicAccount::with_password(
@@ -253,11 +328,35 @@ pub(crate) fn apply(
 		if let Err(error) = created {
 			outcome.accounts_added.retain(|name| name != &account.name);
 			outcome
-				.notes
+				.failures
 				.push(format!("account {} was not created: {error}", account.name));
 		}
 	}
 	Ok(outcome)
+}
+
+/// Write the pending domains and aliases, and return the store that knows
+/// them. A failure is recorded in `outcome` and the store as it was is kept,
+/// so the accounts still go through the same checks.
+fn write_state(
+	config: &Config,
+	edited: &Config,
+	pending: &state::Pending,
+	store: AccountStore,
+	outcome: &mut Outcome,
+) -> AccountStore {
+	if let Err(error) = state::commit(config, edited, pending) {
+		outcome.failures.push(error);
+		return store;
+	}
+	let hosted = edited.with_current_domains_file().domains;
+	match open_store(edited, &hosted) {
+		Ok(reopened) => reopened,
+		Err(error) => {
+			outcome.failures.push(error.to_string());
+			store
+		}
+	}
 }
 
 fn open_store(config: &Config, domains: &[String]) -> Result<AccountStore, ApplyError> {
@@ -267,6 +366,7 @@ fn open_store(config: &Config, domains: &[String]) -> Result<AccountStore, Apply
 		config.domain_aliases.clone(),
 		config.accounts.clone(),
 	)
+	.map(|store| store.with_aliases(crate::aliases::current(config)))
 	.map_err(|error| ApplyError::Failed(format!("opening account store: {error}")))
 }
 

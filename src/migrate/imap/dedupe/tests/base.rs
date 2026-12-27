@@ -260,3 +260,41 @@ fn a_scan_stops_at_the_total_deadline_instead_of_finishing_the_mailbox() {
 	)
 	.expect("a deadline in the future lets the scan finish");
 }
+
+#[test]
+fn a_recovery_scan_reads_a_local_delivery_just_over_the_message_size_limit() {
+	let dir = tempfile::tempdir().expect("dir");
+	let crypto = MessageCrypto::disabled();
+	// Local delivery accepts DATA up to `max_message_size` and then adds its
+	// trace fields, so the stored copy is larger than the limit.
+	let mut body = b"Message-ID: <large@example.org>\r\n\r\n".to_vec();
+	body.resize(1100, b'x');
+	crate::imap::mailbox::append(dir.path(), "alice", "INBOX", &[], &body, &crypto)
+		.expect("append");
+	let mut index = Index::scan(
+		dir.path(),
+		"alice",
+		"INBOX",
+		&crypto,
+		&mut Budget::default(),
+		recovery_limit(1000),
+		false,
+	)
+	.expect("the recovery scan reads the delivered copy");
+	assert!(index.claim(&key(&body)).unwrap());
+}
+
+#[test]
+fn the_recovery_limit_is_the_append_limit_or_the_size_limit_with_trace_room() {
+	use crate::imap::command::DEFAULT_APPEND_LIMIT;
+	assert_eq!(recovery_limit(1000), DEFAULT_APPEND_LIMIT);
+	let large = 100 * 1024 * 1024;
+	assert!(
+		recovery_limit(large) > large,
+		"a size limit above the APPEND limit still fits"
+	);
+	assert!(
+		recovery_limit(large) - large >= 1024,
+		"trace fields fit beyond the size limit"
+	);
+}

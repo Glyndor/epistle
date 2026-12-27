@@ -55,6 +55,8 @@ pub struct Server {
 	/// Shared per-account counter applied after authentication. `None`
 	/// keeps the historical behaviour (no per-account cap).
 	per_account_counter: Option<Arc<crate::net::per_account_conn::PerAccountCounter>>,
+	/// Days a deleted message stays in the archive; `0` deletes it at once.
+	retention_days: u64,
 }
 
 impl Server {
@@ -70,6 +72,7 @@ impl Server {
 			crypto: crate::storage::MessageCrypto::disabled(),
 			preauth_timeout: DEFAULT_PREAUTH_TIMEOUT,
 			per_account_counter: None,
+			retention_days: 0,
 		}
 	}
 
@@ -114,6 +117,13 @@ impl Server {
 		self
 	}
 
+	/// Archive a deleted message for this many days, as IMAP EXPUNGE does
+	/// (`0` deletes it at once).
+	pub fn with_retention_days(mut self, days: u64) -> Self {
+		self.retention_days = days;
+		self
+	}
+
 	/// Accept connections forever, one bounded task per connection.
 	pub async fn serve(self: Arc<Self>, listener: TcpListener) -> std::io::Result<()> {
 		self.serve_on(listener).await
@@ -124,7 +134,8 @@ impl Server {
 		self: Arc<Self>,
 		listener: A,
 	) -> std::io::Result<()> {
-		let admission = Admission::new(self.max_connections, self.max_per_ip);
+		let admission =
+			Admission::new(self.max_connections, self.max_per_ip).with_loopback_reserve();
 		let mut accepting = crate::net::accept::Accepting::new(listener);
 		loop {
 			let (stream, peer) = accepting.next().await;
@@ -161,7 +172,8 @@ impl Server {
 			self.directory.clone(),
 			self.data_dir.clone(),
 			self.crypto.clone(),
-		);
+		)
+		.with_retention_days(self.retention_days);
 		run(
 			stream,
 			backend,

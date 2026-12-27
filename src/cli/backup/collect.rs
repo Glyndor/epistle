@@ -3,8 +3,9 @@
 
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use super::restore_stage::STAGING_DIR;
 use crate::config::{BlobBackendConfig, Config};
 
 /// Write to `warnings` a description of every path the configuration references
@@ -123,12 +124,13 @@ pub(super) fn warn_externally_referenced(
 }
 
 /// What `rotate --all` keeps under `rotate/` that a restore may bring back:
-/// the journal of a run and the record of the last one. Everything else
-/// there stays out, by name: the new secrets of an unfinished run are
-/// plaintext and live only until the run hands them over, their staging
-/// copies (`.secrets.json.<id>.tmp`) are the same bytes, and the lock is not
-/// data. A file the command adds later is left out until it is named here.
-const ROTATION_ARCHIVED: &[&str] = &["rotate/journal.json", "rotate/last-run.json"];
+/// the record of the last run. The journal of a run is left out, since a
+/// backup refuses while one is there. Everything else there stays out, by
+/// name: the new secrets of an unfinished run are plaintext and live only
+/// until the run hands them over, their staging copies
+/// (`.secrets.json.<id>.tmp`) are the same bytes, and the lock is not data. A
+/// file the command adds later is left out until it is named here.
+const ROTATION_ARCHIVED: &[&str] = &["rotate/last-run.json"];
 
 /// Whether a file under `data_dir` at `relative` belongs in the archive as far
 /// as the rotation directory is concerned.
@@ -139,26 +141,52 @@ fn archived_from_rotation(relative: &Path) -> bool {
 			.any(|name| relative == Path::new(name))
 }
 
-/// Every regular file under `root`, as (archive-relative path, source mode, bytes).
+/// A regular file to archive: its name in the archive, its permission bits,
+/// its path under the data directory, and the size the walk saw.
+pub(super) struct Planned {
+	pub(super) name: String,
+	pub(super) mode: u32,
+	pub(super) path: PathBuf,
+	pub(super) len: u64,
+}
+
+/// What the walk of the data directory found. `root` is the resolved
+/// directory the paths lie under, and `vanished` counts the files that were
+/// listed and were gone when their metadata was asked for.
+pub(super) struct Plan {
+	pub(super) root: PathBuf,
+	pub(super) files: Vec<Planned>,
+	pub(super) vanished: usize,
+}
+
+/// The regular files under `root`, sorted by archive name. Only the names,
+/// modes and sizes are read here; the bytes are read when each file is
+/// archived, so the store is never held in memory.
 ///
 /// The mode is read from the file's metadata so the archive round-trips the
 /// permission bits the operator set, including the 0o600 they relied on for
 /// DKIM/ACME/TLS private keys.
-pub(super) fn collect_files(root: &Path) -> std::io::Result<Vec<(String, u32, Vec<u8>)>> {
+pub(super) fn plan_files(root: &Path) -> std::io::Result<Plan> {
 	let _warnings = crate::util::fs_walk::warning_scope();
 	// Entries come back in the resolved spelling of the root, so the relative
 	// names below are taken against that spelling. A missing data dir yields
 	// an empty backup, not an error.
 	let root = match root.canonicalize() {
 		Ok(resolved) => resolved,
-		Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+		Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+			return Ok(Plan {
+				root: root.to_path_buf(),
+				files: Vec::new(),
+				vanished: 0,
+			});
+		}
 		Err(error) => return Err(error),
 	};
-	let root = root.as_path();
-	let mut out = Vec::new();
-	let mut stack = vec![root.to_path_buf()];
+	let mut files = Vec::new();
+	let mut vanished = 0;
+	let mut stack = vec![root.clone()];
 	while let Some(dir) = stack.pop() {
-		let entries = match crate::util::fs_walk::rooted::read_dir(root, &dir) {
+		let entries = match crate::util::fs_walk::rooted::read_dir(&root, &dir) {
 			Ok(entries) => entries,
 			// A missing data dir yields an empty backup, not an error.
 			Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -173,9 +201,15 @@ pub(super) fn collect_files(root: &Path) -> std::io::Result<Vec<(String, u32, Ve
 		for entry in entries.flatten() {
 			let path = entry.path();
 			if entry.file_type()?.is_dir() {
-				stack.push(path);
+				// The folder a restore keeps its copy of the archive in is not data.
+				let staging = path
+					.strip_prefix(&root)
+					.is_ok_and(|relative| relative == Path::new(STAGING_DIR));
+				if !staging {
+					stack.push(path);
+				}
 			} else if entry.file_type()?.is_file()
-				&& let Ok(relative) = path.strip_prefix(root)
+				&& let Ok(relative) = path.strip_prefix(&root)
 			{
 				// The lease file a running command holds is not data: the restore would skip
 				// it anyway, and a copy records nothing but who was running.
@@ -188,18 +222,47 @@ pub(super) fn collect_files(root: &Path) -> std::io::Result<Vec<(String, u32, Ve
 					continue;
 				}
 				let name = format!("data/{}", relative.to_string_lossy());
-				let metadata = entry.metadata()?;
-				let mode = metadata.permissions().mode();
-				match crate::util::fs_walk::rooted::read(root, &path) {
-					Ok(bytes) => out.push((name, mode, bytes)),
-					Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {
-						crate::util::fs_walk::warn_skipped(&path);
+				// A file the live server removed after it was listed is not in the archive.
+				let metadata = match entry.metadata() {
+					Ok(metadata) => metadata,
+					Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+						vanished += 1;
+						continue;
 					}
 					Err(error) => return Err(error),
-				}
+				};
+				files.push(Planned {
+					name,
+					mode: metadata.permissions().mode(),
+					path,
+					len: metadata.len(),
+				});
 			}
 		}
 	}
-	out.sort_by(|a, b| a.0.cmp(&b.0));
+	files.sort_by(|a, b| a.name.cmp(&b.name));
+	Ok(Plan {
+		root,
+		files,
+		vanished,
+	})
+}
+
+/// Every regular file under `root` with its bytes, for the tests that check
+/// what a backup lists.
+#[cfg(test)]
+pub(super) fn collect_files(root: &Path) -> std::io::Result<Vec<(String, u32, Vec<u8>)>> {
+	let plan = plan_files(root)?;
+	let mut out = Vec::new();
+	for file in plan.files {
+		match crate::util::fs_walk::rooted::read(&plan.root, &file.path) {
+			Ok(bytes) => out.push((file.name, file.mode, bytes)),
+			Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {
+				crate::util::fs_walk::warn_skipped(&file.path);
+			}
+			Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+			Err(error) => return Err(error),
+		}
+	}
 	Ok(out)
 }

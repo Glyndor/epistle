@@ -170,6 +170,26 @@ fn plain_file_name(name: &str) -> &str {
 	}
 }
 
+/// A message whose body is `body` as it is, for an entity a script supplied
+/// (already encoded). `headers` and `extra` are written as they are, each line
+/// with its line break. `MIME-Version: 1.0` is added unless `extra` has it, and
+/// the body's line endings become CRLF.
+pub fn write_entity(headers: &[String], extra: &[String], body: &str) -> Vec<u8> {
+	let mut out = Vec::new();
+	for line in headers.iter().chain(extra) {
+		out.extend_from_slice(line.as_bytes());
+	}
+	let has_version = extra
+		.iter()
+		.any(|line| line.to_ascii_lowercase().starts_with("mime-version:"));
+	if !has_version {
+		out.extend_from_slice(b"MIME-Version: 1.0\r\n");
+	}
+	out.extend_from_slice(b"\r\n");
+	out.extend_from_slice(body.replace("\r\n", "\n").replace('\n', "\r\n").as_bytes());
+	out
+}
+
 /// The message: `headers` (whole lines from [`unstructured`],
 /// [`structured`] and [`address_list`]), `MIME-Version`, then `root`.
 pub fn write(headers: &[String], root: &Part) -> Result<Vec<u8>, ComposeError> {

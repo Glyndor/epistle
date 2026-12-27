@@ -297,3 +297,29 @@ async fn a_big_file_cannot_take_a_calendar_object_name_by_move_or_copy() {
 	.await;
 	assert!(status.is_success(), "{status}");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_copy_whose_source_is_a_link_is_refused_and_creates_nothing() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let tree = dir.path().join("accounts/alice/dav");
+	std::fs::create_dir_all(&tree).expect("tree");
+	let outside = dir.path().join("outside.txt");
+	std::fs::write(&outside, b"outside").expect("outside");
+	std::os::unix::fs::symlink(&outside, tree.join("link")).expect("link");
+	let app = test_app(dir.path());
+	let (status, _) = send(
+		&app,
+		"COPY",
+		"/link",
+		Some(&alice()),
+		&[("Destination", "/copy".to_string())],
+		b"",
+	)
+	.await;
+	assert_eq!(status, StatusCode::FORBIDDEN);
+	assert!(
+		std::fs::symlink_metadata(tree.join("copy")).is_err(),
+		"a refused COPY creates no destination"
+	);
+}

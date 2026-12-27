@@ -29,7 +29,7 @@ pub(super) fn text(path: &Path) -> Result<String, ConfigError> {
 		use std::os::unix::fs::OpenOptionsExt;
 		options.custom_flags(libc::O_NONBLOCK);
 	}
-	let file = options.open(path).map_err(read)?;
+	let file = crate::privdrop::identity::open_with(&options, path).map_err(read)?;
 	if !file.metadata().map_err(read)?.is_file() {
 		return Err(read(std::io::Error::other(
 			"the configuration must be a regular file",

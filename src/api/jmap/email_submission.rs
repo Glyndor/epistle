@@ -26,6 +26,15 @@ pub(super) fn email_submission_set(
 	if !principal.admits_account(&view.name, &view.addresses) {
 		return json!(["error", { "type": "accountNotFound" }, call_id]);
 	}
+	// The state of submissions is the constant "0" (`oldState` below), so a
+	// call that names any other state changes nothing.
+	let expected = match super::state::if_in_state(args, call_id) {
+		Ok(expected) => expected,
+		Err(error) => return error,
+	};
+	if expected.is_some_and(|expected| expected != "0") {
+		return json!(["error", { "type": "stateMismatch" }, call_id]);
+	}
 	let mut created = serde_json::Map::new();
 	let mut not_created = serde_json::Map::new();
 	if let Some(create) = args.get("create").and_then(Value::as_object) {
@@ -50,7 +59,8 @@ pub(super) fn email_submission_set(
 	// The update is only for taking a held submission back; a request with
 	// none is answered as it always was.
 	if let Some(update) = args.get("update").and_then(Value::as_object) {
-		let (updated, not_updated) = super::email_submission_undo::updates(state, account, update);
+		let (updated, not_updated) =
+			super::email_submission_undo::updates(state, principal, account, update);
 		response["updated"] = Value::Object(updated);
 		response["notUpdated"] = Value::Object(not_updated);
 	}
@@ -79,7 +89,12 @@ fn submit_email(
 		.and_then(Value::as_str)
 		.ok_or("invalidProperties")?;
 	let raw = objects::find_email_raw(state.data_dir(), account, email_id, state.crypto())
-		.ok_or("notFound")?;
+		.ok_or_else(
+			|| match objects::may_exist(state.data_dir(), account, [email_id]) {
+				true => "serverFail",
+				false => "notFound",
+			},
+		)?;
 	crate::smtp::identification::reject_ambiguous_headers(&raw).map_err(|refusal| Refusal {
 		kind: "forbiddenToSend",
 		description: Some(refusal.message().to_string()),

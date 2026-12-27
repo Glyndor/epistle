@@ -33,13 +33,13 @@ pub async fn download(
 		.map_or((blob_id.as_str(), None), |(message, part)| {
 			(message, Some(part))
 		});
-	let stored_message =
-		objects::find_email_raw(state.data_dir(), &account, message_id, state.crypto()).and_then(
-			|bytes| match part_id {
-				Some(part_id) => objects::mime::part_blob(&bytes, part_id),
-				None => Some((DEFAULT_BLOB_TYPE.to_owned(), bytes)),
-			},
-		);
+	let raw = objects::find_email_raw(state.data_dir(), &account, message_id, state.crypto());
+	// A message that is there and was not read is not answered as missing.
+	let unread = raw.is_none() && objects::may_exist(state.data_dir(), &account, [message_id]);
+	let stored_message = raw.and_then(|bytes| match part_id {
+		Some(part_id) => objects::mime::part_blob(&bytes, part_id),
+		None => Some((DEFAULT_BLOB_TYPE.to_owned(), bytes)),
+	});
 	let blob = if stored_message.is_some() {
 		stored_message
 	} else if let Some(bytes) =
@@ -59,6 +59,11 @@ pub async fn download(
 	}
 	match blob {
 		Some((content_type, bytes)) => download_response(&content_type, &name, bytes),
+		None if unread => jmap_error(
+			StatusCode::INTERNAL_SERVER_ERROR,
+			"serverFail",
+			"the message could not be read",
+		),
 		None => jmap_error(StatusCode::NOT_FOUND, "notFound", "blob not found"),
 	}
 }

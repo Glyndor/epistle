@@ -22,7 +22,29 @@ impl ApiState {
 		self
 	}
 
+	/// Test-only: how many password derivations may run at once and how many
+	/// may wait for one. `0` and `0` refuses every password write.
+	#[cfg(test)]
+	pub(crate) fn with_password_gate(mut self, permits: usize, max_waiting: usize) -> Self {
+		Arc::get_mut(&mut self.inner)
+			.expect("with_password_gate must be called before the state is shared")
+			.password_gate = auth::PasswordGate::new(permits, max_waiting);
+		self
+	}
+
 	/// Test-only: requests holding a place in the argon2 queue right now.
+	/// Test-only: password derivation places free now.
+	#[cfg(test)]
+	pub(crate) fn password_places_free(&self) -> usize {
+		self.inner.password_gate.free()
+	}
+
+	/// Test-only: requests in line for a password derivation place now.
+	#[cfg(test)]
+	pub(crate) fn password_line_waiting(&self) -> usize {
+		self.inner.password_gate.waiting()
+	}
+
 	#[cfg(test)]
 	pub(crate) fn argon2_waiting(&self) -> usize {
 		self.inner

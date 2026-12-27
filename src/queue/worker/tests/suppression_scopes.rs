@@ -221,3 +221,128 @@ fn register_alice(dir: &std::path::Path, id: crate::directory_store::AccountId) 
 	.expect("staged registry");
 	std::fs::rename(staged, dir.join("account-ids.toml")).expect("registry");
 }
+
+/// A refusal of the sender at `MAIL FROM` bounces the message, and is about
+/// the sender: the address is not put on the suppression list, so the next
+/// message to it is tried.
+#[tokio::test]
+async fn a_refusal_of_the_sender_does_not_suppress_the_recipient() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let refusing = Script {
+		mail: Some("550 5.1.0 <alice@sender.example>: Sender address rejected".into()),
+		..Script::rcpt(TARGET, "250 OK")
+	};
+	let remote = FakeRemote::default();
+	remote.script("remote.example", refusing);
+	let worker = Worker::new(
+		queue_one(dir.path(), SENDER),
+		Arc::new(remote.clone()),
+		"mail.sender.example",
+	)
+	.with_bounce_sink(Arc::new(MemorySink::new()) as Arc<dyn MessageSink>)
+	.with_suppression(SuppressionList::open(dir.path()).expect("suppression"));
+	assert_eq!(worker.pass().await.expect("pass"), 0);
+	assert_eq!(remote.copies(TARGET), 0);
+	assert_eq!(
+		outcome(dir.path(), SENDER).await,
+		(DeliveryOutcome::Delivered, 1),
+		"the address was not suppressed by the sender's refusal"
+	);
+}
+
+/// An answer to the recipient's own `RCPT TO`, or to the final dot when the
+/// recipient was the only one accepted, still suppresses the address.
+#[tokio::test]
+async fn a_refusal_of_the_address_suppresses_it() {
+	let refused_at_rcpt = Script::rcpt(TARGET, "550 5.1.1 no such user");
+	let refused_at_end = Script {
+		data: Some("550 5.1.1 no such user".into()),
+		..Script::default()
+	};
+	for script in [refused_at_rcpt, refused_at_end] {
+		let dir = tempfile::tempdir().expect("tempdir");
+		let remote = FakeRemote::default();
+		remote.script("remote.example", script);
+		let worker = Worker::new(
+			queue_one(dir.path(), SENDER),
+			Arc::new(remote.clone()),
+			"mail.sender.example",
+		)
+		.with_bounce_sink(Arc::new(MemorySink::new()) as Arc<dyn MessageSink>)
+		.with_suppression(SuppressionList::open(dir.path()).expect("suppression"));
+		assert_eq!(worker.pass().await.expect("pass"), 0);
+		assert_eq!(
+			outcome(dir.path(), SENDER).await,
+			(DeliveryOutcome::Suppressed, 0)
+		);
+	}
+}
+
+/// One message from [`SENDER`] to each of `recipients`.
+fn queue_to(dir: &std::path::Path, recipients: &[&str]) -> FsSpool {
+	let spool = FsSpool::open(dir).expect("spool");
+	spool
+		.store(
+			&AcceptedMessage {
+				reverse_path: SENDER.into(),
+				recipients: recipients
+					.iter()
+					.map(|recipient| recipient.to_string())
+					.collect(),
+				data: b"Subject: hi\r\n\r\nbody\r\n".to_vec(),
+				require_tls: false,
+				mailbox: None,
+				tlsrpt_verified: false,
+				sender_verified: false,
+				no_dsn: Vec::new(),
+			},
+			None,
+			&BTreeMap::new(),
+		)
+		.expect("store");
+	spool
+}
+
+/// A refusal at the final dot that does not say which recipient it is about
+/// suppresses none of the recipients accepted with it; when one recipient was
+/// accepted alone, the same refusal is about it and suppresses it.
+#[tokio::test]
+async fn a_refusal_at_the_final_dot_suppresses_only_a_lone_recipient() {
+	let refused_at_end = || Script {
+		data: Some("550 5.1.1 no such user".into()),
+		..Script::default()
+	};
+	let other = "carol@remote.example";
+	let dir = tempfile::tempdir().expect("tempdir");
+	let remote = FakeRemote::default();
+	remote.script("remote.example", refused_at_end());
+	let worker = Worker::new(
+		queue_to(dir.path(), &[TARGET, other]),
+		Arc::new(remote.clone()),
+		"mail.sender.example",
+	)
+	.with_bounce_sink(Arc::new(MemorySink::new()) as Arc<dyn MessageSink>)
+	.with_suppression(SuppressionList::open(dir.path()).expect("suppression"));
+	assert_eq!(worker.pass().await.expect("pass"), 0);
+	let list = SuppressionList::open(dir.path()).expect("suppression");
+	assert!(!list.is_blocked(SENDER, TARGET, 0), "accepted with another");
+	assert!(!list.is_blocked(SENDER, other, 0), "accepted with another");
+
+	let dir = tempfile::tempdir().expect("tempdir");
+	let remote = FakeRemote::default();
+	remote.script("remote.example", refused_at_end());
+	let worker = Worker::new(
+		queue_to(dir.path(), &[TARGET]),
+		Arc::new(remote.clone()),
+		"mail.sender.example",
+	)
+	.with_bounce_sink(Arc::new(MemorySink::new()) as Arc<dyn MessageSink>)
+	.with_suppression(SuppressionList::open(dir.path()).expect("suppression"));
+	assert_eq!(worker.pass().await.expect("pass"), 0);
+	assert!(
+		SuppressionList::open(dir.path())
+			.expect("suppression")
+			.is_blocked(SENDER, TARGET, 0),
+		"the lone recipient is suppressed"
+	);
+}

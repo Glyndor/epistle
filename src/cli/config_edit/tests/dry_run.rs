@@ -17,7 +17,7 @@ fn dry_run_redacts_changed_secret_value() {
 	let dir = tempfile::tempdir_in(".").unwrap();
 	let path = write_mail_toml(
 		dir.path(),
-		"hostname = \"mail.example.org\"\ndata_dir = \"/var/lib/mail\"\n[[transport]]\ndomain = \"example.net\"\npassword = \"hunter2\"\n",
+		"hostname = \"mail.example.org\"\ndata_dir = \"/var/lib/mail\"\n[[transport]]\ndomain = \"example.net\"\nkind = \"relay\"\nhost = \"smtp.example.net\"\nport = 587\nstarttls = true\nusername = \"mailer\"\npassword = \"hunter2\"\n",
 	);
 	let mut doc = ConfigDocument::open(&path).unwrap();
 	let transport = doc.document["transport"]
@@ -60,7 +60,7 @@ fn dry_run_redacts_secret_on_context_line() {
 	let dir = tempfile::tempdir_in(".").unwrap();
 	let path = write_mail_toml(
 		dir.path(),
-		"hostname = \"mail.example.org\"\ndata_dir = \"/var/lib/mail\"\nsrs_secret = \"old-secret\"\nquota_bytes = 1\n",
+		"hostname = \"mail.example.org\"\ndata_dir = \"/var/lib/mail\"\nsrs_secret = \"old-secret-of-enough-length\"\nquota_bytes = 1\n",
 	);
 	let mut doc = ConfigDocument::open(&path).unwrap();
 	doc.document["quota_bytes"] = toml_edit::value(2_i64);

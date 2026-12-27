@@ -65,6 +65,11 @@ impl SwitchHost for StackHost<'_> {
 	fn write_compose(&mut self, text: &str) -> Result<(), String> {
 		use crate::cli::init::certs_config;
 		let config = self.config;
+		// `mail` mounts the dumps folder read-only, and podup refuses a bind
+		// whose source is missing, so the folder is made before the file.
+		let dumps = crate::cli::stack::dumps::dir(&config.data_dir);
+		crate::cli::stack::dumps::ensure_dir(&config.data_dir)
+			.map_err(|error| format!("cannot create {}: {error}", dumps.display()))?;
 		// The compose file with `certs` mounts the directory of its own
 		// configuration, and podup refuses a bind whose source is missing, so
 		// the file is there before the compose file names it and goes after
@@ -231,3 +236,6 @@ fn account_key(config: &Config) -> Result<(), String> {
 		&config.data_dir,
 	))
 }
+
+#[cfg(test)]
+mod tests;

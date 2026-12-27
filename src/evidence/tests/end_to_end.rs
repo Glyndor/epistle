@@ -102,8 +102,14 @@ async fn a_notice_is_submitted_delivered_sealed_stamped_exported_and_checked() {
 	export(
 		service.root(),
 		&MessageCrypto::disabled(),
-		&Selector::MessageId("<e2e@example.org>".into()),
+		&Selector::MessageId {
+			id: "<e2e@example.org>".into(),
+			account: "notices".into(),
+			from: Day(0),
+			to: Day(1_000_000),
+		},
 		&bundle,
+		sealed_at + 7200,
 	)
 	.expect("export");
 	let checked = check(&bundle, &[tsa.anchor], &[key.id()]).expect("check");

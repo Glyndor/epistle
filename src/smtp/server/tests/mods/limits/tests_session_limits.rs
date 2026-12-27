@@ -234,8 +234,11 @@ async fn command_lines_that_are_not_utf8_count_as_refusals() {
 		session.extend_from_slice(
 			b"RSET\r\nMAIL FROM:<a@example.net>\r\nRCPT TO:<bob@example.org>\r\n",
 		);
-		for _ in 0..pairs {
-			session.extend_from_slice(b"\xff\xfe\r\nRCPT TO:<bob@example.org>\r\n");
+		// Each one is a new address of bob's: a recipient named again counts
+		// as a command without progress.
+		for n in 0..pairs {
+			session.extend_from_slice(b"\xff\xfe\r\n");
+			session.extend_from_slice(format!("RCPT TO:<bob+{n}@example.org>\r\n").as_bytes());
 		}
 	}
 	session.extend_from_slice(b"QUIT\r\n");

@@ -27,7 +27,12 @@ fn message_from(sender: &str, data: &[u8]) -> AcceptedMessage {
 
 fn inbox_count(root: &std::path::Path, account: &str) -> usize {
 	fs::read_dir(root.join("accounts").join(account).join("new"))
-		.map(|entries| entries.count())
+		.map(|entries| {
+			entries
+				.flatten()
+				.filter(|entry| entry.path().extension().is_some_and(|ext| ext == "eml"))
+				.count()
+		})
 		.unwrap_or(0)
 }
 
@@ -201,6 +206,7 @@ fn mailing_list_prepends_list_headers() {
 	let files = fs::read_dir(dir.path().join("accounts").join("alice").join("new"))
 		.expect("inbox")
 		.map(|e| e.expect("entry").path())
+		.filter(|path| path.extension().is_some_and(|ext| ext == "eml"))
 		.collect::<Vec<_>>();
 	assert_eq!(files.len(), 1);
 	let body = std::fs::read_to_string(&files[0]).expect("read");

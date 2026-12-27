@@ -104,7 +104,9 @@ macro_rules! deployment_commands {
 			/// listener answered. Exits 1 if any listener is down or
 			/// answered with the wrong greeting. Designed for the distroless
 			/// container's healthcheck: no shell, no curl, no credentials,
-			/// no escalation; runs as the same user the listeners bound on.
+			/// no escalation. In the container it runs as the user the listeners
+			/// bound on; as root on a host it runs as the service account, like
+			/// `status`, because only that account sees the containers.
 			Probe {
 				/// Path to the configuration file.
 				#[arg(long, value_name = "FILE", default_value = DEFAULT_CONFIG)]

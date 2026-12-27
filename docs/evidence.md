@@ -96,12 +96,19 @@ The server verifies the whole log every five minutes. It takes no
 when the last clean one is more than 15 minutes old, nor while anything is
 wrong (a changed record, a day left unsealed, a seal or token that does not
 verify, a check that fails or runs past ten minutes). `epistle status` says
-why. A token still being requested is not a break for three days. After three days
-without one it is: a token issued later is refused, since it would date the
-seal and not the sending, so the day stays without a timestamp. Acknowledge the
-break to take transactional mail again; that day rests on the evidence key
-alone, and `check` fails it for lack of a token. The
-decision lives in the server's memory: no file can open it.
+why. A token still being requested is pending, not a break, for three days: the
+verification names it and goes on past its day, so a break after it still
+holds mail. After three days without one it is a break: a token issued later
+is refused, since it would date the seal and not the sending, so the day stays
+without a timestamp. Acknowledge the break to take transactional mail again;
+that day rests on the evidence key alone, and `check` fails it for lack of a
+token. The decision lives in the server's memory: no file can open it.
+
+A day file of no bytes, with no seal, holds no record: the verification names
+it as an empty day file and holds no mail for it, and sealing passes over it.
+A purge removes it with the run when a day whose retention has passed follows
+it, since it holds no evidence; an empty day after the last such day is kept
+until a later purge reaches it.
 
 ```sh
 epistle evidence verify
@@ -120,12 +127,33 @@ is still checked: the rest of the day, the day's seal and the link to the next
 day. A break in a sealed day therefore usually shows twice, the chain and then
 the seal that no longer matches; acknowledge each.
 
+A break in a day that is not sealed yet does not hold the sealing back once it
+is acknowledged. The day is sealed as the verification reads it, past the
+break: the seal starts from the last record the walk reaches past it, and the
+days after it are sealed as usual. A line that is not a record of the chain is
+read past the same way, and the seal leaves it out. When that line ends its
+day, the first record of the next day does not follow the record before it,
+and that break is acknowledged too. A break nobody acknowledged still stops
+the sealing at its day, and the verification names that day as never sealed.
+
 ## Giving evidence to a third party
 
 ```sh
-epistle evidence export --message-id '<notice-42@school.example>' --out notice-42
+epistle evidence export --message-id '<notice-42@school.example>' --account notices --from 2026-10-01 --to 2026-10-31 --out notice-42
 epistle evidence export --recipient student@example.net --from 2026-10-01 --to 2026-10-31 --out student
 ```
+
+A `--message-id` export takes the account that accepted the message and the
+days it was accepted in, and bundles only that account's records: another
+account that accepted the same `Message-ID` is neither named nor included. The
+days select the acceptances; their outcomes are read up to seven days after the
+last of those days.
+
+A kept message whose own retention has passed is left out of the bundle when
+its bytes are already removed, which the sweep does on that day. Its records
+stay in the bundle, and the `README.md` lists it as left out. While its bytes
+are still on disk, the message is exported and checked like any other kept
+message.
 
 The bundle holds the records, their inclusion proofs, each day's signed
 seal, its timestamp token and the authority's certificates, the public

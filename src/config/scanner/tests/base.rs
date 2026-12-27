@@ -33,10 +33,10 @@ fn scanner_defaults_and_overrides_load() {
 		config.antispam.clamd_max_bytes,
 		25 * 1024 * 1024 + 64 * 1024
 	);
-	let config = load("[antispam]\nclamd_socket = '/tmp/clamd.sock'\nclamd_on_found = 'reject'\nclamd_timeout_secs = 2\nclamd_max_bytes = 1024").expect("overrides");
+	let config = load("[antispam]\nclamd_socket = '/tmp/clamd.sock'\nclamd_on_found = 'reject'\nclamd_timeout_secs = 2\nclamd_max_bytes = 131072").expect("overrides");
 	assert_eq!(config.antispam.clamd_on_found, ClamdOnFound::Reject);
 	assert_eq!(config.antispam.clamd_timeout_secs, 2);
-	assert_eq!(config.antispam.clamd_max_bytes, 1024);
+	assert_eq!(config.antispam.clamd_max_bytes, 131072);
 }
 
 #[test]
@@ -161,6 +161,53 @@ fn defer_leaves_room_for_the_headers_added_before_the_scan() {
 #[test]
 fn defer_is_accepted_with_the_defaults() {
 	load(&format!("{CLAMD}clamd_on_error = 'defer'\n")).expect("the defaults agree");
+}
+
+/// `settings` validated as they are, with none of what loading a file changes.
+fn written(settings: &str) -> Result<(), ConfigError> {
+	let config: Config = toml::from_str(&format!(
+		"hostname = \"mail.example.org\"\ndata_dir = \"/var/lib/mail\"\n{settings}"
+	))
+	.expect("parses");
+	config.validate()
+}
+
+#[test]
+fn a_file_with_a_small_clamd_size_and_a_zero_deadline_loads_with_valid_ones() {
+	let config = load(&format!(
+		"{CLAMD}clamd_on_error = 'accept'\nclamd_max_bytes = 1\nclamd_timeout_secs = 0\n"
+	))
+	.expect("a file that started the server still does");
+	assert_eq!(config.antispam.clamd_max_bytes, HEADROOM_BYTES);
+	assert_eq!(config.antispam.clamd_timeout_secs, DEFAULT_TIMEOUT_SECS);
+	for key in ["clamd_max_bytes is 1", "clamd_timeout_secs is 0"] {
+		assert!(
+			config.adjusted.iter().any(|line| line.contains(key)),
+			"{key}: {:?}",
+			config.adjusted
+		);
+	}
+}
+
+#[test]
+fn a_clamd_size_below_the_headers_room_or_a_zero_deadline_is_refused() {
+	for (setting, key) in [
+		("clamd_max_bytes = 0", "clamd_max_bytes"),
+		("clamd_max_bytes = 1", "clamd_max_bytes"),
+		("clamd_max_bytes = 65535", "clamd_max_bytes"),
+		("clamd_timeout_secs = 0", "clamd_timeout_secs"),
+	] {
+		// What the writers check: the value is refused where it is new.
+		let error =
+			written(&format!("{CLAMD}clamd_on_error = 'accept'\n{setting}\n")).expect_err(setting);
+		assert!(error.to_string().contains(key), "{setting}: {error}");
+	}
+	load(&format!(
+		"{CLAMD}clamd_on_error = 'accept'\nclamd_max_bytes = {HEADROOM_BYTES}\n"
+	))
+	.expect("the room for the headers is the smallest size");
+	load("[antispam]\nclamd_max_bytes = 0\nclamd_timeout_secs = 0\n")
+		.expect("no scanner socket, so the limits are not used");
 }
 
 #[test]

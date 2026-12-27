@@ -27,7 +27,10 @@ pub(in super::super) fn message(recipients: &[&str]) -> AcceptedMessage {
 fn list_inbox(root: &std::path::Path, account: &str) -> Vec<PathBuf> {
 	let dir = root.join("accounts").join(account).join("new");
 	match fs::read_dir(dir) {
-		Ok(entries) => entries.map(|e| e.expect("entry").path()).collect(),
+		Ok(entries) => entries
+			.map(|e| e.expect("entry").path())
+			.filter(|path| path.extension().is_some_and(|ext| ext == "eml"))
+			.collect(),
 		Err(_) => Vec::new(),
 	}
 }
@@ -185,7 +188,7 @@ fn a_message_preset_to_junk_is_not_moved_redirected_or_answered_by_sieve() {
 	// outcome is reported: the preset copy is the whole of the delivery.
 	assert!(out.redirects.is_empty(), "redirects: {:?}", out.redirects);
 	assert!(out.replies.is_empty(), "replies were queued");
-	assert!(out.reject.is_none(), "reject: {:?}", out.reject);
+	assert!(out.refused.is_empty(), "refused: {:?}", out.refused);
 	assert!(out.looped.is_empty(), "looped: {:?}", out.looped);
 }
 
@@ -272,4 +275,111 @@ fn a_storage_error_releases_final_copy_admission() {
 	fs::remove_file(&tmp).expect("remove staging file");
 	assert!(sink.deliver(copy).is_ok());
 	assert_eq!(list_inbox(root.path(), "bob").len(), 1);
+}
+
+#[test]
+fn a_sieve_envelope_test_sees_only_the_recipients_that_reached_the_account() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let delivery = LocalDelivery::new(dir.path(), directory()).expect("delivery");
+	write_filter(
+		dir.path(),
+		"alice",
+		"require [\"envelope\", \"fileinto\"];\nif envelope :contains \"to\" \"bob@\" {\n\tfileinto \"leak\";\n}\nif envelope :contains \"to\" \"alice@\" {\n\tfileinto \"own\";\n}",
+	);
+	// Bob is a blind recipient of the same transaction: alice's script must not see him.
+	delivery
+		.deliver_routed(&message(&["alice@example.org", "bob@example.org"]), None)
+		.expect("deliver");
+	assert_eq!(folder_count(dir.path(), "alice", "leak"), 0);
+	assert_eq!(folder_count(dir.path(), "alice", "own"), 1);
+}
+
+#[test]
+fn a_sieve_envelope_test_names_an_alias_as_the_sender_wrote_it_through_a_domain_alias() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let directory = DirectoryHandle::new(
+		crate::smtp::directory::Directory::new(
+			["example.org".to_string()],
+			[
+				("alice@example.org".to_string(), "alice".to_string()),
+				("bob@example.org".to_string(), "bob".to_string()),
+			],
+		)
+		.with_domain_aliases([("alias.example".to_string(), "example.org".to_string())])
+		.with_aliases([(
+			"team@example.org".to_string(),
+			crate::smtp::directory::AliasSpec {
+				members: vec!["alice@example.org".into(), "bob@example.org".into()],
+				senders: Vec::new(),
+				hidden: false,
+				list_id: None,
+			},
+		)]),
+	);
+	let delivery = LocalDelivery::new(dir.path(), directory).expect("delivery");
+	write_filter(
+		dir.path(),
+		"alice",
+		"require [\"envelope\", \"fileinto\"];\nif envelope :is \"to\" \"team@alias.example\" {\n\tfileinto \"team\";\n}",
+	);
+	delivery
+		.deliver_routed(&message(&["team@alias.example"]), None)
+		.expect("deliver");
+	assert_eq!(folder_count(dir.path(), "alice", "team"), 1);
+}
+
+#[test]
+fn a_bounce_to_an_account_whose_rule_rejects_is_refused_with_the_reason() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	write_filter(dir.path(), "alice", "reject \"no thanks\";");
+	let delivery = LocalDelivery::new(dir.path(), directory()).expect("delivery");
+	let mut bounce = message(&["alice@example.org"]);
+	bounce.reverse_path = String::new();
+	let delivered = delivery.deliver_routed(&bounce, None).expect("deliver");
+	// Nothing is stored, and the refusal names the recipient and its reason.
+	assert_eq!(list_inbox(dir.path(), "alice").len(), 0);
+	assert_eq!(
+		delivered.refused,
+		vec![Refusal {
+			recipients: vec!["alice@example.org".to_string()],
+			reason: Some("no thanks".to_string()),
+		}]
+	);
+}
+
+#[test]
+fn a_delivery_counts_for_the_admission_checks_that_follow_it() {
+	use crate::smtp::quota::{MailboxQuota, UsageMemo};
+	let root = tempfile::tempdir().expect("mail store");
+	let stored = message(&["bob@example.org"]);
+	// The limit is what one delivery of this message takes on disk, its trace
+	// fields included: a delivery elsewhere measures it.
+	let elsewhere = tempfile::tempdir().expect("mail store");
+	LocalDelivery::new(elsewhere.path(), self::directory())
+		.expect("local delivery")
+		.deliver(message(&["bob@example.org"]))
+		.expect("delivery succeeds");
+	let size = crate::imap::mailbox::account_usage(
+		elsewhere.path(),
+		"bob",
+		&crate::storage::crypto::MessageCrypto::disabled(),
+	);
+	let directory = DirectoryHandle::new(
+		crate::smtp::directory::Directory::new(
+			["example.org".to_string()],
+			[("bob@example.org".to_string(), "bob".to_string())],
+		)
+		.with_account_quotas([("bob".to_string(), size)]),
+	);
+	// The usage read here is kept for a few seconds, as a session's
+	// admission check keeps it; the delivery that follows must count in it.
+	let quota = MailboxQuota::on_disk(
+		root.path().to_path_buf(),
+		crate::storage::crypto::MessageCrypto::disabled(),
+		crate::imap::session::DEFAULT_QUOTA_BYTES,
+	);
+	assert!(!quota.is_full(&directory.current(), "bob", &mut UsageMemo::new()));
+	let delivery = LocalDelivery::new(root.path(), directory.clone()).expect("local delivery");
+	delivery.deliver(stored).expect("delivery succeeds");
+	assert!(quota.is_full(&directory.current(), "bob", &mut UsageMemo::new()));
 }

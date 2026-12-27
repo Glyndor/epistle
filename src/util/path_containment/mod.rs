@@ -21,9 +21,13 @@
 //! # What this guarantees
 //!
 //! It defends against `..` components, validator bugs and symlinks that exist
-//! when the check runs. It is not a defence against a symlink planted between
-//! the check and the later use of the path: that needs write access inside
-//! the data directory, which only the service account has, and that is
+//! when the check runs. Reads, listings, writes and private directories under
+//! the data directory do not rely on this check for a link planted later: they
+//! walk with directory descriptors (see `crate::util::fs_walk::rooted`,
+//! `crate::util::fs_walk::rooted_write` and `crate::util::dir_fd`). A path
+//! returned here and used with ordinary path calls is not protected against a
+//! symlink planted between the check and that use: that needs write access
+//! inside the data directory, which only the service account has, and that is
 //! outside the threat model. The part of a path that does not exist yet is
 //! never resolved, only restricted to plain names.
 //!
@@ -31,7 +35,7 @@
 //! user-influenced name inside a directory that was already vetted. The first
 //! refuses a link at that name, the second touches no filesystem, so
 //! listing or scanning a large mailbox does not pay for a resolution per
-//! message. They refuse exactly `.`, `..`, separators and NUL, so names such
+//! message. They refuse exactly `.`, `..`, `/`, `\` and NUL, so names such
 //! as `a..b` stay valid.
 
 use std::io;
@@ -135,16 +139,19 @@ pub fn contained(root: &Path, candidate: &Path) -> io::Result<PathBuf> {
 }
 
 /// Whether `name` is exactly one plain name: not empty, not `.` or `..`, and
-/// without a separator or NUL. Other characters, including `..` inside a
-/// longer name such as `a..b`, are ordinary file name characters.
-fn is_single_name(name: &str) -> bool {
+/// without `/`, `\` or NUL. Other characters, including `..` inside a longer
+/// name such as `a..b`, are ordinary file name characters.
+///
+/// This is the one rule for a name below a vetted directory: the walks, the
+/// writes and the listings all apply it, and none of them writes its own.
+pub fn is_single_name(name: &str) -> bool {
 	!name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\0'])
 }
 
 /// `dir/name` for a single plain `name`, without touching the filesystem.
 ///
 /// `dir` must come from [`contained`] or [`contained_subdir`]. The name is
-/// refused unless it is one non-empty name that is not `.` or `..` and has no separator or NUL, and the result must still be
+/// refused unless [`is_single_name`] accepts it, and the result must still be
 /// a direct child of `dir`.
 pub fn contained_child(dir: &Path, name: &str) -> io::Result<PathBuf> {
 	if !is_single_name(name) {

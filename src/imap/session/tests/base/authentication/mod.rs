@@ -4,6 +4,9 @@ pub use super::*;
 mod auth;
 
 #[cfg(test)]
+mod auth_ban_burst;
+
+#[cfg(test)]
 mod auth_ban_lifecycle;
 
 #[cfg(test)]
@@ -20,6 +23,9 @@ mod auth_bans_account;
 
 #[cfg(test)]
 mod auth_bans_strikes;
+
+#[cfg(test)]
+mod credential_changes;
 
 #[cfg(test)]
 mod login_gate;

@@ -57,15 +57,43 @@ fn lookup_sent_uid_finds_the_message_we_just_stored() {
 		None,
 	)
 	.expect("store");
-	let found = lookup_sent_uid(dir.path(), "alice", "<b@x>").expect("lookup");
+	let found =
+		lookup_sent_uid(dir.path(), "alice", "<b@x>", &MessageCrypto::disabled()).expect("lookup");
 	assert_eq!(found, Some(uid), "lookup finds the message we just stored");
+}
+
+#[test]
+fn lookup_sent_uid_finds_an_encrypted_copy_only_with_the_key() {
+	let dir = temp_data_dir();
+	ensure_account(dir.path(), "alice");
+	let crypto = MessageCrypto::for_test(&crate::test_support::fixtures::bytes::<32>());
+	let message = b"Message-ID: <c@x>\r\nSubject: hi\r\n\r\nbody\r\n";
+	let uid = store_copy(dir.path(), "alice", message, "<c@x>", &crypto, None).expect("store");
+	let found = lookup_sent_uid(dir.path(), "alice", "<c@x>", &crypto).expect("lookup");
+	assert_eq!(
+		found,
+		Some(uid),
+		"the encrypted copy is found by its Message-ID"
+	);
+	let without_key =
+		lookup_sent_uid(dir.path(), "alice", "<c@x>", &MessageCrypto::disabled()).expect("lookup");
+	assert_eq!(
+		without_key, None,
+		"a copy that cannot be opened is no match"
+	);
 }
 
 #[test]
 fn lookup_sent_uid_returns_none_for_a_missing_message_id() {
 	let dir = temp_data_dir();
 	ensure_account(dir.path(), "alice");
-	let found = lookup_sent_uid(dir.path(), "alice", "<missing@x>").expect("lookup");
+	let found = lookup_sent_uid(
+		dir.path(),
+		"alice",
+		"<missing@x>",
+		&MessageCrypto::disabled(),
+	)
+	.expect("lookup");
 	assert_eq!(found, None);
 }
 
@@ -158,9 +186,14 @@ fn a_copy_that_would_exceed_the_quota_is_not_stored() {
 		"a copy over the quota is refused as OverQuota"
 	);
 	assert!(
-		lookup_sent_uid(dir.path(), "alice", "<q@example.org>")
-			.unwrap_or(None)
-			.is_none(),
+		lookup_sent_uid(
+			dir.path(),
+			"alice",
+			"<q@example.org>",
+			&MessageCrypto::disabled(),
+		)
+		.unwrap_or(None)
+		.is_none(),
 		"nothing may be stored over quota"
 	);
 	store_copy(
@@ -172,4 +205,37 @@ fn a_copy_that_would_exceed_the_quota_is_not_stored() {
 		Some(data.len() as u64),
 	)
 	.expect("a copy that fits exactly is stored");
+}
+
+/// An encrypted account counts its copies by their plain size: one that fits
+/// exactly is stored, and one byte less is refused.
+#[test]
+fn an_encrypted_account_counts_its_copies_by_their_plain_size() {
+	let dir = temp_data_dir();
+	ensure_account(dir.path(), "alice");
+	let crypto = MessageCrypto::for_test(&[7u8; 32]);
+	let first = b"Message-ID: <first@x>\r\n\r\nfirst body\r\n";
+	let second = b"Message-ID: <second@x>\r\n\r\nsecond body\r\n";
+	store_copy(dir.path(), "alice", first, "<first@x>", &crypto, None).expect("first");
+	let used = mailbox::account_usage(dir.path(), "alice", &crypto);
+	let exact = used + second.len() as u64;
+
+	let refused = store_copy(
+		dir.path(),
+		"alice",
+		second,
+		"<second@x>",
+		&crypto,
+		Some(exact - 1),
+	);
+	assert!(matches!(refused, Err(SaveError::OverQuota)), "{refused:?}");
+	store_copy(
+		dir.path(),
+		"alice",
+		second,
+		"<second@x>",
+		&crypto,
+		Some(exact),
+	)
+	.expect("the copy fits exactly");
 }

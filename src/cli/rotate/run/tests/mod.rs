@@ -1,10 +1,13 @@
 pub(super) mod abort;
 mod accounts;
 mod checks;
+mod class;
 mod edge;
 mod fixture;
+mod format1;
 mod identity;
 mod kill;
 mod lock_residue;
 mod registry;
+mod resume;
 mod run;

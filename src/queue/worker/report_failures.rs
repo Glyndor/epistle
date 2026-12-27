@@ -35,7 +35,7 @@ impl Worker {
 		// others share one report, each with its own status and reply.
 		let recipients = report_recipients(envelope, &unreported);
 		if !recipients.is_empty()
-			&& let Some(message) = crate::queue::bounce::build_failed(
+			&& let Some(mut message) = crate::queue::bounce::build_failed(
 				&self.ehlo_hostname,
 				&envelope.reverse_path,
 				&recipients,
@@ -44,6 +44,8 @@ impl Worker {
 				self.auto_submitted,
 				self.auto_response_suppress,
 			) {
+			// The report of a message that asked for REQUIRETLS asks for it too.
+			message.require_tls = envelope.require_tls;
 			match self.send_report(id, message, "bounce") {
 				ReportOutcome::Queued => {}
 				ReportOutcome::Refused => {

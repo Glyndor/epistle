@@ -77,6 +77,8 @@ impl MessageSink for UndoSink {
 			release_at: now.saturating_add(u64::from(delay)),
 			message,
 			submission: submission.clone(),
+			served: Vec::new(),
+			attempts: 0,
 		};
 		self.store
 			.hold(&held)

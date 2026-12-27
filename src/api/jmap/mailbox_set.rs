@@ -33,12 +33,26 @@ pub(super) fn mailbox_set(
 	if !principal.admits_account(&view.name, &view.addresses) {
 		return json!(["error", { "type": "accountNotFound" }, call_id]);
 	}
+	let expected = match state::if_in_state(args, call_id) {
+		Ok(expected) => expected,
+		Err(error) => return error,
+	};
 	let dir = state.data_dir();
 	let target = Target { dir, account };
 	let old_state = state::mailbox_get_state(dir, account).unwrap_or_else(|| "0".to_string());
+	// RFC 8621 section 2.5: a call that names a state other than the current
+	// Mailbox state changes nothing. The call holds its account's turn (see
+	// `set_lock`), so another JMAP `/set` cannot change the state between this
+	// check and the changes below. An `Email/copy` into or out of the account
+	// takes the same turn. A change by IMAP or by a delivery in that window is
+	// not waited for.
+	if expected.is_some_and(|expected| expected != old_state) {
+		return json!(["error", { "type": "stateMismatch" }, call_id]);
+	}
 	let (created, not_created) = target.create_all(args.get("create"));
 	let (updated, not_updated) = target.update_all(args.get("update"), &created);
-	let (destroyed, not_destroyed) = target.destroy_all(args.get("destroy"));
+	let remove_emails = args.get("onDestroyRemoveEmails").and_then(Value::as_bool) == Some(true);
+	let (destroyed, not_destroyed) = target.destroy_all(args.get("destroy"), remove_emails);
 	let new_state = state::mailbox_get_state(dir, account).unwrap_or_else(|| "0".to_string());
 	json!([
 		"Mailbox/set",
@@ -200,13 +214,31 @@ impl Target<'_> {
 	}
 
 	/// Destroy every listed mailbox; one with children is refused with
-	/// `mailboxHasChild` (RFC 8621 §2.5).
-	fn destroy_all(&self, destroy: Option<&Value>) -> (Vec<Value>, Map<String, Value>) {
+	/// `mailboxHasChild` (RFC 8621 §2.5). A mailbox that holds mail is refused
+	/// with `mailboxHasEmail` unless `remove_emails` says the mail goes too.
+	fn destroy_all(
+		&self,
+		destroy: Option<&Value>,
+		remove_emails: bool,
+	) -> (Vec<Value>, Map<String, Value>) {
 		let (mut destroyed, mut not_destroyed) = (Vec::new(), Map::new());
 		let Some(ids) = destroy.and_then(Value::as_array) else {
 			return (destroyed, not_destroyed);
 		};
 		for id in ids.iter().filter_map(Value::as_str) {
+			if !remove_emails {
+				match mailbox::holds_messages(self.dir, self.account, id) {
+					Ok(false) => {}
+					Ok(true) => {
+						not_destroyed.insert(id.to_string(), set_error("mailboxHasEmail"));
+						continue;
+					}
+					Err(_) => {
+						not_destroyed.insert(id.to_string(), set_error("notFound"));
+						continue;
+					}
+				}
+			}
 			match mailbox::delete(self.dir, self.account, id) {
 				Ok(()) => destroyed.push(Value::String(id.to_string())),
 				Err(error) if error.to_string().starts_with("[HASCHILDREN]") => {

@@ -67,7 +67,7 @@ impl BayesStore {
 	/// message that did not fit in the window is scored like one with too
 	/// many words.
 	pub async fn score_message(&self, scope: &str, raw: &[u8]) -> Result<f64, sqlx::Error> {
-		let reduced = scoring_text(raw);
+		let reduced = crate::util::blocking::may_block(|| scoring_text(raw));
 		self.score_text(scope, &reduced.text, reduced.clipped).await
 	}
 

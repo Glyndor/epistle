@@ -32,6 +32,7 @@ async fn converse_with(
 		&[RECIPIENT.to_string()],
 		data,
 		false,
+		false,
 		None,
 		&TlsaRrset::Absent,
 		OutboundTls::Opportunistic,

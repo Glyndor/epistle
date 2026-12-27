@@ -201,3 +201,86 @@ fn undo_reports_what_it_removed_when_the_ledger_cannot_be_saved() {
 		"the record is out of the zone"
 	);
 }
+
+/// A provider that holds one zone, `held`: a listing of any other name is
+/// the zone not being there.
+struct Holding {
+	/// The zone the provider holds.
+	zone: Zone,
+	/// The one name the provider lists.
+	held: &'static str,
+}
+
+impl DnsProvider for Holding {
+	fn upsert(&self, zone: &str, record: DnsRecord) -> crate::dns::provider::Op<'_> {
+		self.zone.upsert(zone, record)
+	}
+	fn delete(&self, zone: &str, record: DnsRecord) -> crate::dns::provider::Op<'_> {
+		self.zone.delete(zone, record)
+	}
+	fn list(&self, zone: &str) -> crate::dns::provider::ListOp<'_> {
+		if zone != self.held {
+			let zone = zone.to_string();
+			return Box::pin(async move {
+				Err(crate::dns::provider::ProviderError::ZoneNotFound(zone))
+			});
+		}
+		self.zone.list(zone)
+	}
+}
+
+/// A ledger of a zone the provider does not hold does not stop the undo of
+/// the zone it holds: its records are reported as left, and its ledger is
+/// kept as it is.
+#[test]
+fn undo_skips_a_ledger_of_a_zone_the_provider_does_not_hold() {
+	let h = harness();
+	let spf = txt("example.org", "v=spf1 mx -all");
+	let zone = Holding {
+		zone: Zone::default(),
+		held: "example.org",
+	};
+	let _ = publish(&h, &zone, read(&h, &zone, std::slice::from_ref(&spf)));
+	let foreign = txt("other.net", "v=spf1 -all");
+	let mut ledger = crate::dns::reconcile::Ledger::new("other.net");
+	ledger.remember(&foreign, None, 1);
+	store::store(&h.config.data_dir, &ledger).expect("the foreign ledger is saved");
+	let done = block(undo(&h.config, &zone, None, false, Duration::from_secs(5)))
+		.expect("the undo goes on past a zone the provider does not hold");
+	assert!(done.failure.is_none(), "nothing failed: {done:?}");
+	assert_eq!(outcome_of(&done, &spf), "remove");
+	assert_eq!(outcome_of(&done, &foreign), "left");
+	assert!(
+		!holds(&zone.zone.snapshot(), &spf),
+		"the record of the held zone is out of the zone"
+	);
+	let kept = store::load(&h.config.data_dir, "other.net").expect("the foreign ledger");
+	assert!(kept.owns(&foreign), "the foreign ledger is not touched");
+}
+
+/// The domain an undo names limits what a zone the provider does not hold
+/// reports as left: only the records under that domain.
+#[test]
+fn the_domain_of_an_undo_limits_what_a_zone_not_held_reports_as_left() {
+	let h = harness();
+	let zone = Holding {
+		zone: Zone::default(),
+		held: "example.org",
+	};
+	let inside = txt("a.other.net", "v=spf1 -all");
+	let outside = txt("b.other.net", "v=spf1 -all");
+	let mut ledger = crate::dns::reconcile::Ledger::new("other.net");
+	ledger.remember(&inside, None, 1);
+	ledger.remember(&outside, None, 1);
+	store::store(&h.config.data_dir, &ledger).expect("the foreign ledger is saved");
+	let done = block(undo(
+		&h.config,
+		&zone,
+		Some("a.other.net"),
+		false,
+		Duration::from_secs(5),
+	))
+	.expect("the undo goes on past a zone the provider does not hold");
+	assert_eq!(outcome_of(&done, &inside), "left");
+	assert_eq!(outcome_of(&done, &outside), "not listed");
+}

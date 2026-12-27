@@ -54,6 +54,9 @@ pub struct UndoReport {
 
 /// Undo the ledgers in scope. Every zone is read before anything is
 /// removed; a zone that cannot be read stops the run with nothing written.
+/// A ledger of a zone the provider does not hold is not an error: its
+/// records are not in this provider's zones, so they are reported as left
+/// and its ledger is not touched.
 ///
 /// The report is never lost: a record that was removed and whose ledger
 /// cannot be saved stops the run with the report of what was removed in
@@ -66,14 +69,15 @@ pub async fn undo(
 	timeout: Duration,
 ) -> Result<UndoReport, String> {
 	let data_dir = &config.data_dir;
-	let mut read = Vec::new();
+	let mut read: Vec<(String, Ledger, Option<Vec<DnsRecord>>)> = Vec::new();
 	for zone in store::zones(data_dir)? {
 		let ledger = store::load(data_dir, &zone)?;
 		if ledger.entries.is_empty() {
 			continue;
 		}
 		let listing = match within(timeout, provider.list(&zone)).await {
-			Ok(listing) => listing,
+			Ok(listing) => Some(listing),
+			Err(ProviderError::ZoneNotFound(_)) => None,
 			Err(ProviderError::Unsupported) => {
 				return Err(format!(
 					"this DNS provider cannot list the {zone} zone, so epistle cannot tell whether its records are still as it wrote them; nothing was removed"
@@ -86,6 +90,23 @@ pub async fn undo(
 	let mut report = UndoReport::default();
 	let skip = config.skip_set();
 	for (zone, mut ledger, listing) in read {
+		let Some(listing) = listing else {
+			for record in ledger.records().into_iter().rev() {
+				if domain.is_some_and(|d| !in_domain(&canonical_name(&record.name), d)) {
+					continue;
+				}
+				report.entries.push(UndoEntry {
+					zone: zone.clone(),
+					record,
+					outcome: "left",
+					reason: format!(
+						"this provider holds no {zone} zone; the record was not read and is left as is"
+					),
+					without_precondition: false,
+				});
+			}
+			continue;
+		};
 		let cuts = Cuts::new(&canonical_name(&zone), &listing);
 		let held: Vec<DnsRecord> = ledger.records().into_iter().rev().collect();
 		for record in held {

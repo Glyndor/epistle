@@ -183,9 +183,14 @@ fn a_client_append_of_the_same_message_id_returns_the_existing_uid() {
 	let raw = b"Message-ID: <dup@x>\r\nSubject: hi\r\n\r\nbody\r\n".to_vec();
 	// First save: stores the message and records the Message-ID.
 	server.save_sent_copy(&session, account, &raw);
-	let first_uid = storage::save_sent::lookup_sent_uid(dir.path(), account, "<dup@x>")
-		.expect("lookup")
-		.expect("the message is in Sent");
+	let first_uid = storage::save_sent::lookup_sent_uid(
+		dir.path(),
+		account,
+		"<dup@x>",
+		&storage::MessageCrypto::disabled(),
+	)
+	.expect("lookup")
+	.expect("the message is in Sent");
 	// Second save: the guard recognises the id and refuses to store
 	// again. The IMAP APPEND fast path reads `Guard::is_recent` and
 	// reports the existing UID back to the client.
@@ -196,9 +201,14 @@ fn a_client_append_of_the_same_message_id_returns_the_existing_uid() {
 		.expect("id is recent");
 	assert_eq!(recent.message_id, "<dup@x>");
 	assert_eq!(
-		storage::save_sent::lookup_sent_uid(dir.path(), account, "<dup@x>")
-			.expect("lookup")
-			.expect("the message is still in Sent"),
+		storage::save_sent::lookup_sent_uid(
+			dir.path(),
+			account,
+			"<dup@x>",
+			&storage::MessageCrypto::disabled(),
+		)
+		.expect("lookup")
+		.expect("the message is still in Sent"),
 		first_uid
 	);
 	let snapshot = mailbox::Snapshot::open(

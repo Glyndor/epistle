@@ -5,13 +5,24 @@
 //! header holds gets a POSIX PAX extended header (`x`) in front carrying a
 //! `path` record; the correspondent store alone names files
 //! `correspondents/<64 hex>/<64 hex>`, and those releases refused to back
-//! them up. GNU tar and Podman read PAX. Nothing here writes sparse or GNU
-//! entries, which Podman refuses.
+//! them up. A member of 8 GiB or more carries its size in a PAX `size`
+//! record, because the ustar size field holds 11 octal digits. GNU tar and
+//! Podman read PAX. Nothing here writes sparse or GNU entries, which Podman
+//! refuses.
+//!
+//! The archive starts with a PAX global header (`g`) that records the size of
+//! the tar in bytes. The restore never reads more than that, so the record is
+//! the ceiling of the decompression. Tar readers that do not know the record
+//! ignore it.
 
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
+
+mod read;
+
+pub(super) use read::{Reader, read_entries};
 
 /// One archive member: name, permission bits, contents.
 pub(super) type Entry = (String, u32, Vec<u8>);
@@ -19,34 +30,116 @@ pub(super) type Entry = (String, u32, Vec<u8>);
 /// The bytes a ustar header keeps for a name.
 const NAME_FIELD: usize = 100;
 
-/// Build a gzip-compressed archive from `entries`.
+/// The first size a ustar size field cannot hold: 8 GiB.
+const SIZE_FIELD_LIMIT: u64 = 1 << 33;
+
+/// The PAX key of the global header that records the size of the tar.
+pub(super) const RECORDED_SIZE_KEY: &str = "epistle.tar-size";
+
+/// Build a gzip-compressed archive from `entries`, with no recorded size.
 pub(super) fn tar_gz(entries: &[Entry]) -> io::Result<Vec<u8>> {
-	let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+	let mut writer = Writer::new(GzEncoder::new(Vec::new(), Compression::default()), None)?;
 	for (name, mode, data) in entries {
-		if name.len() > NAME_FIELD {
-			let record = pax_record("path", name);
-			let label = format!("PaxHeaders/{name}");
-			write_member(
-				&mut encoder,
-				&header(label.as_bytes(), 0o644, record.len(), b'x'),
-				&record,
-			)?;
-		}
-		write_member(
-			&mut encoder,
-			&header(name.as_bytes(), *mode, data.len(), b'0'),
-			data,
-		)?;
+		writer.member(name, *mode, data.len() as u64, &mut &data[..])?;
 	}
-	// Two zero blocks mark the end of the archive.
-	encoder.write_all(&[0u8; 1024])?;
-	encoder.finish()
+	writer.finish()?.finish()
 }
 
-fn write_member(out: &mut impl Write, header: &[u8; 512], data: &[u8]) -> io::Result<()> {
-	out.write_all(header)?;
-	out.write_all(data)?;
-	out.write_all(&vec![0u8; (512 - data.len() % 512) % 512])
+/// Writes members one at a time to `out`, so the archive never holds more than
+/// the member being copied.
+pub(super) struct Writer<W: Write> {
+	out: W,
+}
+
+impl<W: Write> Writer<W> {
+	/// Start an archive on `out`. With `recorded`, the global header records
+	/// that many bytes as the size of the tar.
+	pub(super) fn new(mut out: W, recorded: Option<u64>) -> io::Result<Self> {
+		if let Some(size) = recorded {
+			out.write_all(&global_header(size))?;
+		}
+		Ok(Self { out })
+	}
+
+	/// Write one regular file of exactly `size` bytes, read from `data`.
+	pub(super) fn member<R: Read>(
+		&mut self,
+		name: &str,
+		mode: u32,
+		size: u64,
+		data: &mut R,
+	) -> io::Result<()> {
+		self.out.write_all(&member_blocks(name, mode, size))?;
+		let copied = io::copy(&mut data.take(size), &mut self.out)?;
+		if copied != size {
+			return Err(io::Error::other(
+				"a file changed size while it was archived",
+			));
+		}
+		self.out.write_all(&vec![0u8; padding(size)])
+	}
+
+	/// Write the end marker and hand back `out`.
+	pub(super) fn finish(mut self) -> io::Result<W> {
+		self.out.write_all(&[0u8; 1024])?;
+		Ok(self.out)
+	}
+}
+
+/// The bytes a member takes before its data: its PAX extended header when it
+/// needs one, and its ustar header.
+pub(super) fn member_blocks(name: &str, mode: u32, size: u64) -> Vec<u8> {
+	let mut records = Vec::new();
+	if name.len() > NAME_FIELD {
+		records.extend(pax_record("path", name));
+	}
+	if size >= SIZE_FIELD_LIMIT {
+		records.extend(pax_record("size", &size.to_string()));
+	}
+	let mut out = Vec::new();
+	if !records.is_empty() {
+		let label = format!("PaxHeaders/{name}");
+		out.extend_from_slice(&header(label.as_bytes(), 0o644, records.len(), b'x'));
+		out.extend_from_slice(&records);
+		out.resize(out.len().div_ceil(512) * 512, 0);
+	}
+	// A size the field cannot hold is left at zero: the PAX record carries it.
+	let field = if size < SIZE_FIELD_LIMIT { size } else { 0 };
+	out.extend_from_slice(&header(name.as_bytes(), mode, field as usize, b'0'));
+	out
+}
+
+/// The bytes one member takes in the tar, its headers, data and padding.
+pub(super) fn member_len(name: &str, size: u64) -> u64 {
+	member_blocks(name, 0, size).len() as u64 + size + padding(size) as u64
+}
+
+/// The global header that records `size` as the size of the tar.
+fn global_header(size: u64) -> Vec<u8> {
+	let record = pax_record(RECORDED_SIZE_KEY, &size.to_string());
+	let mut out = header(b"pax_global_header", 0o644, record.len(), b'g').to_vec();
+	out.extend_from_slice(&record);
+	out.resize(out.len().div_ceil(512) * 512, 0);
+	out
+}
+
+/// The size of a tar whose members take `members` bytes, end marker and
+/// global header included. The global header holds the size, so the value is
+/// found by repeating until it settles.
+pub(super) fn recorded_size(members: u64) -> u64 {
+	let mut recorded = members + 1024;
+	loop {
+		let next = members + 1024 + global_header(recorded).len() as u64;
+		if next == recorded {
+			return recorded;
+		}
+		recorded = next;
+	}
+}
+
+/// The padding after `size` bytes of data, to the next 512-byte block.
+fn padding(size: u64) -> usize {
+	((512 - size % 512) % 512) as usize
 }
 
 /// One PAX record, `<length> <key>=<value>\n`, where the length counts the
@@ -109,106 +202,6 @@ fn octal(field: &[u8], what: &str) -> io::Result<u64> {
 	let text = text.trim_matches(|c| c == '\0' || c == ' ');
 	u64::from_str_radix(text, 8)
 		.map_err(|_| io::Error::other(format!("archive header has a {what} that is not octal")))
-}
-
-/// Every regular file in `tar`, with the name a PAX `path` record or a GNU
-/// long name gave it. Fails on a damaged header, a truncated member, or a
-/// member that is not a file: the restore lays down files and nothing else.
-pub(super) fn read_entries(tar: &[u8]) -> io::Result<Vec<Entry>> {
-	let mut out = Vec::new();
-	let mut long_name: Option<String> = None;
-	let mut offset = 0;
-	while offset + 512 <= tar.len() {
-		let header = &tar[offset..offset + 512];
-		if header.iter().all(|&byte| byte == 0) {
-			return Ok(out);
-		}
-		if &header[257..262] != b"ustar" {
-			return Err(io::Error::other("archive member is not a ustar header"));
-		}
-		if octal(&header[148..156], "checksum")? != u64::from(checksum(header)) {
-			return Err(io::Error::other("archive header checksum does not match"));
-		}
-		let size = usize::try_from(octal(&header[124..136], "size")?)
-			.map_err(|_| io::Error::other("archive member size does not fit in memory"))?;
-		let start = offset + 512;
-		let data = tar
-			.get(start..start.saturating_add(size))
-			.ok_or_else(|| io::Error::other("archive is truncated inside a member"))?;
-		offset = start + size.div_ceil(512) * 512;
-		match header[156] {
-			b'0' | 0 => {
-				let name = match long_name.take() {
-					Some(name) => name,
-					None => header_name(header),
-				};
-				let mode = octal(&header[100..108], "mode")? as u32;
-				out.push((name, mode, data.to_vec()));
-			}
-			b'x' => long_name = pax_path(data)?.or(long_name),
-			b'L' => {
-				let end = data
-					.iter()
-					.position(|&byte| byte == 0)
-					.unwrap_or(data.len());
-				long_name = Some(String::from_utf8_lossy(&data[..end]).into_owned());
-			}
-			b'g' => {}
-			// A PAX or GNU name belongs to the member right after it, a
-			// directory included: it must not carry over to the next file.
-			b'5' => long_name = None,
-			kind => {
-				return Err(io::Error::other(format!(
-					"archive member of type '{}' is not a regular file",
-					char::from(kind)
-				)));
-			}
-		}
-	}
-	Err(io::Error::other(
-		"archive is truncated before its end marker",
-	))
-}
-
-/// The name in a ustar header: `prefix/name` when the prefix field is set.
-fn header_name(header: &[u8]) -> String {
-	let field = |range: std::ops::Range<usize>| {
-		let bytes = &header[range];
-		let end = bytes
-			.iter()
-			.position(|&byte| byte == 0)
-			.unwrap_or(bytes.len());
-		String::from_utf8_lossy(&bytes[..end]).into_owned()
-	};
-	let (prefix, name) = (field(345..500), field(0..100));
-	if prefix.is_empty() {
-		name
-	} else {
-		format!("{prefix}/{name}")
-	}
-}
-
-/// The `path` record of a PAX extended header, if it has one.
-fn pax_path(mut records: &[u8]) -> io::Result<Option<String>> {
-	let mut path = None;
-	while !records.is_empty() {
-		let malformed = || io::Error::other("archive has a malformed PAX record");
-		let space = records
-			.iter()
-			.position(|&byte| byte == b' ')
-			.ok_or_else(malformed)?;
-		let length: usize = std::str::from_utf8(&records[..space])
-			.ok()
-			.and_then(|digits| digits.parse().ok())
-			.ok_or_else(malformed)?;
-		let record = records.get(space + 1..length).ok_or_else(malformed)?;
-		let record = record.strip_suffix(b"\n").ok_or_else(malformed)?;
-		if let Some(value) = record.strip_prefix(b"path=") {
-			path = Some(String::from_utf8(value.to_vec()).map_err(|_| malformed())?);
-		}
-		records = &records[length..];
-	}
-	Ok(path)
 }
 
 #[cfg(test)]

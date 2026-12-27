@@ -197,3 +197,256 @@ fn a_writer_that_panics_with_a_reservation_leaves_the_account_usable() {
 	let next = reserve(&data_dir, "bob", 10);
 	assert_eq!(next.reserved(), 10);
 }
+
+#[test]
+fn a_store_made_by_this_process_counts_in_the_kept_usage() {
+	// bob has the default quota of 100 and nothing stored: the kept read says
+	// 0 until this process stores 60 bytes for bob.
+	let disk = Arc::new(AtomicU64::new(0));
+	let probe = disk.clone();
+	let quota = MailboxQuota::new(move |_| probe.load(Ordering::SeqCst), 100);
+	let recipients = ["bob@example.org".to_string()];
+	let mut memo = UsageMemo::new();
+	assert!(
+		quota
+			.overflowing(&directory(), &recipients, 60, &mut memo)
+			.is_empty()
+	);
+
+	disk.store(60, Ordering::SeqCst);
+	quota.note_stored("bob", 60);
+
+	let mut fresh = UsageMemo::new();
+	assert_eq!(
+		quota.overflowing(&directory(), &recipients, 60, &mut fresh),
+		recipients.to_vec()
+	);
+}
+
+#[test]
+fn a_transaction_reads_an_account_once_even_after_the_kept_read_expires() {
+	let reads = Arc::new(AtomicU64::new(0));
+	let counter = reads.clone();
+	let mut quota = MailboxQuota::new(
+		move |_| {
+			counter.fetch_add(1, Ordering::SeqCst);
+			0
+		},
+		100,
+	);
+	// Every kept read is expired at once, so only the transaction's memo can
+	// keep the second check from reading the store again.
+	quota.kept_for = Duration::ZERO;
+	let mut memo = UsageMemo::new();
+	assert!(!quota.is_full(&directory(), "bob", &mut memo));
+	assert!(!quota.is_full(&directory(), "bob", &mut memo));
+	assert_eq!(reads.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_store_noted_while_a_usage_read_runs_is_counted() {
+	let (reading, read_started) = std::sync::mpsc::channel();
+	let (go, released) = std::sync::mpsc::channel::<()>();
+	let released = Mutex::new(released);
+	let first = AtomicU64::new(1);
+	let disk = Arc::new(AtomicU64::new(0));
+	let probe = disk.clone();
+	let quota = Arc::new(MailboxQuota::new(
+		move |_| {
+			if first.swap(0, Ordering::SeqCst) == 1 {
+				let _ = reading.send(());
+				let _ = released.lock().expect("gate").recv();
+				// This read listed the store before the bytes were in it.
+				return 0;
+			}
+			probe.load(Ordering::SeqCst)
+		},
+		100,
+	));
+	let reader = {
+		let quota = quota.clone();
+		std::thread::spawn(move || {
+			let recipients = ["bob@example.org".to_string()];
+			quota.overflowing(&directory(), &recipients, 1, &mut UsageMemo::new())
+		})
+	};
+	read_started.recv().expect("the read started");
+	disk.store(60, Ordering::SeqCst);
+	quota.note_stored("bob", 60);
+	go.send(()).expect("release the read");
+	reader.join().expect("reader");
+
+	let recipients = ["bob@example.org".to_string()];
+	assert_eq!(
+		quota.overflowing(&directory(), &recipients, 50, &mut UsageMemo::new()),
+		recipients.to_vec()
+	);
+}
+
+#[test]
+fn a_reservation_that_commits_is_not_counted_twice() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let quota = MailboxQuota::on_disk(dir.path().to_path_buf(), MessageCrypto::disabled(), 100);
+	let recipients = ["bob@example.org".to_string()];
+	let held = reserve(dir.path(), "bob", 60);
+	// The read counts the reservation live; it is not kept with the read.
+	assert!(
+		quota
+			.overflowing(&directory(), &recipients, 30, &mut UsageMemo::new())
+			.is_empty()
+	);
+	// The write ends: its bytes are noted and the reservation is released.
+	quota.note_stored("bob", 60);
+	drop(held);
+
+	assert!(
+		quota
+			.overflowing(&directory(), &recipients, 30, &mut UsageMemo::new())
+			.is_empty(),
+		"60 stored and 30 more is 90 of 100"
+	);
+}
+
+#[test]
+fn a_transaction_keeps_its_first_read_after_a_store_is_noted() {
+	let quota = MailboxQuota::new(|_| 60, 100);
+	let recipients = ["bob@example.org".to_string()];
+	let mut memo = UsageMemo::new();
+	assert!(
+		quota
+			.overflowing(&directory(), &recipients, 30, &mut memo)
+			.is_empty()
+	);
+	quota.note_stored("bob", 60);
+
+	// The memo keeps the read of 60; a second read would count 120.
+	assert!(
+		quota
+			.overflowing(&directory(), &recipients, 30, &mut memo)
+			.is_empty()
+	);
+}
+
+/// The bytes of a store that both the read and the note counted do not refuse
+/// a message that fits.
+#[test]
+fn bytes_counted_by_a_read_and_by_a_note_are_not_refused_twice() {
+	let quota = MailboxQuota::new(|_| 60, 100);
+	let recipients = ["bob@example.org".to_string()];
+	// The read sees the 60 bytes on disk, and the note adds them again.
+	assert!(!quota.is_full(&directory(), "bob", &mut UsageMemo::new()));
+	quota.note_stored("bob", 60);
+
+	assert!(!quota.is_full(&directory(), "bob", &mut UsageMemo::new()));
+	assert!(
+		quota
+			.overflowing(&directory(), &recipients, 30, &mut UsageMemo::new())
+			.is_empty(),
+		"60 stored and 30 more is 90 of 100"
+	);
+}
+
+#[test]
+fn a_full_mailbox_is_refused_without_reading_it_at_each_attempt() {
+	let reads = Arc::new(AtomicU64::new(0));
+	let counter = reads.clone();
+	let quota = MailboxQuota::new(
+		move |_| {
+			counter.fetch_add(1, Ordering::SeqCst);
+			100
+		},
+		100,
+	);
+	let recipients = ["bob@example.org".to_string()];
+	for _ in 0..5 {
+		assert!(quota.is_full(&directory(), "bob", &mut UsageMemo::new()));
+		assert_eq!(
+			quota.overflowing(&directory(), &recipients, 1, &mut UsageMemo::new()),
+			recipients.to_vec()
+		);
+	}
+	assert_eq!(reads.load(Ordering::SeqCst), 1);
+
+	// A store noted since asks for one more read, which is final again.
+	quota.note_stored("bob", 1);
+	for _ in 0..5 {
+		assert!(quota.is_full(&directory(), "bob", &mut UsageMemo::new()));
+	}
+	assert_eq!(reads.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn two_addresses_of_one_full_account_are_both_returned_and_read_it_once() {
+	let reads = Arc::new(AtomicU64::new(0));
+	let counter = reads.clone();
+	let quota = MailboxQuota::new(
+		move |_| {
+			counter.fetch_add(1, Ordering::SeqCst);
+			100
+		},
+		100,
+	);
+	let recipients = [
+		"bob@example.org".to_string(),
+		"other-bob@example.org".to_string(),
+	];
+
+	let full = quota.overflowing(&directory(), &recipients, 1, &mut UsageMemo::new());
+
+	assert_eq!(full, recipients.to_vec());
+	assert_eq!(reads.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn overflowing_now_reads_the_store_while_the_kept_figure_still_admits() {
+	let reads = Arc::new(AtomicU64::new(0));
+	let counter = reads.clone();
+	let quota = MailboxQuota::new(
+		move |_| match counter.fetch_add(1, Ordering::SeqCst) {
+			0 => 0,
+			_ => 90,
+		},
+		100,
+	);
+	let recipients = ["bob@example.org".to_string()];
+	assert!(
+		quota
+			.overflowing(&directory(), &recipients, 20, &mut UsageMemo::new())
+			.is_empty()
+	);
+
+	assert_eq!(
+		quota.overflowing_now(&directory(), &recipients, 20),
+		recipients.to_vec()
+	);
+	assert!(
+		quota
+			.overflowing(&directory(), &recipients, 20, &mut UsageMemo::new())
+			.is_empty(),
+		"the kept figure is still the first read"
+	);
+}
+
+#[test]
+fn the_kept_reads_stay_within_their_bound_and_an_evicted_account_is_read_again() {
+	let reads = Arc::new(AtomicU64::new(0));
+	let counter = reads.clone();
+	let quota = MailboxQuota::new(
+		move |_| {
+			counter.fetch_add(1, Ordering::SeqCst);
+			0
+		},
+		100,
+	);
+	for account in 0..=USAGE_KEPT_ACCOUNTS {
+		quota.kept_usage(&account.to_string(), false);
+		let kept = quota.kept.lock().expect("kept").len();
+		assert!(kept <= USAGE_KEPT_ACCOUNTS, "{kept} kept");
+	}
+	let before = reads.load(Ordering::SeqCst);
+	assert_eq!(before, USAGE_KEPT_ACCOUNTS as u64 + 1);
+
+	quota.kept_usage("0", false);
+
+	assert_eq!(reads.load(Ordering::SeqCst), before + 1);
+}

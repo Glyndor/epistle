@@ -168,7 +168,8 @@ impl Server {
 		self: Arc<Self>,
 		listener: A,
 	) -> std::io::Result<()> {
-		let admission = Admission::new(self.max_connections, self.max_per_ip);
+		let admission =
+			Admission::new(self.max_connections, self.max_per_ip).with_loopback_reserve();
 		let mut accepting = crate::net::accept::Accepting::new(listener);
 		loop {
 			let (stream, peer) = accepting.next().await;
@@ -230,6 +231,29 @@ impl Server {
 		};
 		let mut session = Session::new(backend, true);
 		session.adopt_account_for_test(account);
+		run_command_loop(
+			stream,
+			session,
+			self.max_literal,
+			SessionClock::start(self.preauth_timeout, TIMEOUT),
+			self.preauth_timeout,
+			None,
+		)
+		.await
+	}
+
+	/// Test-only: drive the command loop over a stream that is already TLS,
+	/// with no account signed in, so the test can run `AUTHENTICATE` over it.
+	#[cfg(test)]
+	pub async fn handle_tls_stream_for_test<S>(&self, stream: S) -> std::io::Result<()>
+	where
+		S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+	{
+		let backend = DirectoryBackend {
+			directory: self.directory.clone(),
+			data_dir: self.data_dir.clone(),
+		};
+		let session = Session::new(backend, true);
 		run_command_loop(
 			stream,
 			session,
@@ -343,7 +367,10 @@ where
 			Some(literal) => {
 				// Reject commands whose failure is known before the script arrives.
 				// Only a non-synchronizing literal has bytes to discard on rejection.
+				// A SASL response sent as a literal is not a command: the session
+				// reads it as the answer to its challenge.
 				let rejection = match command::parse(&line, None) {
+					_ if session.awaits_sasl_response() => None,
 					Err(command::ParseError::MissingLiteral) if !session.account_is_some() => {
 						Some("Authenticate first.")
 					}

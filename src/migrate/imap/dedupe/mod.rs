@@ -48,6 +48,18 @@ pub(crate) fn fingerprint(key: &Key) -> [u8; 32] {
 	disk::Table::digest(key)
 }
 
+/// Room for the fields a local delivery adds to a message: Return-Path,
+/// Delivered-To and one X-Epistle-Alias line per alias it reached.
+const TRACE_HEADROOM: usize = 64 * 1024;
+
+/// The largest decoded message a recovery scan accepts. The migration stores
+/// what it fetched, which the APPEND limit bounds; a local delivery stores
+/// up to `max_message_size` of data plus its trace fields. The scan must read
+/// either kind, or one of them stops the scan of its whole folder.
+pub(crate) fn recovery_limit(max_message_size: usize) -> usize {
+	crate::imap::command::DEFAULT_APPEND_LIMIT.max(max_message_size.saturating_add(TRACE_HEADROOM))
+}
+
 /// The messages already in a local mailbox, indexed without retaining their identities in memory.
 #[derive(Debug)]
 pub(crate) struct Index {

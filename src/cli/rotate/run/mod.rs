@@ -29,7 +29,7 @@ use crate::config::Config;
 use crate::storage::lock::FileLock;
 
 pub(super) use journal::Scope;
-use journal::{Intent, Journal, Kind, State};
+use journal::{Intent, Journal, Kind, State, Step};
 use secrets::Secrets;
 use steps::Context;
 
@@ -122,6 +122,10 @@ fn drive(
 			)
 		}
 	};
+	let mut secrets = Secrets::open(&dir)?;
+	if resumed {
+		reset_lost_secrets(&context, &mut journal, &secrets)?;
+	}
 	crate::cli::prompt::confirm_destructive(
 		command.trim_start_matches("epistle "),
 		&report::question(&journal, resumed),
@@ -130,7 +134,6 @@ fn drive(
 	.map_err(Stop::Cancelled)?;
 	journal.save(&dir)?;
 	tidy.armed = false;
-	let mut secrets = Secrets::open(&dir)?;
 	let mut restart = Some(restart);
 	let mut reload = None;
 	for index in 0..journal.steps.len() {
@@ -152,9 +155,77 @@ fn drive(
 	}
 	report::print(out, &journal, &secrets, (resumed, reload), options.json)
 		.map_err(|error| format!("cannot write the result: {error}"))?;
+	// The secrets are removed before the journal is archived. A cut between
+	// the two leaves a journal with every step done, which the next run
+	// finishes without rotating anything. The other order would leave no
+	// journal beside the secrets, and the next run would plan and rotate
+	// every credential again.
 	secrets.remove()?;
 	journal.archive(&dir, options.now)?;
 	Ok(ExitCode::SUCCESS)
+}
+
+/// On a resumed run, a step that keeps a secret the secrets file does not
+/// hold has lost it: the value it left is a hash nobody holds the secret of.
+/// Such a step goes back to pending, so that a new secret is made for it. A
+/// finished API key, app password or webhook secret is reset too, since its
+/// secret was never printed. An SRS secret never leaves the server, so one
+/// that is already in the configuration is left as it is. A webhook or SRS
+/// secret is in the configuration, so the restart runs again. A journal with
+/// every step done is left as it is: its secrets were printed before the run
+/// removed them, and a run that finished is not rotated again. A step done
+/// without a value was never given a secret, since a revoked credential
+/// leaves none.
+fn reset_lost_secrets(
+	context: &Context,
+	journal: &mut Journal,
+	secrets: &Secrets,
+) -> Result<(), String> {
+	if journal.steps.iter().all(|step| step.state == State::Done) {
+		return Ok(());
+	}
+	let mut restart = false;
+	for step in journal.steps.iter_mut() {
+		let keeps_secret = matches!(
+			step.kind,
+			Kind::ApiKey | Kind::AppPassword | Kind::WebhookSecret | Kind::SrsSecret
+		);
+		if !keeps_secret || secrets.get(&step.secret_key()).is_some() {
+			continue;
+		}
+		let reset = match (step.state, &step.intent) {
+			(State::Pending, _) => false,
+			(State::Done, None) => false,
+			(State::Done, Some(_)) => report::shown(step.kind),
+			(State::Prepared, Some(intent)) => {
+				report::shown(step.kind) || !steps::landed(context, step, intent)?
+			}
+			(State::Prepared, None) => true,
+		};
+		if reset {
+			step.state = State::Pending;
+			step.intent = None;
+			restart |= matches!(step.kind, Kind::WebhookSecret | Kind::SrsSecret);
+		}
+	}
+	if restart {
+		// The restart is what makes the service read the new secret. A journal
+		// that carries no restart step gets one, so the running server is never
+		// left with the old secret.
+		if !journal.steps.iter().any(|step| step.kind == Kind::Restart) {
+			let restart = journal.restart_step();
+			journal.steps.push(restart);
+		}
+		for step in journal
+			.steps
+			.iter_mut()
+			.filter(|step| step.kind == Kind::Restart)
+		{
+			step.state = State::Pending;
+			step.intent = None;
+		}
+	}
+	Ok(())
 }
 
 /// Removes the lock file, and the directory when nothing else is in it, if
@@ -188,6 +259,19 @@ impl<W: Write, R: FnOnce(&Config, StackAction) -> ExitCode> Run<'_, W, R> {
 	/// Take the step at `index` one state further until it is done.
 	fn advance(&mut self, journal: &mut Journal, index: usize) -> Result<(), String> {
 		let step = journal.steps[index].clone();
+		if step.state != State::Done && steps::gone(self.context, &step)? {
+			// What the rotation was for is already gone: nothing is written or
+			// handed over for it.
+			journal.notes.push(format!(
+				"{} no longer exists: it was revoked, renamed or removed after this run planned it, so nothing was rotated for it",
+				report::label(&step)
+			));
+			journal.steps[index].state = State::Done;
+			journal.steps[index].intent = None;
+			journal.save(self.dir)?;
+			checkpoint();
+			return Ok(());
+		}
 		match step.state {
 			State::Done => return Ok(()),
 			State::Pending => {
@@ -218,7 +302,7 @@ impl<W: Write, R: FnOnce(&Config, StackAction) -> ExitCode> Run<'_, W, R> {
 	}
 
 	/// Put the decided value in place: a store or file write, or the restart.
-	fn put(&mut self, step: &journal::Step, intent: &Intent) -> Result<(), String> {
+	fn put(&mut self, step: &Step, intent: &Intent) -> Result<(), String> {
 		if step.kind != Kind::Restart {
 			return steps::apply(self.context, step, intent, self.secrets);
 		}

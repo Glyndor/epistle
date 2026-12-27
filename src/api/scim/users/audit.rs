@@ -5,9 +5,10 @@
 //! `account.password_reset` — the event the management route that sets a
 //! password writes — and an account it suspends or enables again is an
 //! `account.disabled` or an `account.enabled`, the events the management
-//! route that suspends and resumes an account writes. An identity provider
-//! that provisions accounts therefore leaves the same trace as an operator
-//! at a terminal.
+//! route that suspends and resumes an account writes. An account it creates
+//! is an `account.created`, the event the management route writes for the
+//! same creation. An identity provider that provisions accounts therefore
+//! leaves the same trace as an operator at a terminal.
 //!
 //! The lines are written on the task that made the change, right after the
 //! write and with no await in between, so a client that drops the
@@ -28,6 +29,8 @@ use crate::api::audit::{self, AuditEvent, SuspensionEvent};
 pub(super) struct Changes {
 	/// The account the change was about.
 	name: String,
+	/// The account was created by the write.
+	created: bool,
 	/// The password was replaced.
 	password: bool,
 	/// The account's `active` flag changed to this value.
@@ -43,11 +46,17 @@ impl Changes {
 	pub(super) fn new(name: &str, key: Option<&str>, client_ip: Option<IpAddr>) -> Self {
 		Self {
 			name: name.to_string(),
+			created: false,
 			password: false,
 			active: None,
 			key: key.map(str::to_owned),
 			client_ip,
 		}
+	}
+
+	/// The write created the account.
+	pub(super) fn created(&mut self) {
+		self.created = true;
 	}
 
 	/// The write replaced the password of the account.
@@ -72,6 +81,14 @@ impl Changes {
 	/// Write the line of every change the write made. A write that changed
 	/// nothing writes none.
 	pub(super) fn write(&self) {
+		if self.created {
+			audit::log_privilege_change_by_key(
+				AuditEvent::AccountCreated,
+				&self.name,
+				self.key.as_deref(),
+				self.client_ip,
+			);
+		}
 		if self.password {
 			// The label of the key that asked goes on the line: a credential
 			// change is told from the others by the key that made it.

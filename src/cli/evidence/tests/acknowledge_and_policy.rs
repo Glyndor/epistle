@@ -222,9 +222,13 @@ fn clock_accept_leaves_a_request_the_server_can_take() {
 fn an_accepted_break_is_not_reported_as_verified() {
 	let server = Server::new();
 	server.trust();
-	// A token lost: a break the seal alone accounts for.
-	std::fs::remove_file(crate::evidence::checkpoint::files(server.root(), Day(server.first)).tsr)
-		.expect("remove the token");
+	// A token that does not verify: a break the seal alone accounts for. A
+	// missing one, inside its grace, is pending and no break.
+	std::fs::write(
+		crate::evidence::checkpoint::files(server.root(), Day(server.first)).tsr,
+		b"not a token",
+	)
+	.expect("replace the token");
 	let code = crate::cli::evidence::verify::acknowledge(
 		server.root(),
 		"token lost in a disk failure",
@@ -261,7 +265,12 @@ fn export_names_the_requested_path_not_the_staged_one() {
 	let out_dir = tempfile::tempdir().expect("tempdir");
 	let staged = out_dir.path().join("staged-bundle");
 	let staged_text = staged.display().to_string();
-	let selector = crate::evidence::bundle::Selector::MessageId("<1@example.org>".into());
+	let selector = crate::evidence::bundle::Selector::MessageId {
+		id: "<1@example.org>".into(),
+		account: "notices".into(),
+		from: crate::evidence::day::Day(0),
+		to: crate::evidence::day::Day(1_000_000),
+	};
 	for as_json in [false, true] {
 		let _ = std::fs::remove_dir_all(&staged);
 		let mut out = Vec::new();
@@ -273,6 +282,7 @@ fn export_names_the_requested_path_not_the_staged_one() {
 					&selector,
 					&staged,
 					(as_json, false),
+					now(),
 					&mut out,
 				)
 			});
@@ -281,4 +291,65 @@ fn export_names_the_requested_path_not_the_staged_one() {
 		assert!(printed.contains("/home/op/bundle"), "{printed}");
 		assert!(!printed.contains(&staged_text), "{printed}");
 	}
+}
+
+/// A timestamp token removed while its day is still inside the grace period is
+/// pending: the evidence is not called verified, and no break is reported.
+#[test]
+fn a_token_missing_inside_its_grace_is_pending_and_not_a_break() {
+	let server = Server::new();
+	server.trust();
+	std::fs::remove_file(crate::evidence::checkpoint::files(server.root(), Day(server.first)).tsr)
+		.expect("remove the token");
+	let mut out = Vec::new();
+	let code =
+		crate::cli::evidence::verify::verify(server.root(), None, None, now(), true, &mut out);
+	assert_eq!(code, ExitCode::SUCCESS, "a pending token is not a break");
+	let report: serde_json::Value = serde_json::from_slice(&out).expect("json");
+	assert_eq!(report["no_open_break"], true);
+	assert_eq!(
+		report["verified"], false,
+		"a pending token was called verified"
+	);
+	assert_eq!(
+		report["pending"].as_array().map(Vec::len),
+		Some(1),
+		"{report}"
+	);
+	let mut out = Vec::new();
+	let _ = crate::cli::evidence::verify::verify(server.root(), None, None, now(), false, &mut out);
+	assert!(
+		text(&out).contains("still being requested"),
+		"{}",
+		text(&out)
+	);
+}
+
+/// A zero-byte day file with no checkpoint is listed as empty and tolerated:
+/// the evidence still verifies.
+#[test]
+fn an_empty_day_file_is_listed_and_tolerated() {
+	let server = Server::new();
+	server.trust();
+	let empty = Day(server.first + 3);
+	let chain = crate::evidence::chain::Chain::open(server.root()).expect("open");
+	std::fs::write(chain.day_file(empty), b"").expect("empty day");
+	let mut out = Vec::new();
+	let code =
+		crate::cli::evidence::verify::verify(server.root(), None, None, now(), true, &mut out);
+	assert_eq!(code, ExitCode::SUCCESS);
+	let report: serde_json::Value = serde_json::from_slice(&out).expect("json");
+	assert_eq!(
+		report["empty"],
+		serde_json::json!([empty.name()]),
+		"{report}"
+	);
+	assert_eq!(report["verified"], true, "{report}");
+	let mut out = Vec::new();
+	let _ = crate::cli::evidence::verify::verify(server.root(), None, None, now(), false, &mut out);
+	assert!(
+		text(&out).contains(&format!("empty day file, tolerated: {}", empty.name())),
+		"{}",
+		text(&out)
+	);
 }

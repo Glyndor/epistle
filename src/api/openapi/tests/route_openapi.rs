@@ -137,7 +137,7 @@ pub(in super::super) fn operations_in(source: &str, prefix: &str) -> BTreeSet<(S
 	found
 }
 
-fn registered() -> BTreeSet<(String, String)> {
+pub(super) fn registered() -> BTreeSet<(String, String)> {
 	let mut all = BTreeSet::new();
 	for (_, source, prefix) in ROUTERS {
 		all.extend(operations_in(source, prefix));

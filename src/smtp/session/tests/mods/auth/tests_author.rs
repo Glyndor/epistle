@@ -111,8 +111,9 @@ fn assert_malformed_refused(headers: &str) {
 
 #[test]
 fn malformed_header_lines_are_refused_before_the_author_check() {
+	// A first line that starts with white space is refused earlier, with
+	// `554 5.6.0`, by the check in `inner_finalise`, before this one runs.
 	for headers in [
-		" From: victim@example.org\r\nFrom: alice@example.org",
 		"From: alice@example.org\r\n:From: victim@example.org",
 		"From: alice@example.org\r\nGarbage\r\n Fr om: victim@example.org",
 	] {

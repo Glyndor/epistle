@@ -116,3 +116,89 @@ fn the_text_names_every_entry_the_import_refused() {
 		"entry 2 is over the message size limit (65536 bytes); it was not imported"
 	);
 }
+
+/// An account whose store cannot take a message: its `new` is a file, so
+/// every append into the INBOX fails, whoever runs the test.
+fn unwritable_inbox() -> tempfile::TempDir {
+	let dir = account_dir();
+	std::fs::write(
+		dir.path().join("accounts").join("alice").join("new"),
+		b"not a directory",
+	)
+	.expect("write");
+	dir
+}
+
+#[test]
+fn an_entry_the_store_refuses_is_named_and_the_import_carries_on() {
+	let dir = unwritable_inbox();
+	let mut out: Vec<u8> = Vec::new();
+	let code = run(
+		dir.path(),
+		"alice",
+		&crate::storage::MessageCrypto::disabled(),
+		Cursor::new(mbox(&[entry_of(1024), entry_of(2048)])),
+		true,
+		LIMIT,
+		&mut out,
+	);
+	assert_eq!(
+		code,
+		ExitCode::FAILURE,
+		"an entry the store refuses is an error"
+	);
+	let json: serde_json::Value = serde_json::from_slice(&out).expect("json");
+	assert_eq!(json["imported"], 0);
+	assert_eq!(json["failed"], 2, "both entries are counted");
+	assert_eq!(json["failed_entries"][0]["name"], "entry 1");
+	assert_eq!(
+		json["failed_entries"][1]["name"], "entry 2",
+		"the import goes on past the first failure"
+	);
+}
+
+#[test]
+fn an_account_name_that_is_not_one_directory_name_is_refused_before_the_stream_is_read() {
+	let dir = account_dir();
+	let mut out: Vec<u8> = Vec::new();
+	let code = run(
+		dir.path(),
+		"bad/name",
+		&crate::storage::MessageCrypto::disabled(),
+		Cursor::new(mbox(&[entry_of(1024)])),
+		true,
+		LIMIT,
+		&mut out,
+	);
+	assert_eq!(
+		code,
+		ExitCode::FAILURE,
+		"an account name that is not one directory name is refused"
+	);
+	assert!(out.is_empty(), "no result is printed: nothing was read");
+}
+
+#[test]
+fn the_json_names_the_first_twenty_failed_entries_and_counts_the_rest() {
+	let dir = unwritable_inbox();
+	let entries: Vec<Vec<u8>> = (0..21).map(|_| entry_of(1024)).collect();
+	let mut out: Vec<u8> = Vec::new();
+	let code = run(
+		dir.path(),
+		"alice",
+		&crate::storage::MessageCrypto::disabled(),
+		Cursor::new(mbox(&entries)),
+		true,
+		LIMIT,
+		&mut out,
+	);
+	assert_eq!(code, ExitCode::FAILURE);
+	let json: serde_json::Value = serde_json::from_slice(&out).expect("json");
+	assert_eq!(json["failed"], 21);
+	assert_eq!(
+		json["failed_entries"].as_array().expect("array").len(),
+		20,
+		"twenty failures are named"
+	);
+	assert_eq!(json["failed_entries"][19]["name"], "entry 20");
+}

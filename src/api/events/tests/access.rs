@@ -2,7 +2,7 @@
 
 use axum::http::{StatusCode, header};
 
-use super::base::{ADMIN, BOUND, TENANT_A, WRITE_ONLY, app, fast, open, state};
+use super::base::{ADMIN, BOUND, MANAGE_READ, TENANT_A, WRITE_ONLY, app, fast, open, state};
 
 async fn body_json(body: axum::body::Body) -> serde_json::Value {
 	let bytes = axum::body::to_bytes(body, 1 << 20).await.expect("body");
@@ -24,6 +24,21 @@ async fn a_read_key_gets_an_event_stream() {
 		assert_eq!(opened.headers[header::CACHE_CONTROL], "no-cache");
 		assert_eq!(opened.headers["x-accel-buffering"], "no");
 	}
+}
+
+/// A key that holds exactly the scope the route declares is admitted: the
+/// handler must not ask for the mail scopes as well.
+#[tokio::test]
+async fn a_key_holding_only_manage_read_gets_an_event_stream() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let app = app(&state(dir.path(), fast()));
+	let opened = open(&app, Some(MANAGE_READ), None).await;
+	assert_eq!(opened.status, StatusCode::OK);
+	assert_eq!(
+		opened.headers[header::CONTENT_TYPE],
+		"text/event-stream",
+		"a manage:read key"
+	);
 }
 
 #[tokio::test]

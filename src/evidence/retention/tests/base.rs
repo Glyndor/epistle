@@ -189,6 +189,65 @@ fn kept_messages_go_when_their_retention_passes() {
 	assert!(young.exists());
 }
 
+/// Days DAY, DAY+2 and DAY+3 with two-day retentions and an empty day (no
+/// record, no checkpoint) at DAY+1, sealed and stamped.
+pub(super) fn with_empty_day() -> (tempfile::TempDir, EvidenceKey, FakeTsa) {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let key = EvidenceKey::load_or_create(dir.path()).expect("key");
+	let mut tsa = FakeTsa::new(at(DAY + 30, 0));
+	let chain = Chain::open(dir.path()).expect("chain");
+	for offset in [0, 2, 3] {
+		chain
+			.append_at(at(DAY + offset, 1), accepted_for(offset as u32, 2))
+			.expect("append");
+	}
+	std::fs::write(chain.day_file(Day(DAY + 1)), b"").expect("empty day");
+	stamp_all(dir.path(), &key, &mut tsa, at(DAY + 4, 0));
+	(dir, key, tsa)
+}
+
+#[test]
+fn an_empty_day_inside_the_purge_run_goes_with_it() {
+	let (dir, key, tsa) = with_empty_day();
+	let now = at(DAY + 5, 12);
+	let swept = sweep(dir.path(), &key, &[tsa.anchor], now).expect("sweep");
+	assert_eq!(swept.refused, None);
+	assert_eq!(swept.days, 2, "DAY and DAY+2 are purged");
+	assert!(
+		!Chain::open(dir.path())
+			.expect("chain")
+			.day_file(Day(DAY + 1))
+			.exists(),
+		"the empty day between them is removed by the purge"
+	);
+	assert!(!files(dir.path(), Day(DAY)).json.exists());
+	assert!(!files(dir.path(), Day(DAY + 2)).json.exists());
+	assert!(files(dir.path(), Day(DAY + 3)).json.exists());
+	assert_eq!(super::crash::purge_records(dir.path()), 1);
+	assert!(verified(dir.path(), &tsa, now).first_break.is_none());
+}
+
+#[test]
+fn an_empty_day_after_the_last_expired_day_is_left_alone() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let key = EvidenceKey::load_or_create(dir.path()).expect("key");
+	let mut tsa = FakeTsa::new(at(DAY + 30, 0));
+	let chain = Chain::open(dir.path()).expect("chain");
+	chain
+		.append_at(at(DAY, 1), accepted_for(0, 2))
+		.expect("append");
+	std::fs::write(chain.day_file(Day(DAY + 1)), b"").expect("empty day");
+	stamp_all(dir.path(), &key, &mut tsa, at(DAY + 4, 0));
+	let now = at(DAY + 5, 12);
+	let swept = sweep(dir.path(), &key, &[tsa.anchor], now).expect("sweep");
+	assert_eq!(swept.refused, None);
+	assert_eq!(swept.days, 1, "only DAY is purged");
+	assert!(
+		chain.day_file(Day(DAY + 1)).exists(),
+		"an empty day with no sealed expired day after it is kept"
+	);
+}
+
 #[test]
 fn a_day_sealed_after_every_older_checkpoint_was_purged_names_the_anchor() {
 	let dir = tempfile::tempdir().expect("tempdir");

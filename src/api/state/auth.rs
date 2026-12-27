@@ -243,6 +243,149 @@ impl ApiState {
 	fn argon2_run_ended(&self) {
 		self.inner.argon2_stats[1].fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
 	}
+
+	/// Derive the argon2id hash of `prepared`, a password the policy has already
+	/// prepared, and, when `scram` is set, its SCRAM verifier. Both come from the
+	/// same bytes, on a blocking worker, and behind the gate of the API's password
+	/// derivations. The place is asked for first, so a derivation the gate refuses
+	/// hashes nothing. With `scram` unset the verifier is `None`, which is what
+	/// removes an existing one on a password change, and a verifier that cannot
+	/// be salted is a failure, never a stored predictable one.
+	pub(crate) async fn derive_password(
+		&self,
+		prepared: String,
+		scram: bool,
+	) -> Result<(String, Option<crate::smtp::scram::ScramStored>), DeriveError> {
+		let place = self
+			.inner
+			.password_gate
+			.enter()
+			.await
+			.ok_or(DeriveError::Busy)?;
+		// The place travels into the blocking task: it is given back when the
+		// derivation ends, not when this request is dropped.
+		let derived = tokio::task::spawn_blocking(
+			move || -> Option<(String, Option<crate::smtp::scram::ScramStored>)> {
+				let _place = place;
+				let hash = crate::smtp::auth::hash_password(&prepared).ok()?;
+				let stored = if scram {
+					Some(crate::smtp::scram::ScramStored::with_fresh_salt(&prepared)?)
+				} else {
+					None
+				};
+				Some((hash, stored))
+			},
+		)
+		.await;
+		derived.ok().flatten().ok_or(DeriveError::Failed)
+	}
+}
+
+/// Seconds a refused password write is asked to wait before it is tried again.
+pub(crate) const PASSWORD_BUSY_RETRY_SECS: u64 = 1;
+
+/// Why a password derivation the API asked for did not finish.
+#[derive(Debug)]
+pub(crate) enum DeriveError {
+	/// The gate had no place free and its line was full: nothing was hashed.
+	Busy,
+	/// The argon2id hash or the SCRAM verifier could not be made.
+	Failed,
+}
+
+impl From<DeriveError> for ApiError {
+	fn from(error: DeriveError) -> Self {
+		match error {
+			DeriveError::Busy => ApiError::rate_limited_with_message(
+				"Too many password changes are waiting. Try again shortly.",
+				PASSWORD_BUSY_RETRY_SECS,
+			),
+			DeriveError::Failed => ApiError::internal(),
+		}
+	}
+}
+
+/// The password derivations the API runs at once, and the line behind them.
+///
+/// A derivation is an argon2id hash and a SCRAM verifier: tens of milliseconds
+/// of memory-hard work each. Run on the async workers, a burst of them holds
+/// every worker and stalls the listeners that share the runtime, so each one
+/// runs on a blocking worker and only as many as the gate admits at once. A
+/// request past the places and the line is refused before anything is hashed.
+pub(super) struct PasswordGate {
+	running: std::sync::Arc<tokio::sync::Semaphore>,
+	/// Requests waiting for a place now.
+	waiting: std::sync::atomic::AtomicUsize,
+	/// How many requests may wait; the next one is refused.
+	max_waiting: usize,
+}
+
+impl PasswordGate {
+	/// The gate of this host: half its cores at once, at least one, with a line
+	/// of the same size.
+	pub(super) fn for_host() -> Self {
+		let cores = std::thread::available_parallelism().map_or(1, usize::from);
+		let places = (cores / 2).max(1);
+		Self::new(places, places)
+	}
+
+	/// A gate letting `permits` derivations run at once, with `max_waiting` more
+	/// requests in line.
+	pub(super) fn new(permits: usize, max_waiting: usize) -> Self {
+		Self {
+			running: std::sync::Arc::new(tokio::sync::Semaphore::new(permits)),
+			waiting: std::sync::atomic::AtomicUsize::new(0),
+			max_waiting,
+		}
+	}
+
+	/// A place to derive in: at once when one is free, after a wait when the
+	/// line has room, and `None` when neither holds. The place is given back when
+	/// the permit is dropped.
+	pub(super) async fn enter(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+		if let Ok(permit) = std::sync::Arc::clone(&self.running).try_acquire_owned() {
+			return Some(permit);
+		}
+		let _line = PlaceInLine::take(&self.waiting, self.max_waiting)?;
+		std::sync::Arc::clone(&self.running)
+			.acquire_owned()
+			.await
+			.ok()
+	}
+
+	/// Test-only: requests waiting for a place now.
+	#[cfg(test)]
+	pub(super) fn waiting(&self) -> usize {
+		self.waiting.load(std::sync::atomic::Ordering::SeqCst)
+	}
+
+	/// Test-only: places free now.
+	#[cfg(test)]
+	pub(super) fn free(&self) -> usize {
+		self.running.available_permits()
+	}
+}
+
+/// A place in the line of a [`PasswordGate`], given back on drop, so a request
+/// dropped while it waits gives its place back too.
+struct PlaceInLine<'a>(&'a std::sync::atomic::AtomicUsize);
+
+impl<'a> PlaceInLine<'a> {
+	fn take(waiting: &'a std::sync::atomic::AtomicUsize, max: usize) -> Option<Self> {
+		use std::sync::atomic::Ordering::SeqCst;
+		if waiting.fetch_add(1, SeqCst) < max {
+			Some(Self(waiting))
+		} else {
+			waiting.fetch_sub(1, SeqCst);
+			None
+		}
+	}
+}
+
+impl Drop for PlaceInLine<'_> {
+	fn drop(&mut self) {
+		self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+	}
 }
 
 /// Seconds since the epoch, for key expiry.

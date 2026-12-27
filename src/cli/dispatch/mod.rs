@@ -112,8 +112,9 @@ impl Cli {
 				force,
 				dry_run,
 				yes,
+				max_size,
 				json,
-			} => dispatch_restore(config, (force, dry_run, yes), json),
+			} => dispatch_restore(config, (force, dry_run, yes), max_size, json),
 			Command::Verify { config, json } => mailbox_data::verify(&config, json),
 			Command::VerifyDns { config, json } => with_config(&config, |config| {
 				verify_dns::run(config, json, &mut std::io::stdout().lock())

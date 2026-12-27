@@ -19,6 +19,7 @@ use super::sieve_content::set_error;
 use super::sieve_script::{method_error, state_string, store_failure};
 use super::sieve_script_edit::Edit;
 use super::uploads::Uploads;
+use crate::api::audit::log_sieve_script_change;
 use crate::managesieve::store::{StoreError, Tx};
 
 /// The parts of the response, as they are filled in.
@@ -117,12 +118,11 @@ fn run(
 	// The state the caller expects, as the UUID it names. A string that is
 	// no state this server minted (a decimal counter from before states were
 	// UUIDs, say) is a state that is not the current one.
-	let expected = match args.get("ifInState") {
-		None | Some(Value::Null) => None,
-		Some(Value::String(text)) => {
+	let expected = match super::state::if_in_state(args, call_id)? {
+		None => None,
+		Some(text) => {
 			Some(uuid::Uuid::parse_str(text).map_err(|_| method_error("stateMismatch", call_id))?)
 		}
-		Some(_) => return Err(method_error("invalidArguments", call_id)),
 	};
 	let create = object_argument(args, "create", call_id)?;
 	let update = object_argument(args, "update", call_id)?;
@@ -215,6 +215,9 @@ fn run(
 		Err(StoreError::StateMismatch) => return Err(method_error("stateMismatch", call_id)),
 		Err(error) => return Err(store_failure(&error, call_id)),
 	};
+	// The changes are written even when the activation that followed them failed,
+	// so each one that was made has its line.
+	audit_changes(&account, &out, principal);
 	activated.map_err(|error| store_failure(&error, call_id))?;
 	Ok(json!([
 		"SieveScript/set",
@@ -231,6 +234,28 @@ fn run(
 		},
 		call_id,
 	]))
+}
+
+/// One audit line for each script the call created, changed or destroyed: the
+/// account, the id of the script, what was done and who asked. The name and the
+/// content of a script are never written.
+fn audit_changes(account: &str, out: &Outcome, principal: &Principal) {
+	let key = principal.key_label();
+	let client_ip = principal.client_ip();
+	let created = out
+		.created
+		.values()
+		.filter_map(|object| object["id"].as_str())
+		.map(|id| (id, "created"));
+	let updated = out.updated.keys().map(|id| (id.as_str(), "updated"));
+	let destroyed = out
+		.destroyed
+		.iter()
+		.filter_map(Value::as_str)
+		.map(|id| (id, "destroyed"));
+	for (id, action) in created.chain(updated).chain(destroyed) {
+		log_sieve_script_change(account, id, action, key, client_ip);
+	}
 }
 
 /// `onSuccessDeactivateScript`, then `onSuccessActivateScript`, as one change:

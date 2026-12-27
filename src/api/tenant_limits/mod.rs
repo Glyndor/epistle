@@ -291,6 +291,32 @@ impl TenantLimits {
 		}
 	}
 
+	/// The names of the accounts whose usage counts against a storage cap
+	/// that also covers `account_addresses`. Empty when no such cap applies.
+	pub(crate) fn storage_members(
+		&self,
+		store: &AccountStore,
+		account_addresses: &[String],
+	) -> Vec<String> {
+		let mut capped = self.tenants_for_addresses(account_addresses.iter().map(String::as_str));
+		capped.retain(|tenant| tenant.config.quota_bytes.is_some());
+		if capped.is_empty() {
+			return Vec::new();
+		}
+		store
+			.account_views()
+			.into_iter()
+			.filter(|(_, addresses, _)| {
+				addresses.iter().any(|raw| {
+					raw.rsplit_once('@').is_some_and(|(_, domain)| {
+						capped.iter().any(|tenant| tenant.owns_domain(domain))
+					})
+				})
+			})
+			.map(|(name, _, _)| name)
+			.collect()
+	}
+
 	/// The aggregate storage used (bytes) by every account whose addresses
 	/// touch `tenant`. Each account is counted once even if multiple of its
 	/// addresses are in the tenant. A tenant that is not configured is an

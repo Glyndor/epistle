@@ -35,12 +35,14 @@ pub(crate) struct TransactionPolicy {
 	/// entry on [`Directory::submission_limit_for`] wins; this is the
 	/// fallback when no per-domain entry matches the account's domain.
 	submission_default: Option<u32>,
-	/// Per-client-IP inbound limiter and its per-minute cap, for
-	/// unauthenticated sessions. Keyed by the peer `IpAddr`.
+	/// Per-client-block inbound limiter and its per-minute cap, for
+	/// unauthenticated sessions. Keyed by the client block of the peer:
+	/// its address, or the /64 of an IPv6 one.
 	inbound_ip: Option<InboundLimit>,
 	/// Per-envelope-sender inbound limiter and its per-minute cap, for
-	/// unauthenticated sessions. Keyed by the lowercased reverse path;
-	/// the null sender (`<>`) used by bounces is always skipped.
+	/// unauthenticated sessions. Keyed by the client block of the peer and
+	/// the lowercased reverse path; the null sender (`<>`) used by bounces
+	/// is always skipped.
 	inbound_sender: Option<InboundLimit>,
 	/// Per-tenant aggregate submission limits. `None` (the default)
 	/// short-circuits every tenant check to the pre-tenancy identity.
@@ -205,17 +207,22 @@ impl TransactionPolicy {
 		// but failing fast on the per-IP one keeps the per-sender budget
 		// untouched for legitimate clients behind a shared NAT.
 		if let (Some(ip_limit), Some(ip)) = (&self.inbound_ip, peer_ip) {
-			let key = ip.to_string();
+			let key = crate::smtp::per_ip::client_key(ip).to_string();
 			if !ip_limit.limiter.check(&key, ip_limit.per_min, now) {
 				return Some(self.limit_reply("client", ip_limit, &key, now));
 			}
 		}
 		// Per-sender next, skipping the null reverse-path used by bounces
-		// so a verification failure does not exhaust a legitimate sender.
+		// so a verification failure does not exhaust a legitimate sender. The
+		// budget is kept per client block: the sender is not verified yet, so
+		// a sender written by another client does not use this one's budget.
 		if let Some(sender_limit) = &self.inbound_sender
 			&& !reverse_path.is_empty()
 		{
-			let key = reverse_path.to_ascii_lowercase();
+			let block = peer_ip.map_or_else(String::new, |ip| {
+				crate::smtp::per_ip::client_key(ip).to_string()
+			});
+			let key = format!("{block}|{}", reverse_path.to_ascii_lowercase());
 			if !sender_limit.limiter.check(&key, sender_limit.per_min, now) {
 				return Some(self.limit_reply("sender", sender_limit, &key, now));
 			}

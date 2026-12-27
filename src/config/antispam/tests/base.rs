@@ -159,6 +159,55 @@ fn validation_errors_name_the_top_level_section() {
 }
 
 #[test]
+fn subjectpass_band_defaults_when_the_section_names_only_enabled() {
+	// An existing `[subjectpass]` section keeps loading, with the default band.
+	let parsed: SubjectPass = toml::from_str("enabled = true").expect("parse");
+	assert!(parsed.enabled);
+	assert_eq!(parsed.uncertain_low, 0.35);
+	assert_eq!(parsed.uncertain_high, 0.65);
+	assert_eq!(SubjectPass::default().uncertain_low, 0.35);
+	assert_eq!(SubjectPass::default().uncertain_high, 0.65);
+	assert!(!SubjectPass::default().enabled);
+}
+
+#[test]
+fn subjectpass_band_parses_the_operator_bounds() {
+	let parsed: SubjectPass =
+		toml::from_str("enabled = true\nuncertain_low = 0.1\nuncertain_high = 0.9").expect("parse");
+	assert_eq!(parsed.uncertain_low, 0.1);
+	assert_eq!(parsed.uncertain_high, 0.9);
+	assert!(parsed.validate().is_ok());
+}
+
+#[test]
+fn subjectpass_validate_rejects_a_band_that_is_inverted_or_out_of_range() {
+	let inverted = SubjectPass {
+		uncertain_low: 0.7,
+		uncertain_high: 0.3,
+		..SubjectPass::default()
+	};
+	let error = inverted.validate().expect_err("inverted band must fail");
+	assert!(
+		format!("{error}").contains("[subjectpass] uncertain_low"),
+		"{error}"
+	);
+
+	let out_of_range = SubjectPass {
+		uncertain_high: 1.5,
+		..SubjectPass::default()
+	};
+	let error = out_of_range
+		.validate()
+		.expect_err("out-of-range high must fail");
+	assert!(format!("{error}").contains("uncertain_high"), "{error}");
+}
+
+#[test]
+fn subjectpass_rejects_unknown_keys() {
+	assert!(toml::from_str::<SubjectPass>("enabled = true\nsurprise = 1").is_err());
+}
+
+#[test]
 fn debug_redacts_nothing_but_omits_key_value() {
 	// The API key is read from the environment, not stored on the struct;
 	// the only secret-ish field visible in Debug is `api_key_env` (the
@@ -167,4 +216,30 @@ fn debug_redacts_nothing_but_omits_key_value() {
 	let rendered = format!("{llm:?}");
 	assert!(rendered.contains("EPISTLE_LLM_API_KEY"));
 	assert!(!rendered.contains("sk-"), "{rendered}");
+}
+
+/// A band of `[subjectpass]` is refused when a bound is outside `[0, 1]`,
+/// when the bounds are equal or inverted, and when a bound is not a number.
+#[test]
+fn subjectpass_refuses_a_band_outside_zero_one_or_not_ascending() {
+	let band = |low: f64, high: f64| SubjectPass {
+		enabled: true,
+		uncertain_low: low,
+		uncertain_high: high,
+	};
+	for (low, high, key) in [
+		(0.5, 0.5, "uncertain_low"),
+		(0.65, 0.35, "uncertain_low"),
+		(-0.1, 0.65, "uncertain_low"),
+		(f64::NAN, 0.65, "uncertain_low"),
+		(0.35, 1.5, "uncertain_high"),
+		(0.35, f64::NAN, "uncertain_high"),
+	] {
+		let error = band(low, high)
+			.validate()
+			.expect_err("a band that is not ascending in [0, 1]");
+		assert!(format!("{error}").contains(key), "{low} {high}: {error}");
+	}
+	assert!(band(0.0, 1.0).validate().is_ok());
+	assert!(band(0.35, 0.65).validate().is_ok());
 }

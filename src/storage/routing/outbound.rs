@@ -15,6 +15,17 @@ impl SplitDelivery {
 			.map_err(|error| SinkError::Unavailable(error.to_string()))
 	}
 
+	/// Store a report the server wrote in the outbound spool, DKIM-signed
+	/// for the domain of its From as the other reports are.
+	pub(super) fn store_report(
+		&self,
+		mut report: AcceptedMessage,
+		owner: Option<&str>,
+	) -> Result<(), SinkError> {
+		self.sign_outbound(&mut report);
+		self.store_outbound(&report, owner)
+	}
+
 	/// DKIM-sign relayed mail so receivers can verify our domain. The signer
 	/// returns the DKIM-Signature header line; it is prepended to the body
 	/// in a single allocation, so the body is moved, not copied.

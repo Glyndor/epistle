@@ -27,7 +27,7 @@ pub(super) fn base_subject(raw: &str) -> String {
 /// it removed a `re:`/`fw:`/`fwd:` leader, a `(fwd)` trailer or a
 /// `[fwd: ...]` wrapper: the RFC 5256 §3 test for a reply or forward that
 /// THREAD=REFERENCES uses when it merges threads by subject.
-pub(super) fn base_subject_and_reply(raw: &str) -> (String, bool) {
+pub(crate) fn base_subject_and_reply(raw: &str) -> (String, bool) {
 	// (1) Decode encoded words and collapse every run of whitespace.
 	let mut decoded = encoded_word::decode(raw);
 	if decoded.len() > MAX_SUBJECT {

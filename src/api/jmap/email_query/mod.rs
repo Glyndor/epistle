@@ -9,6 +9,8 @@ use std::time::SystemTime;
 
 use serde_json::{Value, json};
 
+use crate::imap::threads::Threads;
+
 use super::super::Principal;
 use super::super::state::ApiState;
 use super::state;
@@ -81,6 +83,9 @@ pub(super) fn query(
 	preflight(state, account.as_str(), &mailboxes, &filter, call_id)?;
 	let mut candidates = collect(state, account.as_str(), &mailboxes, &filter, call_id)?;
 	sort_candidates(&mut candidates, sort.ascending());
+	if page.collapse_threads() {
+		collapse(state, account.as_str(), &mut candidates, call_id)?;
+	}
 	let total = candidates.len();
 	let start = start_position(&candidates, &page, call_id)?;
 	let ids = candidates
@@ -109,11 +114,41 @@ pub(super) fn query(
 	Ok(json!(["Email/query", response, call_id]))
 }
 
+/// Keep the first email of each thread (RFC 8621 section 4.4.3).
+fn collapse(
+	state: &ApiState,
+	account: &str,
+	candidates: &mut Vec<Candidate>,
+	call_id: &str,
+) -> Result<(), Failure> {
+	let threads = Threads::current(state.data_dir(), account, state.crypto()).map_err(|_| {
+		Failure::Method(json!([
+			"error",
+			{ "type": "serverUnavailable" },
+			call_id
+		]))
+	})?;
+	let mut seen = HashSet::new();
+	candidates.retain(|candidate| {
+		let thread = uuid::Uuid::parse_str(&candidate.id)
+			.ok()
+			.and_then(|id| threads.of(id));
+		// An email with no thread known stays.
+		thread.is_none_or(|thread| seen.insert(thread))
+	});
+	Ok(())
+}
+
 pub(super) fn replayable_mailboxes(
 	state: &ApiState,
 	account: &str,
 	args: &Value,
 ) -> Option<Vec<String>> {
+	// A collapsed list cannot be replayed from the journal: an arrival may
+	// take the place of an email that did not change.
+	if args.get("collapseThreads").and_then(Value::as_bool) == Some(true) {
+		return None;
+	}
 	let filter = filter::Filter::parse(args.get("filter")).ok()?;
 	let sort = sort::Sort::parse(args.get("sort")).ok()?;
 	if !sort.replayable() {

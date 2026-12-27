@@ -101,7 +101,7 @@ fn apply_rewrites_managed_keys_and_preserves_unknown_ones() {
 		"hostname = \"mail.example.org\"\n\
 		 data_dir = \"{}\"\n\
 		 domains = [\"example.org\"]\n\
-		 srs_secret = \"keep-me\"\n",
+		 srs_secret = \"keep-me-0123456789abcdef\"\n",
 		data_dir.display(),
 	);
 	std::fs::write(&config_path, existing).expect("write existing config");
@@ -283,5 +283,49 @@ fn apply_keeps_the_database_table_when_services_database_is_false() {
 	assert!(
 		merged.contains("max_connections = 32"),
 		"the operator's `max_connections = 32` must survive a database = false re-run: {merged}"
+	);
+}
+
+/// When `data_dir` moves, the key files `init` wrote under the old one move
+/// with it, but a key file the operator set elsewhere stays where it is: a
+/// key the desired configuration gives no file of its own keeps the path the
+/// operator set.
+#[test]
+fn a_key_file_outside_the_moved_data_dir_stays_where_the_operator_set_it() {
+	let existing: toml::Value = toml::from_str(
+		r#"
+hostname = "mail.example.org"
+data_dir = "/old"
+
+[dkim]
+key_file = "/old/keys/s1.pem"
+rsa_key_file = "/old/keys/s2.pem"
+"#,
+	)
+	.expect("parse existing");
+	let desired: toml::Value = toml::from_str(
+		r#"
+hostname = "mail.example.org"
+data_dir = "/new"
+
+[dkim]
+key_file = "/new/keys/s1.pem"
+"#,
+	)
+	.expect("parse desired");
+	let merged = apply_config::reconcile(existing, desired, false);
+	let dkim = merged
+		.get("dkim")
+		.and_then(toml::Value::as_table)
+		.expect("dkim table");
+	assert_eq!(
+		dkim.get("rsa_key_file").and_then(toml::Value::as_str),
+		Some("/old/keys/s2.pem"),
+		"an operator path with no desired file must stay: {dkim:?}"
+	);
+	assert_eq!(
+		dkim.get("key_file").and_then(toml::Value::as_str),
+		Some("/new/keys/s1.pem"),
+		"the init key file moved with data_dir: {dkim:?}"
 	);
 }

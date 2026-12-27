@@ -35,7 +35,11 @@ fn unknown_user_fails_closed() {
 		user: "epistle-no-such-user-zzz".into(),
 		group: None,
 	};
-	assert!(drop_privileges(Some(&privileges)).is_err());
+	let error = drop_privileges(Some(&privileges)).expect_err("refused");
+	assert_eq!(
+		error.to_string(),
+		"unknown user \"epistle-no-such-user-zzz\" in [privileges] user"
+	);
 }
 
 #[cfg(unix)]
@@ -46,7 +50,11 @@ fn unknown_group_fails_closed() {
 		user: "root".into(),
 		group: Some("epistle-no-such-group-zzz".into()),
 	};
-	assert!(drop_privileges(Some(&privileges)).is_err());
+	let error = drop_privileges(Some(&privileges)).expect_err("refused");
+	assert_eq!(
+		error.to_string(),
+		"unknown group \"epistle-no-such-group-zzz\" in [privileges] group"
+	);
 }
 
 #[cfg(unix)]

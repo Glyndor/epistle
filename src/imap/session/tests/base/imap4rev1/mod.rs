@@ -22,7 +22,16 @@ mod rev1_search;
 mod rfc5182_searchres;
 
 #[cfg(test)]
+mod rfc9051_literal_arguments;
+
+#[cfg(test)]
 mod rfc9051_poll;
+
+#[cfg(test)]
+mod rfc9051_quoted_tab;
+
+#[cfg(test)]
+mod rfc9051_store_batch;
 
 #[cfg(test)]
 mod rfc9051_select;

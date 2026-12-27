@@ -84,6 +84,7 @@ pub fn archive_message(
 	for ext in [
 		MessageExt::Flags,
 		MessageExt::Uid,
+		MessageExt::Modseq,
 		MessageExt::Zone,
 		MessageExt::Eml,
 	] {
@@ -217,12 +218,17 @@ pub fn restore(
 	} else {
 		"INBOX".to_string()
 	};
-	mailbox::append(data_dir, account, &target, &[], &plaintext, crypto)?;
+	let how = mailbox::Arrival {
+		date: None,
+		filing: mailbox::Filing::CopyOf(id),
+	};
+	mailbox::append_filed(data_dir, account, &target, &[], how, &plaintext, crypto)?;
 	let archive = archive_dir(&account_root)?;
 	for ext in [
 		MessageExt::Eml,
 		MessageExt::Flags,
 		MessageExt::Uid,
+		MessageExt::Modseq,
 		MessageExt::Zone,
 		MessageExt::Deleted,
 	] {
@@ -248,6 +254,7 @@ pub fn purge(account_root: &AccountRoot, older_than_secs: u64, now: u64) -> std:
 			MessageExt::Eml,
 			MessageExt::Flags,
 			MessageExt::Uid,
+			MessageExt::Modseq,
 			MessageExt::Zone,
 			MessageExt::Deleted,
 		] {

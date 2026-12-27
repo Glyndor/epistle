@@ -21,7 +21,17 @@ pub(super) fn key_of(root: &Path) -> String {
 }
 
 pub(super) fn by_id(n: u32) -> Selector {
-	Selector::MessageId(format!("<{n}@example.org>"))
+	of_message(&format!("<{n}@example.org>"))
+}
+
+/// The messages of the test account `notices`, over every day of the tests.
+pub(super) fn of_message(id: &str) -> Selector {
+	Selector::MessageId {
+		id: id.into(),
+		account: "notices".into(),
+		from: Day(0),
+		to: Day(1_000_000),
+	}
 }
 
 pub(super) fn exported(fixture: &Fixture, selector: &Selector) -> (tempfile::TempDir, PathBuf) {
@@ -32,6 +42,7 @@ pub(super) fn exported(fixture: &Fixture, selector: &Selector) -> (tempfile::Tem
 		&MessageCrypto::disabled(),
 		selector,
 		&bundle,
+		at(DAY + 3, 12),
 	)
 	.expect("export");
 	(out, bundle)
@@ -101,6 +112,7 @@ fn an_unknown_message_and_an_existing_output_are_refused() {
 		&MessageCrypto::disabled(),
 		&by_id(77),
 		&out.path().join("b"),
+		at(DAY + 3, 12),
 	);
 	assert!(matches!(none, Err(BundleError::Refused(_))));
 	let exists = super::super::export(
@@ -108,6 +120,7 @@ fn an_unknown_message_and_an_existing_output_are_refused() {
 		&MessageCrypto::disabled(),
 		&by_id(1),
 		out.path(),
+		at(DAY + 3, 12),
 	);
 	assert!(matches!(exists, Err(BundleError::Refused(_))));
 }
@@ -346,8 +359,15 @@ fn a_kept_message_goes_in_the_bundle_decrypted_and_is_checked() {
 		let kept = kept(encrypted);
 		let out = tempfile::tempdir().expect("tempdir");
 		let bundle = out.path().join("bundle");
-		let selector = Selector::MessageId("<kept@example.org>".into());
-		super::super::export(kept.dir.path(), &kept.crypto, &selector, &bundle).expect("export");
+		let selector = of_message("<kept@example.org>");
+		super::super::export(
+			kept.dir.path(),
+			&kept.crypto,
+			&selector,
+			&bundle,
+			at(DAY + 3, 12),
+		)
+		.expect("export");
 		let message = bundle.join("messages").join(format!("{}.eml", kept.id));
 		assert_eq!(std::fs::read(&message).expect("message"), BODY);
 		let report = check(&bundle, &[kept.tsa.anchor], &[key_of(kept.dir.path())]).expect("check");
@@ -377,8 +397,15 @@ fn a_day_sealed_without_timestamps_is_reported_as_such() {
 	seal_closed_days(kept.dir.path(), &key, false, at(DAY + 1, 0)).expect("seal");
 	let out = tempfile::tempdir().expect("tempdir");
 	let bundle = out.path().join("bundle");
-	let selector = Selector::MessageId("<kept@example.org>".into());
-	super::super::export(kept.dir.path(), &kept.crypto, &selector, &bundle).expect("export");
+	let selector = of_message("<kept@example.org>");
+	super::super::export(
+		kept.dir.path(),
+		&kept.crypto,
+		&selector,
+		&bundle,
+		at(DAY + 3, 12),
+	)
+	.expect("export");
 	let report = check(&bundle, &[kept.tsa.anchor], &[key_of(kept.dir.path())]).expect("check");
 	let failed = failures(&report);
 	assert!(
@@ -420,8 +447,15 @@ fn a_token_dated_before_the_day_ended_fails() {
 	let kept = kept_stamped_at(false, at(DAY, 20));
 	let out = tempfile::tempdir().expect("tempdir");
 	let bundle = out.path().join("bundle");
-	let selector = Selector::MessageId("<kept@example.org>".into());
-	super::super::export(kept.dir.path(), &kept.crypto, &selector, &bundle).expect("export");
+	let selector = of_message("<kept@example.org>");
+	super::super::export(
+		kept.dir.path(),
+		&kept.crypto,
+		&selector,
+		&bundle,
+		at(DAY + 3, 12),
+	)
+	.expect("export");
 	let failed =
 		failures(&check(&bundle, &[kept.tsa.anchor], &[key_of(kept.dir.path())]).expect("check"));
 	assert!(

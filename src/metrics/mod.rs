@@ -84,6 +84,14 @@ pub fn accept_failed() {
 	ACCEPT_FAILED.fetch_add(1, Ordering::Relaxed);
 }
 
+/// Add `count` to `counter`, stopping at `u64::MAX` instead of wrapping. A
+/// wrapped counter would read as a fall and keep the alerts on it silent.
+fn add_saturating(counter: &AtomicU64, count: u64) {
+	let _ = counter.try_update(Ordering::Relaxed, Ordering::Relaxed, |total| {
+		Some(total.saturating_add(count))
+	});
+}
+
 /// Canonical short names of every counter, sorted.
 ///
 /// The alert engine validates `[[alerts]] metric` against this list; the
@@ -340,7 +348,7 @@ impl Metrics {
 			crate::reports::Kind::Dmarc => &self.dmarc_report_rows_failing,
 			crate::reports::Kind::TlsRpt => &self.tlsrpt_failed_sessions,
 		};
-		counter.fetch_add(count, Ordering::Relaxed);
+		add_saturating(counter, count);
 	}
 
 	/// Count an IP warm-up day that went badly for a receiver group: the

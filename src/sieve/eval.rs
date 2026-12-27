@@ -15,8 +15,19 @@ fn lookup_cost(name: &str) -> u64 {
 	64 + name.len() as u64
 }
 
-pub(super) fn eval_test(test: &Test, message: &Message, vars: &mut Env) -> bool {
+/// Whether `test` holds for `message`, given the IMAP flags the run has set.
+/// Every string argument has its variables expanded before the test reads it
+/// (RFC 5229 section 3).
+pub(super) fn eval_test(test: &Test, message: &Message, flags: &[String], vars: &mut Env) -> bool {
 	if !vars.step() {
+		return false;
+	}
+	let args = if vars.uses_variables() {
+		vars.expand_test_args(&test.args)
+	} else {
+		test.args.clone()
+	};
+	if vars.exhausted() {
 		return false;
 	}
 	match test.name.as_str() {
@@ -25,29 +36,66 @@ pub(super) fn eval_test(test: &Test, message: &Message, vars: &mut Env) -> bool 
 		"not" => !test
 			.children
 			.first()
-			.is_some_and(|c| eval_test(c, message, vars)),
-		"allof" => test.children.iter().all(|c| eval_test(c, message, vars)),
-		"anyof" => test.children.iter().any(|c| eval_test(c, message, vars)),
+			.is_some_and(|c| eval_test(c, message, flags, vars)),
+		"allof" => test
+			.children
+			.iter()
+			.all(|c| eval_test(c, message, flags, vars)),
+		"anyof" => test
+			.children
+			.iter()
+			.any(|c| eval_test(c, message, flags, vars)),
 		"exists" => {
 			// A header past the ones read is not found: say so.
 			if message.headers_cut() {
 				vars.mark_truncated();
 			}
-			strings(&test.args)
+			strings(&args)
 				.iter()
 				.all(|name| vars.charge(lookup_cost(name)) && message.has_header(name))
 		}
-		"header" => header_test(test, message, vars),
-		"address" => address_test(test, message, vars),
-		"envelope" => envelope_test(test, message, vars),
-		"body" => body_test(test, message, vars),
-		"size" => size_test(test, message),
-		"date" => date_test(test, message, vars),
-		"currentdate" => currentdate_test(test, message, vars),
-		"mailboxexists" => mailboxexists_test(test, message),
-		// Unknown test: fail safe.
+		"header" => header_test(&args, message, vars),
+		"address" => address_test(&args, message, vars),
+		"envelope" => envelope_test(&args, message, vars),
+		"body" => body_test(&args, message, vars),
+		"size" => size_test(&args, message),
+		"date" => date_test(&args, message, vars),
+		"currentdate" => currentdate_test(&args, message, vars),
+		"mailboxexists" => mailboxexists_test(&args, message),
+		"string" => string_test(&args, vars),
+		"hasflag" => hasflag_test(&args, flags, vars),
+		// A test the interpreter does not run: the script is refused on upload,
+		// and a stored one never discards or rejects (see `analysis::unsupported`).
 		_ => false,
 	}
+}
+
+/// `string [match-type] [comparator] <source-strings> <key-list>` (RFC 5229
+/// section 5): true when a source string matches a key.
+fn string_test(args: &[Argument], vars: &mut Env) -> bool {
+	let spec = compare::match_spec(args);
+	let Some((sources, keys)) = split_names_keys(args) else {
+		return false;
+	};
+	if !vars.charge(sources.iter().map(|source| source.len() as u64).sum()) {
+		return false;
+	}
+	match_values(&spec, &sources, &keys, vars)
+}
+
+/// `hasflag [match-type] [comparator] <list-of-flags>` (RFC 5232 section 5):
+/// true when a flag of the message matches one in the list. The form with a
+/// variable list is refused on upload, so it is not answered here.
+fn hasflag_test(args: &[Argument], flags: &[String], vars: &mut Env) -> bool {
+	let spec = compare::match_spec(args);
+	let groups = compare::positional_groups(args);
+	let [keys] = groups.as_slice() else {
+		return false;
+	};
+	if !vars.charge(flags.iter().map(|flag| flag.len() as u64).sum()) {
+		return false;
+	}
+	match_values(&spec, flags, keys, vars)
 }
 
 /// `mailboxexists <mailbox-names>` (RFC 5490 §3.1): true when every named
@@ -56,8 +104,8 @@ pub(super) fn eval_test(test: &Test, message: &Message, vars: &mut Env) -> bool 
 /// uses (the names IMAP stores on disk). A mailbox set the caller did
 /// not attach leaves the test false, so a script without context is
 /// fail-safe and never matches by accident.
-fn mailboxexists_test(test: &Test, message: &Message) -> bool {
-	let names = compare::positional_strings(&test.args);
+fn mailboxexists_test(args: &[Argument], message: &Message) -> bool {
+	let names = compare::positional_strings(args);
 	let Some(mailboxes) = &message.mailboxes else {
 		return false;
 	};
@@ -77,13 +125,23 @@ fn mailbox_exists(name: &str, mailboxes: &[String]) -> bool {
 
 /// `date [match-type] [comparator] <header-name> <date-part> <key-list>`
 /// (RFC 5260).
-fn date_test(test: &Test, message: &Message, vars: &mut Env) -> bool {
-	let spec = compare::match_spec(&test.args);
-	let strings = compare::positional_strings(&test.args);
+fn date_test(args: &[Argument], message: &Message, vars: &mut Env) -> bool {
+	let spec = compare::match_spec(args);
+	let strings = compare::positional_strings(args);
 	if strings.len() < 3 {
 		return false;
 	}
 	let (header, part, keys) = (&strings[0], &strings[1], &strings[2..]);
+	if !super::date::is_part(part) {
+		// A part a variable made, unknown when the script was saved: the test
+		// cannot be evaluated, so the run is unsure rather than false.
+		vars.note_unsupported();
+		return false;
+	}
+	let Ok(zone) = super::date::zone_arg(args) else {
+		vars.note_unsupported();
+		return false;
+	};
 	if !vars.charge(lookup_cost(header)) {
 		return false;
 	}
@@ -97,7 +155,7 @@ fn date_test(test: &Test, message: &Message, vars: &mut Env) -> bool {
 		if !vars.charge(value.len() as u64) {
 			return false;
 		}
-		if let Some(extracted) = super::date::extract_part(value, part)
+		if let Some(extracted) = super::date::extract_part(value, part, zone)
 			&& keys.iter().any(|key| spec.test(&extracted, key, vars))
 		{
 			return true;
@@ -107,19 +165,27 @@ fn date_test(test: &Test, message: &Message, vars: &mut Env) -> bool {
 }
 
 /// `currentdate [match-type] [comparator] <date-part> <key-list>` (RFC 5260).
-fn currentdate_test(test: &Test, message: &Message, vars: &mut Env) -> bool {
-	let spec = compare::match_spec(&test.args);
-	let strings = compare::positional_strings(&test.args);
+fn currentdate_test(args: &[Argument], message: &Message, vars: &mut Env) -> bool {
+	let spec = compare::match_spec(args);
+	let strings = compare::positional_strings(args);
 	if strings.len() < 2 {
 		return false;
 	}
+	if !super::date::is_part(&strings[0]) {
+		vars.note_unsupported();
+		return false;
+	}
+	let Ok(zone) = super::date::zone_arg(args) else {
+		vars.note_unsupported();
+		return false;
+	};
 	let now = message.now.unwrap_or_else(|| {
 		std::time::SystemTime::now()
 			.duration_since(std::time::UNIX_EPOCH)
 			.map(|d| d.as_secs())
 			.unwrap_or(0)
 	});
-	let Some(extracted) = super::date::extract_part_from_unix(now, &strings[0]) else {
+	let Some(extracted) = super::date::extract_part_from_unix(now, &strings[0], zone) else {
 		return false;
 	};
 	strings[1..]
@@ -128,9 +194,9 @@ fn currentdate_test(test: &Test, message: &Message, vars: &mut Env) -> bool {
 }
 
 /// `header [match-type] [comparator] <header-names> <key-list>`.
-fn header_test(test: &Test, message: &Message, vars: &mut Env) -> bool {
-	let spec = compare::match_spec(&test.args);
-	let Some((names, keys)) = split_names_keys(&test.args) else {
+fn header_test(args: &[Argument], message: &Message, vars: &mut Env) -> bool {
+	let spec = compare::match_spec(args);
+	let Some((names, keys)) = split_names_keys(args) else {
 		return false;
 	};
 	// Looking a name up costs the name; what is found is paid for as it is
@@ -182,12 +248,12 @@ fn decode_value(value: &str) -> Cow<'_, str> {
 }
 
 /// `address [match-type] [comparator] [part] <header-names> <key-list>`.
-fn address_test(test: &Test, message: &Message, vars: &mut Env) -> bool {
-	let spec = compare::match_spec(&test.args);
-	let Some((names, keys)) = split_names_keys(&test.args) else {
+fn address_test(args: &[Argument], message: &Message, vars: &mut Env) -> bool {
+	let spec = compare::match_spec(args);
+	let Some((names, keys)) = split_names_keys(args) else {
 		return false;
 	};
-	let part = address_part(&test.args);
+	let part = address_part(args);
 	if !names.iter().all(|name| vars.charge(lookup_cost(name))) {
 		return false;
 	}
@@ -208,12 +274,12 @@ fn address_test(test: &Test, message: &Message, vars: &mut Env) -> bool {
 
 /// `envelope [match-type] [comparator] [part] <envelope-part-list> <key-list>`
 /// (RFC 5228 §5.4): `from` matches MAIL FROM, `to` matches RCPT TO.
-fn envelope_test(test: &Test, message: &Message, vars: &mut Env) -> bool {
-	let spec = compare::match_spec(&test.args);
-	let Some((parts, keys)) = split_names_keys(&test.args) else {
+fn envelope_test(args: &[Argument], message: &Message, vars: &mut Env) -> bool {
+	let spec = compare::match_spec(args);
+	let Some((parts, keys)) = split_names_keys(args) else {
 		return false;
 	};
-	let part = address_part(&test.args);
+	let part = address_part(args);
 	let extracted: Vec<String> = parts
 		.iter()
 		.flat_map(|which| match which.to_ascii_lowercase().as_str() {
@@ -310,8 +376,8 @@ fn addr_spec(value: &str) -> String {
 
 /// `body [match-type] [comparator] [:raw|:text] <key-list>` (RFC 5173). The
 /// test reads the first mebibyte of the body.
-fn body_test(test: &Test, message: &Message, vars: &mut Env) -> bool {
-	let spec = compare::match_spec(&test.args);
+fn body_test(args: &[Argument], message: &Message, vars: &mut Env) -> bool {
+	let spec = compare::match_spec(args);
 	let (body, truncated) = message.body_window();
 	if truncated {
 		vars.mark_truncated();
@@ -319,20 +385,20 @@ fn body_test(test: &Test, message: &Message, vars: &mut Env) -> bool {
 	if !vars.charge(body.len() as u64) {
 		return false;
 	}
-	let keys = compare::positional_strings(&test.args);
+	let keys = compare::positional_strings(args);
 	Keys::new(&spec, &keys, vars).any(&spec, body, vars)
 }
 
 /// `size :over|:under <number>`.
-fn size_test(test: &Test, message: &Message) -> bool {
-	let limit = test.args.iter().find_map(|arg| match arg {
+fn size_test(args: &[Argument], message: &Message) -> bool {
+	let limit = args.iter().find_map(|arg| match arg {
 		Argument::Number(n) => Some(*n as usize),
 		_ => None,
 	});
 	let Some(limit) = limit else { return false };
-	if has_tag(&test.args, "over") {
+	if has_tag(args, "over") {
 		message.size > limit
-	} else if has_tag(&test.args, "under") {
+	} else if has_tag(args, "under") {
 		message.size < limit
 	} else {
 		false

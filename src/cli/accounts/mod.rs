@@ -6,7 +6,7 @@ use std::sync::Arc;
 use super::term::table::Table;
 use crate::cli::account::reload as account_reload;
 use crate::config::Config;
-use crate::directory_store::removal::{QueuePolicy, remove_account_on};
+use crate::directory_store::removal::{QueuePolicy, Removed, remove_account_on};
 use crate::directory_store::{AccountStore, DynamicAccount, StoreError};
 use crate::storage::{FsSpool, MessageCrypto};
 
@@ -120,7 +120,9 @@ pub(super) fn add_with_display_name(
 		config.domain_aliases.clone(),
 		config.accounts.clone(),
 	) {
-		Ok(store) => store.with_limits(crate::limits::Limits::shared(config)),
+		Ok(store) => store
+			.with_limits(crate::limits::Limits::shared(config))
+			.with_aliases(crate::aliases::current(config)),
 		Err(error) => {
 			super::style::error(format_args!("opening account store: {error}"));
 			return ExitCode::FAILURE;
@@ -271,6 +273,50 @@ pub(super) fn remove(
 	out: &mut impl std::io::Write,
 ) -> ExitCode {
 	remove_reporting(config, name, queue, yes, out, false)
+}
+
+/// Print what a removal did, and return the JSON fields that report it.
+fn report_removal(
+	counts: &Removed,
+	name: &str,
+	report: &mut super::json_out::Report<'_>,
+) -> serde_json::Value {
+	let removed = [
+		("mailbox_files", counts.mailbox_files),
+		("masked_addresses", u64::from(counts.masked_addresses)),
+		("app_passwords", u64::from(counts.app_passwords)),
+		(
+			"suppressed_addresses",
+			u64::from(counts.suppressed_addresses),
+		),
+		(
+			"queued_messages_discarded",
+			u64::from(counts.queued_messages_discarded),
+		),
+		(
+			"queued_messages_left",
+			u64::from(counts.queued_messages_left),
+		),
+		("bayes_tokens_removed", counts.bayes_tokens_removed),
+	];
+	report.line(format_args!("removed account {name}"));
+	for (key, count) in removed {
+		report.line(format_args!("{key}: {count}"));
+	}
+	if counts.late_walk_failed {
+		report.line(format_args!(
+			"the queue was not walked again: messages queued meanwhile may still be delivered"
+		));
+	}
+	let removed: serde_json::Map<String, serde_json::Value> = removed
+		.into_iter()
+		.map(|(key, count)| (key.to_string(), count.into()))
+		.collect();
+	serde_json::json!({
+		"account": name,
+		"removed": removed,
+		"late_walk_failed": counts.late_walk_failed,
+	})
 }
 
 /// [`remove`], printing the counts as one JSON object when `json` is set.
@@ -426,37 +472,11 @@ pub(super) fn remove_with_bayes(
 	));
 	match result {
 		Ok(counts) => {
-			let removed = [
-				("mailbox_files", counts.mailbox_files),
-				("masked_addresses", u64::from(counts.masked_addresses)),
-				("app_passwords", u64::from(counts.app_passwords)),
-				(
-					"suppressed_addresses",
-					u64::from(counts.suppressed_addresses),
-				),
-				(
-					"queued_messages_discarded",
-					u64::from(counts.queued_messages_discarded),
-				),
-				(
-					"queued_messages_left",
-					u64::from(counts.queued_messages_left),
-				),
-				("bayes_tokens_removed", counts.bayes_tokens_removed),
-			];
 			let mut report = super::json_out::Report::new(out, json);
-			report.line(format_args!("removed account {name}"));
-			for (key, count) in removed {
-				report.line(format_args!("{key}: {count}"));
-			}
+			let fields = report_removal(&counts, name, &mut report);
 			// `err` is stderr outside the tests, the same stream the
 			// other account commands print the note on.
 			let waited = account_reload::wait(store.store_path(), err);
-			let removed: serde_json::Map<String, serde_json::Value> = removed
-				.into_iter()
-				.map(|(key, count)| (key.to_string(), count.into()))
-				.collect();
-			let fields = serde_json::json!({ "account": name, "removed": removed });
 			report.change("remove", true, fields, Some(waited.into()))
 		}
 		Err(StoreError::NotFound(what)) => {

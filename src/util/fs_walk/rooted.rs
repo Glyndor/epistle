@@ -2,10 +2,10 @@
 //!
 //! Every function takes the directory the data lives under next to the path
 //! it was asked to touch. The root is resolved once; the part of the path
-//! below it is split into plain names, and each name is resolved against the
-//! directory already checked and must still lie inside the resolved root.
-//! The filesystem calls are made on the resolved value that came out of that
-//! check, not on the path the caller passed in.
+//! below it is split into plain names. Reads and listings then walk those
+//! names from directory descriptors (see [`crate::util::dir_fd`]), and
+//! [`check_directories`] resolves each name against the directory already
+//! checked and must still lie inside the resolved root.
 //!
 //! What is refused, and how it shows:
 //!
@@ -20,9 +20,12 @@
 //!   [`read_dir`] and [`read`]; [`check_directories`] accepts a missing tail
 //!   of plain names, root included, and returns it under the root as given.
 //!
-//! A name is one plain name when [`contained_child`] accepts it, the check
-//! the rest of the code uses for a name under a vetted directory; `a..b` is a
-//! name, `..` is not.
+//! Every name below the root is one plain name, on every path: read, listed,
+//! written, renamed and removed. A name is plain when it is UTF-8 and
+//! [`is_single_name`] accepts it, which refuses an empty name, `.`, `..`, and a
+//! name holding `/`, a backslash or NUL. `a..b` is a name, `..` is not. A name
+//! that is not plain fails with `InvalidInput` on the walk and on the writes,
+//! and a listing leaves it out with a warning.
 //!
 //! The root may be spelled raw (relative, or under a symlinked prefix) or in
 //! its resolved form, and so may the path: either spelling is stripped. Paths
@@ -33,25 +36,33 @@
 //!
 //! # What this guarantees
 //!
-//! It defends against `..`, links that exist when the check runs, and, for
-//! [`read`] and [`read_dir`], against an ancestor swapped for a link between
-//! the check and the open: after the open the path is resolved again and must
-//! still be the same location inside the root, or the call fails with
-//! `InvalidInput`; a listing must also still be the same directory (device and
-//! inode). A file's inode is not compared, because writers replace sidecars
-//! with a rename and a reader that raced one is not an escape. That closes the
-//! window only up to that comparison. It does not make the walk
-//! atomic: a component replaced again after the comparison, or a listing taken
-//! while a directory is swapped, is outside what plain path calls can rule
-//! out. Replacing components needs write access inside the data directory,
-//! which only the service account has.
+//! [`read`], [`read_to_string`] and [`read_dir`] walk with directory
+//! descriptors. The resolved root is opened once, and each name below it is
+//! opened with `O_NOFOLLOW` from the descriptor of its parent, so no step is
+//! resolved through a path after it was opened. A link met on the way is not
+//! followed: it is refused, with `InvalidInput` when it leads out of the root
+//! and with `NotFound` otherwise, as before. A read or a listing is therefore of
+//! the object the walk opened, even if a component is renamed or replaced after
+//! that, and never of anything outside the root.
+//!
+//! [`check_directories`] only returns a path, so it still resolves names with
+//! paths. A component swapped for a link between that check and a later call
+//! that takes its returned path is not caught by the check. The writes in
+//! [`super::rooted_write`] are not path based in that way: they act on the
+//! descriptor of the directory they opened, as the reads do, so a component
+//! swapped after its parent was opened changes nothing. Replacing components
+//! needs write access inside the data directory, which only the service account
+//! has.
 
+use std::ffi::OsStr;
 use std::fs::Metadata;
 use std::io;
+use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Path, PathBuf};
 
 use super::{Entries, warn_skipped};
-use crate::util::path_containment::contained_child;
+use crate::util::dir_fd::{self, Probe};
+use crate::util::path_containment::{contained_child, is_single_name};
 
 fn escapes_root() -> io::Error {
 	io::Error::new(
@@ -68,30 +79,17 @@ fn skipped_file() -> io::Error {
 	io::Error::new(io::ErrorKind::NotFound, "skipped non-regular data file")
 }
 
-fn not_found() -> io::Error {
+pub(super) fn not_found() -> io::Error {
 	io::Error::from(io::ErrorKind::NotFound)
-}
-
-/// The device and inode of an object, where the platform has them.
-type Identity = Option<(u64, u64)>;
-
-fn identity(metadata: &Metadata) -> Identity {
-	#[cfg(unix)]
-	{
-		use std::os::unix::fs::MetadataExt;
-		Some((metadata.dev(), metadata.ino()))
-	}
-	#[cfg(not(unix))]
-	{
-		let _ = metadata;
-		None
-	}
 }
 
 /// The root resolved once (`None` when it does not exist), and the plain
 /// names of `path` below it. A `.` is skipped; `..`, a prefix, a root
-/// component or a name that is not UTF-8 fail.
-fn split<'a>(root: &Path, path: &'a Path) -> io::Result<(Option<PathBuf>, Vec<&'a str>)> {
+/// component or a name that is not plain (see [`plain_name`]) fails.
+pub(super) fn split<'a>(
+	root: &Path,
+	path: &'a Path,
+) -> io::Result<(Option<PathBuf>, Vec<&'a str>)> {
 	use std::path::Component;
 	let resolved = match root.canonicalize() {
 		Ok(resolved) => Some(resolved),
@@ -113,11 +111,19 @@ fn split<'a>(root: &Path, path: &'a Path) -> io::Result<(Option<PathBuf>, Vec<&'
 	for component in below.components() {
 		match component {
 			Component::CurDir => {}
-			Component::Normal(name) => names.push(name.to_str().ok_or_else(escapes_root)?),
+			Component::Normal(name) => names.push(plain_name(name)?),
 			_ => return Err(escapes_root()),
 		}
 	}
 	Ok((resolved, names))
+}
+
+/// `name` as one plain name: UTF-8, and accepted by [`is_single_name`]. A name
+/// that is not is refused as a path outside the root is.
+fn plain_name(name: &OsStr) -> io::Result<&str> {
+	name.to_str()
+		.filter(|name| is_single_name(name))
+		.ok_or_else(escapes_root)
 }
 
 /// `root` with the part that exists resolved and the missing names kept as
@@ -209,22 +215,18 @@ fn descend(root: &Path, start: &Path, names: &[&str]) -> io::Result<(PathBuf, us
 
 /// The result of walking the existing part of a path.
 struct Walk<'a> {
-	/// The resolved root; `None` when the root does not exist.
-	root: Option<PathBuf>,
 	/// The deepest checked directory, or the root as given when it is missing.
 	checked: PathBuf,
 	/// The plain names below it that do not exist.
 	missing: Vec<&'a str>,
 }
 
-/// The directory walk for [`check_directories`] and [`read_dir`]: the root
-/// itself must be a directory when it exists, and so must every name below
-/// it that exists.
+/// The path walk for [`check_directories`]: the root itself must be a
+/// directory when it exists, and so must every name below it that exists.
 fn walk<'a>(root: &Path, path: &'a Path) -> io::Result<Walk<'a>> {
 	let (resolved, names) = split(root, path)?;
 	let Some(resolved) = resolved else {
 		return Ok(Walk {
-			root: None,
 			checked: root.to_path_buf(),
 			missing: names,
 		});
@@ -244,24 +246,8 @@ fn walk<'a>(root: &Path, path: &'a Path) -> io::Result<Walk<'a>> {
 	let (checked, consumed) = descend(&resolved, &resolved, &names)?;
 	Ok(Walk {
 		missing: names[consumed..].to_vec(),
-		root: Some(resolved),
 		checked,
 	})
-}
-
-/// Resolve `path` again once it has been opened: it must still be the same
-/// location inside `root` and, when `expected` is given, the same object.
-fn still_there(root: &Path, path: &Path, expected: Option<Identity>) -> io::Result<()> {
-	let now = path.canonicalize()?;
-	if now != path || !now.starts_with(root) {
-		return Err(escapes_root());
-	}
-	match expected {
-		Some(expected) if identity(&std::fs::symlink_metadata(&now)?) != expected => {
-			Err(escapes_root())
-		}
-		_ => Ok(()),
-	}
 }
 
 /// Check `path`, which lies under `root`, and return the checked path.
@@ -277,72 +263,107 @@ pub(crate) fn check_directories(root: &Path, path: &Path) -> io::Result<PathBuf>
 	Ok(checked)
 }
 
-/// List the directory `path` under `root`, skipping links and special files.
-pub(crate) fn read_dir(root: &Path, path: impl AsRef<Path>) -> io::Result<Entries> {
-	let walked = walk(root, path.as_ref())?;
-	let (Some(root), true) = (walked.root, walked.missing.is_empty()) else {
-		return Err(not_found());
+/// The walk for [`read`] and [`read_dir`]: the root is opened once and each
+/// name below it is opened from the descriptor of its parent. Returns the
+/// descriptor of the last directory and its resolved path.
+///
+/// A missing name is [`io::ErrorKind::NotFound`]. A link is refused by
+/// [`refused_link`], and a name that is not a directory is skipped with a
+/// warning.
+pub(super) fn open_directory(root: &Path, names: &[&str]) -> io::Result<(OwnedFd, PathBuf)> {
+	let root_fd = match dir_fd::open_dir(root) {
+		Ok(fd) => fd,
+		Err(error) if error.raw_os_error() == Some(libc::ENOTDIR) => {
+			warn_skipped(root);
+			return Err(skipped_directory());
+		}
+		Err(error) => return Err(error),
 	};
-	// The walked directory is resolved and checked against the root here, and
-	// only that value reaches the filesystem calls below.
+	let mut current = root_fd;
+	let mut here = root.to_path_buf();
+	for name in names {
+		#[cfg(test)]
+		hook::run();
+		let name = OsStr::new(name);
+		match dir_fd::probe(current.as_fd(), name)? {
+			Probe::Dir(next) => {
+				here.push(name);
+				current = next;
+			}
+			Probe::Missing => return Err(not_found()),
+			Probe::Link => return Err(refused_link(root, &here, name)),
+			Probe::NotDir => {
+				warn_skipped(&here.join(name));
+				return Err(skipped_directory());
+			}
+		}
+	}
+	Ok((current, here))
+}
+
+/// Warn about a link met on a walk and return the error it is refused with:
+/// `InvalidInput` when it leads outside `root`, `NotFound` when it dangles,
+/// loops or leads to a place inside the root.
+pub(super) fn refused_link(root: &Path, here: &Path, name: &OsStr) -> io::Error {
+	let joined = here.join(name);
+	warn_skipped(&joined);
+	match joined.canonicalize() {
+		Ok(resolved) if !resolved.starts_with(root) => escapes_root(),
+		_ => skipped_file(),
+	}
+}
+
+/// List the directory `path` under `root`, skipping links and special files.
+///
+/// The listing is taken from the directory the walk opened, so it is that
+/// directory even if its path is replaced afterwards.
+pub(crate) fn read_dir(root: &Path, path: impl AsRef<Path>) -> io::Result<Entries> {
+	let (resolved, names) = split(root, path.as_ref())?;
+	let resolved = resolved.ok_or_else(not_found)?;
+	let (dir, checked) = open_directory(&resolved, &names)?;
 	#[cfg(test)]
 	hook::run_after_walk();
-	let base = root.canonicalize()?;
-	let checked = walked.checked.canonicalize()?;
-	// A component turned into a link since the walk, even one that points
-	// inside the root, makes the resolved value differ from the walked one.
-	if checked != walked.checked || !checked.starts_with(&base) {
-		return Err(escapes_root());
-	}
-	let expected = identity(&std::fs::symlink_metadata(&checked)?);
-	#[cfg(test)]
-	hook::run();
-	let entries = std::fs::read_dir(&checked)?;
-	still_there(&base, &checked, Some(expected))?;
-	Ok(Entries(entries))
+	let listing = std::fs::read_dir(dir_fd::listing_path(dir.as_fd()))?;
+	Ok(Entries::new(checked, listing))
 }
 
 /// Read the regular file `path` under `root`.
-///
-/// A link or special file at the leaf is refused before it is opened, the
-/// open does not follow a link or block on a FIFO, and the opened file is
-/// checked again, and the path it was opened by must still resolve to the
-/// same place inside the root.
 pub(crate) fn read(root: &Path, path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
 	use std::io::Read;
+	let mut bytes = Vec::new();
+	open(root, path)?.read_to_end(&mut bytes)?;
+	Ok(bytes)
+}
+
+/// Open the regular file `path` under `root`, for reading as it is.
+///
+/// The parents are walked from descriptors. The leaf is opened from its
+/// parent's descriptor without following a link or blocking on a FIFO, and is
+/// refused unless what was opened is a regular file. A file that is gone is
+/// `NotFound`.
+pub(crate) fn open(root: &Path, path: impl AsRef<Path>) -> io::Result<std::fs::File> {
 	let (resolved, names) = split(root, path.as_ref())?;
 	let resolved = resolved.ok_or_else(not_found)?;
 	let (leaf, parents) = names.split_last().ok_or_else(escapes_root)?;
-	let (dir, consumed) = descend(&resolved, &resolved, parents)?;
-	if consumed < parents.len() {
-		return Err(not_found());
-	}
-	let found = entry(&resolved, &dir, leaf)?.ok_or_else(not_found)?;
-	if found.link || !found.metadata.is_file() {
-		warn_skipped(&found.joined);
-		return Err(skipped_file());
-	}
-	let mut options = std::fs::OpenOptions::new();
-	options.read(true);
-	#[cfg(unix)]
-	{
-		use std::os::unix::fs::OpenOptionsExt;
-		// A replaced leaf must not follow a link or block on a FIFO after the check.
-		options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-	}
+	let (dir, here) = open_directory(&resolved, parents)?;
+	let leaf = OsStr::new(leaf);
 	#[cfg(test)]
 	hook::run();
-	let mut file = options.open(&found.resolved)?;
+	let file = match dir_fd::open_file_at(dir.as_fd(), leaf) {
+		Ok(file) => file,
+		Err(error) => {
+			return Err(match error.raw_os_error() {
+				Some(libc::ENOENT) => not_found(),
+				Some(libc::ELOOP) => refused_link(&resolved, &here, leaf),
+				_ => error,
+			});
+		}
+	};
 	if !file.metadata()?.is_file() {
-		warn_skipped(&found.joined);
+		warn_skipped(&here.join(leaf));
 		return Err(skipped_file());
 	}
-	// Only the location is compared for a file, not its inode: writers replace
-	// sidecars with a rename, and a reader that raced one is not an escape.
-	still_there(&resolved, &found.resolved, None)?;
-	let mut bytes = Vec::new();
-	file.read_to_end(&mut bytes)?;
-	Ok(bytes)
+	Ok(file)
 }
 
 /// [`read`], as UTF-8 text.
@@ -353,7 +374,7 @@ pub(crate) fn read_to_string(root: &Path, path: impl AsRef<Path>) -> io::Result<
 
 /// A seam for tests to change the tree between the check and the open.
 #[cfg(test)]
-pub(super) mod hook {
+pub(crate) mod hook {
 	use std::cell::RefCell;
 
 	thread_local! {
@@ -366,22 +387,23 @@ pub(super) mod hook {
 	}
 
 	pub(super) fn run_after_walk() {
-		AFTER_WALK.with(|slot| {
-			if let Some(action) = slot.borrow_mut().take() {
-				action();
-			}
-		});
+		// The slot is released before the action runs, so an action may install
+		// the next one.
+		let action = AFTER_WALK.with(|slot| slot.borrow_mut().take());
+		if let Some(action) = action {
+			action();
+		}
 	}
 
-	pub(in crate::util::fs_walk) fn set(action: impl Fn() + 'static) {
+	pub(crate) fn set(action: impl Fn() + 'static) {
 		BEFORE_OPEN.with(|slot| *slot.borrow_mut() = Some(Box::new(action)));
 	}
 
-	pub(super) fn run() {
-		BEFORE_OPEN.with(|slot| {
-			if let Some(action) = slot.borrow_mut().take() {
-				action();
-			}
-		});
+	/// Run the installed action once, before the next step of a walk or write.
+	pub(in crate::util::fs_walk) fn run() {
+		let action = BEFORE_OPEN.with(|slot| slot.borrow_mut().take());
+		if let Some(action) = action {
+			action();
+		}
 	}
 }

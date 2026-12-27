@@ -4,6 +4,7 @@
 
 use super::*;
 use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress};
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// Inflate `bytes` as a raw deflate stream, the way a client would.
@@ -153,4 +154,31 @@ async fn end_of_the_inner_stream_reads_as_end_of_file() {
 	drop(client_side);
 	let mut plain = vec![0u8; 16];
 	assert_eq!(deflated.read(&mut plain).await.expect("read"), 0);
+}
+
+#[tokio::test]
+async fn inflated_bytes_past_one_output_pass_arrive_without_more_input() {
+	// 30000 identical bytes compress to a few dozen bytes but inflate to more
+	// than one 8 KiB pass can return. The client keeps the connection open and
+	// waits, so the remainder must come out of the inflater on its own.
+	let (server_side, mut client_side) = tokio::io::duplex(64 * 1024);
+	let mut deflated = Deflate::new(server_side);
+	let body = vec![b'x'; 30_000];
+	client_side
+		.write_all(&deflate(&body))
+		.await
+		.expect("client write");
+	client_side.flush().await.expect("client flush");
+
+	let mut plain = Vec::new();
+	let mut chunk = vec![0u8; 64 * 1024];
+	while plain.len() < body.len() {
+		let read = tokio::time::timeout(Duration::from_secs(5), deflated.read(&mut chunk))
+			.await
+			.expect("no stall while inflated bytes are pending")
+			.expect("read");
+		assert!(read > 0, "the stream ended after {} bytes", plain.len());
+		plain.extend_from_slice(&chunk[..read]);
+	}
+	assert_eq!(plain, body);
 }

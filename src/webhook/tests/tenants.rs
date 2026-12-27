@@ -209,10 +209,10 @@ async fn a_failing_tenant_endpoint_does_not_spill_its_event_to_anyone() {
 		Some((&beta_url, &fresh_secret())),
 	);
 	let metrics = Arc::new(crate::metrics::Metrics::new());
-	let webhook = from_config(&config)
-		.expect("a poster")
+	let webhook = super::retry::fast_retries(from_config(&config).expect("a poster"))
 		.with_metrics(metrics.clone());
 	webhook.notify(&received_for("alice@a.example")).await;
+	settle(|| metrics.render().contains("mail_webhook_failed_total 1\n")).await;
 	quiet().await;
 	assert!(bodies(&default).is_empty() && bodies(&beta).is_empty());
 	assert!(metrics.render().contains("mail_webhook_failed_total 1\n"));

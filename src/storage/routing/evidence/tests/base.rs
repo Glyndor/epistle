@@ -356,3 +356,128 @@ fn start_up_removes_an_envelope_rewrite_copy_without_an_abandoned_record() {
 	assert!(!copy.exists(), "the copy was not removed");
 	assert!(records(dir.path()).is_empty(), "no evidence record");
 }
+
+/// A sink over two local accounts, `ana` and `bea`, with the evidence of
+/// `service`, where every mailbox holds at most `quota` bytes.
+fn two_accounts(dir: &Path, quota: u64) -> (SplitDelivery, Arc<EvidenceService>) {
+	let service = Arc::new(
+		EvidenceService::open(dir, Vec::new(), MessageCrypto::disabled()).expect("evidence"),
+	);
+	service.set_gate(None);
+	let directory = DirectoryHandle::new(crate::smtp::directory::Directory::new(
+		["example.org".to_string()],
+		[
+			("ana@example.org".to_string(), "ana".to_string()),
+			("bea@example.org".to_string(), "bea".to_string()),
+			("notices@example.org".to_string(), "notices".to_string()),
+		],
+	));
+	let split = SplitDelivery::new(dir, directory)
+		.expect("sink")
+		.with_quota(quota)
+		.with_evidence(Arc::clone(&service));
+	(split, service)
+}
+
+#[test]
+fn a_recipient_whose_mailbox_was_full_is_recorded_as_bounced() {
+	use crate::evidence::record::OutcomeKind;
+	let dir = tempfile::tempdir().expect("tempdir");
+	// One stored copy of the message is about 120 bytes: a 200-byte quota
+	// holds ana's first copy and refuses the second one, and bea is empty.
+	let (split, _) = two_accounts(dir.path(), 200);
+	split
+		.deliver(message(&["ana@example.org"]))
+		.expect("first copy");
+	split
+		.submit(
+			message(&["ana@example.org", "bea@example.org"]),
+			uuid::Uuid::now_v7(),
+			"notices",
+			&transactional(),
+		)
+		.expect("routed");
+	assert_eq!(
+		outcomes_of(&records(dir.path())),
+		vec![
+			("ana@example.org".to_string(), OutcomeKind::Bounced),
+			("bea@example.org".to_string(), OutcomeKind::Delivered),
+		]
+	);
+}
+
+#[test]
+fn a_rule_refusal_of_one_recipient_leaves_the_others_recorded_as_delivered() {
+	use crate::evidence::record::{Entry, OutcomeKind};
+	let dir = tempfile::tempdir().expect("tempdir");
+	std::fs::create_dir_all(dir.path().join("accounts").join("bea")).expect("bea");
+	std::fs::write(
+		dir.path().join("accounts").join("bea").join("filter.sieve"),
+		"reject \"no thanks\";",
+	)
+	.expect("filter");
+	let (split, _) = two_accounts(dir.path(), 1 << 30);
+	split
+		.submit(
+			message(&["ana@example.org", "bea@example.org"]),
+			uuid::Uuid::now_v7(),
+			"notices",
+			&transactional(),
+		)
+		.expect("routed");
+	assert_eq!(
+		outcomes_of(&records(dir.path())),
+		vec![
+			("ana@example.org".to_string(), OutcomeKind::Delivered),
+			("bea@example.org".to_string(), OutcomeKind::Bounced),
+		]
+	);
+	let replies: Vec<Option<String>> = records(dir.path())
+		.iter()
+		.filter_map(|record| match &record.entry {
+			Entry::Outcome(outcome) => Some(outcome.reply.clone()),
+			_ => None,
+		})
+		.collect();
+	// Ana's record carries no reply; only bea's names the reason of her rule.
+	assert_eq!(replies, vec![None, Some("no thanks".to_string())]);
+}
+
+#[test]
+fn a_postmaster_route_refused_by_its_rule_is_recorded_under_the_address_sent_to() {
+	use crate::evidence::record::OutcomeKind;
+	let dir = tempfile::tempdir().expect("tempdir");
+	std::fs::create_dir_all(dir.path().join("accounts").join("ana")).expect("ana");
+	std::fs::write(
+		dir.path().join("accounts").join("ana").join("filter.sieve"),
+		"reject \"no thanks\";",
+	)
+	.expect("filter");
+	// aaa.example has no postmaster: the mail reaches ana's, at example.org.
+	let directory = DirectoryHandle::new(crate::smtp::directory::Directory::new(
+		["aaa.example".to_string(), "example.org".to_string()],
+		[
+			("postmaster@example.org".to_string(), "ana".to_string()),
+			("notices@example.org".to_string(), "notices".to_string()),
+		],
+	));
+	let service = Arc::new(
+		EvidenceService::open(dir.path(), Vec::new(), MessageCrypto::disabled()).expect("evidence"),
+	);
+	service.set_gate(None);
+	let split = SplitDelivery::new(dir.path(), directory)
+		.expect("sink")
+		.with_evidence(Arc::clone(&service));
+	split
+		.submit(
+			message(&["postmaster@aaa.example"]),
+			uuid::Uuid::now_v7(),
+			"notices",
+			&transactional(),
+		)
+		.expect("routed");
+	assert_eq!(
+		outcomes_of(&records(dir.path())),
+		vec![("postmaster@aaa.example".to_string(), OutcomeKind::Bounced)]
+	);
+}

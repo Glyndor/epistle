@@ -45,7 +45,7 @@ use super::types::{Email, ListResponse, Name, USER_SCHEMA, User};
 use crate::api::Principal;
 use crate::api::api_keys::Scope;
 use crate::api::authorization::suspension::REMOVING;
-use crate::api::state::{ApiState, ClientIp, MatchedAuth};
+use crate::api::state::{ApiState, ClientIp, DeriveError, MatchedAuth, PASSWORD_BUSY_RETRY_SECS};
 use crate::directory_store::removal::QueuePolicy;
 use crate::directory_store::{DynamicAccount, StoreError, WireRefusal, WireTarget, same_holder};
 
@@ -263,43 +263,40 @@ fn check_password(password: &str) -> Result<(), ScimError> {
 	crate::password::validate(password).map_err(|rejection| ScimError::invalid(rejection.message()))
 }
 
-/// Derive SCRAM-SHA-256 credentials from a plaintext password with a fresh
-/// random salt. `None` when SCRAM is disabled via `[auth] scram = false`,
-/// so a PUT that changes the password for an account that already has a
-/// verifier drops the verifier. Fails closed if the CSPRNG cannot produce
-/// a salt rather than storing a predictable one. The candidate is
-/// NFKC-normalised under the store's password policy first, so a SCRAM
-/// verifier derived here matches the proof a SCRAM-SHA-256 client sends
-/// after its own SASLprep step (RFC 5802 / RFC 7677).
-fn derive_scram(
+/// The argon2id hash and the SCRAM verifier of a plaintext password a SCIM
+/// request sets. The candidate is NFKC-normalised under the store's password
+/// policy first, so both come from the bytes a SCRAM-SHA-256 client computes
+/// after its own SASLprep step (RFC 5802 / RFC 7677). The verifier is `None`
+/// when SCRAM is disabled via `[auth] scram = false`, so a write that changes
+/// the password of an account with a verifier drops the verifier. The
+/// derivations run behind the API's password gate, see [`ApiState::derive_password`].
+async fn derive_credentials(
+	state: &ApiState,
 	password: &str,
-	store: &crate::directory_store::AccountStore,
-) -> Result<Option<crate::smtp::scram::ScramStored>, ScimError> {
-	if !store.scram_enabled() {
-		return Ok(None);
-	}
-	let prepared = store
+) -> Result<(String, Option<crate::smtp::scram::ScramStored>), ScimError> {
+	let prepared = state
+		.store()
 		.password_policy()
 		.prepare(password)
-		.map_err(|rejection| ScimError::invalid(rejection.message()))?;
-	crate::smtp::scram::ScramStored::with_fresh_salt(prepared.as_ref())
-		.map(Some)
-		.ok_or_else(ScimError::internal)
+		.map_err(|rejection| ScimError::invalid(rejection.message()))?
+		.into_owned();
+	let scram = state.store().scram_enabled();
+	state
+		.derive_password(prepared, scram)
+		.await
+		.map_err(ScimError::from)
 }
 
-/// Hash a plaintext password with the global argon2id KDF. The `password`
-/// module has already vetted it; this just hashes the policy-prepared
-/// bytes so the stored PHC matches what `verify_password` will see after
-/// its own prepare step at login-time.
-fn hash_password(
-	password: &str,
-	store: &crate::directory_store::AccountStore,
-) -> Result<String, ScimError> {
-	let prepared = store
-		.password_policy()
-		.prepare(password)
-		.map_err(|rejection| ScimError::invalid(rejection.message()))?;
-	crate::smtp::auth::hash_password(prepared.as_ref()).map_err(|_| ScimError::internal())
+impl From<DeriveError> for ScimError {
+	fn from(error: DeriveError) -> Self {
+		match error {
+			DeriveError::Busy => ScimError::rate_limited(
+				"Too many password changes are waiting. Try again shortly.",
+				PASSWORD_BUSY_RETRY_SECS,
+			),
+			DeriveError::Failed => ScimError::internal(),
+		}
+	}
 }
 
 /// Resolve an account's full delivery list from the SCIM `emails` field.
@@ -450,10 +447,7 @@ pub async fn create_user(
 
 	let (password_hash, scram) = if let Some(plain) = body.password.as_deref() {
 		check_password(plain)?;
-		(
-			hash_password(plain, state.store())?,
-			derive_scram(plain, state.store())?,
-		)
+		derive_credentials(&state, plain).await?
 	} else {
 		// No password supplied: create the account with an inert hash and
 		// no SCRAM credentials. The IdP can PATCH `password` later, or the
@@ -499,6 +493,7 @@ pub async fn create_user(
 	// was born in are on the audit line, exactly as the management route
 	// writes them.
 	let mut changes = Changes::new(&name, principal.key_label(), client_ip.0);
+	changes.created();
 	if body.password.is_some() {
 		changes.password();
 	}

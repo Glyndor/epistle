@@ -20,12 +20,13 @@
 //! same fail-closed gate as the rest of the module.
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 
-use super::caldav_filter::{MAX_QUERY_WORK, MAX_REQUEST_WORK, TooMuchWork};
+use super::caldav_filter::{MAX_QUERY_WORK, MAX_REQUEST_READ_BYTES, MAX_REQUEST_WORK, TooMuchWork};
 use super::path;
 use super::reply::{Added, Reply};
 use super::report_bounds::{
@@ -60,10 +61,14 @@ pub fn is_vcard_path(uri_path: &str) -> bool {
 	uri_path.to_ascii_lowercase().ends_with(".vcf")
 }
 
-/// A strong-ish ETag for a resource, derived from its size and modification
-/// time. Stable across reads, changes on every write — enough for a client to
-/// detect a card has changed. The value is already quoted, ready for the
-/// `ETag` header or a `<D:getetag>` element.
+/// An ETag for a resource, derived from its size, its inode number and its
+/// modification time in nanoseconds. Stable across reads. A write stores a new
+/// file under the name, so it normally gets a new inode and a new tag, even when
+/// it has the size and the modification time of the file it replaces. The inode
+/// number of a removed or replaced file can be given to a later file, and then a
+/// tag can come back when the modification time matches too; `docs/limits.md`
+/// states the limit. The value is already quoted, ready for the `ETag` header or
+/// a `<D:getetag>` element.
 pub fn etag(metadata: &std::fs::Metadata) -> String {
 	let modified = metadata
 		.modified()
@@ -71,7 +76,26 @@ pub fn etag(metadata: &std::fs::Metadata) -> String {
 		.and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
 		.map(|d| d.as_nanos())
 		.unwrap_or(0);
-	format!("\"{:x}-{:x}\"", metadata.len(), modified)
+	format!(
+		"\"{:x}-{:x}-{:x}\"",
+		metadata.len(),
+		inode(metadata),
+		modified
+	)
+}
+
+/// The inode number of `metadata`, or `0` on a platform that does not report one.
+#[cfg(unix)]
+fn inode(metadata: &std::fs::Metadata) -> u64 {
+	use std::os::unix::fs::MetadataExt;
+	metadata.ino()
+}
+
+/// The inode number of `metadata`. A platform that does not report inode numbers
+/// gets `0`, so its tag is the size and the modification time alone.
+#[cfg(not(unix))]
+fn inode(_metadata: &std::fs::Metadata) -> u64 {
+	0
 }
 
 /// Detect a REPORT's type from its body without a full XML parse: scan for the
@@ -109,6 +133,11 @@ pub enum ReportKind {
 /// ignored. Both reports reply `207 Multi-Status` with `address-data` +
 /// `getetag` per card. A body naming neither report is `400`.
 pub async fn report(root: &Path, target: &Path, body: &[u8]) -> Response {
+	report_within(root, target, body, MAX_REQUEST_READ_BYTES).await
+}
+
+/// [`report`] with `read_allowance` bytes for the objects a query reads.
+async fn report_within(root: &Path, target: &Path, body: &[u8], read_allowance: usize) -> Response {
 	let text = String::from_utf8_lossy(body);
 	let Some(kind) = report_kind(&text) else {
 		return StatusCode::BAD_REQUEST.into_response();
@@ -135,11 +164,20 @@ pub async fn report(root: &Path, target: &Path, body: &[u8]) -> Response {
 				return Refusal::BodyTooLarge.response();
 			}
 			let filter = match super::carddav_filter::parse(&text) {
-				Ok(filter) => filter,
+				Ok(filter) => Arc::new(filter),
 				Err(_) => return super::carddav_filter::unsupported_filter_response(),
 			};
 			let request = super::href::resource(root, target).unwrap_or_default();
-			collect_cards_filtered(root, target, &filter, &request, &mut reply, data).await;
+			collect_cards_filtered(
+				root,
+				target,
+				&filter,
+				&request,
+				&mut reply,
+				data,
+				read_allowance,
+			)
+			.await;
 		}
 	}
 	reply.finish("")
@@ -191,10 +229,11 @@ async fn push_card(reply: &mut Reply, href: &str, disk: &Path, data: bool) {
 async fn collect_cards_filtered(
 	root: &Path,
 	collection: &Path,
-	filter: &super::carddav_filter::AddressbookQueryFilter,
+	filter: &Arc<super::carddav_filter::AddressbookQueryFilter>,
 	request: &str,
 	reply: &mut Reply,
 	data: bool,
+	read_allowance: usize,
 ) {
 	let Ok(mut dir) = tokio::fs::read_dir(collection).await else {
 		return;
@@ -202,6 +241,7 @@ async fn collect_cards_filtered(
 	// One budget for the whole request: every card draws from it, so the
 	// per-card bound cannot be multiplied by the size of the address book.
 	let mut request_left = MAX_REQUEST_WORK;
+	let mut read_left = read_allowance;
 	while let Ok(Some(child)) = dir.next_entry().await {
 		let Ok(kind) = child.file_type().await else {
 			continue;
@@ -238,15 +278,30 @@ async fn collect_cards_filtered(
 			reply.too_large(&href);
 			continue;
 		};
-		// Apply the filter. An empty filter (no `prop-filter`
-		// children) is a no-op, so the call is cheap.
-		let text = String::from_utf8_lossy(&bytes);
-		// A card gets the smaller of its own bound and what the request
-		// has left, and pays for what it spends.
-		let mut left = request_left.min(MAX_QUERY_WORK);
-		let granted = left;
-		let verdict = super::carddav_filter::matches(filter, &text, &mut left);
-		request_left -= granted - left;
+		// The bytes read have their own allowance: a card that does not fit
+		// it ends the listing, which says so.
+		if bytes.len() > read_left {
+			reply.truncated(request);
+			return;
+		}
+		read_left -= bytes.len();
+		// Apply the filter, on the blocking pool. An empty filter (no
+		// `prop-filter` children) is a no-op, so the call is cheap. A card
+		// gets the smaller of its own bound and what the request has left,
+		// and pays for what it spends.
+		if request_left == 0 {
+			reply.truncated(request);
+			return;
+		}
+		let granted = request_left.min(MAX_QUERY_WORK);
+		let (verdict, spent, bytes) = super::caldav_filter::search_off_workers(
+			Arc::clone(filter),
+			bytes,
+			granted,
+			super::carddav_filter::matches,
+		)
+		.await;
+		request_left -= spent;
 		match verdict {
 			Ok(true) => {}
 			Ok(false) => continue,

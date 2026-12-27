@@ -80,6 +80,41 @@ fn invalid_labels_rejected() {
 	));
 }
 
+/// A label is at most 64 bytes, and the local part of every address made for
+/// one stays within 64 octets, the slug cut where the suffix needs room.
+#[test]
+fn a_label_is_at_most_64_bytes_and_the_local_part_stays_within_64_octets() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let mut store = store(dir.path());
+	for label in ["a".repeat(65), "a".repeat(100_000)] {
+		assert!(
+			matches!(
+				store.add("alice", &label, "example.org", 1),
+				Err(StoreError::Invalid(_))
+			),
+			"a label of {} bytes is refused",
+			label.len()
+		);
+	}
+	assert!(
+		store.list_for_account("alice").is_empty(),
+		"a refused label writes nothing"
+	);
+	for label in ["b".repeat(64), "c".repeat(55), "d".repeat(56)] {
+		let entry = store
+			.add("alice", &label, "example.org", 1)
+			.expect("a label of at most 64 bytes is kept");
+		let local = entry.address.split('@').next().expect("local");
+		assert!(local.len() <= 64, "{local} is longer than 64 octets");
+		assert_eq!(entry.label, label);
+	}
+	// A slug that fits keeps every character of it.
+	let fits = store
+		.add("alice", &"e".repeat(55), "example.org", 1)
+		.expect("add");
+	assert!(fits.address.starts_with(&format!("{}.", "e".repeat(55))));
+}
+
 #[test]
 fn list_filters_by_account_and_sorts() {
 	let dir = tempfile::tempdir().expect("tempdir");
@@ -304,4 +339,19 @@ fn a_limit_of_zero_refuses_every_address() {
 	let result = store.add("alice", "A", "example.org", 1);
 	assert!(matches!(result, Err(StoreError::LimitReached { max: 0 })));
 	assert_eq!(store.entries().count(), 0);
+}
+
+/// A slug cut on the dash between two words loses the dash: the local part is
+/// the run of letters, a dot and the suffix, with no dash before the dot.
+#[test]
+fn a_slug_cut_on_a_dash_has_no_dash_before_the_dot() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let mut store = store(dir.path());
+	let label = format!("{} b", "a".repeat(54));
+	let entry = store.add("alice", &label, "example.org", 1).expect("add");
+	let local = entry.address.split('@').next().expect("local");
+	let (slug, suffix) = local.split_once('.').expect("a dot before the suffix");
+	assert_eq!(slug, "a".repeat(54), "{local}");
+	assert_eq!(suffix.len(), 8, "{local}");
+	assert!(!local.contains('-'), "{local}");
 }

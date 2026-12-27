@@ -31,6 +31,7 @@ pub use audit::{
 pub use authorization::{Credential, Principal};
 pub use events::EventLimits;
 pub use jmap::reclaim_blobs;
+pub(crate) use jmap::upkeep_remote_blobs;
 pub use state::{ApiState, ClientIp, HealthGate};
 pub use surface::{Surface, Surfaces};
 pub use tenant_limits::TenantLimits;
