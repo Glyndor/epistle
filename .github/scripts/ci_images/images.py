@@ -2,11 +2,11 @@
 """The container images of the workflows and of the package builders, compared with the Dockerfile Dependabot watches.
 
     images.py check   exit 1 and say which reference disagrees
-    images.py sync    copy the digests of `.github/ci-images/Dockerfile` into the files that name them
+    images.py sync    copy the digests of `ci/images/Dockerfile` into the files that name them
 
 Dependabot reads the `FROM` lines of a Dockerfile and not the `image:` or `container:` of a
 workflow, so the digests of the images the workflows run drifted unseen. They are kept in
-`.github/ci-images/Dockerfile`, and a reference in a workflow, or in the file of the images the
+`ci/images/Dockerfile`, and a reference in a workflow, or in the file of the images the
 package builders run, is the same image by name and the same digest. The tag of a reference may
 be missing in a workflow (a digest alone is a reference); the name and the digest are what is
 compared. A line that is a comment names no image that runs.
@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-DOCKERFILE = ROOT / ".github/ci-images/Dockerfile"
+DOCKERFILE = ROOT / "ci/images/Dockerfile"
 # The files besides the workflows that name an image something runs.
 OTHERS = (".github/scripts/distro_packages/images.env",)
 REFERENCE = re.compile(r"(?P<name>[A-Za-z0-9][A-Za-z0-9._/-]*)(?P<tag>:[A-Za-z0-9._-]+)?@sha256:(?P<digest>[0-9a-f]{64})")

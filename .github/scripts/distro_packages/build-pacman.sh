@@ -17,6 +17,7 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
+repo="$(cd "$here/../../.." && pwd)"
 stage="${1:?stage dir}"
 out="${2:?output dir}"
 version="${3:?version}"
@@ -41,7 +42,7 @@ out="$(cd "$out" && pwd)"
 # shellcheck disable=SC1091 # a sibling file, not followed by the lint
 . "$here/images.env"
 
-tag="localhost/epistle-makepkg:$(cat "$here/images.env" "$here/pacman/Containerfile" | sha256sum | cut -c1-16)"
+tag="localhost/epistle-makepkg:$(cat "$here/images.env" "$repo/ci/images/pacman/Containerfile" | sha256sum | cut -c1-16)"
 if ! "$engine" image inspect "$tag" >/dev/null 2>&1; then
 	# The day of the image, from its version label (YYYYMMDD.revision.build), as the
 	# Arch Linux Archive names it. Asked by digest: the engine keeps no tag for it.
@@ -53,7 +54,7 @@ if ! "$engine" image inspect "$tag" >/dev/null 2>&1; then
 	snapshot="${BASH_REMATCH[1]}/${BASH_REMATCH[2]}/${BASH_REMATCH[3]}"
 
 	"$engine" build --quiet --tag "$tag" --build-arg "BASE=$PACMAN_BUILD_BASE" \
-		--build-arg "SNAPSHOT=$snapshot" --file "$here/pacman/Containerfile" "$here/pacman" >/dev/null
+		--build-arg "SNAPSHOT=$snapshot" --file "$repo/ci/images/pacman/Containerfile" "$here/pacman" >/dev/null
 fi
 
 name="epistle-${version}-1-x86_64.pkg.tar.zst"

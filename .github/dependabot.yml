@@ -27,9 +27,11 @@ updates:
         patterns: ["*"]
         update-types: ["minor", "patch"]
 
-  # The images the workflows run (.github/ci-images/Dockerfile) are in this entry too: Dependabot
+  # The images the workflows run (ci/images/Dockerfile) are in this entry too: Dependabot
   # does not read the `image:` of a workflow, so their digests are lines of a Dockerfile that a
-  # test keeps equal to the workflows, and `ci_images/images.py sync` copies them over.
+  # test keeps equal to the workflows, and `ci_images/images.py sync` copies them over. The
+  # files of this entry live outside `.github/` on purpose: the pull requests of the docker entry
+  # for files under `.github/` are refused by GitHub (400 "invalid or unauthorized changes").
   # The images the generated stack runs (deploy/images/Dockerfile, which the
   # binary reads at build time), the container image's base (Containerfile) and
   # the OpenLDAP image the directory tests run against, whose digest nothing
@@ -51,9 +53,9 @@ updates:
       - "/"
       - "/deploy/images"
       - "/tests/fixtures/ldap"
-      - "/.github/ci-images"
-      - "/.github/scripts/distro_packages/rpm"
-      - "/.github/scripts/distro_packages/pacman"
+      - "/ci/images"
+      - "/ci/images/rpm"
+      - "/ci/images/pacman"
     schedule:
       interval: "weekly"
       day: "monday"
@@ -78,8 +80,13 @@ updates:
       # first group that fits it.
       images-digests:
         patterns: ["*"]
+    # The AlmaLinux image is 9 on purpose: the rpm of RHEL 9 is built on 9, so a major bump is not wanted.
     ignore:
       - dependency-name: "*postgres*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "library/almalinux"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "almalinux"
         update-types: ["version-update:semver-major"]
 
   # The crate itself and the fuzz targets, which are their own crate outside the
