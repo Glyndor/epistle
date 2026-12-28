@@ -123,6 +123,7 @@ impl Fixture {
 			.add_app_password(
 				ACCOUNT,
 				AppPassword {
+					number: 0,
 					label: APP_LABEL.into(),
 					hash: app_hash,
 					expires_at: None,
@@ -261,6 +262,103 @@ pub async fn imap_noop(stream: &mut TlsStream) {
 	wire::expect(stream, "N OK NOOP completed\r\n").await;
 }
 
+/// The line that ends an IMAP session whose account was withdrawn.
+pub const IMAP_WITHDRAWN: &str = "* BYE account no longer available\r\n";
+/// The line that ends a POP3 session whose account was withdrawn.
+pub const POP3_WITHDRAWN: &str = "-ERR account no longer available\r\n";
+/// The line that ends a submission session whose account was withdrawn.
+pub const SMTP_WITHDRAWN: &str = "421 4.7.0 account no longer available\r\n";
+
+#[derive(Clone, Copy)]
+pub enum Front {
+	Imap,
+	Pop3,
+	Submission,
+	Api,
+}
+
+impl Front {
+	pub fn name(self) -> &'static str {
+		match self {
+			Front::Imap => "IMAP",
+			Front::Pop3 => "POP3",
+			Front::Submission => "submission",
+			Front::Api => "API",
+		}
+	}
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Answer {
+	Admitted,
+	Refused,
+	Withdrawn,
+	Broken,
+}
+
+pub fn login_answer(front: Front, reply: &str) -> Answer {
+	let (ok, refused, withdrawn) = match front {
+		Front::Imap => (
+			reply == IMAP_OK,
+			reply == IMAP_REFUSED,
+			reply == IMAP_WITHDRAWN,
+		),
+		Front::Pop3 => (
+			reply.starts_with("+OK"),
+			reply == POP3_REFUSED,
+			reply == POP3_WITHDRAWN,
+		),
+		Front::Submission => (
+			reply == SMTP_OK,
+			reply == SMTP_REFUSED,
+			reply == SMTP_WITHDRAWN,
+		),
+		Front::Api => return Answer::Broken,
+	};
+	match (ok, refused, withdrawn) {
+		(true, _, _) => Answer::Admitted,
+		(_, true, _) => Answer::Refused,
+		(_, _, true) => Answer::Withdrawn,
+		_ => Answer::Broken,
+	}
+}
+
+pub fn api_answer(status: StatusCode, body: &[u8]) -> Answer {
+	if api_admitted(status, body) {
+		Answer::Admitted
+	} else if status != StatusCode::OK {
+		Answer::Refused
+	} else {
+		Answer::Broken
+	}
+}
+
+/// Send `command` on a session that signed in. The answer is `ok`, which keeps
+/// the session open, or `withdrawn` followed by the close. The withdrawn answer
+/// is only right when a change that withdraws this access has begun, which the
+/// caller judges. Returns true when the session was ended by the withdrawal.
+pub async fn answer_after_sign_in(
+	stream: &mut TlsStream,
+	command: &[u8],
+	ok: &str,
+	withdrawn: &str,
+) -> bool {
+	wire::send(stream, command).await;
+	let reply = wire::line(stream)
+		.await
+		.expect("reply after sign-in")
+		.expect("connection open");
+	if reply == ok {
+		return false;
+	}
+	assert_eq!(
+		reply, withdrawn,
+		"a signed-in session answered neither its reply nor the withdrawal"
+	);
+	wire::closed(stream).await;
+	true
+}
+
 /// A POP3 connection on implicit TLS, past its greeting, not yet logged in.
 pub async fn pop3_connect(addr: SocketAddr, connector: &TlsConnector) -> TlsStream {
 	let mut stream = upgrade(connector, tcp(addr).await).await;
@@ -277,12 +375,6 @@ pub async fn pop3_login(stream: &mut TlsStream, password: &str) -> String {
 		.await
 		.expect("PASS reply")
 		.expect("PASS open")
-}
-
-/// Prove that a logged-in POP3 session ends with its QUIT.
-pub async fn pop3_quit(stream: &mut TlsStream) {
-	wire::send(stream, b"QUIT\r\n").await;
-	wire::expect(stream, "+OK bye\r\n").await;
 }
 
 /// The reply to AUTH PLAIN on a submission connection after STARTTLS.

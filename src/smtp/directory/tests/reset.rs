@@ -37,6 +37,7 @@ fn a_reset_account_is_admitted_by_no_proof_whatever_the_case_of_its_name() {
 /// password.
 fn with_an_app_password(secret: &str) -> Directory {
 	let entry = AppPassword {
+		number: 0,
 		label: "phone".to_string(),
 		hash: crate::smtp::auth::tests::base::hash(secret),
 		expires_at: None,

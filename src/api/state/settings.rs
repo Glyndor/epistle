@@ -223,6 +223,21 @@ impl ApiState {
 			.authenticate_with_ip(login, password, ip, protocol)
 	}
 
+	/// Set how often an idle WebSocket asks whether its credential still holds.
+	/// Production keeps the default; tests shorten it. Applies to this clone only.
+	pub fn with_credential_tick(mut self, tick: std::time::Duration) -> Self {
+		self.credential_tick = tick;
+		self
+	}
+
+	/// Set how often a JMAP event source looks for changes and checks its
+	/// credential. Production keeps the default; tests shorten it.
+	#[cfg(test)]
+	pub(crate) fn with_event_poll(mut self, poll: std::time::Duration) -> Self {
+		self.event_poll = poll;
+		self
+	}
+
 	/// Set the account names allowed to administer the panel and the accounts
 	/// only an unrestricted key may change. Each entry is kept twice: as written
 	/// (trimmed) and folded with the directory's own rule

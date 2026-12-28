@@ -202,7 +202,7 @@ fn mailbox_id_survives_a_rename_and_changes_after_a_delete() {
 	crate::imap::mailbox::rename(data.path(), "alice", "box", "moved").unwrap();
 	assert_eq!(mailbox_id(data.path(), "alice", "moved").unwrap(), before);
 
-	crate::imap::mailbox::delete(data.path(), "alice", "moved").unwrap();
+	crate::imap::mailbox::delete(data.path(), "alice", "moved", 0).unwrap();
 	crate::imap::mailbox::create(data.path(), "alice", "moved").unwrap();
 	assert_ne!(mailbox_id(data.path(), "alice", "moved").unwrap(), before);
 }

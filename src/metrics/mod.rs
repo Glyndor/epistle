@@ -149,6 +149,7 @@ pub struct Metrics {
 	llm_consulted: AtomicU64,
 	llm_quarantined: AtomicU64,
 	llm_failed: AtomicU64,
+	url_scan_incomplete: AtomicU64,
 	subjectpass_passed: AtomicU64,
 	subjectpass_challenged: AtomicU64,
 	warmup_held: AtomicU64,
@@ -417,6 +418,12 @@ impl Metrics {
 	/// parse or shape failure). Fail-open: the message is still accepted.
 	pub fn llm_failed(&self) {
 		self.llm_failed.fetch_add(1, Ordering::Relaxed);
+	}
+
+	/// Count a message whose URLs the DNSBL screen read only in part: a limit
+	/// was reached. The hosts read so far were still checked.
+	pub fn url_scan_incomplete(&self) {
+		self.url_scan_incomplete.fetch_add(1, Ordering::Relaxed);
 	}
 
 	/// Count an unauthenticated message accepted because its subject carried

@@ -28,6 +28,7 @@ fn code(account: &str, client: Option<(bool, u64)>, expires_at: u64) -> super::A
 		scopes: crate::api::oauth::scopes::Scopes::requested(None).unwrap(),
 		account: account.to_string(),
 		account_id: None,
+		credential_mark: None,
 		code_challenge: CHALLENGE.to_string(),
 		expires_at,
 		redirect_uri: None,

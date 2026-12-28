@@ -13,7 +13,9 @@ impl Backend for Inbox {
 	fn fetch(&self, _: &str, _: &str) -> Option<Vec<u8>> {
 		Some(self.0.clone())
 	}
-	fn remove(&self, _: &str, _: &[String]) {}
+	fn remove(&self, _: &str, _: &[String]) -> std::io::Result<()> {
+		Ok(())
+	}
 }
 
 #[test]

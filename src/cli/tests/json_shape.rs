@@ -173,6 +173,7 @@ fn app_password_list_json() {
 		.add(
 			"bob",
 			AppPassword {
+				number: 0,
 				label: "phone".to_string(),
 				hash: crate::smtp::auth::tests::base::hash(
 					crate::test_support::fixtures::password(),

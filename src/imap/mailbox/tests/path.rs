@@ -88,7 +88,7 @@ fn delete_and_rename_with_bad_account_leave_the_victim_alone() {
 	// A folder that `../victim` would reach from `<data>/accounts/`.
 	let victim = data.join("victim/folders/Work/new");
 	std::fs::create_dir_all(&victim).expect("victim");
-	assert!(delete(&data, "../victim", "Work").is_err());
+	assert!(delete(&data, "../victim", "Work", 0).is_err());
 	assert!(
 		victim.is_dir(),
 		"delete must not remove another account's folder"
@@ -156,7 +156,7 @@ fn legitimate_names_keep_their_layout() {
 	create(&data, "alice", "Archive.2024").expect("create");
 	rename(&data, "alice", "Archive.2024", "Old-2024").expect("rename");
 	assert_eq!(list(&data, "alice"), vec!["INBOX", "Old-2024"]);
-	delete(&data, "alice", "Old-2024").expect("delete");
+	delete(&data, "alice", "Old-2024", 0).expect("delete");
 	assert_eq!(list(&data, "alice"), vec!["INBOX"]);
 }
 

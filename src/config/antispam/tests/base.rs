@@ -9,6 +9,7 @@ fn sample() -> Llm {
 		uncertain_high: 0.65,
 		timeout_secs: 10,
 		max_body_bytes: 16384,
+		allow_private_endpoint: false,
 	}
 }
 

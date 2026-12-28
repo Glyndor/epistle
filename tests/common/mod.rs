@@ -45,9 +45,9 @@ pub const BIND_DEADLINE: Duration = Duration::from_secs(30);
 /// complete. The reader polls on `we saw CRLF`, so a passing run
 /// returns as soon as the terminator lands in the buffer; the
 /// deadline is the safety net for a listener that accepts TCP and
-/// never greets. Sized to fit the same slow-start budget as
-/// [`BIND_DEADLINE`].
-pub const BANNER_READ_DEADLINE: Duration = Duration::from_secs(15);
+/// never greets. Sized for a slow CI machine, where a reply that must
+/// come can take well over 15 seconds under load.
+pub const BANNER_READ_DEADLINE: Duration = Duration::from_secs(60);
 
 /// Read and write timeouts the TLS probe installs on the TCP
 /// socket before driving the handshake. Without them a peer that

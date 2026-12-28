@@ -183,7 +183,7 @@ fn restore_falls_back_to_inbox_when_original_mailbox_was_deleted() {
 	snapshot.store_flags(1, vec![Flag::Deleted]).expect("flag");
 	snapshot.expunge().expect("expunge");
 	// Drop the mailbox itself so the original is gone.
-	mailbox::delete(dir.path(), "alice", "Sent").expect("delete Sent");
+	mailbox::delete(dir.path(), "alice", "Sent", 0).expect("delete Sent");
 
 	let restored_to =
 		archive::restore(dir.path(), "alice", id, &MessageCrypto::disabled()).expect("restore");
@@ -193,6 +193,9 @@ fn restore_falls_back_to_inbox_when_original_mailbox_was_deleted() {
 	);
 }
 
+mod removal;
+mod removal_ids;
+mod removal_scan;
 mod rooted;
 mod session;
 mod sweep;

@@ -30,6 +30,7 @@ fn second_app_secret() -> &'static str {
 
 fn app(label: &str, secret: &str) -> AppPassword {
 	AppPassword {
+		number: 0,
 		label: label.to_string(),
 		hash: crate::smtp::auth::tests::base::hash(secret),
 		expires_at: None,

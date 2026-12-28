@@ -20,6 +20,10 @@ impl Server {
 	}
 }
 
+/// How often a session waiting for its next command asks again whether its
+/// account is still the one that signed in.
+pub(super) const CREDENTIAL_TICK: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// End a session whose account was withdrawn: the session goes first, so what
 /// it held, a message body in flight included, is dropped even if the client
 /// never reads the 421.

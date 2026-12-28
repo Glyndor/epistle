@@ -191,6 +191,7 @@ pub(in crate::cli) fn create(
 		}
 	}
 	let app = AppPassword {
+		number: 0,
 		label: label.to_string(),
 		hash,
 		expires_at,

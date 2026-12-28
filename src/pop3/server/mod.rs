@@ -26,6 +26,10 @@ use super::session::{Backend, Response, Session};
 const READ_BUFFER: usize = 4096;
 /// Idle timeout per RFC 1939's recommended minimum (10 minutes).
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(600);
+
+/// How often a session waiting for its next line asks again whether its
+/// account is still the one that signed in.
+const CREDENTIAL_TICK: Duration = Duration::from_secs(30);
 /// Consecutive `-ERR` responses before the connection is dropped (abuse guard).
 pub(crate) const MAX_ERROR_STREAK: u32 = 20;
 /// Consecutive `[SYS/PERM]` replies (a message that cannot be read) before
@@ -52,6 +56,9 @@ pub struct Server {
 	max_per_ip: usize,
 	crypto: crate::storage::MessageCrypto,
 	preauth_timeout: Duration,
+	/// How often a waiting session asks whether its account still holds the
+	/// credentials it signed in with.
+	credential_tick: Duration,
 	/// Shared per-account counter applied after authentication. `None`
 	/// keeps the historical behaviour (no per-account cap).
 	per_account_counter: Option<Arc<crate::net::per_account_conn::PerAccountCounter>>,
@@ -71,6 +78,7 @@ impl Server {
 			max_per_ip: crate::net::conn_limit::DEFAULT_MAILBOX_CONNECTIONS_PER_IP,
 			crypto: crate::storage::MessageCrypto::disabled(),
 			preauth_timeout: DEFAULT_PREAUTH_TIMEOUT,
+			credential_tick: CREDENTIAL_TICK,
 			per_account_counter: None,
 			retention_days: 0,
 		}
@@ -107,6 +115,13 @@ impl Server {
 		if max > 0 {
 			self.max_per_ip = max;
 		}
+		self
+	}
+
+	/// Set how often a waiting session asks whether its account still holds
+	/// the credentials it signed in with (30 seconds by default).
+	pub fn with_credential_tick(mut self, tick: Duration) -> Self {
+		self.credential_tick = tick;
 		self
 	}
 
@@ -180,6 +195,7 @@ impl Server {
 			Some(peer_ip),
 			clock,
 			self.per_account_counter.clone(),
+			self.credential_tick,
 		)
 		.await
 	}
@@ -193,6 +209,7 @@ async fn run<S, B: Backend>(
 	peer_ip: Option<std::net::IpAddr>,
 	mut clock: SessionClock,
 	per_account_counter: Option<Arc<crate::net::per_account_conn::PerAccountCounter>>,
+	credential_tick: Duration,
 ) -> std::io::Result<()>
 where
 	S: AsyncRead + AsyncWrite + Unpin,
@@ -218,9 +235,25 @@ where
 			}
 			Ok(None) => {
 				let deadline = clock.line(session.is_authenticated());
-				let read = match tokio::time::timeout_at(deadline, stream.read(&mut buffer)).await {
+				let tick = (tokio::time::Instant::now() + credential_tick).min(deadline);
+				let read = match tokio::time::timeout_at(tick, stream.read(&mut buffer)).await {
 					Ok(Ok(n)) => n,
 					Ok(Err(error)) => return Err(error),
+					Err(_) if tokio::time::Instant::now() < deadline => {
+						if session.account_withdrawn() {
+							let reply =
+								Response::Closing("account no longer available".to_string());
+							response_writer::write_response(
+								&mut stream,
+								&reply.encode(),
+								&clock,
+								session.is_authenticated(),
+							)
+							.await?;
+							return Ok(());
+						}
+						continue;
+					}
 					Err(_) => return Ok(()),
 				};
 				if read == 0 {

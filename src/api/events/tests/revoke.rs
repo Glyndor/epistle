@@ -9,7 +9,7 @@ use crate::api::ApiKeyStore;
 use crate::api::EventLimits;
 
 /// Rewrite the key file the way the CLI does and make the server read it.
-fn reload(
+pub(super) fn reload(
 	state: &crate::api::ApiState,
 	dir: &std::path::Path,
 	edit: impl FnOnce(&mut ApiKeyStore),

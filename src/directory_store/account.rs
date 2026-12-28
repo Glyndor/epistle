@@ -6,6 +6,11 @@ use super::StoreError;
 use crate::config::Protocol;
 use crate::password::Policy;
 
+/// Whether a credential generation is the absent one, which is not written.
+fn is_zero(generation: &u64) -> bool {
+	*generation == 0
+}
+
 /// A dynamic account as persisted in `accounts.toml`. `Default` is an
 /// empty record for test fixtures and API constructors to fill with
 /// `..DynamicAccount::default()`; it is not a valid account on its own
@@ -39,6 +44,13 @@ pub struct DynamicAccount {
 	/// Base32 TOTP secret for two-factor auth (RFC 6238). Absent disables 2FA.
 	#[serde(default)]
 	pub totp_secret: Option<String>,
+	/// Counts the credential changes of the account: a password change or
+	/// reset, a second-factor change and an explicit sign-out each move it.
+	/// A session keeps the number it signed in with and ends when the number
+	/// moves. Absent means 0; 0 is not written, so a file without any change
+	/// reads the same to a release that does not know the field.
+	#[serde(default, skip_serializing_if = "is_zero")]
+	pub credential_generation: u64,
 	/// Account is administratively disabled (kept on disk; never
 	/// authenticates). Set by SCIM `active: false` and other paths that need
 	/// to suspend an account without removing its mailbox.
@@ -157,6 +169,7 @@ impl DynamicAccount {
 			password_hash,
 			scram,
 			totp_secret: None,
+			credential_generation: 0,
 			disabled: false,
 			quota_bytes: None,
 			allowed_protocols: None,

@@ -250,7 +250,7 @@ COMPRESS=DEFLATE",
 		{
 			return self.auth_failure(tag);
 		}
-		self.auth_success(tag, account, "AUTHENTICATE completed")
+		self.auth_success(tag, account, None, "AUTHENTICATE completed")
 	}
 
 	fn auth_plain(&mut self, tag: &str, encoded: &str) -> Output {
@@ -277,8 +277,8 @@ COMPRESS=DEFLATE",
 	/// is neither a wrong credential nor counted as one.
 	fn password_verdict(&mut self, tag: &str, verdict: Verdict) -> Output {
 		match verdict {
-			Verdict::Admitted { account, .. } => {
-				self.auth_success(tag, account, "AUTHENTICATE completed")
+			Verdict::Admitted { account, label } => {
+				self.auth_success(tag, account, label, "AUTHENTICATE completed")
 			}
 			Verdict::Refused => self.auth_failure(tag),
 			Verdict::Busy => {

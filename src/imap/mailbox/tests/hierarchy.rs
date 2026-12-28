@@ -73,11 +73,11 @@ fn create_under_the_inbox_is_a_folder() {
 fn delete_refuses_a_mailbox_with_children() {
 	let dir = tempfile::tempdir().expect("tempdir");
 	create(dir.path(), "alice", "a/b").expect("create");
-	let error = delete(dir.path(), "alice", "a").expect_err("has children");
+	let error = delete(dir.path(), "alice", "a", 0).expect_err("has children");
 	assert!(error.to_string().starts_with("[HASCHILDREN]"), "{error}");
 	assert_eq!(list(dir.path(), "alice"), ["INBOX", "a", "a/b"]);
-	delete(dir.path(), "alice", "a/b").expect("delete the leaf");
-	delete(dir.path(), "alice", "a").expect("delete the parent");
+	delete(dir.path(), "alice", "a/b", 0).expect("delete the leaf");
+	delete(dir.path(), "alice", "a", 0).expect("delete the parent");
 	assert_eq!(list(dir.path(), "alice"), ["INBOX"]);
 }
 
@@ -87,7 +87,7 @@ fn delete_does_not_count_a_sibling_with_a_common_prefix_as_a_child() {
 	create(dir.path(), "alice", "a").expect("create");
 	create(dir.path(), "alice", "ab").expect("create");
 	create(dir.path(), "alice", "a b/c").expect("create");
-	delete(dir.path(), "alice", "a").expect("no child");
+	delete(dir.path(), "alice", "a", 0).expect("no child");
 }
 
 #[test]
@@ -142,7 +142,7 @@ fn rename_refuses_when_any_moved_name_is_taken() {
 	let dir = tempfile::tempdir().expect("tempdir");
 	create(dir.path(), "alice", "a/b").expect("create");
 	create(dir.path(), "alice", "x/b").expect("create");
-	delete(dir.path(), "alice", "x/b").expect("delete");
+	delete(dir.path(), "alice", "x/b", 0).expect("delete");
 	create(dir.path(), "alice", "z/b").expect("create");
 	// `a` -> `z` would move `a/b` onto the existing `z/b`.
 	assert!(rename(dir.path(), "alice", "a", "z").is_err());

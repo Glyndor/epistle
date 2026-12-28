@@ -24,10 +24,10 @@ impl Server {
 	where
 		S: AsyncWrite + Unpin + ?Sized,
 	{
-		let Some((account, signed_in_as)) = session.signed_in_identity() else {
+		let Some((account, signed_in)) = session.signed_in_identity() else {
 			return false;
 		};
-		if self.directory.session_is_current(account, signed_in_as) {
+		if self.directory.session_is_current(account, signed_in) {
 			return false;
 		}
 		tracing::info!("closing an IMAP session whose account was withdrawn");

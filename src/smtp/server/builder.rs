@@ -66,6 +66,7 @@ impl Server {
 			data_rate: super::DataRate::default(),
 			junk_command_limit: crate::smtp::session::DEFAULT_JUNK_COMMAND_LIMIT,
 			max_session_time: std::time::Duration::from_secs(super::DEFAULT_MAX_SESSION_TIME_SECS),
+			credential_tick: super::run_withdrawn::CREDENTIAL_TICK,
 			auth_protocol: crate::config::Protocol::Submission,
 			scram_enabled: true,
 			submission_listener: false,
@@ -313,6 +314,14 @@ impl Server {
 	/// received). Zero turns the limit off.
 	pub fn with_max_session_time(mut self, limit: std::time::Duration) -> Self {
 		self.max_session_time = limit;
+		self
+	}
+
+	/// How often a session waiting for its next command asks whether its
+	/// account still holds the credentials it signed in with (30 seconds by
+	/// default).
+	pub fn with_credential_tick(mut self, tick: std::time::Duration) -> Self {
+		self.credential_tick = tick;
 		self
 	}
 

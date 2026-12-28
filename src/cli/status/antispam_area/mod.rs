@@ -80,6 +80,13 @@ pub(super) async fn check(ctx: &Ctx) -> AreaReport {
 			"no [database]; greylist triplets are in-memory and lost on restart",
 		));
 	}
+	if let Some(notice) = config
+		.antispam_llm
+		.as_ref()
+		.and_then(|llm| llm.endpoint_notice())
+	{
+		items.push(Item::new("llm_endpoint", Level::Warn, notice));
+	}
 	if clamd_on {
 		items.push(Item::new(
 			"clamd",

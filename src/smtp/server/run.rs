@@ -47,6 +47,11 @@ impl Server {
 		let mut body_window: Option<RateWindow> = None;
 		// The lifetime of the session, checked at every command boundary.
 		let mut clock = SessionClock::start(self.max_session_time);
+		// When the client last sent bytes. A wait for the next command ends
+		// after `COMMAND_TIMEOUT` of quiet and is looked at every
+		// the credential tick in between, so a withdrawn account ends within a
+		// minute.
+		let mut quiet_since = tokio::time::Instant::now();
 
 		loop {
 			let line = match decoder.next_line() {
@@ -60,8 +65,13 @@ impl Server {
 					let window = body_window.as_ref().unwrap_or(&off);
 					let reading = window.guard(stream.read(&mut buffer));
 					let reading = clock.guard(body_window.is_none(), reading);
-					let read = match crate::shutdown::or_drain(drain, COMMAND_TIMEOUT, reading)
-						.await
+					let quiet = COMMAND_TIMEOUT.saturating_sub(quiet_since.elapsed());
+					let read = match crate::shutdown::or_drain(
+						drain,
+						self.credential_tick.min(quiet),
+						reading,
+					)
+					.await
 					{
 						None => {
 							send(&mut stream, &Reply::single(421, "4.3.2 shutting down")).await?;
@@ -74,10 +84,17 @@ impl Server {
 						}
 						Some(Ok(None)) => return end_session(&mut stream, session).await,
 						Some(Err(_)) => {
+							if quiet_since.elapsed() < COMMAND_TIMEOUT {
+								if self.account_withdrawn(&session) {
+									return end_withdrawn(&mut stream, session).await;
+								}
+								continue;
+							}
 							tracing::debug!("SMTP command timeout, closing connection");
 							return Ok(());
 						}
 					};
+					quiet_since = tokio::time::Instant::now();
 					if read == 0 {
 						return Ok(());
 					}

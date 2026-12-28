@@ -189,3 +189,73 @@ async fn authenticated_mail_is_not_screened() {
 		"authenticated mail must not be URIBL-rejected: {output}"
 	);
 }
+
+/// The same listed link carried in each way a message can carry it. Every one
+/// of them is refused: the encoding and the position of a part change nothing.
+fn listed_link_messages() -> Vec<(&'static str, Vec<u8>)> {
+	let attachment_line = "A".repeat(76);
+	let mut big_attachment = String::new();
+	while big_attachment.len() < 300 * 1024 {
+		big_attachment.push_str(&attachment_line);
+		big_attachment.push_str("\r\n");
+	}
+	let after_attachment = format!(
+		"Subject: hi\r\nContent-Type: multipart/mixed; boundary=\"b\"\r\n\r\n\
+--b\r\nContent-Type: application/octet-stream\r\nContent-Transfer-Encoding: base64\r\n\r\n\
+{big_attachment}--b\r\nContent-Type: text/plain\r\n\r\nvisit http://spam.example/offer\r\n--b--\r\n"
+	);
+	vec![
+		(
+			"7bit html",
+			b"Subject: hi\r\nContent-Type: text/html\r\n\r\n<a href=\"http://spam.example/offer\">offer</a>\r\n".to_vec(),
+		),
+		(
+			"quoted-printable html",
+			b"Subject: hi\r\nContent-Type: text/html\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n<a href=3D\"http://spam.ex=\r\nample/offer\">offer</a>\r\n".to_vec(),
+		),
+		(
+			"base64 plain text",
+			b"Subject: hi\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n\r\ndmlzaXQgaHR0cDovL3NwYW0uZXhhbXBsZS9vZmZlciBmb3IgZGV0YWlscw0K\r\n".to_vec(),
+		),
+		(
+			"base64 html",
+			b"Subject: hi\r\nContent-Type: text/html\r\nContent-Transfer-Encoding: base64\r\n\r\nPGEgaHJlZj0iaHR0cDovL3NwYW0uZXhhbXBsZS9vZmZlciI+b2ZmZXI8L2E+DQo=\r\n".to_vec(),
+		),
+		(
+			"attached message",
+			b"Subject: hi\r\nContent-Type: multipart/mixed; boundary=\"b\"\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nhello\r\n--b\r\nContent-Type: message/rfc822\r\n\r\nSubject: inner\r\nContent-Type: text/plain\r\n\r\nvisit http://spam.example/offer\r\n--b--\r\n".to_vec(),
+		),
+		("after a large attachment", after_attachment.into_bytes()),
+	]
+}
+
+/// The SMTP script that sends `message` as the DATA of one message.
+fn data_script(message: &[u8]) -> Vec<u8> {
+	let mut script =
+		b"EHLO c.example.org\r\nMAIL FROM:<eve@sender.example>\r\nRCPT TO:<bob@example.org>\r\nDATA\r\n"
+			.to_vec();
+	script.extend_from_slice(message);
+	script.extend_from_slice(b"\r\n.\r\nQUIT\r\n");
+	script
+}
+
+#[tokio::test]
+async fn a_listed_link_is_refused_in_every_encoding_and_position() {
+	for (case, message) in listed_link_messages() {
+		let server = Server::new("mail.example.org", Arc::new(MemorySink::new()))
+			.with_directory(directory())
+			.with_spf(Arc::new(UrlListingDns))
+			.with_dnsbl(
+				crate::dnsbl::Dnsbl::default().with_url_zones(["urlbl.example".to_string()]),
+			);
+		let (output, sink) = run_script(server, None, &data_script(&message)).await;
+		assert!(
+			output.contains("554") && output.contains("body links"),
+			"{case}: the listed link was not refused: {output}"
+		);
+		assert!(
+			sink.messages().is_empty(),
+			"{case}: a listed URL host must not deliver"
+		);
+	}
+}

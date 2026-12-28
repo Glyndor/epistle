@@ -16,6 +16,7 @@ fn store_with_app(dir: &Path, hash: String) -> std::sync::Arc<AccountStore> {
 		.add_app_password(
 			"alice",
 			AppPassword {
+				number: 0,
 				label: "phone".to_string(),
 				hash,
 				expires_at: None,

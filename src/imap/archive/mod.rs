@@ -25,6 +25,9 @@ use crate::util::fs_walk::rooted_write;
 use crate::util::path_component::{AccountName, AccountRoot, FixedDir, MessageExt, message_file};
 use crate::util::path_containment::contained;
 
+mod removal;
+pub use removal::{remove_folder, remove_message};
+
 /// The on-disk archive directory for an account: `<account_root>/.archive/`.
 ///
 /// Every mailbox of one account shares the same archive so a deleted-message

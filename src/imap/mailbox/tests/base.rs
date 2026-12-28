@@ -286,16 +286,16 @@ fn create_list_rename_delete_roundtrip() {
 	assert!(!exists(dir.path(), "alice", "Sent"));
 	assert!(exists(dir.path(), "alice", "Outbox"));
 
-	delete(dir.path(), "alice", "Outbox").expect("delete");
+	delete(dir.path(), "alice", "Outbox", 0).expect("delete");
 	assert!(!exists(dir.path(), "alice", "Outbox"));
-	assert!(delete(dir.path(), "alice", "Outbox").is_err());
+	assert!(delete(dir.path(), "alice", "Outbox", 0).is_err());
 }
 
 #[test]
 fn inbox_is_protected() {
 	let dir = tempfile::tempdir().expect("tempdir");
 	assert!(create(dir.path(), "alice", "INBOX").is_err());
-	assert!(delete(dir.path(), "alice", "INBOX").is_err());
+	assert!(delete(dir.path(), "alice", "INBOX", 0).is_err());
 	assert!(rename(dir.path(), "alice", "INBOX", "X").is_err());
 	assert!(exists(dir.path(), "alice", "INBOX"));
 }

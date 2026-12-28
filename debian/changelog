@@ -1,3 +1,22 @@
+epistle (0.19.2) unstable; urgency=medium
+
+  * Breaking: a session ends when its credential changes: a password change or reset, a second-factor change, an app password revoked or rotated, a suspension, or removal from the directory. OAuth access tokens issued with the former credential are refused.
+  * Breaking: [antispam_llm] endpoint must be https, or http to a loopback address. Plain http to a private address needs allow_private_endpoint = true. Other endpoints are not called.
+  * Breaking: with deleted_retention_days set, removals archive the message first, and a removal whose archive fails keeps the message.
+  * New: epistle account sign-out NAME ends the sessions of an account the server keeps, at their next check.
+  * New: allow_private_endpoint in [antispam_llm].
+  * New: epistle config-check and epistle status name an LLM endpoint that is not called.
+  * New: metric mail_url_scan_incomplete_total.
+  * Fixed: the DNSBL URL screen reads the decoded text of text parts.
+  * Fixed: a password rehash after sign-in no longer ends the session.
+  * Fixed: IMAP DELETE of a folder refuses a folder with children and removes a folder only when it is empty.
+  * Fixed: a POP3 QUIT whose deletion fails reports an error and keeps the messages.
+  * Fixed: a JMAP Mailbox/set destroy that does not finish answers serverFail; a missing mailbox answers notFound.
+  * Fixed: a JMAP WebSocket close waits at most five seconds for a peer that stops reading.
+  * Fixed: a folder that cannot be listed is an error, not an empty folder; a folder state file replaced during a lock wait is locked again.
+
+ -- Glyndor <packages@glyndor.net>  Sun, 27 Dec 2026 19:39:02 -0500
+
 epistle (0.19.1) unstable; urgency=medium
 
   * On start the server may warn about a clamd_max_bytes below the room its headers need, a clamd_timeout_secs of zero, an srs_secret shorter than 16 characters, or a transport rule with both account and domain, which matches by account and ignores the domain field; fix the value each warning names.

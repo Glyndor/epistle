@@ -53,6 +53,7 @@ fn grant(client: Option<(bool, u64)>, expires_at: u64) -> super::DeviceGrant {
 		user_code: "AAAA-AAAA".to_string(),
 		approved_account: None,
 		approved_id: None,
+		credential_mark: None,
 		expires_at,
 		next_poll_at: 0,
 		client,

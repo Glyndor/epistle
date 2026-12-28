@@ -57,6 +57,10 @@ const SKIPPED: &[(&str, &str)] = &[
 		"account purge-trace",
 		"takes the store exclusively and deletes what a removed account left; src/cli/account/purge_trace/tests.rs",
 	),
+	(
+		"account sign-out",
+		"needs a server-kept account, which the shared sweep setup does not have; src/cli/tests/account_tests/account_sign_out.rs",
+	),
 	("account allow-from", ACCOUNT_LISTS),
 	("account allow-to", ACCOUNT_LISTS),
 	("account deny-from", ACCOUNT_LISTS),

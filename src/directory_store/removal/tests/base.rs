@@ -99,6 +99,7 @@ pub(in super::super) fn seed(dir: &Path, store: &Arc<AccountStore>, spool: &FsSp
 		.add(
 			name,
 			crate::directory_store::AppPassword {
+				number: 0,
 				label: "phone".to_string(),
 				hash: "$argon2id$placeholder".to_string(),
 				expires_at: None,

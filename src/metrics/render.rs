@@ -206,6 +206,11 @@ impl Metrics {
 				&self.llm_failed,
 			),
 			(
+				"mail_url_scan_incomplete_total",
+				"Messages whose URLs the DNSBL screen read only in part, a limit being reached.",
+				&self.url_scan_incomplete,
+			),
+			(
 				"mail_send_limited_new_recipients_total",
 				"Submissions refused because the account would exceed the daily cap on first-time recipients.",
 				&self.send_limited_new_recipients,

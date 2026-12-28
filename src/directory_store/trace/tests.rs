@@ -86,6 +86,7 @@ fn orphans_of_a_data_dir_without_accounts_is_empty() {
 
 fn app_password(label: &str) -> crate::directory_store::AppPassword {
 	crate::directory_store::AppPassword {
+		number: 0,
 		label: label.to_string(),
 		hash: "$argon2id$placeholder".to_string(),
 		expires_at: None,

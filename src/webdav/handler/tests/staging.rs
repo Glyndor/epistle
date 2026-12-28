@@ -123,6 +123,154 @@ async fn a_completed_write_leaves_only_the_target() {
 	assert!(!staging_in(dir.path()));
 }
 
+/// The staging file in `dir`, when one is there.
+fn staging_path(dir: &Path) -> Option<std::path::PathBuf> {
+	std::fs::read_dir(dir)
+		.expect("read_dir")
+		.flatten()
+		.map(|entry| entry.path())
+		.find(|path| path.to_string_lossy().ends_with(".dav-staging"))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sweep_during_a_write_keeps_its_staging_file_until_it_is_published() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let tree = dir.path().join("accounts/alice/dav");
+	std::fs::create_dir_all(&tree).expect("tree");
+	let target = tree.join("big.bin");
+	let body = vec![7u8; 128 << 20];
+	let task = tokio::spawn({
+		let target = target.clone();
+		async move { publish::write(&target, &body).await }
+	});
+	let mut staging = None;
+	for _ in 0..5000 {
+		staging = staging_path(&tree);
+		if staging.is_some() {
+			break;
+		}
+		tokio::time::sleep(Duration::from_millis(1)).await;
+	}
+	let staging = staging.expect("the write never staged a file");
+	// Aged past the limit, so only the registration of the write keeps it.
+	let old = SystemTime::now() - Duration::from_secs(48 * 3600);
+	std::fs::File::options()
+		.write(true)
+		.open(&staging)
+		.expect("open")
+		.set_modified(old)
+		.expect("set mtime");
+	assert!(
+		publish::in_progress(&staging),
+		"the write does not hold its staging file"
+	);
+
+	sweep_staging(dir.path());
+
+	assert!(
+		staging.exists(),
+		"a sweep removed the staging file of a write in progress"
+	);
+	task.await.expect("join").expect("write");
+	assert_eq!(
+		std::fs::metadata(&target).expect("target").len(),
+		128u64 << 20
+	);
+	assert!(
+		!staging.exists(),
+		"the published write left its staging file"
+	);
+	assert!(
+		!publish::in_progress(&staging),
+		"the published name is still registered"
+	);
+}
+
+#[test]
+fn the_sweep_removes_a_staging_file_past_the_limit_and_keeps_one_under_it() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let tree = dir.path().join("accounts/alice/dav");
+	std::fs::create_dir_all(&tree).expect("tree");
+	let limit = Duration::from_secs(24 * 3600);
+	let minute = Duration::from_secs(60);
+	let past = tree.join(".past.dav-staging");
+	file_at(&past, SystemTime::now() - limit - minute);
+	let under = tree.join(".under.dav-staging");
+	file_at(&under, SystemTime::now() - limit + minute);
+
+	sweep_staging(dir.path());
+
+	assert!(!past.exists(), "a staging file past the limit survived");
+	assert!(under.exists(), "a staging file under the limit was removed");
+}
+
+#[test]
+fn the_sweep_leaves_an_old_file_that_is_not_staging_and_a_staging_name_outside_dav() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let tree = dir.path().join("accounts/alice/dav");
+	let notes = dir.path().join("accounts/alice/notes");
+	std::fs::create_dir_all(&tree).expect("tree");
+	std::fs::create_dir_all(&notes).expect("notes");
+	let old = SystemTime::now() - Duration::from_secs(48 * 3600);
+	let event = tree.join("event.ics");
+	file_at(&event, old);
+	let outside = notes.join(".z.dav-staging");
+	file_at(&outside, old);
+
+	sweep_staging(dir.path());
+
+	assert!(
+		event.exists(),
+		"an old file that is not staging was removed"
+	);
+	assert!(
+		outside.exists(),
+		"a staging name outside a dav folder was removed"
+	);
+}
+
+#[tokio::test]
+async fn a_write_of_an_empty_body_gives_an_empty_file() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let target = dir.path().join("empty.txt");
+
+	publish::write(&target, b"").await.expect("write");
+
+	assert_eq!(std::fs::metadata(&target).expect("target").len(), 0);
+	assert!(!staging_in(dir.path()));
+}
+
+#[tokio::test]
+async fn a_write_over_a_longer_file_leaves_only_the_new_content() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let target = dir.path().join("note.txt");
+	publish::write(&target, &vec![b'x'; 4096])
+		.await
+		.expect("first write");
+
+	publish::write(&target, b"short")
+		.await
+		.expect("second write");
+
+	assert_eq!(std::fs::read(&target).expect("read"), b"short");
+	assert!(!staging_in(dir.path()));
+}
+
+#[tokio::test]
+async fn a_write_into_a_missing_folder_fails_and_leaves_nothing() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let missing = dir.path().join("missing");
+	let target = missing.join("note.txt");
+
+	let error = publish::write(&target, b"body")
+		.await
+		.expect_err("a write into a missing folder succeeded");
+
+	assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+	assert!(!missing.exists(), "the write made the missing folder");
+	assert!(!target.exists(), "the write published its target");
+}
+
 #[cfg(unix)]
 #[test]
 fn the_sweep_does_not_follow_an_account_link_out_of_the_accounts() {

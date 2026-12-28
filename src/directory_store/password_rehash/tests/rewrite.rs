@@ -187,3 +187,16 @@ fn a_write_that_fails_keeps_the_sign_in_working_and_the_old_hash() {
 	assert_eq!(persisted(dir.path()).password_hash, old);
 	assert_eq!(writes(store.store_path()), 0);
 }
+
+#[test]
+fn a_rewrite_of_the_hash_moves_no_credential_mark() {
+	let dir = tempfile::tempdir().expect("dir");
+	let old = hash_at(DEFAULT);
+	let store = store_with(dir.path(), old.clone()).into_shared();
+	let before = store.handle().current().credential_mark("alice");
+	cost::scoped(STRONGER, || {
+		store.rehash_password("alice", &old, fixtures::password());
+	});
+	assert_ne!(persisted(dir.path()).password_hash, old);
+	assert_eq!(store.handle().current().credential_mark("alice"), before);
+}

@@ -5,6 +5,11 @@
 //! path, query, or credentials, and only the first `cap` unique hosts in
 //! order of appearance.
 
+use std::collections::HashSet;
+
+use crate::antispam::attachments::walk::{Limits, walk_text};
+use crate::antispam::scoring_text::{MAX_DEPTH, MAX_PARTS};
+
 /// Maximum number of body bytes scanned (256 KiB). Beyond this the rest is
 /// ignored to keep the extraction bounded.
 pub const MAX_SCAN_BYTES: usize = 256 * 1024;
@@ -23,24 +28,213 @@ thread_local! {
 	static SCAN_STEPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// Scan at most the first [`MAX_SCAN_BYTES`] bytes of `body` and return up to
-/// `cap` unique URL hosts (deduped, lower-cased, IP literals and `localhost`
-/// dropped). Quoted-printable soft breaks (`=\r\n`) are unfolded and `=3D`
-/// is decoded back to `=` so URLs hidden inside HTML mail come through; base64
-/// bodies are not decoded and are ignored here.
+/// What a read of a whole message found.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct MessageHosts {
+	/// Unique hosts in order of appearance, at most the cap.
+	pub hosts: Vec<String>,
+	/// Some of the message's text was not read (a part was cut short or the
+	/// walk stopped), or a host beyond the cap was left out. Reaching the cap
+	/// with nothing left out is not incomplete.
+	pub incomplete: bool,
+}
+
+/// The hosts of the URLs a reader of the message `raw` is shown: the decoded
+/// text of every text part, walked as the classifier walks it, within
+/// [`MAX_SCAN_BYTES`] of decoded text. A message the walk cannot follow, one
+/// whose parts two readers could split differently, or one with a text part
+/// the walk had to cut short, is also read as its raw bytes, so no reading is
+/// skipped. The result holds at most `cap` hosts; it is `incomplete` only when
+/// some text was not read or a host beyond `cap` was left out, so a message
+/// with exactly `cap` hosts is not incomplete.
+pub fn message_hosts(raw: &[u8], cap: usize) -> MessageHosts {
+	// One host past the cap is kept while reading, so that a host beyond the
+	// cap is told apart from a cap reached with nothing left out.
+	let mut found = Found {
+		hosts: Vec::new(),
+		seen: HashSet::new(),
+		cap: cap.saturating_add(1),
+		incomplete: false,
+	};
+	let limits = Limits {
+		max_depth: MAX_DEPTH,
+		max_parts: MAX_PARTS,
+		max_decoded: MAX_SCAN_BYTES,
+		deadline: None,
+	};
+	let mut ambiguous = false;
+	let mut cut = false;
+	let walked = walk_text(raw, &limits, |leaf| {
+		ambiguous |= leaf.ambiguous;
+		let text = leaf.declared_type.starts_with("text/")
+			|| leaf
+				.declared_types
+				.iter()
+				.any(|declared| declared.starts_with("text/"));
+		if !text {
+			return;
+		}
+		cut |= leaf.truncated;
+		let html = leaf.declared_type == "text/html"
+			&& !leaf.declared_types.is_empty()
+			&& leaf
+				.declared_types
+				.iter()
+				.all(|declared| declared == "text/html");
+		found.read_part(&leaf.content, html, &leaf.charsets);
+		for content in &leaf.alternates {
+			found.read_part(content, html, &leaf.charsets);
+		}
+	});
+	found.incomplete |= cut || walked.stopped.is_some();
+	if ambiguous || walked.ambiguous || walked.stopped.is_some() || cut {
+		for host in extract_hosts(raw, cap.saturating_add(1)) {
+			found.add(host);
+		}
+	}
+	if found.hosts.len() > cap {
+		found.hosts.truncate(cap);
+		found.incomplete = true;
+	}
+	MessageHosts {
+		hosts: found.hosts,
+		incomplete: found.incomplete,
+	}
+}
+
+/// The unique hosts of the URLs in `text`, which is already decoded from its
+/// transfer encoding: quoted-printable is not unfolded a second time.
+pub fn text_hosts(text: &[u8], cap: usize) -> Vec<String> {
+	let mut out = Vec::new();
+	let mut seen: HashSet<String> = HashSet::new();
+	scan_hosts(text, cap, &mut out, &mut seen);
+	out
+}
+
+/// Scan at most the first [`MAX_SCAN_BYTES`] bytes of the raw `body` and return
+/// up to `cap` unique URL hosts (deduped, lower-cased, IP literals and
+/// `localhost` dropped). Quoted-printable soft breaks (`=\r\n`) are unfolded
+/// and `=3D` is decoded back to `=`; base64 is not decoded here, so a message
+/// read through [`message_hosts`] takes its text parts decoded instead.
 ///
 /// The returned strings are normalized A-label form (the DNS encoding);
 /// Unicode and percent-encoded host spellings share the same lookup.
 pub fn extract_hosts(body: &[u8], cap: usize) -> Vec<String> {
-	let mut out = Vec::new();
-	let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
 	let scan_window = if body.len() > MAX_SCAN_BYTES {
 		&body[..MAX_SCAN_BYTES]
 	} else {
 		body
 	};
-	let decoded = unfold_quoted_printable(scan_window);
-	scan_hosts(&decoded, cap, &mut out, &mut seen);
+	text_hosts(&unfold_quoted_printable(scan_window), cap)
+}
+
+/// The hosts found so far across every part, with one shared cap.
+struct Found {
+	hosts: Vec<String>,
+	seen: HashSet<String>,
+	cap: usize,
+	incomplete: bool,
+}
+
+impl Found {
+	/// Scan one text part: as sent, and once more for each other reading of a
+	/// UTF-16 part.
+	fn read_part(&mut self, bytes: &[u8], html: bool, charsets: &[String]) {
+		// The text as the declared charsets read it; when none of them is one
+		// the decoder knows, or none is declared, the bytes are read as they are.
+		let mut read = false;
+		for charset in charsets {
+			if let Some(text) = crate::util::encoded_word::bytes_to_text(charset, bytes.to_vec()) {
+				self.read_text(text.as_bytes(), html);
+				read = true;
+			}
+		}
+		if !read {
+			self.read_text(bytes, html);
+		}
+		// UTF-16 is not one of the decoder's charsets, so it is read here in
+		// both byte orders.
+		let utf16 = bytes.contains(&0)
+			|| charsets.iter().any(|charset| {
+				let charset = charset.to_ascii_lowercase();
+				charset.contains("utf-16")
+					|| charset.contains("utf16")
+					|| charset.contains("unicode")
+			});
+		if utf16 {
+			for little in [true, false] {
+				let (pairs, _) = bytes.as_chunks::<2>();
+				let units = pairs.iter().map(|pair| {
+					if little {
+						u16::from_le_bytes(*pair)
+					} else {
+						u16::from_be_bytes(*pair)
+					}
+				});
+				let text: String = char::decode_utf16(units)
+					.map(|unit| unit.unwrap_or('\u{fffd}'))
+					.collect();
+				self.read_text(text.as_bytes(), html);
+			}
+		}
+	}
+
+	/// Scan decoded text; in HTML, character references are resolved first so
+	/// that a link target spelled with them is read as the browser reads it.
+	fn read_text(&mut self, bytes: &[u8], html: bool) {
+		if html {
+			let text = decode_char_refs(&String::from_utf8_lossy(bytes));
+			self.scan(text.as_bytes());
+		} else {
+			self.scan(bytes);
+		}
+	}
+
+	fn scan(&mut self, bytes: &[u8]) {
+		if self.hosts.len() < self.cap {
+			scan_hosts(bytes, self.cap, &mut self.hosts, &mut self.seen);
+		}
+	}
+
+	fn add(&mut self, host: String) {
+		if self.hosts.len() < self.cap && self.seen.insert(host.clone()) {
+			self.hosts.push(host);
+		}
+	}
+}
+
+/// Longest character reference read, in characters, from its `&` to its `;`.
+const MAX_REFERENCE: usize = 32;
+
+/// Resolve the character references of HTML text, keeping its markup: a
+/// reference that is not valid stays as it is.
+fn decode_char_refs(text: &str) -> String {
+	let mut out = String::with_capacity(text.len());
+	let mut rest = text;
+	while let Some(at) = rest.find('&') {
+		out.push_str(&rest[..at]);
+		let tail = &rest[at..];
+		match tail
+			.char_indices()
+			.take(MAX_REFERENCE)
+			.find(|&(_, c)| c == ';')
+		{
+			Some((semi, _)) => {
+				let end = semi + 1;
+				mail_parser::decoders::html::add_html_token(
+					&mut out,
+					&tail.as_bytes()[..end],
+					false,
+				);
+				rest = &tail[end..];
+			}
+			None => {
+				out.push('&');
+				rest = &tail[1..];
+			}
+		}
+	}
+	out.push_str(rest);
 	out
 }
 

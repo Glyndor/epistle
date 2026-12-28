@@ -80,6 +80,14 @@ fn warnings(config: &Config) -> Vec<String> {
 	warnings.extend(config.retired_list_warnings());
 	// Domains that still sign their forwarded mail with one shared secret.
 	warnings.extend(config.srs_notices());
+	// A plain http LLM endpoint that is not sent to, named by the same notice
+	// the loader and `status` give.
+	warnings.extend(
+		config
+			.antispam_llm
+			.as_ref()
+			.and_then(|llm| llm.endpoint_notice()),
+	);
 	// Capitals in an address or a domain are accepted (epistle uses the
 	// lowercase form), but named so the file can be fixed.
 	for entry in &config.mixed_case {

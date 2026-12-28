@@ -35,6 +35,7 @@ async fn pop3_plain_login_and_cancel_over_duplex_wire() {
 		None,
 		SessionClock::start(DEFAULT_PREAUTH_TIMEOUT, TIMEOUT),
 		None,
+		CREDENTIAL_TICK,
 	));
 	let mut client = BufReader::new(client);
 	expect_line(

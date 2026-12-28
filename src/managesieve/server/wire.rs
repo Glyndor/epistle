@@ -7,11 +7,20 @@ use super::*;
 /// absolute instant that incoming bytes do not move; the post-auth one is
 /// generous (30 minutes), the pre-auth one is tight so an idle or dripping
 /// attacker cannot exhaust the listener's connection slots.
+/// How often a session waiting for a line asks again whether its account is
+/// still the one that signed in.
+pub(super) const CREDENTIAL_TICK: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Read the next line, or `None` at the deadline, at the end of the
+/// connection, or once `withdrawn` says the signed-in account may no longer
+/// act (asked every [`CREDENTIAL_TICK`] while waiting).
 pub(super) async fn read_line(
 	stream: &mut Box<dyn Connection>,
 	decoder: &mut LineDecoder,
 	buffer: &mut [u8],
 	deadline: Instant,
+	credential_tick: std::time::Duration,
+	withdrawn: impl Fn() -> bool,
 ) -> std::io::Result<Option<Vec<u8>>> {
 	loop {
 		match decoder.next_line() {
@@ -19,9 +28,11 @@ pub(super) async fn read_line(
 			Ok(None) => {}
 			Err(_) => return Ok(None),
 		}
-		let read = match tokio::time::timeout_at(deadline, stream.read(buffer)).await {
+		let tick = (Instant::now() + credential_tick).min(deadline);
+		let read = match tokio::time::timeout_at(tick, stream.read(buffer)).await {
 			Ok(Ok(n)) => n,
 			Ok(Err(error)) => return Err(error),
+			Err(_) if Instant::now() < deadline && !withdrawn() => continue,
 			Err(_) => return Ok(None),
 		};
 		if read == 0 {
