@@ -96,7 +96,8 @@ class SelectionTests(unittest.TestCase):
                      ".github/scripts/distro_packages/images.env", "packaging/linux/setup.sh",
                      "tests/packaging/rpm/verify-rpm.sh", "tests/packaging/payload/verify-matches-deb.sh",
                      "tests/packaging/host/lifecycle.sh", "tests/packaging/pacman/admission.sh",
-                     ".github/scripts/distro_packages/pacman/PKGBUILD"):
+                     ".github/scripts/distro_packages/pacman/PKGBUILD",
+                     "ci/images/rpm/Containerfile", "ci/images/pacman/Containerfile"):
             with self.subTest(path=path):
                 self.assertEqual(self.selected(path), {"debian", "packages"})
 

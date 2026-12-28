@@ -18,6 +18,7 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
+repo="$(cd "$here/../../.." && pwd)"
 stage="${1:?stage dir}"
 out="${2:?output dir}"
 version="${3:?version}"
@@ -41,10 +42,10 @@ out="$(cd "$out" && pwd)"
 
 # The image is named by what it is made from, so a change to either file builds
 # a new one and an unchanged pair reuses it.
-tag="localhost/epistle-rpmbuild:$(cat "$here/images.env" "$here/rpm/Containerfile" | sha256sum | cut -c1-16)"
+tag="localhost/epistle-rpmbuild:$(cat "$here/images.env" "$repo/ci/images/rpm/Containerfile" | sha256sum | cut -c1-16)"
 if ! "$engine" image inspect "$tag" >/dev/null 2>&1; then
 	"$engine" build --quiet --tag "$tag" --build-arg "BASE=$RPM_BUILD_BASE" \
-		--file "$here/rpm/Containerfile" "$here/rpm" >/dev/null
+		--file "$repo/ci/images/rpm/Containerfile" "$here/rpm" >/dev/null
 fi
 
 name="epistle-${version}-1.glyndor.any.${arch}.rpm"

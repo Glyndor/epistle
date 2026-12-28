@@ -35,8 +35,13 @@ class TheTree(unittest.TestCase):
 
     def test_the_dockerfile_is_in_the_docker_entry_of_dependabot_and_the_digest_group_takes_it(self):
         docker = next(u for u in ci_yaml.load(ROOT / ".github/dependabot.yml")["updates"] if u["package-ecosystem"] == "docker")
-        self.assertIn("/.github/ci-images", docker["directories"])
+        self.assertIn("/ci/images", docker["directories"])
         self.assertIn("images-digests", docker["groups"])
+
+    def test_no_directory_of_the_docker_entry_is_under_github(self):
+        """GitHub refuses the docker updater's pull requests for files under `.github/` (400 "invalid or unauthorized changes")."""
+        docker = next(u for u in ci_yaml.load(ROOT / ".github/dependabot.yml")["updates"] if u["package-ecosystem"] == "docker")
+        self.assertEqual([d for d in docker["directories"] if d.startswith("/.github")], [])
 
     def test_the_dockerfile_builds_nothing_and_holds_only_pinned_from_lines(self):
         entries = images.dockerfile()
@@ -55,12 +60,12 @@ class Attacks(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         (self.root / ".github/workflows").mkdir(parents=True)
-        (self.root / ".github/ci-images").mkdir(parents=True)
+        (self.root / "ci/images").mkdir(parents=True)
 
     def tree(self, dockerfile, workflow):
-        (self.root / ".github/ci-images/Dockerfile").write_text(dockerfile)
+        (self.root / "ci/images/Dockerfile").write_text(dockerfile)
         (self.root / ".github/workflows/w.yml").write_text(workflow)
-        return images.problems(self.root, self.root / ".github/ci-images/Dockerfile")
+        return images.problems(self.root, self.root / "ci/images/Dockerfile")
 
     def test_agreement_with_and_without_a_tag_and_a_registry_prefix(self):
         docker = f"FROM docker.io/library/rust:1.100-slim@sha256:{D} AS r\nFROM postgres:18@sha256:{E} AS p\n"
@@ -84,7 +89,7 @@ class Attacks(unittest.TestCase):
         env.write_text(f'QUERY_IMAGE="docker.io/library/fedora:45@sha256:{F}"\n')
         found = self.tree(docker, "")
         self.assertTrue(len(found) == 1 and "images.env runs fedora:45" in found[0], found)
-        images.sync(self.root, self.root / ".github/ci-images/Dockerfile")
+        images.sync(self.root, self.root / "ci/images/Dockerfile")
         self.assertEqual(env.read_text(), f'QUERY_IMAGE="docker.io/library/fedora:45@sha256:{D}"\n')
         env.unlink()
         self.assertTrue(any("nothing runs it" in line for line in self.tree(docker, "")))
@@ -104,11 +109,11 @@ class Attacks(unittest.TestCase):
         docker = f"FROM postgres:18@sha256:{D} AS p\n"
         work = f"a: postgres:18@sha256:{F} # keep\nb: other@sha256:{F}\nc: cargo-deny-sha256: {F}\n"
         self.tree(docker, work)
-        changed = images.sync(self.root, self.root / ".github/ci-images/Dockerfile")
+        changed = images.sync(self.root, self.root / "ci/images/Dockerfile")
         self.assertEqual([p.name for p in changed], ["w.yml"])
         text = (self.root / ".github/workflows/w.yml").read_text()
         self.assertEqual(text, f"a: postgres:18@sha256:{D} # keep\nb: other@sha256:{F}\nc: cargo-deny-sha256: {F}\n")
-        self.assertEqual(images.sync(self.root, self.root / ".github/ci-images/Dockerfile"), [])
+        self.assertEqual(images.sync(self.root, self.root / "ci/images/Dockerfile"), [])
 
 
 if __name__ == "__main__":
