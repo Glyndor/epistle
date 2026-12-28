@@ -13,12 +13,12 @@
      "type": "string"
     },
     "cargo-deny-sha256": {
-     "default": "9f831cfb5d03a5093c0810091a7bd3b5e4724a1288cbe5718d8ce8cef2590adf",
+     "default": "f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c",
      "description": "SHA-256 of the x86_64 musl archive of that release; moves with the version",
      "type": "string"
     },
     "cargo-deny-version": {
-     "default": "0.22.2",
+     "default": "0.22.3",
      "description": "Exact version of cargo-deny to download from its release",
      "type": "string"
     },
