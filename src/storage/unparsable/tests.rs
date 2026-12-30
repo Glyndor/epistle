@@ -71,8 +71,7 @@ fn mail_toml_password_is_not_quoted() {
 	const PASSWORD: &str = "hunter2-smtp-pass";
 	let raw = format!("hostname = \"mx.example.org\"\ndefault_list_id = \"{PASSWORD}\"\n");
 	let error = crate::config::Config::parse_text(&raw, Path::new("mail.toml"))
-		.err()
-		.expect("the value is not a boolean");
+		.expect_err("the value is not a boolean");
 	let message = error.to_string();
 	assert!(message.contains("mail.toml"));
 	assert!(message.contains("line 2, column "));
@@ -83,9 +82,7 @@ fn mail_toml_password_is_not_quoted() {
 fn aliases_file_token_is_not_quoted() {
 	const TOKEN: &str = "sk-SECRET-7731";
 	let text = format!("alias = \"{TOKEN}\n");
-	let error = crate::aliases::AliasesFile::parse(&text)
-		.err()
-		.expect("the string is not closed");
+	let error = crate::aliases::AliasesFile::parse(&text).expect_err("the string is not closed");
 	let message = error.to_string();
 	assert!(message.starts_with("address-aliases.toml cannot be parsed at line 1, column "));
 	assert!(!message.contains(TOKEN));
