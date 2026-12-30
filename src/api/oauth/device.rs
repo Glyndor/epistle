@@ -183,12 +183,10 @@ pub async fn device_authorization(
 	else {
 		return oauth_error("invalid_scope");
 	};
-	// RFC 8628 requires client_id; reject its absence rather than mint a code.
+	// RFC 8628 requires client_id: without an acceptable one no code is minted.
 	if fields
 		.get("client_id")
-		.map(String::as_str)
-		.unwrap_or("")
-		.is_empty()
+		.is_none_or(|id| !super::acceptable_client(id))
 	{
 		return oauth_error("invalid_request");
 	}
@@ -214,7 +212,7 @@ pub async fn device_authorization(
 		expires_at: now + CODE_TTL_SECS,
 		next_poll_at: now,
 		client,
-		client_id: super::client_label(fields.get("client_id")),
+		client_id: fields.get("client_id").cloned(),
 	};
 	if let Err(seconds) = admit(&authz.devices, device_code.clone(), grant, now) {
 		return super::oauth_rate_limited(seconds);
@@ -357,7 +355,7 @@ pub fn redeem_device_code(
 	}
 	// RFC 8628 section 3.4: only the client that asked for the grant redeems it.
 	// Another one does not touch its polling clock.
-	if !super::same_client(&grant.client_id, client_id) {
+	if grant.client_id.as_ref() != client_id {
 		return Err(super::Refusal::Error("invalid_grant"));
 	}
 	if now < grant.next_poll_at {

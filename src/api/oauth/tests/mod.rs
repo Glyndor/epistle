@@ -2,6 +2,7 @@ pub use super::*;
 
 pub(super) mod base;
 mod caps;
+mod client_binding;
 pub(super) mod code_limits;
 mod credential_change;
 mod credential_marks;

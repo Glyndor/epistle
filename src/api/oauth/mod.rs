@@ -118,8 +118,8 @@ struct DeviceGrant {
 	/// Who started the flow (an IPv4 address or an IPv6 /64), for the
 	/// per-client cap; `None` when the peer address was not available.
 	client: Option<(bool, u64)>,
-	/// The client the request named, empty when none was kept (see [`client_label`]).
-	client_id: String,
+	/// The client the request named; `None` when it named none.
+	client_id: Option<String>,
 }
 
 /// An issued authorization code bound to an account and a PKCE challenge.
@@ -145,23 +145,14 @@ struct AuthCode {
 	/// Who asked for the code (an IPv4 address or an IPv6 /64), for the
 	/// per-client cap; `None` when the peer address was not available.
 	client: Option<(bool, u64)>,
-	/// The client the request named, empty when none was kept (see [`client_label`]).
-	client_id: String,
+	/// The client the request named; `None` when it named none.
+	client_id: Option<String>,
 }
 
-/// The client identifier of a request, kept as the request named it when it is
-/// a plain, bounded string; anything else is kept as empty, never replaced.
-pub(super) fn client_label(value: Option<&String>) -> String {
-	value
-		.filter(|id| !id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control))
-		.cloned()
-		.unwrap_or_default()
-}
-
-/// Whether a redemption names the client a code or a device grant is bound to;
-/// one asked for without a `client_id` is bound to none.
-pub(super) fn same_client(bound: &str, named: Option<&String>) -> bool {
-	bound.is_empty() || named.is_some_and(|id| id == bound)
+/// Whether a `client_id` can be bound to a grant: not empty, at most 256 bytes
+/// and free of control characters.
+pub(super) fn acceptable_client(id: &str) -> bool {
+	!id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control)
 }
 
 /// What a redeemed grant stands for: the account that authorized it, the

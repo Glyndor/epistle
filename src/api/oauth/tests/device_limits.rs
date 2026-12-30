@@ -57,7 +57,7 @@ fn grant(client: Option<(bool, u64)>, expires_at: u64) -> super::DeviceGrant {
 		expires_at,
 		next_poll_at: 0,
 		client,
-		client_id: String::new(),
+		client_id: None,
 	}
 }
 

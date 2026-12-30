@@ -99,8 +99,7 @@ pub async fn authorize(
 	if !valid_challenge(&code_challenge)
 		|| fields
 			.get("client_id")
-			.map(String::is_empty)
-			.unwrap_or(true)
+			.is_none_or(|id| !super::acceptable_client(id))
 	{
 		return oauth_error("invalid_request");
 	}
@@ -134,7 +133,7 @@ pub async fn authorize(
 		expires_at: now + CODE_TTL_SECS,
 		redirect_uri: fields.get("redirect_uri").cloned(),
 		client: client_ip.map(super::device::client_bucket),
-		client_id: super::client_label(fields.get("client_id")),
+		client_id: fields.get("client_id").cloned(),
 	};
 	// The codes live until they are redeemed, so the pool is bounded: a cap
 	// that is reached refuses the request and stores nothing.
@@ -284,7 +283,7 @@ fn redeem_authorization_code(
 		return Err(super::Refusal::Error("invalid_grant"));
 	}
 	// RFC 6749 section 4.1.3: a code is redeemed by the client it was issued to.
-	if !super::same_client(&stored.client_id, fields.get("client_id")) {
+	if stored.client_id.as_ref() != fields.get("client_id") {
 		return Err(super::Refusal::Error("invalid_grant"));
 	}
 	// A verifier outside RFC 7636 section 4.1 cannot be the one the challenge

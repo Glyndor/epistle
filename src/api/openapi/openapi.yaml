@@ -3686,8 +3686,10 @@ paths:
         Present only when `[oauth] signing_key` is configured; without it
         every `/oauth/*` path answers `401` without a bearer and `404` with a valid
         one. When the server is configured, no bearer is needed. The body
-        is form-encoded or a JSON object of strings. `client_id` must be
-        non-empty and is not otherwise checked. `scope` is a space-separated
+        is form-encoded or a JSON object of strings. `client_id` must have
+        1 to 256 bytes and no control characters, or the answer is
+        `400 invalid_request`; the grant can be redeemed only with that same
+        `client_id`. `scope` is a space-separated
         subset of `read write send`, defaulting to `read` when omitted. Empty
         or unknown scopes return `400 invalid_scope`. At most
         10 grants may be pending per client address (an IPv6 /64), 100 per
@@ -3757,7 +3759,8 @@ paths:
       tags: [OAuth]
       summary: Issue an authorization code (PKCE, S256 only)
       description: |-
-        Send `client_id` (non-empty, not otherwise checked),
+        Send `client_id` (1 to 256 bytes, no control characters; the code is
+        redeemed only with that same value),
         `code_challenge`, `code_challenge_method=S256` and the account's
         `login` and `password` (form or JSON) or HTTP Basic. No bearer is
         needed. `scope` is a space-separated subset of `read write send`,
@@ -3811,7 +3814,10 @@ paths:
         `[oauth] refresh_token_ttl_secs` is set, `refresh_token` (with
         `refresh_token` and an optional narrower `scope`; the token presented is
         retired and a new one returned, and presenting a retired one revokes the
-        whole family). Otherwise `refresh_token` is `unsupported_grant_type`. The token is an ES256 JWT
+        whole family). A `device_code` or a `code` is redeemed only with the
+        `client_id` its grant was asked with, otherwise the answer is
+        `400 invalid_grant`. Otherwise `refresh_token` is
+        `unsupported_grant_type`. The token is an ES256 JWT
         with `sub` the account name, valid for 3600 seconds unless
         `[oauth] access_token_ttl_secs` sets another lifetime. It is accepted
         on JMAP only for that account, with the scopes stored in the grant.
@@ -5688,6 +5694,9 @@ components:
         grant_type:
           type: string
           enum: ["urn:ietf:params:oauth:grant-type:device_code", authorization_code, refresh_token]
+        client_id:
+          type: string
+          description: The one the code or the device code was asked for with. Needed with those two grants; `refresh_token` does not read it.
         device_code:
           type: string
         refresh_token:

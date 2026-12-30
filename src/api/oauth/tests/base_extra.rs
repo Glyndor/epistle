@@ -50,7 +50,7 @@ fn expired_device_grant_redeems_as_expired_token() {
 			expires_at: 1, // long past
 			next_poll_at: 0,
 			client: None,
-			client_id: String::new(),
+			client_id: None,
 		},
 	);
 	let response = crate::api::oauth::device::redeem_device_code(&authz, &device_code, None)
@@ -81,7 +81,7 @@ fn polling_too_fast_yields_slow_down() {
 			expires_at: now + 600,
 			next_poll_at: now + 5, // not yet allowed to poll
 			client: None,
-			client_id: String::new(),
+			client_id: None,
 		},
 	);
 	let response = crate::api::oauth::device::redeem_device_code(&authz, "dc", None)
