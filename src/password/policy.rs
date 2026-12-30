@@ -14,6 +14,8 @@ use std::borrow::Cow;
 
 use unicode_normalization::UnicodeNormalization;
 
+use crate::util::secret::{Judged, Secret};
+
 use super::limits::{self, Limits};
 use super::{Rejection, breached_set, forbidden};
 
@@ -53,12 +55,12 @@ impl Policy {
 	/// or character check. Those belong to setting a password, and a stored
 	/// hash can predate them: one written into the config by hand, set by
 	/// an older release, or set while the Unicode policy was on.
-	pub fn login_form<'a>(&self, password: &'a str) -> Cow<'a, str> {
-		if self.unicode_passwords {
+	pub fn login_form<'a>(&self, password: &'a str) -> Judged<'a> {
+		Judged::new(if self.unicode_passwords {
 			Cow::Owned(password.nfkc().collect())
 		} else {
 			Cow::Borrowed(password)
-		}
+		})
 	}
 
 	/// Normalise `password` for storage. With
@@ -77,7 +79,7 @@ impl Policy {
 	/// too short, too long, or carry a forbidden scalar (control); set-time
 	/// callers usually run `validate` first and pass its result through here
 	/// anyway.
-	pub fn prepare<'a>(&self, password: &'a str) -> Result<Cow<'a, str>, Rejection> {
+	pub fn prepare<'a>(&self, password: &'a str) -> Result<Judged<'a>, Rejection> {
 		self.prepare_with(limits::current(), password)
 	}
 
@@ -87,7 +89,7 @@ impl Policy {
 		&self,
 		limits: Limits,
 		password: &'a str,
-	) -> Result<Cow<'a, str>, Rejection> {
+	) -> Result<Judged<'a>, Rejection> {
 		if !self.unicode_passwords {
 			check_length(limits, password.chars().count())?;
 			// Printable ASCII only: 0x20 (space) through 0x7E (`~`). This
@@ -96,16 +98,17 @@ impl Policy {
 			if !password.bytes().all(|byte| (0x20..=0x7E).contains(&byte)) {
 				return Err(Rejection::IllegalCharacter);
 			}
-			return Ok(Cow::Borrowed(password));
+			return Ok(Judged::new(Cow::Borrowed(password)));
 		}
 		// NFKC first so the length and control checks see the canonical form.
-		let normalised: String = password.nfkc().collect();
+		// Held from here on so a refused candidate is cleared as well.
+		let normalised = Judged::new(Cow::Owned(password.nfkc().collect()));
 		check_length(limits, normalised.chars().count())?;
 		if let Some(control) = normalised.chars().find(|c| is_control(*c)) {
 			// Avoid printing the scalar itself; reveal only the code point.
 			return Err(control_rejection(control));
 		}
-		Ok(Cow::Owned(normalised))
+		Ok(normalised)
 	}
 
 	/// Validate a candidate password against this policy. Both the
@@ -146,7 +149,7 @@ pub(super) fn check_lists(
 	prepared: &str,
 	operator: impl Fn(&str) -> bool,
 ) -> Result<(), Rejection> {
-	let lowered = prepared.to_ascii_lowercase();
+	let lowered = Secret::new(prepared.to_ascii_lowercase());
 	if breached_set().contains(lowered.as_str()) {
 		return Err(Rejection::Breached);
 	}

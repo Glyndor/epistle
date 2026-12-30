@@ -13,6 +13,7 @@ use super::ApiState;
 use crate::api::Principal;
 use crate::api::api_keys::Scope;
 use crate::api::error::ApiError;
+use crate::util::secret::Secret;
 
 impl ApiState {
 	/// Whether any non-expired, IP-permitted API key's hash matches `token`
@@ -253,7 +254,7 @@ impl ApiState {
 	/// be salted is a failure, never a stored predictable one.
 	pub(crate) async fn derive_password(
 		&self,
-		prepared: String,
+		prepared: Secret<String>,
 		scram: bool,
 	) -> Result<(String, Option<crate::smtp::scram::ScramStored>), DeriveError> {
 		let place = self
