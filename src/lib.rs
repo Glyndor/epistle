@@ -47,6 +47,7 @@ pub mod mtasts;
 pub mod net;
 pub mod oauth;
 pub mod password;
+pub(crate) mod pause;
 pub mod pop3;
 pub mod privdrop;
 pub mod queue;
@@ -69,7 +70,5 @@ pub mod webhook;
 
 #[cfg(test)]
 mod hostile_public_http;
-#[path = "test_support/pause.rs"]
-pub(crate) mod pause;
 #[cfg(test)]
 mod test_support;

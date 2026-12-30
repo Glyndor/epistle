@@ -62,6 +62,7 @@ impl ScriptStore {
 	/// Read a script's contents, bounded by [`MAX_SCRIPT_BYTES`].
 	pub fn get(&self, name: &str) -> Result<String, StoreError> {
 		let path = self.script_path(name)?;
+		self.check_gate()?;
 		let metadata = fs::symlink_metadata(&path).map_err(|error| {
 			if error.kind() == std::io::ErrorKind::NotFound {
 				StoreError::NoSuchScript
@@ -79,6 +80,8 @@ impl ScriptStore {
 				StoreError::Io
 			}
 		})?;
+		// Opening may have been slow: ask again before any of it is returned.
+		self.check_gate()?;
 		let mut bytes = Vec::with_capacity(MAX_SCRIPT_BYTES.min(8192));
 		file.take(MAX_SCRIPT_BYTES as u64 + 1)
 			.read_to_end(&mut bytes)
@@ -134,5 +137,62 @@ mod tests {
 			std::os::unix::fs::symlink(&target, sieve.join("linked.sieve")).expect("symlink");
 			assert_eq!(store.get("linked"), Err(StoreError::Io));
 		}
+	}
+
+	#[test]
+	fn get_with_the_gate_closed_reads_nothing() {
+		let dir = tempfile::tempdir().expect("tempdir");
+		ScriptStore::new(dir.path(), "alice")
+			.put("draft", "keep;\r\n")
+			.expect("put");
+		let store = ScriptStore::new(dir.path(), "alice").only_while(|| false);
+		assert_eq!(store.get("draft"), Err(StoreError::Io));
+	}
+
+	#[test]
+	fn list_with_the_gate_closed_and_no_folder_is_refused() {
+		let dir = tempfile::tempdir().expect("tempdir");
+		let store = ScriptStore::new(dir.path(), "alice").only_while(|| false);
+		assert!(matches!(store.list(), Err(StoreError::Io)));
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn get_refuses_a_named_pipe_promptly() {
+		let dir = tempfile::tempdir().expect("tempdir");
+		let store = ScriptStore::new(dir.path(), "alice");
+		let sieve = store.dirs().expect("dirs").sieve_dir.clone();
+		fs::create_dir_all(&sieve).expect("mkdir");
+		let made = std::process::Command::new("mkfifo")
+			.arg(sieve.join("pipe.sieve"))
+			.status()
+			.expect("mkfifo");
+		assert!(made.success());
+		let (sender, receiver) = std::sync::mpsc::channel();
+		std::thread::spawn(move || sender.send(store.get("pipe")));
+		let answer = receiver
+			.recv_timeout(std::time::Duration::from_secs(10))
+			.expect("the read waited on the pipe");
+		assert_eq!(answer, Err(StoreError::Io));
+	}
+
+	#[test]
+	fn get_refuses_a_script_that_is_not_utf8() {
+		let dir = tempfile::tempdir().expect("tempdir");
+		let store = ScriptStore::new(dir.path(), "alice");
+		let sieve = store.dirs().expect("dirs").sieve_dir.clone();
+		fs::create_dir_all(&sieve).expect("mkdir");
+		fs::write(sieve.join("binary.sieve"), [0xff, 0xfe]).expect("write");
+		assert_eq!(store.get("binary"), Err(StoreError::Io));
+	}
+
+	#[test]
+	fn get_reads_an_empty_script_as_empty() {
+		let dir = tempfile::tempdir().expect("tempdir");
+		let store = ScriptStore::new(dir.path(), "alice");
+		let sieve = store.dirs().expect("dirs").sieve_dir.clone();
+		fs::create_dir_all(&sieve).expect("mkdir");
+		fs::write(sieve.join("empty.sieve"), "").expect("write");
+		assert_eq!(store.get("empty"), Ok(String::new()));
 	}
 }

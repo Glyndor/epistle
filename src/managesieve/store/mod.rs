@@ -352,6 +352,7 @@ impl ScriptStore {
 	/// The scripts' directory, held under the account's lock with the index
 	/// reconciled against it. `None` when the account has no scripts yet.
 	fn read_txn(&self) -> Result<Option<Txn>, StoreError> {
+		self.check_gate()?;
 		if !self.dirs()?.sieve_dir.is_dir() {
 			return Ok(None);
 		}

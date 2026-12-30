@@ -8,8 +8,8 @@ pub(super) type Gate = Box<dyn Fn() -> bool + Send + Sync>;
 
 impl ScriptStore {
 	/// Touch the scripts only while `current` says so. It is asked before the
-	/// directory is created and again once the lock is held; a no is
-	/// [`StoreError::Io`] and nothing is read or changed.
+	/// disk is touched and again once the lock, or the script being read, is
+	/// held; a no is [`StoreError::Io`] and nothing is returned or changed.
 	pub(crate) fn only_while(mut self, current: impl Fn() -> bool + Send + Sync + 'static) -> Self {
 		self.gate = Some(Box::new(current));
 		self

@@ -22,6 +22,31 @@ fn put_get_list_roundtrip() {
 }
 
 #[test]
+fn put_with_the_gate_closed_creates_no_folder() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let s = store(dir.path()).only_while(|| false);
+	assert_eq!(s.put("work", SCRIPT), Err(StoreError::Io));
+	assert!(!dir.path().join("alice").exists());
+}
+
+#[test]
+fn get_returns_nothing_when_the_gate_closes_after_opening() {
+	use std::sync::atomic::{AtomicUsize, Ordering};
+	let dir = tempfile::tempdir().expect("tempdir");
+	store(dir.path()).put("work", SCRIPT).expect("put");
+	let asked = AtomicUsize::new(0);
+	let s = store(dir.path()).only_while(move || asked.fetch_add(1, Ordering::SeqCst) == 0);
+	assert_eq!(s.get("work"), Err(StoreError::Io));
+}
+
+#[test]
+fn get_of_a_missing_name_with_the_gate_closed_is_refused() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let s = store(dir.path()).only_while(|| false);
+	assert_eq!(s.get("missing"), Err(StoreError::Io));
+}
+
+#[test]
 fn invalid_script_is_rejected() {
 	let dir = tempfile::tempdir().expect("tempdir");
 	let s = store(dir.path());
