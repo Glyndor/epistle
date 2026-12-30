@@ -69,5 +69,7 @@ pub mod webhook;
 
 #[cfg(test)]
 mod hostile_public_http;
+#[path = "test_support/pause.rs"]
+pub(crate) mod pause;
 #[cfg(test)]
 mod test_support;

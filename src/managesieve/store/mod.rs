@@ -101,6 +101,8 @@ pub struct ScriptInfo {
 pub struct ScriptStore {
 	account: String,
 	dirs: Option<Dirs>,
+	/// Asked before the scripts are touched; see [`Self::only_while`].
+	gate: Option<gate::Gate>,
 }
 
 /// The two directories of one account's scripts, both vetted by the
@@ -141,6 +143,7 @@ impl ScriptStore {
 		Self {
 			account: account.to_string(),
 			dirs: Dirs::open(None, accounts_root, account).ok(),
+			gate: None,
 		}
 	}
 
@@ -151,6 +154,7 @@ impl ScriptStore {
 		Self {
 			account: account.to_string(),
 			dirs: Dirs::open(Some(data_dir), &data_dir.join("accounts"), account).ok(),
+			gate: None,
 		}
 	}
 
@@ -192,70 +196,6 @@ impl ScriptStore {
 			Ok(())
 		} else {
 			Err(StoreError::TooManyScripts)
-		}
-	}
-
-	/// The active script's name, if any.
-	pub fn active_name(&self) -> Option<String> {
-		let marker = contained_child(&self.dirs.as_ref()?.sieve_dir, ".active").ok()?;
-		fs::read_to_string(marker)
-			.ok()
-			.filter(|name| !name.is_empty())
-	}
-
-	/// List every stored script with its active flag, id and revision.
-	pub fn list(&self) -> Result<Vec<ScriptInfo>, StoreError> {
-		self.snapshot().map(|(_, scripts)| scripts)
-	}
-
-	/// The store's change counter: it moves whenever the set of scripts,
-	/// their content, their names or the active one changes, by whichever
-	/// protocol, and at no other time. It is a tally for diagnosis; a client
-	/// is shown `Self::state_id`, which a rebuilt index never repeats.
-	pub fn state(&self) -> Result<u64, StoreError> {
-		self.counted_snapshot().map(|(counter, _, _)| counter)
-	}
-
-	/// The opaque state of the scripts: a UUID v7 minted by every change, the
-	/// nil UUID for a store that has never changed.
-	pub fn state_id(&self) -> Result<uuid::Uuid, StoreError> {
-		self.snapshot().map(|(state, _)| state)
-	}
-
-	/// The state and the scripts it covers, read together: the listing is
-	/// exactly what the state says it is.
-	pub fn snapshot(&self) -> Result<(uuid::Uuid, Vec<ScriptInfo>), StoreError> {
-		self.counted_snapshot()
-			.map(|(_, state, scripts)| (state, scripts))
-	}
-
-	/// The change counter, the state and the scripts, read together.
-	fn counted_snapshot(&self) -> Result<(u64, uuid::Uuid, Vec<ScriptInfo>), StoreError> {
-		let Some(mut txn) = self.read_txn()? else {
-			return Ok((0, uuid::Uuid::nil(), Vec::new()));
-		};
-		let active = self.active_name();
-		let scripts = txn
-			.index
-			.scripts
-			.keys()
-			.filter_map(|name| txn.info(name, active.as_deref()))
-			.collect();
-		// A reconcile that changed the index is a change, and is counted
-		// before the listing is reported.
-		txn.commit_in_place()?;
-		Ok((txn.index.state, txn.state_id(), scripts))
-	}
-
-	/// Read a script's contents.
-	pub fn get(&self, name: &str) -> Result<String, StoreError> {
-		let path = self.script_path(name)?;
-		match fs::read_to_string(&path) {
-			Ok(content) => Ok(content),
-			Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-				Err(StoreError::NoSuchScript)
-			}
-			Err(_) => Err(StoreError::Io),
 		}
 	}
 
@@ -421,11 +361,18 @@ impl ScriptStore {
 	/// As [`Self::read_txn`], creating the directory when it is missing.
 	fn write_txn(&self) -> Result<Txn, StoreError> {
 		let dirs = self.dirs()?;
+		self.check_gate()?;
 		fs::create_dir_all(&dirs.sieve_dir).map_err(|_| StoreError::Io)?;
 		let lock = contained_child(&dirs.sieve_dir, ".lock").map_err(|_| StoreError::Io)?;
 		crate::storage::lock::create_private(&lock).map_err(|_| StoreError::Io)?;
 		let lock = crate::util::blocking::may_block(|| FileLock::acquire(&lock))
 			.map_err(|_| StoreError::Io)?;
+		// The wait may have been long: ask again before anything is read.
+		crate::pause::at(
+			"sieve_scripts_under_lock",
+			&dirs.sieve_dir.to_string_lossy(),
+		);
+		self.check_gate()?;
 		let path = contained_child(&dirs.sieve_dir, ".index.json").map_err(|_| StoreError::Io)?;
 		let mut index = Index::read(&path);
 		// An index with scripts and no state (one from before states, or one
@@ -571,6 +518,8 @@ impl Txn {
 }
 
 mod by_id;
+mod gate;
+mod read;
 pub use super::store_check::Validated;
 #[cfg(test)]
 pub(crate) use super::store_check::tests::counted;

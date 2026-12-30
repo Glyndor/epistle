@@ -100,6 +100,13 @@ impl Backend for DirectoryBackend {
 	fn store(&self, account: &str) -> ScriptStore {
 		ScriptStore::in_data_dir(&self.data_dir, account)
 	}
+	fn store_for(&self, account: &str, signed_in: Option<SignedIn>) -> ScriptStore {
+		let directory = self.directory.clone();
+		let name = account.to_string();
+		self.store(account).only_while(move || {
+			signed_in.is_some_and(|signed_in| directory.session_is_current(&name, signed_in))
+		})
+	}
 	fn session_is_current(&self, account: &str, signed_in: Option<SignedIn>) -> bool {
 		signed_in.is_some_and(|signed_in| self.directory.session_is_current(account, signed_in))
 	}
@@ -481,7 +488,8 @@ where
 			None => None,
 		};
 
-		let response = session.handle_line(&line, literal);
+		// Commands read and write files and wait for the script lock.
+		let response = crate::util::blocking::may_block(|| session.handle_line(&line, literal));
 		// UNAUTHENTICATE clears the account inside `handle_line`. The
 		// loop-top check catches it on the next iteration, but only after
 		// the OK response has already gone out under the previous (and

@@ -45,6 +45,13 @@ pub trait Backend {
 	}
 	/// The script store for an authenticated account.
 	fn store(&self, account: &str) -> ScriptStore;
+	/// As [`Self::store`], for the session that signed in as `signed_in`: the
+	/// store asks again, once it holds the account's scripts, whether that
+	/// session is still current. A backend with no directory to ask keeps the
+	/// default.
+	fn store_for(&self, account: &str, _signed_in: Option<SignedIn>) -> ScriptStore {
+		self.store(account)
+	}
 	/// Whether the signed-in `account` may still act: it is live and still
 	/// holds the identifier it signed in with. Asked before every command
 	/// once signed in. A backend with no directory to ask keeps the default.
@@ -254,8 +261,20 @@ impl<B: Backend> Session<B> {
 				Response::Ok(None)
 			}
 			Command::Unauthenticate => Response::No(Some("Not authenticated.".to_string())),
-			other => self.script_command(other),
+			other => {
+				let response = self.script_command(other);
+				self.unless_withdrawn(response)
+			}
 		}
+	}
+
+	/// A store that refused because the session is no longer current ends the
+	/// connection instead of asking the client to try later.
+	fn unless_withdrawn(&self, response: Response) -> Response {
+		if matches!(response, Response::NoCode("TRYLATER", _)) && self.account_withdrawn() {
+			return Response::Bye("account no longer available".to_string());
+		}
+		response
 	}
 
 	/// Commands that require an authenticated session.
@@ -263,7 +282,7 @@ impl<B: Backend> Session<B> {
 		let Some(account) = self.account.clone() else {
 			return Response::No(Some("Authenticate first.".to_string()));
 		};
-		let store = self.backend.store(&account);
+		let store = self.backend.store_for(&account, self.signed_in);
 		match command {
 			Command::ListScripts => match store.list() {
 				Ok(scripts) => Response::Lines {
