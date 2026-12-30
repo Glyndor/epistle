@@ -390,10 +390,11 @@ one, so this differs from the RFC for such hosts.
 DMARC judges the From field as a reader sees it. A From that names one domain
 is judged against that domain's policy. A From that names several domains,
 in one field or in several, is judged against the policy of each, and the
-strictest policy among those that fail applies; more than ten distinct
-domains count as unreadable. A From whose domain cannot be read gets
-`dmarc=permerror` and is filed in Junk, as a quarantine policy would file it;
-it is not refused. A trailing dot on a domain is not part of it, and domains
+strictest policy among those that fail applies. Of a From naming more than ten
+distinct domains the first ten are judged: a reject among them applies, and
+otherwise the From counts as unreadable. A From whose domain cannot be read
+gets `dmarc=permerror` and is filed in Junk, as a quarantine policy would file
+it; it is not refused. A trailing dot on a domain is not part of it, and domains
 are compared in their A-label (punycode) form.
 
 An inbound ARC chain is verified with the algorithm each of its headers

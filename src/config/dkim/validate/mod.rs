@@ -5,6 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::config::dkim::{SIGNATURE_EXPIRY_MAX_SECS, SIGNATURE_EXPIRY_MIN_SECS};
 use crate::config::{ConfigError, Dkim};
 
 impl Dkim {
@@ -28,8 +29,25 @@ impl Dkim {
 				));
 			}
 		}
+		self.check_signature_expiry()?;
 		validate_dkim_overrides(self, domains, domain_aliases)?;
 		self.check_key_files_are_not_shared()
+	}
+
+	/// `signature_expiry_secs`, when set, must lie between the one-hour floor
+	/// and the one-year ceiling. The message names the key and the bounds.
+	pub(in crate::config) fn check_signature_expiry(&self) -> Result<(), ConfigError> {
+		match self.signature_expiry_secs {
+			Some(secs)
+				if !(SIGNATURE_EXPIRY_MIN_SECS..=SIGNATURE_EXPIRY_MAX_SECS).contains(&secs) =>
+			{
+				Err(ConfigError::Invalid(format!(
+					"[dkim] signature_expiry_secs must be between {SIGNATURE_EXPIRY_MIN_SECS} \
+					 and {SIGNATURE_EXPIRY_MAX_SECS} seconds, got {secs}"
+				)))
+			}
+			_ => Ok(()),
+		}
 	}
 }
 

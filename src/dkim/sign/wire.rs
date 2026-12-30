@@ -32,22 +32,37 @@ impl Value {
 	}
 }
 
+/// The `t=` and `x=` of one signature, both UNIX seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Window {
+	/// When the signature was made (`t=`).
+	pub(super) signed_at: u64,
+	/// When it stops verifying (`x=`).
+	pub(super) expires_at: u64,
+}
+
 pub(super) fn unsigned(
 	algorithm: &str,
 	selector: &str,
 	domain: &str,
 	names: &str,
 	body_hash: &str,
+	window: Option<Window>,
 ) -> Option<String> {
+	let mut tags = vec![
+		"v=1;".to_string(),
+		format!("a={algorithm};"),
+		"c=relaxed/relaxed;".to_string(),
+		format!("d={domain};"),
+		format!("s={selector};"),
+	];
+	if let Some(window) = window {
+		tags.push(format!("t={};", window.signed_at));
+		tags.push(format!("x={};", window.expires_at));
+	}
+	tags.push("h=".to_string());
 	let mut value = Value::new();
-	for tag in [
-		"v=1;",
-		&format!("a={algorithm};"),
-		"c=relaxed/relaxed;",
-		&format!("d={domain};"),
-		&format!("s={selector};"),
-		"h=",
-	] {
+	for tag in &tags {
 		value.push(tag, true)?;
 	}
 	// RFC 6376 section 3.5 permits FWS beside ':' and after 'h=', not inside names.

@@ -55,8 +55,9 @@ pub(super) fn load_signer(config: &Config) -> std::io::Result<Option<PerDomainSi
 	};
 	let invalid = |error| std::io::Error::new(std::io::ErrorKind::InvalidData, error);
 	let active = crate::dkim::rotate::active_ed25519(dkim, &config.data_dir).map_err(invalid)?;
-	let mut signer =
-		Signer::load(&active.selector, &active.key_file).map_err(std::io::Error::other)?;
+	let mut signer = Signer::load(&active.selector, &active.key_file)
+		.map_err(std::io::Error::other)?
+		.with_expiry(dkim.signature_expiry_secs);
 	if let Some(rsa) = crate::dkim::rotate::active_rsa(dkim, &config.data_dir).map_err(invalid)? {
 		signer = signer
 			.with_rsa(&rsa.selector, &rsa.key_file)

@@ -147,6 +147,63 @@ async fn an_address_in_a_comment_does_not_dodge_the_author_policy() {
 	assert!(sink.messages().is_empty());
 }
 
+/// A From field of `addresses`, one to a line.
+fn from_list(addresses: impl IntoIterator<Item = String>) -> String {
+	let list: Vec<String> = addresses.into_iter().collect();
+	format!("From: {}\r\n", list.join(",\r\n "))
+}
+
+#[tokio::test]
+async fn a_hundred_and_one_addresses_of_a_reject_domain_are_refused() {
+	let from = from_list((0..101).map(|n| format!("u{n}@bank.example")));
+	let (output, sink) = receive(&from).await;
+	assert!(
+		output.contains("550 5.7.1 rejected by DMARC policy"),
+		"{output}"
+	);
+	assert!(sink.messages().is_empty());
+}
+
+#[tokio::test]
+async fn a_reject_domain_after_a_hundred_addresses_is_still_applied() {
+	let from = from_list(
+		(0..100)
+			.map(|n| format!("u{n}@sender.example"))
+			.chain(["ceo@bank.example".to_string()]),
+	);
+	let (output, sink) = receive(&from).await;
+	assert!(
+		output.contains("550 5.7.1 rejected by DMARC policy"),
+		"{output}"
+	);
+	assert!(sink.messages().is_empty());
+}
+
+#[tokio::test]
+async fn a_reject_domain_among_more_than_are_evaluated_is_still_applied() {
+	let from = from_list(
+		["ceo@bank.example".to_string()]
+			.into_iter()
+			.chain((0..11).map(|n| format!("u@d{n}.example"))),
+	);
+	let (output, sink) = receive(&from).await;
+	assert!(
+		output.contains("550 5.7.1 rejected by DMARC policy"),
+		"{output}"
+	);
+	assert!(sink.messages().is_empty());
+}
+
+#[tokio::test]
+async fn more_domains_than_are_evaluated_without_a_reject_are_filed_in_junk() {
+	let from = from_list((0..11).map(|n| format!("u@d{n}.example")));
+	let (output, sink) = receive(&from).await;
+	assert!(output.contains("250 2.0.0"), "{output}");
+	let messages = sink.messages();
+	assert_eq!(messages.len(), 1);
+	assert_eq!(messages[0].mailbox.as_deref(), Some("Junk"));
+}
+
 #[tokio::test]
 async fn the_author_domain_is_recorded() {
 	let (_, sink) = receive("From: Eve <eve@sender.example>\r\n").await;

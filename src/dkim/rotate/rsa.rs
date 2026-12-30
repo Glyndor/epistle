@@ -52,7 +52,8 @@ impl Rotator {
 		if let Ok(txt) = super::super::rsa_record_value(&rsa.key_file) {
 			return Ok(Some(txt));
 		}
-		let (pem, txt) = (self.rsa_keygen)()
+		// Making the key takes long enough to hand the worker over.
+		let (pem, txt) = crate::util::blocking::may_block(self.rsa_keygen)
 			.map_err(|error| format!("generate the RSA key for {}: {error}", rsa.selector))?;
 		super::steps::write_key(&rsa.key_file, &pem)
 			.map_err(|error| format!("write the RSA key for {}: {error}", rsa.selector))?;

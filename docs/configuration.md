@@ -439,6 +439,7 @@ With `rsa_selector` and `rsa_key_file` set (dual signing), each rotation also re
 | `rsa_key_file` | RSA private key paired with `rsa_selector`. Required from the version above. Generate with `epistle dkim-keygen --rsa`. Automatic rotation replaces this key under an `rsa<day>` selector (see above); the configured pair is used until the first rotation. |
 | `rotate_days` | **Deprecated.** Ignored. Kept so existing configs keep parsing; a one-shot warning is logged at startup when present. Will be removed in a future release. |
 | `rotate_overlap_days` | **Deprecated.** Ignored. Same backward-compatibility note as `rotate_days`. |
+| `signature_expiry_secs` | Optional. Seconds a signature stays valid after it is made. Unset (the default) writes no `t=` or `x=` tag, so the signatures are the same as before. When set, each signature carries `t=` (when it was made) and `x=` (`t=` plus this value), and a receiver that checks `x=` refuses the signature after that time, so the message fails DKIM there. The value must be between `3600` (one hour) and `31536000` (one year); anything else stops the configuration from loading. Set it above `queue_give_up_secs` (default 5 days, `432000`): the queue keeps retrying mail for that long, and a signature that expires first would make the later attempts fail DKIM. A value below `queue_give_up_secs` is accepted and logged once at startup as a warning. The setting applies to the default key and to every `[[dkim.domain]]` key, and it is read at startup, like the other `[dkim]` keys. |
 
 #### `[[dkim.domain]]`
 Per-domain keys. A domain listed here signs with its own key instead of the `[dkim]` default, so one domain's key can be replaced, or kept from another server, without touching the others; every other domain keeps the default. `epistle init` (for every domain after the first) writes these entries itself, and `epistle domain add` names the key it makes in the [domain state file](#the-domain-state-file), with the key files under `<data_dir>/keys/dkim/<domain>/`, so a new install has one key per domain; an entry here wins over the state file's for the same domain; an install made before that has the entries it had, and none are added to it. The signer picks the key of the signature's `d=` domain and never another domain's. `epistle dns-records`, `verify-dns`, `status` and `dkim show` show each domain's own selector and record.
@@ -1729,8 +1730,9 @@ A message that fails DMARC is refused when the domain publishes `p=reject`,
 and accepted and filed in the Junk folder when it publishes `p=quarantine`.
 When the From names several domains, the policy of each is applied and the
 strictest one among those that fail counts. A From whose domain cannot be read
-(more than ten domains included) gets `dmarc=permerror` and is filed in Junk,
-never refused.
+gets `dmarc=permerror` and is filed in Junk, never refused. Of a From naming
+more than ten domains the first ten are judged: a reject among them applies,
+and otherwise it is filed the same way.
 Outside the published `pct` sample, the next lower policy applies: reject
 becomes quarantine, and quarantine becomes none (RFC 7489 section 6.6.4).
 Quarantined mail is filed where the spam filter files its own: in `Junk`, in

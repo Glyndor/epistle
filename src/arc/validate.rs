@@ -6,12 +6,19 @@
 //! result is fail-closed — any malformed part, broken signature, or
 //! inconsistent `cv` collapses the whole chain to `fail`.
 
+use std::time::Duration;
+
 use crate::dkim::DkimOutcome;
 use crate::spf::{DnsFailure, DnsLookup};
 
 use super::chain::{ChainValidation, Instance, extract};
 use super::signature::{parse_message_signature, parse_seal};
 use super::{ams, seal};
+
+/// The time one validation may take, all its key lookups together. A chain
+/// names up to 51 keys, read one after another, so a slow name server would
+/// otherwise hold the session for each of them.
+pub(crate) const WALK_LIMIT: Duration = Duration::from_secs(20);
 
 /// Validate the ARC chain on a raw message. A DNS error while reading a key
 /// counts as a broken chain here (RFC 8617 section 5.2), but it is not what
@@ -26,11 +33,18 @@ pub async fn validate(dns: &dyn DnsLookup, raw_message: &[u8]) -> ChainValidatio
 
 /// Validate the ARC chain on a raw message, and say when the answer is not
 /// known because a DNS lookup failed temporarily, so the caller can retry
-/// later instead of treating the chain as broken.
+/// later instead of treating the chain as broken. A validation that runs out
+/// of its overall deadline is such a case.
 pub async fn validate_checked(
 	dns: &dyn DnsLookup,
 	raw_message: &[u8],
 ) -> Result<ChainValidation, DnsFailure> {
+	tokio::time::timeout(WALK_LIMIT, walk(dns, raw_message))
+		.await
+		.unwrap_or(Err(DnsFailure::Temporary))
+}
+
+async fn walk(dns: &dyn DnsLookup, raw_message: &[u8]) -> Result<ChainValidation, DnsFailure> {
 	let instances = match extract(raw_message) {
 		Ok(Some(instances)) => instances,
 		// No ARC headers at all: a fresh chain.

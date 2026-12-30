@@ -18,3 +18,15 @@ pub fn may_block<T>(work: impl FnOnce() -> T) -> T {
 		_ => work(),
 	}
 }
+
+/// Whether the runtime runs another task while the caller is still in this
+/// function: false on the only worker unless the caller handed it over.
+#[cfg(test)]
+pub(crate) fn runtime_goes_on() -> bool {
+	let (ran, seen) = std::sync::mpsc::channel();
+	tokio::runtime::Handle::current().spawn(async move {
+		let _ = ran.send(());
+	});
+	seen.recv_timeout(std::time::Duration::from_secs(10))
+		.is_ok()
+}

@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::smtp::session::AcceptedMessage;
+use crate::util::blocking::may_block;
 
 use super::super::report::{build_email, build_xml};
 use super::{
@@ -61,9 +62,10 @@ pub async fn flush_pending(sender: &Sender<'_>, today: &str) {
 
 			// The records are read whole, so that the length read is known:
 			// a record appended after it is kept when the journal is retired.
-			let bytes = std::fs::read(&path).unwrap_or_default();
-			let read_len = bytes.len() as u64;
-			let records = parse_records(&bytes);
+			let (read_len, records) = may_block(|| {
+				let bytes = std::fs::read(&path).unwrap_or_default();
+				(bytes.len() as u64, parse_records(&bytes))
+			});
 			if records.is_empty() {
 				retire(&path, read_len, None);
 				continue;
@@ -100,15 +102,18 @@ pub async fn flush_pending(sender: &Sender<'_>, today: &str) {
 			// it. It does not repeat the domain or the period: another instance,
 			// or a second pass over a restored day, must not reuse it.
 			let report_id = uuid::Uuid::now_v7().to_string();
-			let gz = build_xml(
-				sender.org_name,
-				sender.org_email,
-				&report_id,
-				period_start,
-				period_end,
-				&policy_domain,
-				&records,
-			);
+			// A full journal is thousands of records to format and compress.
+			let gz = may_block(|| {
+				build_xml(
+					sender.org_name,
+					sender.org_email,
+					&report_id,
+					period_start,
+					period_end,
+					&policy_domain,
+					&records,
+				)
+			});
 
 			for uri in &rua {
 				let Some(to_addr) = report_address(uri) else {
@@ -167,7 +172,10 @@ pub async fn flush_pending(sender: &Sender<'_>, today: &str) {
 					sender_verified: false,
 					no_dsn: Vec::new(),
 				};
-				match sender.sink.deliver(message) {
+				// Queuing writes and syncs the spool, signs, and for a local
+				// destination waits for that account's delivery lock.
+				let queued = may_block(|| sender.sink.deliver(message));
+				match queued {
 					Ok(()) => served.push(to_addr.to_string()),
 					Err(error) => {
 						tracing::warn!(%error, %policy_domain, "DMARC report not queued");
@@ -195,6 +203,10 @@ pub async fn flush_pending(sender: &Sender<'_>, today: &str) {
 /// next pass. The journal lock is held for the whole step, so an append is
 /// never lost between the read and the removal.
 pub(super) fn retire(path: &Path, read_len: u64, served: Option<&[String]>) {
+	may_block(|| retire_locked(path, read_len, served));
+}
+
+fn retire_locked(path: &Path, read_len: u64, served: Option<&[String]>) {
 	let lock = journal_lock(path);
 	let _journal = lock.lock().unwrap_or_else(|poison| poison.into_inner());
 	let length = std::fs::metadata(path).map_or(0, |metadata| metadata.len());

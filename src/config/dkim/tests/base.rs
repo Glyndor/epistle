@@ -87,6 +87,7 @@ fn dkim_with_rsa() -> Dkim {
 		rotate_days: None,
 		rotate_overlap_days: None,
 		domain: Vec::new(),
+		signature_expiry_secs: None,
 	}
 }
 
@@ -99,6 +100,7 @@ fn dkim_without_rsa() -> Dkim {
 		rotate_days: None,
 		rotate_overlap_days: None,
 		domain: Vec::new(),
+		signature_expiry_secs: None,
 	}
 }
 
@@ -259,5 +261,54 @@ rsa_key_file = "/k-a-rsa.pem"
 	assert!(
 		!dkim.domain[0].rsa_pair_is_complete(),
 		"a key file without a selector is half-configured"
+	);
+}
+
+#[test]
+fn signature_expiry_is_absent_by_default_and_parses_when_set() {
+	let absent: Dkim =
+		toml::from_str("selector = \"mail\"\nkey_file = \"/k.pem\"\n").expect("parse");
+	assert_eq!(absent.signature_expiry_secs, None);
+	let set: Dkim = toml::from_str(
+		"selector = \"mail\"\nkey_file = \"/k.pem\"\nsignature_expiry_secs = 86400\n",
+	)
+	.expect("parse");
+	assert_eq!(set.signature_expiry_secs, Some(86_400));
+}
+
+fn with_expiry(secs: Option<u64>) -> Dkim {
+	let mut dkim = dkim_without_rsa();
+	dkim.signature_expiry_secs = secs;
+	dkim
+}
+
+#[test]
+fn expiry_shorter_than_the_give_up_window_warns_with_both_numbers() {
+	let warning = with_expiry(Some(86_400))
+		.expiry_shorter_than_queue_warning(432_000)
+		.expect("warns");
+	assert!(
+		warning.contains("86400") && warning.contains("432000"),
+		"{warning}"
+	);
+	assert!(warning.contains("queue_give_up_secs"), "{warning}");
+}
+
+#[test]
+fn expiry_at_or_above_the_give_up_window_and_absent_expiry_do_not_warn() {
+	assert!(
+		with_expiry(Some(432_000))
+			.expiry_shorter_than_queue_warning(432_000)
+			.is_none()
+	);
+	assert!(
+		with_expiry(Some(864_000))
+			.expiry_shorter_than_queue_warning(432_000)
+			.is_none()
+	);
+	assert!(
+		with_expiry(None)
+			.expiry_shorter_than_queue_warning(432_000)
+			.is_none()
 	);
 }

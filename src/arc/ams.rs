@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use crate::dkim::signature::strip_b;
 use crate::dkim::{Algorithm, Canon, DkimOutcome, canon};
 use crate::spf::{DnsFailure, DnsLookup};
+use crate::util::blocking::may_block;
 
 use super::key::KeyRecord;
 use super::signature::MessageSignature;
@@ -82,13 +83,19 @@ pub async fn verify(
 	raw_value: &str,
 	raw_message: &[u8],
 ) -> DkimOutcome {
-	let Some((headers, body)) = split_message(raw_message) else {
+	// A message near the size limit takes long to canonicalize and hash, so
+	// the worker hands its other tasks on meanwhile.
+	let prepared = may_block(|| {
+		let (headers, body) = split_message(raw_message)?;
+		let canonical_body = canon::body(ams.body_canon, &body);
+		let body_hash = ring::digest::digest(&ring::digest::SHA256, &canonical_body);
+		Some((headers, body_hash))
+	});
+	let Some((headers, body_hash)) = prepared else {
 		return DkimOutcome::PermError;
 	};
 
 	// Body hash first: cheap rejection without DNS.
-	let canonical_body = canon::body(ams.body_canon, &body);
-	let body_hash = ring::digest::digest(&ring::digest::SHA256, &canonical_body);
 	if body_hash.as_ref() != ams.body_hash.as_slice() {
 		return DkimOutcome::Fail;
 	}
