@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Pins the `gh issue list` shape of `lookup_existing` in
-`.github/scripts/rust_audit_combine.py`.
+`.github/scripts/rust_audit/rust_audit_combine.py`.
 
 The brief is explicit: the broken `tr ',' '%2C'` substitution must not
 return, in either the workflow or this script. This test imports the
@@ -19,8 +19,8 @@ import sys
 import unittest
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-COMBINE_PY = REPO_ROOT / ".github" / "scripts" / "rust_audit_combine.py"
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent.parent
+COMBINE_PY = REPO_ROOT / ".github" / "scripts" / "rust_audit" / "rust_audit_combine.py"
 
 
 def _load_combine():

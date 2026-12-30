@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for `.github/scripts/rust_audit_combine.py`.
+"""Tests for `.github/scripts/rust_audit/rust_audit_combine.py`.
 
 Run from the repository root with:
 
@@ -28,8 +28,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-COMBINE_PY = REPO_ROOT / ".github" / "scripts" / "rust_audit_combine.py"
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent.parent
+COMBINE_PY = REPO_ROOT / ".github" / "scripts" / "rust_audit" / "rust_audit_combine.py"
 
 
 def _vulnerability(
@@ -320,6 +320,92 @@ class TestUnreadableInput(unittest.TestCase):
 				cwd=str(REPO_ROOT),
 			)
 		self.assertEqual(proc.returncode, 2, msg=proc.stdout + proc.stderr)
+
+	def test_non_array_vulnerabilities_list_exits_two(self) -> None:
+		# A falsey non-array `list` must be refused, not read as an empty list.
+		with tempfile.TemporaryDirectory() as tmp:
+			directory = Path(tmp)
+			_write_artifact(
+				directory,
+				"main",
+				{"vulnerabilities": {"found": False, "count": 0, "list": 0}},
+			)
+			proc = subprocess.run(
+				[sys.executable, str(COMBINE_PY), str(directory), "--no-lookup"],
+				capture_output=True,
+				text=True,
+				check=False,
+				cwd=str(REPO_ROOT),
+			)
+		self.assertEqual(proc.returncode, 2, msg=proc.stdout + proc.stderr)
+
+	def _assert_refused(self, document: dict) -> None:
+		# A section that cannot be read exits 2 with a message, never a
+		# traceback and never a clean report.
+		with tempfile.TemporaryDirectory() as tmp:
+			directory = Path(tmp)
+			_write_artifact(directory, "main", document)
+			proc = subprocess.run(
+				[sys.executable, str(COMBINE_PY), str(directory), "--no-lookup"],
+				capture_output=True,
+				text=True,
+				check=False,
+				cwd=str(REPO_ROOT),
+			)
+		self.assertEqual(proc.returncode, 2, msg=proc.stdout + proc.stderr)
+		self.assertNotIn("Traceback", proc.stderr)
+		self.assertNotIn('"clean": true', proc.stdout)
+
+	def test_warnings_that_is_a_string_exits_two(self) -> None:
+		self._assert_refused(
+			{"vulnerabilities": {"found": False, "count": 0, "list": []}, "warnings": "oops"}
+		)
+
+	def test_warnings_kind_that_is_an_object_exits_two(self) -> None:
+		self._assert_refused(
+			{
+				"vulnerabilities": {"found": False, "count": 0, "list": []},
+				"warnings": {"unmaintained": {"kind": "unmaintained"}},
+			}
+		)
+
+	def test_warnings_entry_that_is_a_string_exits_two(self) -> None:
+		self._assert_refused(
+			{
+				"vulnerabilities": {"found": False, "count": 0, "list": []},
+				"warnings": {"yanked": ["stale"]},
+			}
+		)
+
+	def test_vulnerability_entry_that_is_a_string_exits_two(self) -> None:
+		self._assert_refused(
+			{"vulnerabilities": {"found": True, "count": 1, "list": ["RUSTSEC-2026-0338"]}}
+		)
+
+	def test_vulnerability_advisory_that_is_a_string_exits_two(self) -> None:
+		entry = _vulnerability("RUSTSEC-2026-0338", "quinn-proto", "0.11.18", [">=0.11.19"])
+		entry["advisory"] = "RUSTSEC-2026-0338"
+		self._assert_refused(_audit([entry]))
+
+
+class TestMalformedReports(unittest.TestCase):
+	def test_malformed_reports_keep_readable_findings(self) -> None:
+		valid = _audit([_vulnerability("RUSTSEC-2026-0338", "quinn-proto", "0.11.18", [">=0.11.19"])])
+		numeric = _audit([_vulnerability("RUSTSEC-2026-0999", "other", "1.0.0", 1)])
+		malformed = {
+			"not UTF-8": b"\xff\xfe{",
+			"numeric patched": json.dumps(numeric).encode("utf-8"),
+		}
+		for name, content in malformed.items():
+			with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+				directory = Path(tmp)
+				_write_report(directory, "main", "audit.json", valid)
+				broken = directory / "audit-json-develop"
+				broken.mkdir()
+				(broken / "audit.json").write_bytes(content)
+				out = _run_dir(directory, "--run-url", "https://example.invalid/run/1")
+				self.assertEqual(out["title"], "Rust audit failed on develop")
+				self.assertIn("RUSTSEC-2026-0338", out["body"])
 
 
 class TestExtraWorkspaces(unittest.TestCase):

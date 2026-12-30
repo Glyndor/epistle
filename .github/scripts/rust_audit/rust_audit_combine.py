@@ -84,18 +84,46 @@ def _per_advisory(advisories: list[dict]) -> str:
 	return "\n".join(lines)
 
 
+def _object_field(entry: dict, key: str) -> dict:
+	"""Return `entry[key]`, which is an object or missing or null (read as empty).
+
+	Any other value raises `ValueError`, so the report is reported as unreadable.
+	"""
+	value = entry.get(key)
+	if value is None:
+		return {}
+	if not isinstance(value, dict):
+		raise ValueError(f"audit JSON field `{key}` must be an object")
+	return value
+
+
+def _first_patched(versions: dict) -> str:
+	"""Return the first fixed version of `versions.patched`, or an empty string.
+
+	The field is an array of strings or missing or null (read as empty). Any
+	other value raises `ValueError`, so the report is reported as unreadable.
+	"""
+	patched = versions.get("patched")
+	if patched is None:
+		return ""
+	if not isinstance(patched, list) or not all(isinstance(entry, str) for entry in patched):
+		raise ValueError("audit JSON field `patched` must be an array of strings")
+	return patched[0] if patched else ""
+
+
 def _vulnerability_advisory(vulnerability: dict, ref: str) -> dict:
 	"""Map one cargo-audit vulnerability entry to the workflow's shape."""
-	advisory = vulnerability.get("advisory") or {}
-	versions = vulnerability.get("versions") or {}
-	package = vulnerability.get("package") or {}
-	patched = versions.get("patched") or []
+	if not isinstance(vulnerability, dict):
+		raise ValueError("audit JSON `vulnerabilities.list` entries must be objects")
+	advisory = _object_field(vulnerability, "advisory")
+	versions = _object_field(vulnerability, "versions")
+	package = _object_field(vulnerability, "package")
 	return {
 		"id": str(advisory.get("id", "")),
 		"kind": "vulnerability",
 		"package": str(package.get("name", "")),
 		"version": str(package.get("version", "")),
-		"patched": str(patched[0]) if patched else "",
+		"patched": _first_patched(versions),
 		"refs": [ref],
 	}
 
@@ -107,22 +135,21 @@ def _warning_advisory(warning: dict, ref: str) -> dict:
 	synthesised id of the form `<kind>:<crate>@<version>`. The id never
 	collides with a real RUSTSEC id (those are `RUSTSEC-YYYY-NNNN`).
 	"""
-	advisory = warning.get("advisory") or {}
-	package = warning.get("package") or {}
-	versions = warning.get("versions") or {}
+	advisory = _object_field(warning, "advisory")
+	package = _object_field(warning, "package")
+	versions = _object_field(warning, "versions")
 	raw_id = advisory.get("id", "")
 	kind = str(warning.get("kind", ""))
 	package_name = str(package.get("name", ""))
 	package_version = str(package.get("version", ""))
 	synthetic_id = f"{kind}:{package_name}@{package_version}" if kind and package_name and package_version else ""
 	synth_id = str(raw_id) if raw_id else synthetic_id
-	patched = (versions.get("patched") or []) if isinstance(versions, dict) else []
 	return {
 		"id": synth_id,
 		"kind": kind or "warning",
 		"package": package_name,
 		"version": package_version,
-		"patched": str(patched[0]) if patched else "",
+		"patched": _first_patched(versions),
 		"refs": [ref],
 	}
 
@@ -134,16 +161,18 @@ def _collect_warnings(document: dict, ref: str) -> list[dict]:
 	them into one list so the title and body treat every finding the same
 	way.
 	"""
-	warnings = document.get("warnings")
-	if not isinstance(warnings, dict):
+	if "warnings" not in document:
 		return []
+	warnings = document["warnings"]
+	if not isinstance(warnings, dict):
+		raise ValueError("audit JSON `warnings` must be an object")
 	out: list[dict] = []
 	for kind, entries in warnings.items():
 		if not isinstance(entries, list):
-			continue
+			raise ValueError(f"audit JSON `warnings.{kind}` must be an array")
 		for entry in entries:
 			if not isinstance(entry, dict):
-				continue
+				raise ValueError(f"audit JSON `warnings.{kind}` entries must be objects")
 			out.append(_warning_advisory(entry, ref))
 	return out
 
@@ -170,7 +199,7 @@ def parse_audit_json(audit_json_text: str, ref: str) -> dict:
 	vulnerabilities = document["vulnerabilities"]
 	if not isinstance(vulnerabilities, dict):
 		raise ValueError("audit JSON `vulnerabilities` must be an object")
-	findings = vulnerabilities.get("list") or []
+	findings = vulnerabilities.get("list", [])
 	if not isinstance(findings, list):
 		raise ValueError("audit JSON `vulnerabilities.list` must be an array")
 
@@ -256,7 +285,7 @@ def failure_issue(reports_dir: Path, run_url: str, reports: list[dict] | None = 
 		for entry in sorted(reports_dir.iterdir()):
 			if not entry.is_dir() or not entry.name.startswith("audit-json-"):
 				continue
-			if not (entry / "audit.json").exists():
+			if not any(entry.glob("*.json")):
 				ref = entry.name[len("audit-json-"):]
 				failed_refs.add(ref or "<pr head>")
 	for report in unreadable:
@@ -326,7 +355,10 @@ def _read_reports_from_dir(directory: Path) -> tuple[list[dict], list[dict]]:
 	unreadable: list[dict] = []
 	for ref_dir in sorted(directory.glob("audit-json-*")):
 		ref = ref_dir.name[len("audit-json-"):]
-		for path in sorted(ref_dir.glob("*.json")):
+		paths = sorted(ref_dir.glob("*.json"))
+		if not paths:
+			unreadable.append({"ref": ref or "<pr head>", "reason": "no JSON reports found", "missing": True})
+		for path in paths:
 			label = ref
 			if path.name != "audit.json":
 				stem = path.stem
@@ -334,7 +366,7 @@ def _read_reports_from_dir(directory: Path) -> tuple[list[dict], list[dict]]:
 				label = f"{ref}/{workspace}" if ref else workspace
 			try:
 				text = path.read_text(encoding="utf-8")
-			except OSError as exc:
+			except (OSError, UnicodeError) as exc:
 				unreadable.append({"ref": label, "reason": f"cannot read {path.name}: {exc}"})
 				continue
 			try:
@@ -435,7 +467,11 @@ def main(argv: list[str]) -> int:
 			print(f"rust_audit_combine: {report['ref']}: {report['reason']}", file=sys.stderr)
 		return 2
 	combined = combine(reports)
-	if unreadable:
+	# A ref that left no report at all does not hide the advisories found on
+	# another: they open the advisory issue, and the failed matrix entry keeps
+	# the run red.
+	broken = any(not report.get("missing") for report in unreadable)
+	if broken or (unreadable and combined["clean"]):
 		# A report that cannot be read is a failure of its ref. The issue
 		# names that ref, says the report could not be read, and keeps the
 		# findings of the refs that could be read.

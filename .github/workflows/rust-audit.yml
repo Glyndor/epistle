@@ -121,7 +121,7 @@ jobs:
           # A branch whose audit stopped before writing a report left no
           # artifact. Its empty folder is how the script knows to name it.
           mkdir -p audits/audit-json-develop audits/audit-json-main
-          python3 .github/scripts/rust_audit_combine.py audits --repo "$REPO" \
+          python3 .github/scripts/rust_audit/rust_audit_combine.py audits --repo "$REPO" \
             --run-url "$RUN_URL" > combined.json
           cat combined.json
           clean="$(python3 -c 'import json; print(json.load(open("combined.json"))["clean"])')"
