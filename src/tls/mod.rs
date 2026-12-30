@@ -1,6 +1,9 @@
 //! TLS material loading: PEM files into a rustls acceptor.
 
+pub(crate) mod access;
 pub(crate) mod https;
+pub(crate) mod hybrid;
+pub(crate) mod names;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -26,7 +29,10 @@ pub(crate) const PROTOCOL_VERSIONS: &[&SupportedProtocolVersion] =
 /// panic. Installing ring explicitly makes the choice deterministic
 /// across the whole process. We skip silently when another provider
 /// is already installed because the `crypto_provider()` method reads
-/// the running default, not what we just installed.
+/// the running default, not what we just installed. When no configuration
+/// asked for the hybrid (see the `hybrid` module), ring is the default from
+/// the first call on; a library that builds a TLS client before that call
+/// picks a provider of its own, which may offer the hybrid.
 pub fn ensure_crypto_provider() {
 	if tokio_rustls::rustls::crypto::CryptoProvider::get_default().is_none() {
 		let _ = tokio_rustls::rustls::crypto::ring::default_provider().install_default();
@@ -38,14 +44,18 @@ pub fn ensure_crypto_provider() {
 #[derive(Debug, thiserror::Error)]
 pub enum TlsError {
 	/// The PEM file could not be read from disk: missing file, permission
-	/// denied, or another I/O failure. Carries the path string and the
-	/// underlying `std::io::Error`.
-	#[error("cannot read {path}: {source}")]
+	/// denied, or another I/O failure. Carries the path string, the
+	/// underlying `std::io::Error` and what stands in the way of the process.
+	#[error("cannot read {path}: {source}{diagnosis}")]
 	Read {
 		/// Path that was attempted, formatted with `Display`.
 		path: String,
 		/// Underlying I/O error returned by `std::fs`.
 		source: std::io::Error,
+		/// The step that fails, with its owner, group and mode, the
+		/// identity of the process and any symlink on the way; see the
+		/// message.
+		diagnosis: String,
 	},
 	/// The PEM file was readable but contained no `CERTIFICATE` blocks.
 	/// Carries the path string.
@@ -60,6 +70,17 @@ pub enum TlsError {
 	/// underlying message.
 	#[error("invalid TLS material: {0}")]
 	Invalid(String),
+}
+
+impl TlsError {
+	/// The read error for `path`, with the diagnosis taken now.
+	fn read(path: &Path, source: std::io::Error) -> Self {
+		TlsError::Read {
+			path: path.display().to_string(),
+			source,
+			diagnosis: access::describe(path),
+		}
+	}
 }
 
 /// Build a TLS acceptor from the configured PEM files. With `client_ca` set the
@@ -238,13 +259,14 @@ pub use end_point::{EndPoint, end_point_of};
 pub mod watch;
 
 fn load_certs(path: &Path) -> Result<Vec<CertificateDer<'static>>, TlsError> {
-	let pem = crate::privdrop::identity::read(path).map_err(|source| TlsError::Read {
-		path: path.display().to_string(),
-		source,
-	})?;
-	let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(&pem)
+	let file =
+		crate::privdrop::identity::open(path).map_err(|source| TlsError::read(path, source))?;
+	let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_reader_iter(file)
 		.collect::<Result<_, _>>()
-		.map_err(|error| TlsError::Invalid(error.to_string()))?;
+		.map_err(|error| match error {
+			rustls_pki_types::pem::Error::Io(source) => TlsError::read(path, source),
+			other => TlsError::Invalid(other.to_string()),
+		})?;
 	if certs.is_empty() {
 		return Err(TlsError::NoCertificates(path.display().to_string()));
 	}
@@ -252,12 +274,9 @@ fn load_certs(path: &Path) -> Result<Vec<CertificateDer<'static>>, TlsError> {
 }
 
 fn load_key(path: &Path) -> Result<PrivateKeyDer<'static>, TlsError> {
-	let pem = zeroize::Zeroizing::new(crate::privdrop::identity::read(path).map_err(|source| {
-		TlsError::Read {
-			path: path.display().to_string(),
-			source,
-		}
-	})?);
+	let pem = zeroize::Zeroizing::new(
+		crate::privdrop::identity::read(path).map_err(|source| TlsError::read(path, source))?,
+	);
 	PrivateKeyDer::from_pem_slice(&pem).map_err(|error| match error {
 		rustls_pki_types::pem::Error::NoItemsFound => {
 			TlsError::NoPrivateKey(path.display().to_string())

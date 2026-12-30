@@ -62,6 +62,22 @@ pub(crate) fn ca_refusal(status: u16, body: &[u8]) -> AcmeError {
 	}
 }
 
+/// How many times a request the CA refused for a stale nonce is sent again.
+const BAD_NONCE_RETRIES: usize = 3;
+
+/// The problem type a CA refuses a request with when its nonce is stale
+/// (RFC 8555 §6.5).
+const BAD_NONCE: &str = "urn:ietf:params:acme:error:badNonce";
+
+/// Whether the CA refused the request because its nonce was stale.
+fn is_bad_nonce(response: &PostResponse) -> bool {
+	response.status == 400
+		&& Refusal::read(response.status, &response.body)
+			.kind
+			.as_deref()
+			== Some(BAD_NONCE)
+}
+
 /// A signed-POST response: the next nonce, an optional resource location, the
 /// HTTP status, and the body.
 #[derive(Debug, Clone)]
@@ -140,15 +156,39 @@ impl<T: AcmeTransport> AcmeClient<T> {
 	/// a destination the policy rejects.
 	async fn signed_post(&self, url: &str, payload: &[u8]) -> Result<PostResponse, AcmeError> {
 		let url = self.policy.check(url)?;
-		let nonce = self.take_nonce();
 		let kid = self.account_url.lock().expect("account lock").clone();
-		let jws = self
-			.key
-			.sign(&url, &nonce, payload, kid.as_deref())
-			.map_err(|e| AcmeError::Protocol(e.to_string()))?;
-		let response = self.transport.post(&url, &jws).await?;
-		// Every answer carries the next nonce, a refusal included.
-		*self.nonce.lock().expect("nonce lock") = response.nonce.clone();
+		let mut bad_nonces = 0;
+		let response = loop {
+			let nonce = self.take_nonce();
+			let jws = self
+				.key
+				.sign(&url, &nonce, payload, kid.as_deref())
+				.map_err(|e| AcmeError::Protocol(e.to_string()))?;
+			let response = self.transport.post(&url, &jws).await?;
+			// Every answer carries the next nonce, a refusal included.
+			*self.nonce.lock().expect("nonce lock") = response.nonce.clone();
+			// A stale nonce is refused with badNonce, and the refusal carries
+			// the nonce that replaces it. The request is sent again with that
+			// one, a fixed number of times, so a CA that refuses for ever
+			// ends the order. An answer without a nonce has none to sign with,
+			// so it is not sent again.
+			if response.nonce.is_empty()
+				|| !is_bad_nonce(&response)
+				|| bad_nonces == BAD_NONCE_RETRIES
+			{
+				break response;
+			}
+			bad_nonces += 1;
+		};
+		// A success must name the next nonce, since the next request cannot be
+		// signed without one. A refusal without one keeps the reason the CA
+		// gave for it, which is read below.
+		if response.nonce.is_empty() && (200..300).contains(&response.status) {
+			return Err(AcmeError::Transport(format!(
+				"the CA answered {} for {url} without a Replay-Nonce",
+				response.status
+			)));
+		}
 		// A 3xx names another resource, and following it would carry the
 		// signed request to a host the CA chose. The transport does not
 		// follow redirects either; this is the same refusal seen from the

@@ -124,7 +124,7 @@ impl ComposeService {
 		environment.insert("TZ".to_string(), "UTC".to_string());
 		add_dns_credentials(answers, &mut volumes, &mut environment, key_envs);
 		if answers.image.is_none() {
-			volumes.push(VolumeMount::bind_system_binary(
+			volumes.push(VolumeMount::bind_read_only_unlabelled(
 				Path::new(HOST_EPISTLE_PATH),
 				Path::new(HOST_EPISTLE_PATH),
 			));

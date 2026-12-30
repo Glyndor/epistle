@@ -20,7 +20,9 @@ use super::jws::AccountKey;
 use super::renew_request::{Backoff, Issuer, Outcome, cycle};
 use super::transport::HttpTransport;
 use crate::tls::ReloadableAcceptor;
+use crate::util::blocking::may_block;
 
+mod issued;
 mod stop;
 pub use stop::{Renewal, StopSignal};
 
@@ -207,6 +209,21 @@ fn install(
 	Ok(())
 }
 
+/// Judge an issued chain for `domains` at `now`, then put it in place. A chain
+/// that is not the certificate the order asked for is refused before anything
+/// is written, so the pair in use stays in service.
+fn install_issued(
+	data_dir: &Path,
+	chain: &str,
+	key_pem: &str,
+	domains: &[String],
+	reloadable: Option<&ReloadableAcceptor>,
+	now: u64,
+) -> Result<(), AcmeError> {
+	issued::check_issued(chain, domains, now)?;
+	install(data_dir, chain, key_pem, reloadable)
+}
+
 /// Copy the pair in place to the previous-pair directory before a new pair is
 /// written. Only a certificate an authority issued is kept: a placeholder
 /// nobody vouches for, or a pair that does not load, is not something to fall
@@ -344,7 +361,7 @@ pub struct RenewalJob {
 async fn issue(renewal: &RenewalJob) -> Result<(), AcmeError> {
 	let data_dir = renewal.data_dir.as_path();
 	let transport = HttpTransport::new()?;
-	let key = load_or_create_account_key_at(&renewal.account_key)?;
+	let key = may_block(|| load_or_create_account_key_at(&renewal.account_key))?;
 	let client = AcmeClient::connect(transport, key, &renewal.directory_url).await?;
 	client.register(&renewal.contacts).await?;
 	let (chain, key_pem) = client
@@ -352,8 +369,17 @@ async fn issue(renewal: &RenewalJob) -> Result<(), AcmeError> {
 		.await?;
 
 	// The certificate being replaced: its TLSA value is one this server served.
-	let previous = fs::read_to_string(cert_path(data_dir)).ok();
-	install(data_dir, &chain, &key_pem, renewal.reloadable.as_ref())?;
+	let previous = may_block(|| fs::read_to_string(cert_path(data_dir)).ok());
+	may_block(|| {
+		install_issued(
+			data_dir,
+			&chain,
+			&key_pem,
+			&renewal.domains,
+			renewal.reloadable.as_ref(),
+			now_secs(),
+		)
+	})?;
 	tracing::info!(domains = ?renewal.domains, "ACME certificate issued and installed");
 
 	// Refresh the DANE TLSA record for the new certificate. A DNS failure must
@@ -393,10 +419,9 @@ async fn retry_tlsa(renewal: &RenewalJob) {
 	// Only a pair that works together is in service; anything else on disk
 	// is not published.
 	let (cert, key) = (cert_path(&renewal.data_dir), key_path(&renewal.data_dir));
-	if !crate::tls::usable_pair(&cert, &key) {
-		return;
-	}
-	let Ok(chain) = fs::read_to_string(&cert) else {
+	let in_service =
+		may_block(|| crate::tls::usable_pair(&cert, &key).then(|| fs::read_to_string(&cert).ok()));
+	let Some(Some(chain)) = in_service else {
 		return;
 	};
 	if let Some(outcome) = crate::dns::tlsa::retry_due(&target, &chain, now_secs()).await {

@@ -30,13 +30,14 @@ use crate::domain::state::DomainsFile;
 
 /// The top-level keys and tables copied from the configuration of `mail`:
 /// the ones `serve --role certs` reads. Everything else stays out.
-const KEPT: [&str; 8] = [
+const KEPT: [&str; 9] = [
 	"hostname",
 	"data_dir",
 	"domains",
 	"domain_aliases",
 	"log_format",
 	"privileges",
+	"tls_hybrid_key_exchange",
 	"acme",
 	"dns",
 ];

@@ -200,6 +200,14 @@ pub struct Config {
 	/// the field to the client.
 	#[serde(default = "default_yes")]
 	pub default_list_id: bool,
+	/// Offer the hybrid post-quantum key exchange X25519MLKEM768 in TLS,
+	/// ahead of X25519, secp256r1 and secp384r1. Those classical groups stay,
+	/// for peers without the hybrid and for TLS 1.2. A top-level key only,
+	/// since a process has one TLS provider, and on by default. It is read
+	/// when the process starts, so a change takes effect at restart. `false`
+	/// installs no provider of its own.
+	#[serde(default = "default_yes")]
+	pub tls_hybrid_key_exchange: bool,
 	/// Write `Auto-Submitted: auto-generated` on the mail the server builds
 	/// itself (bounces, alerts, DMARC and TLS-RPT reports). `false` leaves
 	/// the field out of that mail.

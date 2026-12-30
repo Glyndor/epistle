@@ -111,7 +111,8 @@ pub(super) fn build_tls_for(
 	if watches_files(config)
 		&& let (Some(tls), Some(reloadable)) = (&config.tls, &reloadable_tls)
 	{
-		let mut watcher = crate::tls::watch::CertWatcher::new(tls.clone(), reloadable.clone());
+		let mut watcher = crate::tls::watch::CertWatcher::new(tls.clone(), reloadable.clone())
+			.with_note(&config.data_dir);
 		if let Some(end_point) = &channel_binding {
 			watcher = watcher.with_end_point(end_point.clone());
 		}

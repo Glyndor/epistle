@@ -130,6 +130,9 @@ pub struct Dns01 {
 /// few batch their zone pushes for a minute or two.
 pub const DNS01_PROPAGATION_TIMEOUT: Duration = Duration::from_secs(300);
 const DNS01_POLL_INTERVAL: Duration = Duration::from_secs(5);
+/// How long the withdrawal of the records left by an earlier run may take in
+/// all, before the start goes on without the ones not yet removed.
+const PENDING_WITHDRAW_LIMIT: Duration = Duration::from_secs(10);
 /// Short TTL so a stale challenge value expires quickly from caches.
 const DNS01_TTL: u32 = 60;
 
@@ -331,8 +334,22 @@ impl ChallengeResponder for Dns01 {
 					"dns-01: withdrawing challenge records still published"
 				);
 			}
+			// One bound for all the records, so a provider that stalls on
+			// every delete cannot hold the start for each of them in turn.
+			// A record not removed by then stays in the journal for the
+			// next start.
+			let deadline = tokio::time::Instant::now() + PENDING_WITHDRAW_LIMIT;
 			for entry in pending {
-				self.remove(entry).await;
+				let domain = entry.domain.clone();
+				if tokio::time::timeout_at(deadline, self.remove(entry))
+					.await
+					.is_err()
+				{
+					tracing::warn!(
+						%domain,
+						"dns-01: challenge record not withdrawn in time; the next start withdraws it"
+					);
+				}
 			}
 		})
 	}

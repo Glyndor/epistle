@@ -123,6 +123,39 @@ fn without_an_acceptor_a_mismatched_pair_is_still_refused() {
 	assert_eq!(fs::read_to_string(key_path(dir.path())).expect("key"), key);
 }
 
+/// The chain an order brings back names what was asked and is valid, and the
+/// key of the order is not the one it certifies: the order's install refuses
+/// it, and the pair in service stays.
+#[test]
+fn a_chain_for_the_ordered_names_under_another_key_is_refused_by_the_order_install() {
+	let dir = tempfile::tempdir().expect("directory");
+	let (cert, key) = good_pair(dir.path());
+	let reloadable = reloadable(&cert, &key);
+	let (other_cert, _) = issued_certificate(2031, 1, 1);
+	let (_, order_key) = issued_certificate(2031, 1, 1);
+
+	let refused = install_issued(
+		dir.path(),
+		&other_cert.pem(),
+		&order_key.serialize_pem(),
+		&["mail.example.org".to_string()],
+		Some(&reloadable),
+		// January 2027, inside the certificate's validity.
+		1_800_000_000,
+	);
+
+	assert!(
+		matches!(refused, Err(AcmeError::Protocol(_))),
+		"{refused:?}"
+	);
+	assert_eq!(
+		fs::read_to_string(cert_path(dir.path())).expect("cert"),
+		cert
+	);
+	assert_eq!(fs::read_to_string(key_path(dir.path())).expect("key"), key);
+	assert!(!previous_cert_path(dir.path()).exists());
+}
+
 /// A pair that cannot be written whole leaves the pair kept before it on
 /// disk, and that pair still loads.
 #[test]

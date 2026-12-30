@@ -7,8 +7,12 @@
 //! the certificate, and only then swaps it into the shared
 //! [`ReloadableAcceptor`] every listener resolves through. A pair that does
 //! not load, half written or mismatched, is refused and the certificate in
-//! service stays.
+//! service stays. A file that cannot be read is tried again at every look,
+//! since a permission change alters nothing the stamps see. The refusal is
+//! left in `data_dir` for `epistle status`, which may run as a user who can
+//! read what the server cannot.
 
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rustls_pki_types::pem::PemObject;
@@ -20,6 +24,11 @@ use crate::config::Tls;
 
 /// How often the files are looked at.
 pub const WATCH_INTERVAL: Duration = Duration::from_secs(60);
+
+/// Where a refused pair is left for `epistle status`, under `data_dir`.
+pub(crate) fn refusal_note(data_dir: &Path) -> PathBuf {
+	data_dir.join("tls-reload.error")
+}
 
 /// Watches the `[tls]` certificate and key files.
 pub struct CertWatcher {
@@ -33,6 +42,8 @@ pub struct CertWatcher {
 	loaded: Option<(Stamp, Stamp)>,
 	/// The stamps of the last pair refused, so it is reported once.
 	refused: Option<(Stamp, Stamp)>,
+	/// The file a refusal is left in.
+	note: Option<PathBuf>,
 }
 
 /// What one look at the files found.
@@ -62,6 +73,36 @@ impl CertWatcher {
 			end_point: None,
 			loaded,
 			refused: None,
+			note: None,
+		}
+	}
+
+	/// Leave each refusal in `data_dir` until the files load again. A note
+	/// from an earlier run is removed when the pair loaded at start.
+	pub fn with_note(mut self, data_dir: &Path) -> Self {
+		self.note = Some(refusal_note(data_dir));
+		if self.served_chain.is_some() {
+			self.clear_note();
+		}
+		self
+	}
+
+	fn leave_note(&self, reason: &str) {
+		let Some(note) = &self.note else { return };
+		if std::fs::read_to_string(note).is_ok_and(|left| left == reason) {
+			return;
+		}
+		if let Err(error) = crate::storage::write_secret(note, reason.as_bytes()) {
+			tracing::warn!(%error, "cannot record the refused certificate for epistle status");
+		}
+	}
+
+	fn clear_note(&self) {
+		let Some(note) = &self.note else { return };
+		if let Err(error) = std::fs::remove_file(note)
+			&& error.kind() != std::io::ErrorKind::NotFound
+		{
+			tracing::warn!(%error, "cannot remove the record of a refused certificate");
 		}
 	}
 
@@ -80,13 +121,26 @@ impl CertWatcher {
 	/// Look at the files once: swap a changed, valid pair in, refuse a
 	/// changed pair that does not load.
 	pub fn poll(&mut self) -> Polled {
+		let polled = self.look();
+		match &polled {
+			Polled::Refused(reason) => self.leave_note(reason),
+			Polled::Reloaded { .. } => self.clear_note(),
+			Polled::Unchanged if self.refused.is_none() => self.clear_note(),
+			Polled::Unchanged => {}
+		}
+		polled
+	}
+
+	fn look(&mut self) -> Polled {
 		let current = match stamps(&self.tls) {
 			Ok(current) => current,
-			Err(error) => {
-				return Polled::Refused(format!("cannot read the certificate files: {error}"));
-			}
+			Err(error) => return Polled::Refused(error.to_string()),
 		};
-		if self.loaded.as_ref() == Some(&current) || self.refused.as_ref() == Some(&current) {
+		if self.loaded.as_ref() == Some(&current) {
+			self.refused = None;
+			return Polled::Unchanged;
+		}
+		if self.refused.as_ref() == Some(&current) {
 			return Polled::Unchanged;
 		}
 		match load_pair(&self.tls) {
@@ -103,7 +157,9 @@ impl CertWatcher {
 				}
 			}
 			Err(error) => {
-				self.refused = Some(current);
+				// A file that cannot be read is tried again: access can be
+				// granted without the stamps changing.
+				self.refused = (!matches!(error, TlsError::Read { .. })).then_some(current);
 				Polled::Refused(error.to_string())
 			}
 		}
@@ -127,6 +183,8 @@ pub async fn run(
 	let mut ticker = tokio::time::interval(WATCH_INTERVAL);
 	// The first tick is immediate and the files were just loaded.
 	ticker.tick().await;
+	// The refusal already logged, so that it is logged once.
+	let mut reported: Option<String> = None;
 	loop {
 		ticker.tick().await;
 		// The provider is built once per tick, so a credential that changed
@@ -162,12 +220,18 @@ pub async fn run(
 				)
 				.await;
 				previous = Some(chain_pem);
+				reported = None;
 				crate::dns::tlsa::log_outcome(&outcome, &hostname);
 			}
-			Polled::Refused(reason) => tracing::warn!(
-				%reason,
-				"the [tls] certificate files changed but are not a usable pair; the previous certificate stays in service",
-			),
+			Polled::Refused(reason) => {
+				if reported.as_ref() != Some(&reason) {
+					tracing::warn!(
+						%reason,
+						"the [tls] certificate files changed but are not a usable pair; the previous certificate stays in service",
+					);
+					reported = Some(reason);
+				}
+			}
 		}
 	}
 }
@@ -236,8 +300,9 @@ fn epoch_secs() -> u64 {
 		.unwrap_or(0)
 }
 
-fn stamps(tls: &Tls) -> std::io::Result<(Stamp, Stamp)> {
-	Ok((stamp(&tls.cert_file)?, stamp(&tls.key_file)?))
+fn stamps(tls: &Tls) -> Result<(Stamp, Stamp), TlsError> {
+	let of = |path: &Path| stamp(path).map_err(|source| TlsError::read(path, source));
+	Ok((of(&tls.cert_file)?, of(&tls.key_file)?))
 }
 
 /// A pair that loaded: the acceptor presenting it, its chain as read and
@@ -253,12 +318,7 @@ struct Pair {
 /// key that does not match). The bytes validated are the bytes returned,
 /// so the TLSA record is computed from the certificate that is served.
 fn load_pair(tls: &Tls) -> Result<Pair, TlsError> {
-	let read = |path: &std::path::Path| {
-		std::fs::read(path).map_err(|source| TlsError::Read {
-			path: path.display().to_string(),
-			source,
-		})
-	};
+	let read = |path: &Path| std::fs::read(path).map_err(|source| TlsError::read(path, source));
 	let (cert_bytes, key_bytes) = (read(&tls.cert_file)?, read(&tls.key_file)?);
 	let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(&cert_bytes)
 		.collect::<Result<_, _>>()

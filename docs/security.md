@@ -999,15 +999,28 @@ the ones the build ships with. Replacement steps for stored credentials are in
 | API keys and the `sha256:` form of the static API token | SHA-256 digest, stored as `sha256:<hex>` | No parameters; unsalted digest | `src/api/api_keys/mod.rs` | Not a setting. Rotate with `epistle api-key rotate LABEL`, or generate a new static token and run `epistle token-hash` |
 | Second factor (TOTP) | HMAC-SHA1 inside the RFC 6238 TOTP construction | 30-second step, 6 digits, one step of clock skew accepted on each side | `src/totp/mod.rs` | Not a setting. HMAC-SHA1 stays because authenticator apps implement RFC 6238 with it by default, and a different hash would fail for them. Reset a secret with DELETE then POST `/api/v1/accounts/{name}/totp` |
 | Message storage at rest (`[storage] encrypt_at_rest`) | ChaCha20-Poly1305 (`ring`) | 256-bit key; off by default | `src/storage/crypto/mod.rs`; switch in `src/config/storage/mod.rs` | Set `encrypt_at_rest = true` and a key source (`encryption_key_file` or `encryption_key_env`). Key rotation is in "Stored secrets and upgrade compatibility" |
-| TLS for the listeners | rustls on the `ring` crypto provider; TLS 1.3 and TLS 1.2 only | Minimum TLS 1.2. Key exchange: X25519, P-256 and P-384 | `src/tls/mod.rs` | Not a setting: both the protocol list and the provider are compiled in. `epistle limits show` reports the minimum. `epistle tls show` prints the certificate, not the protocol |
+| TLS for the listeners | rustls, TLS 1.3 and TLS 1.2 only. Ciphers, signatures and keys from `ring`; the hybrid key exchange from aws-lc-rs | Minimum TLS 1.2. Key exchange, offered by default: X25519MLKEM768 (TLS 1.3 only), X25519, P-256 and P-384 | `src/tls/mod.rs`; `src/tls/hybrid.rs`; `tls_hybrid_key_exchange` in `src/config/schema.rs` | The protocol list is compiled in. Set the top-level `tls_hybrid_key_exchange = false` and restart to drop the hybrid. `epistle limits show` reports the minimum, and `epistle status` the configured key exchange. `epistle tls show` prints the certificate, not the protocol |
+| Outgoing TLS connections | SMTP delivery, HTTPS clients (ACME, OIDC, S3 and webhooks among them), LDAP and NTS: rustls with the same process-wide provider as the listeners. PostgreSQL: rustls with the `ring` provider the database library builds for itself, so no hybrid. DNS lookups are not sent over TLS | TLS 1.3 and TLS 1.2. Key exchange as for the listeners; the database has X25519, P-256 and P-384 only | `src/tls/hybrid.rs`; `src/queue/client/mod.rs`; database TLS in `src/db/mod.rs` | `tls_hybrid_key_exchange`, as for the listeners. It does not reach the database connection |
 | DKIM signatures | Ed25519-SHA256 (RFC 8463); optional rsa-sha256 as a second signature | Ed25519 keys; RSA keys of 2048 bits when a dual-signing key is created, and the generator accepts 2048 or 4096 | `src/dkim/sign/mod.rs`; `src/dkim/domain_keys/mod.rs`; `src/dkim/rsa_keygen.rs`; `[dkim]` `rsa_selector` and `rsa_key_file` in `src/config/dkim/mod.rs` | `epistle dkim rotate`; for overrides, `epistle dkim-keygen`. Publish the new selector in DNS before the key is used |
 | OAuth access tokens | Verification: ES256 or RS256. Issuing (when epistle is the issuer): ES256 only | Signing key is a PKCS#8 ES256 private key | `algorithm` and `signing_key` in `src/config/oauth/mod.rs` | Set `algorithm` to match the issuer's key. To issue, run `epistle oauth-keygen`, restart, and renew issued tokens |
 | Evidence log | SHA-256 digests of each record (`src/evidence/record/mod.rs`); Ed25519 signatures on checkpoints and acknowledgements (`src/evidence/ack/mod.rs`, `src/evidence/key`) | 32-byte digests; Ed25519 keys | Signing key under `<evidence>/key.pk8` | `epistle evidence key rotate`. Old public keys and signed hand-over records are kept so that historical evidence still verifies |
 | Webhook signatures | HMAC-SHA256 over the request body, sent as `X-Webhook-Signature: sha256=<hex>` | 32-byte tag; one secret per webhook | `src/webhook/mod.rs`; header in `src/webhook/endpoint.rs` | Set `[webhook] secret` or `[tenant.webhook] secret`, then replace it at the sender and the receiver together |
 
-Not available today: the hybrid post-quantum key exchange X25519MLKEM768 is not negotiated in TLS.
-epistle installs the `ring` crypto provider as the process default (`src/tls/mod.rs`). The `ring`
-provider in the pinned rustls version offers only X25519, secp256r1 and secp384r1 as key exchange
-groups, and X25519MLKEM768 is available only in the aws-lc-rs provider. `Cargo.lock` still pins
-rustls 0.23.46 and aws-lc-rs 1.19.0. aws-lc-rs is in the build to generate RSA DKIM keys, and no
-listener uses it for TLS. Clients therefore use classical key exchange only.
+The hybrid key exchange X25519MLKEM768 derives the session keys from X25519 and ML-KEM-768
+together, so traffic recorded today stays closed to whoever can later break X25519 alone. It covers
+the key exchange only: certificate signatures stay classical. TLS 1.2 cannot negotiate it, and a
+peer without it gets a classical group. A listener follows the client's order, so a client gets the
+hybrid from epistle only if it lists it ahead of the classical groups it also offers.
+
+Offering the hybrid makes the first message of the handshake about 1.2 KB larger, and an old server
+or middlebox may fail on it. Delivery does not fall back to a smaller handshake or to cleartext, so
+every delivery that reaches such a server is deferred, whether or not it requires TLS, until the
+queue gives up on the message and bounces it. Set `tls_hybrid_key_exchange = false` and restart if
+one does.
+
+Not covered: the database connection, and `epistle mta-sts-serve`, which loads no configuration and
+uses `ring` with classical groups. With `tls_hybrid_key_exchange = false` epistle installs no hybrid
+provider, so listeners and delivery use classical groups. An HTTPS client built before `ring` is
+installed in the process takes the aws-lc-rs default of its library instead, which lists the hybrid
+too.
+

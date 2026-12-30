@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::client::AcmeError;
 use super::renew::needs_renewal;
+use crate::util::blocking::may_block;
 
 /// Request file name under `<data_dir>/acme/`.
 pub const REQUEST_FILE: &str = "renew.request";
@@ -110,17 +111,25 @@ pub async fn cycle(
 	now: u64,
 	backoff: &mut Backoff,
 ) -> Outcome {
-	let request = pending_request(data_dir);
-	let due = needs_renewal(data_dir, renew_before_days, now);
+	let (request, due) = may_block(|| {
+		(
+			pending_request(data_dir),
+			needs_renewal(data_dir, renew_before_days, now),
+		)
+	});
 	let wanted = request.as_ref().is_some_and(|r| r.force) || due;
 	if request.is_some() && !wanted {
-		let _ = std::fs::remove_file(file(data_dir, REQUEST_FILE));
+		may_block(|| {
+			let _ = std::fs::remove_file(file(data_dir, REQUEST_FILE));
+		});
 		tracing::info!("requested renewal dropped: certificate is not inside its renewal window");
 		return Outcome::NotDue;
 	}
 	if request.is_none() && !due {
 		// Nothing is left to renew, so an earlier failure no longer applies.
-		let _ = std::fs::remove_file(file(data_dir, ERROR_FILE));
+		may_block(|| {
+			let _ = std::fs::remove_file(file(data_dir, ERROR_FILE));
+		});
 	}
 	let retry_at = if request.is_some() {
 		backoff.requested
@@ -133,8 +142,10 @@ pub async fn cycle(
 	match issuer.issue().await {
 		Ok(()) => {
 			*backoff = Backoff::default();
-			let _ = std::fs::remove_file(file(data_dir, REQUEST_FILE));
-			let _ = std::fs::remove_file(file(data_dir, ERROR_FILE));
+			may_block(|| {
+				let _ = std::fs::remove_file(file(data_dir, REQUEST_FILE));
+				let _ = std::fs::remove_file(file(data_dir, ERROR_FILE));
+			});
 			Outcome::Issued
 		}
 		Err(error) => {
@@ -144,7 +155,7 @@ pub async fn cycle(
 			} else {
 				backoff.scheduled = now.saturating_add(SCHEDULED_RETRY);
 			}
-			record_error(data_dir, now, &message);
+			may_block(|| record_error(data_dir, now, &message));
 			Outcome::Failed(message)
 		}
 	}

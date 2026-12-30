@@ -1,6 +1,7 @@
 pub use super::*;
 
 pub(super) mod base;
+pub(super) mod chain;
 pub(super) mod expiry;
 pub(super) mod install;
 pub(super) mod placeholder;
