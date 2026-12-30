@@ -11,17 +11,21 @@
 
 use mail_parser::{HeaderValue, MessageParser};
 
-use super::Window;
+use super::{Reading, Window};
+use crate::antispam::bayes::segment::{for_each_token, is_word};
 
-/// Longest token the classifier takes, in bytes.
-const MAX_TOKEN: usize = 30;
+/// Longest run of word characters that is cut into tokens, in bytes. A longer
+/// one is dropped whole, as a run of Latin letters longer than a token always
+/// was; a run of a script without spaces is cut in pairs of characters, so the
+/// bound is only what the reading spends on one run.
+const MAX_RUN: usize = 4096;
 
 /// Feed a decoded part to `window`: as UTF-8, and, when it is not plain UTF-8
 /// text or a charset it declares says UTF-16, under each of the other readings
 /// a client could use. A reading is added, never put in place of another: a
 /// charset the part claims is the sender's word, and the bytes may be read
 /// otherwise by the client.
-pub(super) fn push_part(window: &mut Window, bytes: &[u8], charsets: &[String]) {
+pub(super) fn push_part<R: Reading>(window: &mut Window<R>, bytes: &[u8], charsets: &[String]) {
 	window.push_bytes(bytes);
 	// All of them are looked at, as the only ones that count are UTF-16 and
 	// they are folded into at most two orders below.
@@ -53,13 +57,13 @@ pub(super) fn push_part(window: &mut Window, bytes: &[u8], charsets: &[String]) 
 			}
 		});
 		let chars = char::decode_utf16(units).map(|unit| unit.unwrap_or('\u{fffd}'));
-		push_chars(window, chars, false);
+		R::push_chars(window, chars, false);
 	}
 	if eight_bit {
 		// Latin-1, which any other single-byte charset resembles closely
 		// enough to give the same words each time. The words with no accent in
 		// them were read already.
-		push_chars(window, bytes.iter().map(|&byte| char::from(byte)), true);
+		R::push_chars(window, bytes.iter().map(|&byte| char::from(byte)), true);
 	}
 }
 
@@ -115,39 +119,52 @@ fn utf16_order(bytes: &[u8]) -> Option<bool> {
 	}
 }
 
-/// Split `chars` into tokens the way [`Window::push_str`] does and feed them
-/// to `window`; with `accented_only`, only the tokens that have a character
-/// outside ASCII in them. Holds one token at a time.
-pub(super) fn push_chars(
-	window: &mut Window,
-	chars: impl Iterator<Item = char>,
-	accented_only: bool,
-) {
-	let mut token = String::new();
-	let mut too_long = false;
-	let mut accented = false;
-	for c in chars.chain(std::iter::once(' ')) {
-		if is_invisible(c) {
-			// It joins the two halves of a word that the UTF-8 reading splits,
-			// so the word is new even if it has no accent.
-			accented = true;
-			continue;
-		}
-		if c.is_alphanumeric() {
-			if token.len() + c.len_utf8() > MAX_TOKEN {
-				too_long = true;
-			} else if !too_long {
-				token.push(c);
+/// The reading of version 2 and of the current tokeniser: the runs of word
+/// characters of `bayes::segment`.
+#[derive(Default)]
+pub(super) struct Current;
+
+impl Reading for Current {
+	/// Split `chars` into runs of word characters, as [`Window::push_str`] does,
+	/// and feed the tokens of each run to `window`; with `accented_only`, only the
+	/// runs that have a character outside ASCII in them. Holds one run at a time.
+	fn push_chars(
+		window: &mut Window<Self>,
+		chars: impl Iterator<Item = char>,
+		accented_only: bool,
+	) {
+		let mut run = String::new();
+		let mut too_long = false;
+		let mut accented = false;
+		for c in chars.chain(std::iter::once(' ')) {
+			if is_invisible(c) {
+				// It joins the two halves of a word that the UTF-8 reading splits,
+				// so the word is new even if it has no accent.
+				accented = true;
+				continue;
 			}
-			accented |= !c.is_ascii();
-			continue;
+			if is_word(c) {
+				if !too_long {
+					if run.len() + c.len_utf8() > MAX_RUN {
+						too_long = true;
+						run.clear();
+					} else {
+						run.push(c);
+					}
+				}
+				accented |= !c.is_ascii();
+				continue;
+			}
+			if !too_long && !run.is_empty() && (accented || !accented_only) {
+				for_each_token(&run, |token| {
+					window.push_token(&token);
+					true
+				});
+			}
+			run.clear();
+			too_long = false;
+			accented = false;
 		}
-		if !too_long && token.len() >= 2 && (accented || !accented_only) {
-			window.push_token(&token);
-		}
-		token.clear();
-		too_long = false;
-		accented = false;
 	}
 }
 
@@ -176,7 +193,7 @@ pub(crate) fn is_invisible(c: char) -> bool {
 
 /// Feed the header block to `window`: as it is, and, when it holds encoded
 /// words, as a mail client shows it.
-pub(super) fn push_header(window: &mut Window, block: &[u8]) {
+pub(super) fn push_header<R: Reading>(window: &mut Window<R>, block: &[u8]) {
 	window.push_bytes(block);
 	if !block.windows(2).any(|pair| pair == b"=?") {
 		return;

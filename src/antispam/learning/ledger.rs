@@ -15,6 +15,15 @@
 //! path, takes `bayes_corpus` and then `bayes_token`, a suffix of the same
 //! order, and shares the in-process `scope_lock` with them. A transaction that
 //! PostgreSQL abandons anyway is run again ([`super::retry`]).
+//!
+//! # Versions of the reading
+//!
+//! Each row of `bayes_learned` records the version of the tokeniser its lesson
+//! was counted with: version 1 for a row that predates the column, `TOKENISER`
+//! now. A lesson of the legacy version is taken back with the
+//! legacy reading (`scoring_text::reading_v1`), and a message is looked up under
+//! the digest of the current reading first and then under the digest of the
+//! legacy one, so a message learned before the upgrade is recognised.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -24,7 +33,47 @@ use sqlx::{Connection, Postgres, Transaction};
 use super::retry::retrying;
 use super::{LearnOutcome, Lesson};
 use crate::antispam::corpus::{BayesStore, SHARED};
+use crate::antispam::scoring_text::reading_v1;
 use crate::antispam::scoring_text::scoring_text;
+use rows::{
+	Counter, adjust, bump, held_row, make_room, over_budget, rows_missing, spend, write_tokens,
+};
+
+mod rows;
+
+/// The version of the tokeniser a new lesson is counted with.
+pub(super) const TOKENISER: i16 = 2;
+
+/// A message as the ledger keys it: its reading under the current tokeniser,
+/// and under the legacy one, which is the same text when the two read it alike.
+pub(super) struct Reading<'a> {
+	text: &'a str,
+	tokens: &'a [String],
+	digest: &'a str,
+	legacy_text: &'a str,
+	legacy_digest: &'a str,
+}
+
+/// The row of a message already learned, as the ledger holds it.
+#[derive(Clone, Copy)]
+struct Held<'a> {
+	/// The digest the row is stored under.
+	digest: &'a str,
+	/// The tokens counted for the row.
+	counted: usize,
+	/// The version of the tokeniser the row was counted with.
+	version: i16,
+}
+
+/// What a lesson finds on the account it writes to.
+#[derive(Clone, Copy)]
+struct Account {
+	account_id: Option<uuid::Uuid>,
+	/// Tokens the account wrote today.
+	spent: i64,
+	/// Token rows the account holds.
+	token_rows: i64,
+}
 
 impl BayesStore {
 	/// The keyed hash that names a message in the ledger: the text read of
@@ -102,13 +151,27 @@ impl BayesStore {
 		// Read and hashed before anything is locked, so the work that grows
 		// with the message never holds the lock.
 		let started = Instant::now();
-		let reduced = crate::util::blocking::may_block(|| scoring_text(raw));
+		let (reduced, legacy) =
+			crate::util::blocking::may_block(|| (scoring_text(raw), reading_v1::scoring_text(raw)));
 		if reduced.unread {
 			tracing::warn!("a message that could not be read was not learned from");
 			return (Ok(LearnOutcome::Unread), started.elapsed());
 		}
 		let tokens = self.lesson_tokens(&reduced.text, self.limits.tokens_per_lesson);
 		let digest = self.message_digest(&reduced.text);
+		let differs = !legacy.unread && legacy.text != reduced.text;
+		let legacy_digest = if differs {
+			self.message_digest(&legacy.text)
+		} else {
+			digest.clone()
+		};
+		let reading = Reading {
+			text: &reduced.text,
+			tokens: &tokens,
+			digest: &digest,
+			legacy_text: if differs { &legacy.text } else { &reduced.text },
+			legacy_digest: &legacy_digest,
+		};
 		let prepared = started.elapsed();
 		let _scope_guard = self.scope_lock.lock().await;
 		let locked = Instant::now();
@@ -121,9 +184,7 @@ impl BayesStore {
 			return (Ok(LearnOutcome::Skipped), prepared);
 		}
 		let pool_wait = AtomicU64::new(0);
-		let outcome =
-			retrying(|| self.learn_once(scope, &reduced.text, &tokens, &digest, spam, &pool_wait))
-				.await;
+		let outcome = retrying(|| self.learn_once(scope, &reading, spam, &pool_wait)).await;
 		let waited = Duration::from_nanos(pool_wait.load(Ordering::Relaxed));
 		let busy = prepared.saturating_add(locked.elapsed().saturating_sub(waited));
 		(outcome, busy)
@@ -133,9 +194,7 @@ impl BayesStore {
 	async fn learn_once(
 		&self,
 		scope: &str,
-		text: &str,
-		tokens: &[String],
-		digest: &str,
+		reading: &Reading<'_>,
 		spam: bool,
 		pool_wait: &AtomicU64,
 	) -> Result<LearnOutcome, sqlx::Error> {
@@ -196,62 +255,39 @@ impl BayesStore {
 		} else {
 			token_rows
 		};
-		let held: Option<(bool, i32)> = sqlx::query_as(
-			"SELECT spam, tokens FROM bayes_learned WHERE scope = $1 AND digest = $2",
-		)
-		.bind(scope)
-		.bind(digest)
-		.fetch_optional(&mut *tx)
-		.await?;
+		let account = Account {
+			account_id,
+			spent,
+			token_rows,
+		};
+		// The current digest first, then the legacy one: a message learned
+		// before the tokeniser changed is the same message.
+		let mut found = reading.digest;
+		let mut held = held_row(&mut tx, scope, found).await?;
+		if held.is_none() && reading.legacy_digest != reading.digest {
+			found = reading.legacy_digest;
+			held = held_row(&mut tx, scope, found).await?;
+		}
 		let outcome = match held {
-			Some((held, _)) if held == spam => {
+			Some((held_spam, _, _)) if held_spam == spam => {
 				bump(&mut tx, scope, Counter::Repeated).await?;
 				LearnOutcome::Repeated
 			}
-			Some((_, counted)) => {
-				// Only the tokens that were counted are moved back. A cap that
-				// changed since gives another set, so the set of that cap is
-				// read again from the same text.
-				let counted = usize::try_from(counted).unwrap_or(0);
-				let back = if counted == tokens.len() {
-					tokens.to_vec()
-				} else {
-					self.lesson_tokens(text, counted)
+			Some((_, counted, version)) => {
+				let held = Held {
+					digest: found,
+					counted: usize::try_from(counted).unwrap_or(0),
+					version,
 				};
-				let counted = back.len();
-				if over_budget(spent, counted, &limits) {
-					bump(&mut tx, scope, Counter::Throttled).await?;
-					LearnOutcome::Throttled
-				} else {
-					let (ham, spam_delta) = if spam { (-1, 1) } else { (1, -1) };
-					adjust(&mut tx, scope, &back, ham, spam_delta, account_id).await?;
-					sqlx::query(
-						"UPDATE bayes_learned SET spam = $3, account_id = COALESCE($4, account_id), learned_at = now() WHERE scope = $1 AND digest = $2",
-					)
-					.bind(scope)
-					.bind(digest)
-					.bind(spam)
-					.bind(account_id)
-					.execute(&mut *tx)
-					.await?;
-					spend(&mut tx, scope, 0, counted).await?;
-					bump(&mut tx, scope, Counter::Relearned { spam }).await?;
-					LearnOutcome::Relearned
-				}
+				self.relearn(&mut tx, scope, account, reading, spam, held)
+					.await?
 			}
-			None if over_budget(spent, tokens.len(), &limits) => {
+			None if over_budget(spent, reading.tokens.len(), &limits) => {
 				bump(&mut tx, scope, Counter::Throttled).await?;
 				LearnOutcome::Throttled
 			}
 			None => {
-				let existing: i64 = sqlx::query_scalar(
-					"SELECT COUNT(*) FROM bayes_token WHERE scope = $1 AND token = ANY($2)",
-				)
-				.bind(scope)
-				.bind(tokens)
-				.fetch_one(&mut *tx)
-				.await?;
-				let new_rows = i64::try_from(tokens.len()).unwrap_or(i64::MAX) - existing;
+				let new_rows = rows_missing(&mut tx, scope, reading.tokens).await?;
 				if new_rows > 0 && token_rows.saturating_add(new_rows) > limits.token_rows {
 					bump(&mut tx, scope, Counter::Refused).await?;
 					LearnOutcome::Refused
@@ -260,18 +296,19 @@ impl BayesStore {
 						make_room(&mut tx, scope, limits.ledger_entries).await?;
 					}
 					sqlx::query(
-						"INSERT INTO bayes_learned (scope, digest, spam, tokens, account_id) VALUES ($1, $2, $3, $4, $5)",
+						"INSERT INTO bayes_learned (scope, digest, spam, tokens, account_id, tokeniser) VALUES ($1, $2, $3, $4, $5, $6)",
 					)
 					.bind(scope)
-					.bind(digest)
+					.bind(reading.digest)
 					.bind(spam)
-					.bind(i32::try_from(tokens.len()).unwrap_or(i32::MAX))
+					.bind(i32::try_from(reading.tokens.len()).unwrap_or(i32::MAX))
 					.bind(account_id)
+					.bind(TOKENISER)
 					.execute(&mut *tx)
 					.await?;
 					let (ham, spam_delta) = if spam { (0, 1) } else { (1, 0) };
-					adjust(&mut tx, scope, tokens, ham, spam_delta, account_id).await?;
-					spend(&mut tx, scope, new_rows, tokens.len()).await?;
+					adjust(&mut tx, scope, reading.tokens, ham, spam_delta, account_id).await?;
+					spend(&mut tx, scope, new_rows, reading.tokens.len()).await?;
 					bump(&mut tx, scope, Counter::Learned { spam }).await?;
 					LearnOutcome::Learned
 				}
@@ -280,157 +317,102 @@ impl BayesStore {
 		tx.commit().await?;
 		Ok(outcome)
 	}
-}
 
-/// Whether `cost` more tokens would take the account past its day's budget.
-fn over_budget(spent: i64, cost: usize, limits: &super::LearnLimits) -> bool {
-	spent.saturating_add(i64::try_from(cost).unwrap_or(i64::MAX)) > limits.tokens_per_day
-}
-
-/// Forget the oldest tenth of the account's ledger (at least one message) to
-/// make room for a new one. The corpus keeps what those messages taught.
-async fn make_room(
-	tx: &mut Transaction<'_, Postgres>,
-	scope: &str,
-	ledger_entries: i64,
-) -> Result<(), sqlx::Error> {
-	let batch = (ledger_entries / 10).max(1);
-	let forgotten = sqlx::query(
-		"DELETE FROM bayes_learned WHERE scope = $1 AND digest IN \
-		 (SELECT digest FROM bayes_learned WHERE scope = $1 ORDER BY learned_at LIMIT $2)",
-	)
-	.bind(scope)
-	.bind(batch)
-	.execute(&mut **tx)
-	.await?
-	.rows_affected();
-	sqlx::query("UPDATE bayes_learning SET entries = GREATEST(entries - $2, 0) WHERE scope = $1")
+	/// The other verdict on a message the ledger holds: the earlier lesson is
+	/// taken back with the tokeniser it was counted with, and the new one is
+	/// counted with the current one.
+	async fn relearn(
+		&self,
+		tx: &mut Transaction<'_, Postgres>,
+		scope: &str,
+		account: Account,
+		reading: &Reading<'_>,
+		spam: bool,
+		held: Held<'_>,
+	) -> Result<LearnOutcome, sqlx::Error> {
+		let limits = self.limits;
+		// The other side's lesson is taken back: one message less there.
+		let (ham, spam_delta) = if spam { (-1, 1) } else { (1, -1) };
+		if held.version == TOKENISER {
+			// Only the tokens that were counted are moved back. A cap that
+			// changed since gives another set, so the set of that cap is read
+			// again from the same text.
+			let back = if held.counted == reading.tokens.len() {
+				reading.tokens.to_vec()
+			} else {
+				self.lesson_tokens(reading.text, held.counted)
+			};
+			let counted = back.len();
+			if over_budget(account.spent, counted, &limits) {
+				bump(tx, scope, Counter::Throttled).await?;
+				return Ok(LearnOutcome::Throttled);
+			}
+			adjust(tx, scope, &back, ham, spam_delta, account.account_id).await?;
+			sqlx::query(
+				"UPDATE bayes_learned SET spam = $3, account_id = COALESCE($4, account_id), learned_at = now() WHERE scope = $1 AND digest = $2",
+			)
+			.bind(scope)
+			.bind(held.digest)
+			.bind(spam)
+			.bind(account.account_id)
+			.execute(&mut **tx)
+			.await?;
+			spend(tx, scope, 0, counted).await?;
+			bump(tx, scope, Counter::Relearned { spam }).await?;
+			return Ok(LearnOutcome::Relearned);
+		}
+		// A lesson of the legacy tokeniser: taken back with the legacy tokens of
+		// the legacy reading, and the message counted again with the current ones.
+		let back = self.lesson_tokens_v1(reading.legacy_text, held.counted);
+		let counted = back.len();
+		let cost = counted + reading.tokens.len();
+		if over_budget(account.spent, cost, &limits) {
+			bump(tx, scope, Counter::Throttled).await?;
+			return Ok(LearnOutcome::Throttled);
+		}
+		let new_rows = rows_missing(tx, scope, reading.tokens).await?;
+		if new_rows > 0 && account.token_rows.saturating_add(new_rows) > limits.token_rows {
+			bump(tx, scope, Counter::Refused).await?;
+			return Ok(LearnOutcome::Refused);
+		}
+		// The totals move on both sides; the old tokens only lose, as the new
+		// ones are counted below.
+		adjust(tx, scope, &[], ham, spam_delta, account.account_id).await?;
+		write_tokens(
+			tx,
+			scope,
+			&back,
+			ham.min(0),
+			spam_delta.min(0),
+			account.account_id,
+		)
+		.await?;
+		let (new_ham, new_spam) = if spam { (0, 1) } else { (1, 0) };
+		write_tokens(
+			tx,
+			scope,
+			reading.tokens,
+			new_ham,
+			new_spam,
+			account.account_id,
+		)
+		.await?;
+		sqlx::query(
+			"UPDATE bayes_learned SET spam = $3, tokens = $4, tokeniser = $5, digest = $6, \
+			 account_id = COALESCE($7, account_id), learned_at = now() \
+			 WHERE scope = $1 AND digest = $2",
+		)
 		.bind(scope)
-		.bind(i64::try_from(forgotten).unwrap_or(i64::MAX))
+		.bind(held.digest)
+		.bind(spam)
+		.bind(i32::try_from(reading.tokens.len()).unwrap_or(i32::MAX))
+		.bind(TOKENISER)
+		.bind(reading.digest)
+		.bind(account.account_id)
 		.execute(&mut **tx)
 		.await?;
-	Ok(())
-}
-
-/// Record `new_rows` token rows and `cost` tokens written on today's budget.
-async fn spend(
-	tx: &mut Transaction<'_, Postgres>,
-	scope: &str,
-	new_rows: i64,
-	cost: usize,
-) -> Result<(), sqlx::Error> {
-	sqlx::query(
-		"UPDATE bayes_learning SET token_rows = token_rows + $2, budget_day = CURRENT_DATE, \
-		 budget_tokens = CASE WHEN budget_day = CURRENT_DATE THEN budget_tokens + $3 ELSE $3 END, \
-		 updated_at = now() WHERE scope = $1",
-	)
-	.bind(scope)
-	.bind(new_rows)
-	.bind(i64::try_from(cost).unwrap_or(i64::MAX))
-	.execute(&mut **tx)
-	.await?;
-	Ok(())
-}
-
-/// The counters one lesson moves.
-#[derive(Clone, Copy)]
-enum Counter {
-	/// A decision that repeated what the ledger held.
-	Repeated,
-	/// A decision refused because the account held as many token rows as it may.
-	Refused,
-	/// A decision held back because the account spent its day's tokens.
-	Throttled,
-	/// A message new to the ledger, on the given side.
-	Learned { spam: bool },
-	/// A verdict taken back, and the new one on the given side.
-	Relearned { spam: bool },
-}
-
-/// Add one to the counters `counter` names on the row of `scope`.
-async fn bump(
-	tx: &mut Transaction<'_, Postgres>,
-	scope: &str,
-	counter: Counter,
-) -> Result<(), sqlx::Error> {
-	let sql = match counter {
-		Counter::Repeated => {
-			"UPDATE bayes_learning SET repeated = repeated + 1, updated_at = now() WHERE scope = $1"
-		}
-		Counter::Refused => {
-			"UPDATE bayes_learning SET refused = refused + 1, updated_at = now() WHERE scope = $1"
-		}
-		Counter::Throttled => {
-			"UPDATE bayes_learning SET throttled = throttled + 1, updated_at = now() WHERE scope = $1"
-		}
-		Counter::Learned { spam: true } => {
-			"UPDATE bayes_learning SET spam_learned = spam_learned + 1, entries = entries + 1, \
-			 updated_at = now() WHERE scope = $1"
-		}
-		Counter::Learned { spam: false } => {
-			"UPDATE bayes_learning SET ham_learned = ham_learned + 1, entries = entries + 1, \
-			 updated_at = now() WHERE scope = $1"
-		}
-		Counter::Relearned { spam: true } => {
-			"UPDATE bayes_learning SET spam_learned = spam_learned + 1, unlearned = unlearned + 1, \
-			 updated_at = now() WHERE scope = $1"
-		}
-		Counter::Relearned { spam: false } => {
-			"UPDATE bayes_learning SET ham_learned = ham_learned + 1, unlearned = unlearned + 1, \
-			 updated_at = now() WHERE scope = $1"
-		}
-	};
-	sqlx::query(sql).bind(scope).execute(&mut **tx).await?;
-	Ok(())
-}
-
-/// Move the message totals and the counts of `tokens` by `ham` and `spam`
-/// (negative to take a lesson back, never below zero), in two statements
-/// whatever the number of tokens.
-async fn adjust(
-	tx: &mut Transaction<'_, Postgres>,
-	scope: &str,
-	tokens: &[String],
-	ham: i64,
-	spam: i64,
-	account_id: Option<uuid::Uuid>,
-) -> Result<(), sqlx::Error> {
-	sqlx::query(
-		"INSERT INTO bayes_corpus (scope, ham_messages, spam_messages, account_id) \
-		 VALUES ($1, GREATEST($2::bigint, 0), GREATEST($3::bigint, 0), $4) \
-		 ON CONFLICT (scope) DO UPDATE SET \
-		     account_id = COALESCE(EXCLUDED.account_id, bayes_corpus.account_id), \
-		     ham_messages = GREATEST(bayes_corpus.ham_messages + $2::bigint, 0), \
-		     spam_messages = GREATEST(bayes_corpus.spam_messages + $3::bigint, 0), \
-		     updated_at = now()",
-	)
-	.bind(scope)
-	.bind(ham)
-	.bind(spam)
-	.bind(account_id)
-	.execute(&mut **tx)
-	.await?;
-	if tokens.is_empty() {
-		return Ok(());
+		spend(tx, scope, new_rows, cost).await?;
+		bump(tx, scope, Counter::Relearned { spam }).await?;
+		Ok(LearnOutcome::Relearned)
 	}
-	let ids: Vec<uuid::Uuid> = tokens.iter().map(|_| uuid::Uuid::now_v7()).collect();
-	sqlx::query(
-		"INSERT INTO bayes_token (id, scope, token, ham_count, spam_count, account_id) \
-		 SELECT t.id, $2, t.token, GREATEST($3::bigint, 0), GREATEST($4::bigint, 0), $6::uuid \
-		 FROM UNNEST($1::uuid[], $5::text[]) AS t(id, token) \
-		 ON CONFLICT (scope, token) DO UPDATE SET \
-		     account_id = COALESCE(EXCLUDED.account_id, bayes_token.account_id), \
-		     ham_count = GREATEST(bayes_token.ham_count + $3::bigint, 0), \
-		     spam_count = GREATEST(bayes_token.spam_count + $4::bigint, 0), \
-		     updated_at = now()",
-	)
-	.bind(ids)
-	.bind(scope)
-	.bind(ham)
-	.bind(spam)
-	.bind(tokens)
-	.bind(account_id)
-	.execute(&mut **tx)
-	.await?;
-	Ok(())
 }

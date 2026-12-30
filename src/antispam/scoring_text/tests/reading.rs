@@ -83,7 +83,7 @@ fn invisible_characters_do_not_split_a_word() {
 	assert!(has("Subject: x\r\n\r\nñandú comió\r\n".as_bytes(), "ñandú"));
 }
 
-/// The same in the readings that go through [`read::push_chars`]: UTF-16 in
+/// The same in the readings that go through `push_chars`: UTF-16 in
 /// both orders and with a mark, and Latin-1 where 0xAD is a soft hyphen.
 #[test]
 fn invisible_characters_do_not_split_a_word_in_utf16_or_latin1() {

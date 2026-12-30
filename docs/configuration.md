@@ -164,6 +164,8 @@ enabled = true
 
 ## `[antispam]` clamd scanner and Bayesian thresholds
 
+The Bayesian filter reads the words of every script. The text is put into Unicode normalisation form NFKC and lowercased, and words are separated at spaces and punctuation as before. A run of Han, Hiragana, Katakana, Thai, Lao, Khmer or Myanmar, which has no spaces between its words, is counted as its overlapping pairs of characters, and a single Han character is a word of its own. Latin text is counted as it was. A lesson learned before this reading was introduced keeps the reading it was counted with, and is taken back with that reading.
+
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `clamd_socket` | path | unset | Unix socket for clamd, for example `/run/clamav/clamd.sock` on a shared volume. Setting it enables scanning of unauthenticated inbound mail, and of what local accounts submit (see `scan_authenticated`). Cannot be combined with the top-level `scanner_hook_url`: only one scanner per server. |

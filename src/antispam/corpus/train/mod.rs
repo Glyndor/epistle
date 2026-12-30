@@ -6,6 +6,7 @@ use std::borrow::Cow;
 
 use super::{BayesStore, MAX_TRAIN_TOKENS};
 use crate::antispam::bayes;
+use crate::antispam::scoring_text::reading_v1;
 use crate::antispam::training_queue::{MAX_TRAINING_BYTES, seam_after, seam_before};
 
 /// The window of `text` a message is trained on or scored on: all of it when
@@ -99,6 +100,20 @@ impl BayesStore {
 			.iter()
 			.map(|token| self.hash(token))
 			.collect();
+		hashed.sort_unstable();
+		hashed.dedup();
+		hashed
+	}
+
+	/// [`BayesStore::lesson_tokens`] of a lesson of version 1: the text is
+	/// read and cut as version 1 did (see `reading_v1`), so that the lesson
+	/// is taken back with the tokens it was counted with.
+	pub(in crate::antispam) fn lesson_tokens_v1(&self, text: &str, cap: usize) -> Vec<String> {
+		let mut hashed: Vec<String> =
+			reading_v1::lesson_tokens_v1(text, cap, |token| self.tag(token))
+				.iter()
+				.map(|token| self.hash(token))
+				.collect();
 		hashed.sort_unstable();
 		hashed.dedup();
 		hashed
