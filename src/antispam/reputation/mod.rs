@@ -14,7 +14,6 @@
 mod admin;
 mod decay;
 mod identity;
-mod moves;
 mod observe;
 mod source;
 #[cfg(test)]
@@ -22,9 +21,7 @@ mod tests;
 
 pub use admin::{Entry, MAX_LIST, Removed, key_scope, list, reset, reset_if, senders_over, show};
 pub use decay::{decay_factor, decayed};
-pub use identity::{verified_domain, verified_on_arrival};
-pub use moves::{MOVES_PER_ACCOUNT_DAY, MoveReputation, adjust_for_move};
-use observe::add_tally;
+pub use identity::verified_domain;
 pub use observe::{
 	Outcome, SENDERS_PER_DOMAIN, domain_of, note_sender, observe, observe_in_background,
 };

@@ -24,7 +24,6 @@ use sqlx::{Connection, Postgres, Transaction};
 use super::retry::retrying;
 use super::{LearnOutcome, Lesson};
 use crate::antispam::corpus::{BayesStore, SHARED};
-use crate::antispam::deadline::{SHORT, bounded};
 use crate::antispam::scoring_text::scoring_text;
 
 impl BayesStore {
@@ -125,21 +124,6 @@ impl BayesStore {
 		let outcome =
 			retrying(|| self.learn_once(scope, &reduced.text, &tokens, &digest, spam, &pool_wait))
 				.await;
-		// A lesson this message taught for the first time, as the ledger
-		// decides, is also one observation of its verified sender: a move
-		// the ledger repeats, or the same verdict again, moves nothing.
-		if let (Some(settings), Ok(LearnOutcome::Learned | LearnOutcome::Relearned)) =
-			(&self.move_reputation, &outcome)
-			&& let Err(error) = bounded(
-				SHORT,
-				crate::antispam::reputation::adjust_for_move(
-					&self.pool, settings, scope, raw, spam,
-				),
-			)
-			.await
-		{
-			tracing::warn!(%error, "failed to move the sender reputation");
-		}
 		let waited = Duration::from_nanos(pool_wait.load(Ordering::Relaxed));
 		let busy = prepared.saturating_add(locked.elapsed().saturating_sub(waited));
 		(outcome, busy)

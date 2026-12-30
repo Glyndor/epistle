@@ -33,7 +33,7 @@ pub enum Outcome {
 /// Add one observation to the tally of `(scope, value)` in `tx`. The stored
 /// counts are faded by the time since the last write before the observation
 /// is added, so the fading is computed here, when the row is written.
-pub(super) async fn add_tally(
+async fn add_tally(
 	tx: &mut Transaction<'_, Postgres>,
 	half_life_days: u32,
 	scope: Scope,

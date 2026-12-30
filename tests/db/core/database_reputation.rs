@@ -199,10 +199,9 @@ async fn a_reset_of_a_marker_with_no_tally_is_a_removal() {
 }
 
 #[tokio::test]
-async fn a_move_moves_the_tally_of_its_verified_sender_within_the_days_budget() {
-	use epistle::antispam::reputation::{
-		MOVES_PER_ACCOUNT_DAY, MoveReputation, adjust_for_move, show,
-	};
+async fn learning_by_a_move_leaves_the_tallies_as_they_were() {
+	use epistle::antispam::learning::LearnOutcome;
+	use epistle::antispam::reputation::{Outcome, Scope, observe, show};
 
 	let Some(url) = database_url() else {
 		eprintln!("skipping: DATABASE_URL not set");
@@ -212,54 +211,35 @@ async fn a_move_moves_the_tally_of_its_verified_sender_within_the_days_budget() 
 		.await
 		.expect("connect and migrate");
 	let domain = fresh_domain("move");
-	let settings = MoveReputation {
-		half_life_days: 30,
-		hostname: "mail.example.org".to_owned(),
-		shared: Vec::new(),
-	};
-	let raw = format!(
-		"Authentication-Results: mail.example.org;\r\n\tspf=pass smtp.mailfrom={domain}\r\n\r\nbody\r\n"
-	);
-	// A message the server verified on arrival: the move into Junk is spam.
+	observe(&pool, 30, Scope::Domain, &domain, &Outcome::Ham)
+		.await
+		.expect("observe");
+	let store = epistle::antispam::corpus::BayesStore::with_key(pool.clone(), [7; 32]);
 	let account = format!("acct-{}", uuid::Uuid::now_v7().simple());
-	assert!(
-		adjust_for_move(&pool, &settings, &account, raw.as_bytes(), true)
+	let raw = format!(
+		"Authentication-Results: mail.example.org;\r\n\tspf=pass smtp.mailfrom={domain}\r\n\r\ncheap watches offered today\r\n"
+	);
+	// The lessons a move into Junk and back out of it teach the corpus.
+	assert_eq!(
+		store
+			.learn(&account, raw.as_bytes(), true)
 			.await
-			.expect("move")
+			.expect("into Junk"),
+		LearnOutcome::Learned
+	);
+	assert_eq!(
+		store
+			.learn(&account, raw.as_bytes(), false)
+			.await
+			.expect("out of Junk"),
+		LearnOutcome::Relearned
 	);
 	let tally = show(&pool, 30, &domain)
 		.await
 		.expect("show")
 		.expect("history");
-	assert_eq!((tally.ham, tally.spam), (0, 1));
-
-	// A message with no results of the server moves nothing.
-	assert!(
-		!adjust_for_move(&pool, &settings, &account, b"Subject: x\r\n\r\n", false)
-			.await
-			.expect("move without results")
-	);
-
-	// An account that spent its day's moves moves nothing more.
-	let spent = format!("spent-{}", uuid::Uuid::now_v7().simple());
-	sqlx::query(
-		"INSERT INTO reputation_move_day (account, day, moves) VALUES ($1, CURRENT_DATE, $2)",
-	)
-	.bind(&spent)
-	.bind(MOVES_PER_ACCOUNT_DAY)
-	.execute(&pool)
-	.await
-	.expect("spend the day");
-	assert!(
-		!adjust_for_move(&pool, &settings, &spent, raw.as_bytes(), false)
-			.await
-			.expect("move past the budget")
-	);
-	let tally = show(&pool, 30, &domain)
-		.await
-		.expect("show")
-		.expect("history");
-	assert_eq!(tally.ham, 0, "a move past the budget changes nothing");
+	assert_eq!((tally.ham, tally.spam), (1, 0));
+	store.forget_scope(&account).await.expect("cleanup");
 }
 
 #[tokio::test]
@@ -286,169 +266,6 @@ async fn a_sender_is_noted_once_per_domain_and_counted_against_the_threshold() {
 	);
 	let over = senders_over(&pool, 2).await.expect("senders over two");
 	assert!(!over.iter().any(|(d, _)| d == &domain));
-}
-
-#[tokio::test]
-async fn move_lock_wait_is_bounded() {
-	use epistle::antispam::reputation::{MoveReputation, adjust_for_move};
-	use std::time::Duration;
-
-	let Some(url) = database_url() else {
-		eprintln!("skipping: DATABASE_URL not set");
-		return;
-	};
-	let pool = epistle::db::connect(&url, DatabaseTls::Insecure, 5, None)
-		.await
-		.expect("connect and migrate");
-	let domain = fresh_domain("move-wait");
-	let settings = MoveReputation {
-		half_life_days: 30,
-		hostname: "mail.example.org".to_owned(),
-		shared: Vec::new(),
-	};
-	let raw = format!(
-		"Authentication-Results: mail.example.org;\r\n\tspf=pass smtp.mailfrom={domain}\r\n\r\nbody\r\n"
-	);
-	let account = format!("wait-{}", uuid::Uuid::now_v7().simple());
-	// Another transaction holds the tally table: the move cannot take its lock.
-	let mut holder = pool.begin().await.expect("holder transaction");
-	sqlx::query("LOCK TABLE reputation IN ACCESS EXCLUSIVE MODE")
-		.execute(&mut *holder)
-		.await
-		.expect("hold the tally table");
-	let outcome = tokio::time::timeout(
-		Duration::from_secs(20),
-		adjust_for_move(&pool, &settings, &account, raw.as_bytes(), true),
-	)
-	.await
-	.expect("the move gives up within 20 seconds");
-	assert!(outcome.is_err(), "a move that cannot lock gives up");
-	holder.rollback().await.expect("release the tally table");
-	let spent: Option<i64> = sqlx::query_scalar(
-		"SELECT moves::bigint FROM reputation_move_day WHERE account = $1 AND day = CURRENT_DATE",
-	)
-	.bind(&account)
-	.fetch_optional(&pool)
-	.await
-	.expect("read the day's budget");
-	assert_eq!(
-		spent, None,
-		"the budget taken by the failed move is rolled back"
-	);
-}
-
-#[tokio::test]
-async fn concurrent_moves_respect_last_budget_slot() {
-	use epistle::antispam::reputation::{
-		MOVES_PER_ACCOUNT_DAY, MoveReputation, adjust_for_move, show,
-	};
-
-	let Some(url) = database_url() else {
-		eprintln!("skipping: DATABASE_URL not set");
-		return;
-	};
-	let pool = epistle::db::connect(&url, DatabaseTls::Insecure, 5, None)
-		.await
-		.expect("connect and migrate");
-	let domain = fresh_domain("move-race");
-	let settings = MoveReputation {
-		half_life_days: 30,
-		hostname: "mail.example.org".to_owned(),
-		shared: Vec::new(),
-	};
-	let raw = format!(
-		"Authentication-Results: mail.example.org;\r\n\tspf=pass smtp.mailfrom={domain}\r\n\r\nbody\r\n"
-	);
-	let account = format!("race-{}", uuid::Uuid::now_v7().simple());
-	sqlx::query(
-		"INSERT INTO reputation_move_day (account, day, moves) VALUES ($1, CURRENT_DATE, $2)",
-	)
-	.bind(&account)
-	.bind(MOVES_PER_ACCOUNT_DAY - 1)
-	.execute(&pool)
-	.await
-	.expect("one slot left");
-	// Two moves race for the last slot: exactly one takes it.
-	let (first, second) = tokio::join!(
-		adjust_for_move(&pool, &settings, &account, raw.as_bytes(), true),
-		adjust_for_move(&pool, &settings, &account, raw.as_bytes(), true),
-	);
-	let taken = [first.expect("first move"), second.expect("second move")]
-		.into_iter()
-		.filter(|moved| *moved)
-		.count();
-	assert_eq!(taken, 1, "exactly one move takes the last slot");
-	let spent: i64 = sqlx::query_scalar(
-		"SELECT moves::bigint FROM reputation_move_day WHERE account = $1 AND day = CURRENT_DATE",
-	)
-	.bind(&account)
-	.fetch_one(&pool)
-	.await
-	.expect("read the day's budget");
-	assert_eq!(spent, i64::from(MOVES_PER_ACCOUNT_DAY));
-	let tally = show(&pool, 30, &domain)
-		.await
-		.expect("show")
-		.expect("history");
-	assert_eq!((tally.ham, tally.spam), (0, 1), "the tally moved once");
-}
-
-#[tokio::test]
-async fn the_moves_spent_today_follow_a_renamed_account() {
-	let Some(url) = database_url() else {
-		eprintln!("skipping: DATABASE_URL not set");
-		return;
-	};
-	let pool = epistle::db::connect(&url, DatabaseTls::Insecure, 5, None)
-		.await
-		.expect("connect and migrate");
-	let old = format!("acct-{}", uuid::Uuid::now_v7().simple());
-	let new = format!("acct-{}", uuid::Uuid::now_v7().simple());
-	sqlx::query(
-		"INSERT INTO reputation_move_day (account, day, moves) VALUES ($1, CURRENT_DATE, $2)",
-	)
-	.bind(&old)
-	.bind(7_i32)
-	.execute(&pool)
-	.await
-	.expect("seed");
-	let store = epistle::antispam::corpus::BayesStore::with_key(pool.clone(), [7; 32]);
-
-	// Run twice, as a rename finished after a stop does.
-	for _ in 0..2 {
-		store.rename_move_days(&old, &new).await.expect("rename");
-	}
-
-	let spent = |account: String| {
-		let pool = pool.clone();
-		async move {
-			sqlx::query_scalar::<_, i64>(
-				"SELECT COALESCE(SUM(moves), 0)::bigint FROM reputation_move_day WHERE account = $1",
-			)
-			.bind(account)
-			.fetch_one(&pool)
-			.await
-			.expect("count")
-		}
-	};
-	assert_eq!(
-		spent(old).await,
-		0,
-		"the next holder of the name starts fresh"
-	);
-	assert_eq!(
-		spent(new.clone()).await,
-		7,
-		"the account keeps what it spent"
-	);
-
-	// The same name twice is no rename: what was spent stays.
-	store.rename_move_days(&new, &new).await.expect("same name");
-	assert_eq!(spent(new.clone()).await, 7);
-
-	// Removal drops them, so the next holder of the name starts fresh.
-	store.forget_move_days(&new).await.expect("removed");
-	assert_eq!(spent(new.clone()).await, 0);
 }
 
 /// What counts when mail goes through the SMTP server.
