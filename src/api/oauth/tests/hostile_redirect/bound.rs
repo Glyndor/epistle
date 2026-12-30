@@ -31,7 +31,7 @@ async fn redeem(
 	redirect_uri: Option<&str>,
 ) -> (StatusCode, serde_json::Value) {
 	let mut request = json!({
-		"grant_type": "authorization_code", "code": code, "code_verifier": verifier
+		"client_id": "cli", "grant_type": "authorization_code", "code": code, "code_verifier": verifier
 	});
 	if let Some(uri) = redirect_uri {
 		request["redirect_uri"] = uri.into();

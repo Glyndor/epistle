@@ -1694,7 +1694,11 @@ never authenticates `/api/v1` or SCIM. `POST /oauth/device_authorization` starts
 5 seconds) or redeems a PKCE code from `POST /oauth/authorize` (`S256` only; a `code_verifier` is
 43 to 128 characters of `A-Z a-z 0-9 - . _ ~`, and a `redirect_uri`, which is never
 followed, has to be an absolute URI of a plain scheme and, when the authorization
-carried one, the redemption carries the same). The `code_challenge` of that
+carried one, the redemption carries the same). A `client_id` is 1
+to 256 bytes without control characters, and `/oauth/authorize` and
+`/oauth/device_authorization` answer any other with `400 invalid_request`. A code
+or a device authorization is redeemed with exactly the same `client_id`,
+otherwise the answer is `400 invalid_grant`. The `code_challenge` of that
 request is the digest of the verifier, so it is exactly 43 characters of
 `A-Z a-z 0-9 - _` (RFC 7636 section 4.2); anything else is
 `400 invalid_request`. At most 100 codes may be alive for one account, 50 for

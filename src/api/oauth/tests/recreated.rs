@@ -296,11 +296,11 @@ async fn a_code_of_a_removed_account_is_not_redeemed_by_the_one_that_took_the_na
 	add_bob(&state);
 
 	let redeem_code = format!(
-		"grant_type=authorization_code&code={}&code_verifier={VERIFIER}",
+		"client_id=cli&grant_type=authorization_code&code={}&code_verifier={VERIFIER}",
 		code["code"].as_str().expect("code")
 	);
 	let redeem_device = format!(
-		"grant_type=urn:ietf:params:oauth:grant-type:device_code&device_code={}",
+		"client_id=cli&grant_type=urn:ietf:params:oauth:grant-type:device_code&device_code={}",
 		device["device_code"].as_str().expect("device code")
 	);
 	for form in [redeem_code, redeem_device] {

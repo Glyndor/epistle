@@ -185,12 +185,10 @@ pub async fn device_authorization(
 	else {
 		return oauth_error("invalid_scope");
 	};
-	// RFC 8628 requires client_id; reject its absence rather than mint a code.
+	// RFC 8628 requires client_id: without an acceptable one no code is minted.
 	if fields
 		.get("client_id")
-		.map(String::as_str)
-		.unwrap_or("")
-		.is_empty()
+		.is_none_or(|id| !super::acceptable_client(id))
 	{
 		return oauth_error("invalid_request");
 	}
@@ -216,6 +214,7 @@ pub async fn device_authorization(
 		expires_at: now + CODE_TTL_SECS,
 		next_poll_at: now,
 		client,
+		client_id: fields.get("client_id").cloned(),
 	};
 	if let Err(seconds) = admit(&authz.devices, device_code.clone(), grant, now) {
 		return super::oauth_rate_limited(seconds);
@@ -344,6 +343,7 @@ fn basic_auth(headers: &HeaderMap) -> Option<(String, String)> {
 pub fn redeem_device_code(
 	authz: &AuthzServer,
 	device_code: &str,
+	client_id: Option<&String>,
 ) -> Result<super::Authorized, super::Refusal> {
 	let now = now_secs();
 	let mut devices = authz.devices.lock().unwrap_or_else(|p| p.into_inner());
@@ -354,6 +354,11 @@ pub fn redeem_device_code(
 	if grant.expires_at <= now {
 		devices.remove(device_code);
 		return Err(super::Refusal::Error("expired_token"));
+	}
+	// RFC 8628 section 3.4: only the client that asked for the grant redeems it.
+	// Another one does not touch its polling clock.
+	if grant.client_id.as_ref() != client_id {
+		return Err(super::Refusal::Error("invalid_grant"));
 	}
 	if now < grant.next_poll_at {
 		// Polling too fast: tell the client to back off (RFC 8628 §3.5).

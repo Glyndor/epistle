@@ -2,6 +2,7 @@ pub use super::*;
 
 pub(super) mod base;
 mod caps;
+mod client_binding;
 pub(super) mod code_limits;
 mod credential_change;
 mod credential_marks;
@@ -12,8 +13,7 @@ mod recreated;
 mod refresh;
 mod refresh_ends;
 mod refresh_protocols;
-mod revocation_family;
-mod revocation_file;
+mod revoke;
 mod scope_names;
 mod sessions;
 mod surface;

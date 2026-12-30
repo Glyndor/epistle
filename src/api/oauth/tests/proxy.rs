@@ -181,6 +181,7 @@ async fn oauth_retry_after_matches_poll_deadline_and_grant_expiry() {
 					expires_at: now + 47 + n,
 					next_poll_at: now + 47,
 					client: Some(device::client_bucket("192.0.2.1".parse().unwrap())),
+					client_id: None,
 				},
 			);
 		}
@@ -248,6 +249,7 @@ async fn oauth_password_checks_use_the_forwarded_client_address() {
 			expires_at: now + 600,
 			next_poll_at: 0,
 			client: None,
+			client_id: None,
 		},
 	);
 	let app = crate::api::router(state);

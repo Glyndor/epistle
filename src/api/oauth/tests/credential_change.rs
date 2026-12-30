@@ -35,7 +35,8 @@ pub(super) async fn code_for(app: &axum::Router, login: &str) -> String {
 
 /// Exchange `code` for tokens, the second half of the grant.
 pub(super) async fn redeem(app: &axum::Router, code: &str) -> (StatusCode, serde_json::Value) {
-	let form = format!("grant_type=authorization_code&code={code}&code_verifier={VERIFIER}");
+	let form =
+		format!("client_id=cli&grant_type=authorization_code&code={code}&code_verifier={VERIFIER}");
 	post(app, "/oauth/token", &form).await
 }
 
@@ -126,7 +127,7 @@ async fn a_device_approved_before_a_password_change_is_refused_when_polled() {
 		.set_password_hash("bob", new_hash, None)
 		.expect("change");
 	let form = format!(
-		"grant_type=urn:ietf:params:oauth:grant-type:device_code&device_code={device_code}"
+		"client_id=cli&grant_type=urn:ietf:params:oauth:grant-type:device_code&device_code={device_code}"
 	);
 	let (status, body) = post(&app, "/oauth/token", &form).await;
 	assert!(refused(status, &body), "{status} {body}");
@@ -243,6 +244,39 @@ async fn a_refresh_token_used_after_the_api_protocol_is_closed_is_refused() {
 	let (status, body) = refresh(&app, &token).await;
 	assert!(refused(status, &body), "{status} {body}");
 	assert_eq!(super::super::refresh::live_records(dir.path()), 0);
+}
+
+#[tokio::test]
+async fn a_code_redeemed_by_another_client_is_refused() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let (app, _state) = refreshing_app(dir.path());
+	let code = code_for(&app, BOB).await;
+	let form = format!(
+		"client_id=other&grant_type=authorization_code&code={code}&code_verifier={VERIFIER}"
+	);
+	let (status, body) = post(&app, "/oauth/token", &form).await;
+	assert!(refused(status, &body), "{status} {body}");
+}
+
+#[tokio::test]
+async fn a_device_code_polled_by_another_client_is_refused() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let (app, _state) = refreshing_app(dir.path());
+	let (status, grant) = post(&app, "/oauth/device_authorization", "client_id=cli").await;
+	assert_eq!(status, StatusCode::OK, "{grant}");
+	let device_code = grant["device_code"].as_str().expect("device_code");
+	let user_code = grant["user_code"].as_str().expect("user_code");
+	let approve = format!(
+		"user_code={user_code}&login={BOB}&password={}",
+		fixtures::password().replace(' ', "%20")
+	);
+	let (status, body) = post(&app, "/oauth/device/approve", &approve).await;
+	assert_eq!(status, StatusCode::OK, "{body}");
+	let form = format!(
+		"client_id=other&grant_type=urn:ietf:params:oauth:grant-type:device_code&device_code={device_code}"
+	);
+	let (status, body) = post(&app, "/oauth/token", &form).await;
+	assert!(refused(status, &body), "{status} {body}");
 }
 
 /// Begin a refresh family for `bob` at the store, bound to `credential`.

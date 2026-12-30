@@ -118,6 +118,8 @@ struct DeviceGrant {
 	/// Who started the flow (an IPv4 address or an IPv6 /64), for the
 	/// per-client cap; `None` when the peer address was not available.
 	client: Option<(bool, u64)>,
+	/// The client the request named; `None` when it named none.
+	client_id: Option<String>,
 }
 
 /// An issued authorization code bound to an account and a PKCE challenge.
@@ -143,6 +145,14 @@ struct AuthCode {
 	/// Who asked for the code (an IPv4 address or an IPv6 /64), for the
 	/// per-client cap; `None` when the peer address was not available.
 	client: Option<(bool, u64)>,
+	/// The client the request named; `None` when it named none.
+	client_id: Option<String>,
+}
+
+/// Whether a `client_id` can be bound to a grant: not empty, at most 256 bytes
+/// and free of control characters.
+pub(super) fn acceptable_client(id: &str) -> bool {
+	!id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control)
 }
 
 /// What a redeemed grant stands for: the account that authorized it, the
