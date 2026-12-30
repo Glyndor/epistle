@@ -38,7 +38,7 @@ async fn megabyte_pkce_verifier_is_rejected_on_wire() {
 		.json(
 			"/oauth/token",
 			json!({
-				"grant_type": "authorization_code", "code": code, "code_verifier": verifier
+				"client_id": "cli", "grant_type": "authorization_code", "code": code, "code_verifier": verifier
 			}),
 		)
 		.await;

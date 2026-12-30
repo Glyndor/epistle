@@ -224,7 +224,7 @@ async fn device_flow_pending_then_approved_issues_verifiable_token() {
 
 	// 2. Token before approval → authorization_pending.
 	let form = format!(
-		"grant_type=urn:ietf:params:oauth:grant-type:device_code&device_code={device_code}"
+		"client_id=cli&grant_type=urn:ietf:params:oauth:grant-type:device_code&device_code={device_code}"
 	);
 	let (status, body) = post_form(&app, "/oauth/token", &form).await;
 	assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -300,14 +300,16 @@ async fn pkce_round_trip_succeeds_and_rejects_failures() {
 	let code = body["code"].as_str().expect("code").to_string();
 
 	// Wrong verifier → invalid_grant, and the code is consumed by the attempt.
-	let bad =
-		format!("grant_type=authorization_code&code={code}&code_verifier=wrong-verifier-value");
+	let bad = format!(
+		"client_id=cli&grant_type=authorization_code&code={code}&code_verifier=wrong-verifier-value"
+	);
 	let (status, body) = post_form(&app, "/oauth/token", &bad).await;
 	assert_eq!(status, StatusCode::BAD_REQUEST);
 	assert_eq!(body["error"], "invalid_grant");
 
 	// Reusing that (now consumed) code with the correct verifier also fails.
-	let good = format!("grant_type=authorization_code&code={code}&code_verifier={verifier}");
+	let good =
+		format!("client_id=cli&grant_type=authorization_code&code={code}&code_verifier={verifier}");
 	let (status, body) = post_form(&app, "/oauth/token", &good).await;
 	assert_eq!(status, StatusCode::BAD_REQUEST);
 	assert_eq!(body["error"], "invalid_grant");
@@ -315,7 +317,8 @@ async fn pkce_round_trip_succeeds_and_rejects_failures() {
 	// A fresh code with the correct verifier issues a verifiable token.
 	let (_, body) = post_form(&app, "/oauth/authorize", &auth).await;
 	let code = body["code"].as_str().expect("code").to_string();
-	let good = format!("grant_type=authorization_code&code={code}&code_verifier={verifier}");
+	let good =
+		format!("client_id=cli&grant_type=authorization_code&code={code}&code_verifier={verifier}");
 	let (status, body) = post_form(&app, "/oauth/token", &good).await;
 	assert_eq!(status, StatusCode::OK, "{body}");
 	let token = body["access_token"].as_str().expect("token");

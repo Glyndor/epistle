@@ -81,7 +81,8 @@ pub(super) async fn sign_in(app: &axum::Router, login: &str, scope: &str) -> ser
 	let (status, body) = post(app, "/oauth/authorize", &auth).await;
 	assert_eq!(status, StatusCode::OK, "{body}");
 	let code = body["code"].as_str().expect("code");
-	let form = format!("grant_type=authorization_code&code={code}&code_verifier={VERIFIER}");
+	let form =
+		format!("client_id=cli&grant_type=authorization_code&code={code}&code_verifier={VERIFIER}");
 	let (status, body) = post(app, "/oauth/token", &form).await;
 	assert_eq!(status, StatusCode::OK, "{body}");
 	body

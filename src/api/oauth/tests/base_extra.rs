@@ -50,9 +50,10 @@ fn expired_device_grant_redeems_as_expired_token() {
 			expires_at: 1, // long past
 			next_poll_at: 0,
 			client: None,
+			client_id: String::new(),
 		},
 	);
-	let response = crate::api::oauth::device::redeem_device_code(&authz, &device_code)
+	let response = crate::api::oauth::device::redeem_device_code(&authz, &device_code, None)
 		.err()
 		.expect("an expired grant is refused")
 		.response();
@@ -80,9 +81,10 @@ fn polling_too_fast_yields_slow_down() {
 			expires_at: now + 600,
 			next_poll_at: now + 5, // not yet allowed to poll
 			client: None,
+			client_id: String::new(),
 		},
 	);
-	let response = crate::api::oauth::device::redeem_device_code(&authz, "dc")
+	let response = crate::api::oauth::device::redeem_device_code(&authz, "dc", None)
 		.err()
 		.expect("a fast poll is refused")
 		.response();
@@ -251,7 +253,7 @@ async fn device_approval_refuses_an_app_password_and_issues_no_token() {
 	assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 	assert_eq!(body["error"], "invalid_grant");
 	let form = format!(
-		"grant_type=urn:ietf:params:oauth:grant-type:device_code&device_code={device_code}"
+		"client_id=cli&grant_type=urn:ietf:params:oauth:grant-type:device_code&device_code={device_code}"
 	);
 	let (status, body) = post_form(&app, "/oauth/token", &form).await;
 	assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");

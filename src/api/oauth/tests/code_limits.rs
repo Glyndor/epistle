@@ -33,6 +33,7 @@ fn code(account: &str, client: Option<(bool, u64)>, expires_at: u64) -> super::A
 		expires_at,
 		redirect_uri: None,
 		client,
+		client_id: String::new(),
 	}
 }
 

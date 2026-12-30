@@ -199,7 +199,7 @@ async fn pkce(app: &axum::Router, scope: Option<&str>) -> String {
 		None,
 		"application/x-www-form-urlencoded",
 		format!(
-			"grant_type=authorization_code&code={code}&code_verifier={verifier}&scope=read+write+send"
+			"client_id=panel&grant_type=authorization_code&code={code}&code_verifier={verifier}&scope=read+write+send"
 		),
 	)
 	.await;
@@ -232,7 +232,7 @@ async fn device(app: &axum::Router, scope: &str) -> String {
 		app,
 		"/oauth/token",
 		&format!(
-			"grant_type=urn:ietf:params:oauth:grant-type:device_code&device_code={}&scope=read+write+send",
+			"client_id=panel&grant_type=urn:ietf:params:oauth:grant-type:device_code&device_code={}&scope=read+write+send",
 			grant["device_code"].as_str().unwrap()
 		),
 	)
