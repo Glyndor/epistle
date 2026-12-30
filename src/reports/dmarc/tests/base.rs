@@ -360,8 +360,8 @@ fn report_xml(doctype: &str, org_name: &str) -> String {
 /// A DMARC aggregate whose `<!DOCTYPE>` declares an internal entity, and whose
 /// body references that entity, is refused and never expanded. The parser is
 /// `quick_xml::de::from_str`, which resolves only the five XML predefined
-/// entities (quick-xml 0.43 `src/de/mod.rs`, `resolve_reference`): the
-/// declared `outer` is unknown to it, so the reference is refused as
+/// entities (the deserializer of quick-xml 0.43, where the reference is
+/// resolved): the declared `outer` is unknown to it, so the reference is refused as
 /// `EscapeError::UnrecognizedEntity` and the billion-laughs chain
 /// (`&outer;` -> `&inner;&inner;&inner;&inner;`) is never expanded. The error
 /// reaches us as `ParseError::Invalid` with quick-xml's generic "ill-formed
