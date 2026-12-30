@@ -96,7 +96,10 @@ pub(super) fn load_checked(data_dir: &Path) -> Option<Ids> {
 	}
 	let read = crate::evidence::checkpoint::read_bounded(&path, MAX_BYTES);
 	let parsed = read.map_err(|error| error.to_string()).and_then(|bytes| {
-		serde_json::from_slice(&bytes.unwrap_or_default()).map_err(|error| error.to_string())
+		serde_json::from_slice(&bytes.unwrap_or_default()).map_err(|error| {
+			let place = crate::storage::unparsable::json_place(&error);
+			crate::storage::unparsable::unparsable(FILE, place)
+		})
 	});
 	match parsed {
 		Ok(ids) => Some(ids),

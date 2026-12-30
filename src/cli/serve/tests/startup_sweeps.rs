@@ -31,7 +31,7 @@ fn an_unwritable_data_dir_still_removes_the_staging_files_a_crash_left() {
 	let root = dir.path();
 	let staged = aged_file(&root.join("accounts/alice/tmp"), "0001.eml");
 	std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o500)).expect("read-only");
-	super::super::startup::prepare_data_dir(root);
+	super::super::startup::prepare_data_dir(root, std::time::SystemTime::now());
 	std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).expect("restore");
 	assert!(!staged.exists(), "the staging file a crash left is removed");
 }

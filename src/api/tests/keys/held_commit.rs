@@ -85,15 +85,18 @@ pub(super) fn confine(state: &crate::api::ApiState, dir: &Path, domain: &str) {
 }
 
 /// Wait until some thread is queued on the lock of the file at `lock`, as the
-/// kernel lists it.
+/// kernel lists it, or keeps asking for it with `try_acquire` (a polling waiter
+/// never queues in the kernel).
 pub(super) async fn until_waiting(lock: &Path) {
 	use std::os::unix::fs::MetadataExt;
 	let inode = format!(":{}", std::fs::metadata(lock).expect("lock file").ino());
+	let refused_before = crate::storage::lock::refused::refused_attempts(lock);
 	for _ in 0..18_000 {
 		let locks = std::fs::read_to_string("/proc/locks").expect("/proc/locks");
-		if locks.lines().any(|line| {
+		let queued = locks.lines().any(|line| {
 			line.contains("->") && line.split_whitespace().any(|field| field.ends_with(&inode))
-		}) {
+		});
+		if queued || crate::storage::lock::refused::refused_attempts(lock) > refused_before {
 			return;
 		}
 		tokio::time::sleep(Duration::from_millis(10)).await;

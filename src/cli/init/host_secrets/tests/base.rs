@@ -166,3 +166,11 @@ fn stack_update_repoints_only_the_old_path_and_keeps_comments() {
 		None
 	);
 }
+
+#[test]
+fn a_config_with_an_unclosed_path_is_named_without_its_text() {
+	let text = "[storage]\nencryption_key_file = \"/srv/marker-never-quoted\n";
+	let message = repoint_config(text, Path::new("/srv/mail/data")).expect_err("not closed");
+	assert!(message.starts_with("the config file cannot be parsed at line 2, column "));
+	assert!(!message.contains("marker-never-quoted"));
+}

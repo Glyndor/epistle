@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::storage::locked::{EditError, edit_and_commit};
+use crate::storage::unparsable::{toml_place, unparsable};
 
 use super::StoreError;
 
@@ -152,9 +153,9 @@ impl AppPasswordStore {
 	pub fn open(data_dir: &Path) -> Result<Self, StoreError> {
 		let path = data_dir.join("app_passwords.toml");
 		let file: AppPasswordFile = match std::fs::read_to_string(&path) {
-			Ok(text) => {
-				toml::from_str(&text).map_err(|error| StoreError::Invalid(error.to_string()))?
-			}
+			Ok(text) => toml::from_str(&text).map_err(|error| {
+				StoreError::Invalid(unparsable("app_passwords.toml", toml_place(&text, &error)))
+			})?,
 			Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
 				AppPasswordFile::default()
 			}
@@ -412,7 +413,10 @@ impl AppPasswordStore {
 			&path,
 			|text| {
 				toml::from_str::<AppPasswordFile>(text).map_err(|error| {
-					std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string())
+					std::io::Error::new(
+						std::io::ErrorKind::InvalidData,
+						unparsable("app_passwords.toml", toml_place(text, &error)),
+					)
 				})
 			},
 			|state| {

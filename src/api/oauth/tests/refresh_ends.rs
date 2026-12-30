@@ -4,7 +4,9 @@
 
 use axum::http::StatusCode;
 
-use super::super::refresh::{FirstToken, Issued, Next, Outcome, SessionCap, rotate, start_family};
+use super::super::refresh::{
+	FirstToken, Issued, Next, Outcome, SessionCap, revoke, rotate, start_family,
+};
 use super::refresh::{MONTH, now, refresh, refreshing_app, sign_in};
 use super::revocation_family::session_status;
 use crate::test_support::fixtures;
@@ -252,4 +254,18 @@ fn a_failed_revocation_write_keeps_the_family_and_a_retry_ends_it() {
 		"jti-live",
 		at
 	));
+}
+
+#[test]
+fn a_damaged_refresh_store_is_named_without_its_text() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	std::fs::write(
+		dir.path().join("oauth_refresh.json"),
+		r#"{"tokens": "marker-never-quoted"}"#,
+	)
+	.expect("write");
+	let error = revoke(dir.path(), "any-token", now()).expect_err("the store does not parse");
+	let message = error.to_string();
+	assert!(message.contains("oauth_refresh.json cannot be parsed at line 1, column "));
+	assert!(!message.contains("marker-never-quoted"));
 }

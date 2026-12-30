@@ -59,6 +59,8 @@ impl Pending {
 	pub(super) fn with_journal(path: PathBuf) -> Self {
 		let entries = match crate::storage::unshared::read_unshared(&path) {
 			Ok(Some(bytes)) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+				let place = crate::storage::unparsable::json_place(&error);
+				let error = crate::storage::unparsable::unparsable(&path.display().to_string(), place);
 				tracing::warn!(%error, path = %path.display(), "dns-01: the pending challenge journal is unreadable; starting empty");
 				Vec::new()
 			}),

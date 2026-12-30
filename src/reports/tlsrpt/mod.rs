@@ -200,8 +200,12 @@ struct RawPolicy {
 
 /// Parse a TLS-RPT report from its (already-decompressed) JSON body.
 pub fn parse(json: &[u8]) -> Result<TlsReport, ParseError> {
-	let raw: RawTlsReport = serde_json::from_slice(json)
-		.map_err(|e| ParseError::Invalid(bounds::cap_text(&e.to_string(), MAX_TEXT)))?;
+	let raw: RawTlsReport = serde_json::from_slice(json).map_err(|e| {
+		ParseError::Invalid(crate::storage::unparsable::unparsable(
+			"the TLS report",
+			crate::storage::unparsable::json_place(&e),
+		))
+	})?;
 	let (policies_overflow, raw_policies) = bounds::truncate(raw.policies, MAX_POLICIES);
 	let mut truncated = policies_overflow;
 	let mut policies = Vec::with_capacity(raw_policies.len());

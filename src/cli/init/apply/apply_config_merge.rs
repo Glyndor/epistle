@@ -38,8 +38,10 @@ pub(crate) fn merge_with_read_config(
 	keep_existing_listeners: bool,
 	existing: Option<&ExistingConfig>,
 ) -> Result<super::apply_config::ConfigWrite, ApplyError> {
-	let mut desired_value: toml::Value =
-		toml::from_str(desired).map_err(|error| ApplyError::ConfigEncode(error.to_string()))?;
+	let mut desired_value: toml::Value = toml::from_str(desired).map_err(|error| {
+		let place = crate::storage::unparsable::toml_place(desired, &error);
+		ApplyError::ConfigEncode(crate::storage::unparsable::unparsable("mail.toml", place))
+	})?;
 	match existing {
 		Some(opened) => {
 			without_new_install_defaults(&mut desired_value);
@@ -384,7 +386,10 @@ fn reconcile_inner(existing: toml::Value, desired: toml::Value) -> toml::Value {
 }
 
 fn parsed(text: &str) -> Result<toml::Value, ApplyError> {
-	toml::from_str(text).map_err(|error| ApplyError::ConfigEncode(error.to_string()))
+	toml::from_str(text).map_err(|error| {
+		let place = crate::storage::unparsable::toml_place(text, &error);
+		ApplyError::ConfigEncode(crate::storage::unparsable::unparsable("mail.toml", place))
+	})
 }
 
 /// Discover listeners without validating unrelated settings that the merge

@@ -68,8 +68,12 @@ impl AccountStore {
 	pub fn hold_accounts(&self) -> Result<HeldAccounts<'_>, StoreError> {
 		let lock = FileLock::acquire(&lock_path(&self.path))?;
 		let text = super::reload_api::read_state(&self.path)?;
-		let parsed: DynamicFile =
-			toml::from_str(&text).map_err(|error| StoreError::Invalid(error.to_string()))?;
+		let parsed: DynamicFile = toml::from_str(&text).map_err(|error| {
+			StoreError::Invalid(crate::storage::unparsable::unparsable(
+				"accounts.toml",
+				crate::storage::unparsable::toml_place(&text, &error),
+			))
+		})?;
 		Ok(HeldAccounts {
 			store: self,
 			file: super::normalize::file(parsed),

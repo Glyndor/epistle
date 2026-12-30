@@ -167,9 +167,7 @@ pub struct DomainsFile {
 impl DomainsFile {
 	/// Parse the text of the file.
 	pub fn parse(text: &str) -> std::io::Result<Self> {
-		toml::from_str(text).map_err(|error| {
-			std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string())
-		})
+		crate::storage::unparsable::parse_toml(super::FILE_NAME, text)
 	}
 
 	/// The text written to disk.

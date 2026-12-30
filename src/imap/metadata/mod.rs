@@ -86,8 +86,8 @@ fn lock(data_dir: &Path, account: &str) -> std::io::Result<std::fs::File> {
 		.create(true)
 		.truncate(false)
 		.write(true)
-		.open(path)?;
-	file.lock()?;
+		.open(&path)?;
+	crate::storage::lock::lock_open(&file, &path, false)?;
 	Ok(file)
 }
 

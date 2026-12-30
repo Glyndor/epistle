@@ -217,10 +217,9 @@ impl Journal {
 			Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
 		};
 		let journal: Journal = serde_json::from_str(&text).map_err(|error| {
-			format!(
-				"{} cannot be read ({error}); it records a rotation that was cut short, so it is \
-				 not replaced: move it away only once you know what it rotated",
-				path.display()
+			crate::storage::unparsable::unparsable(
+				&path.display().to_string(),
+				crate::storage::unparsable::json_place(&error),
 			)
 		})?;
 		if journal.version != VERSION && journal.version != LEGACY_VERSION {

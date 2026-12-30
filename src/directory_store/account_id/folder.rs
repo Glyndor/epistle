@@ -95,7 +95,7 @@ pub(crate) fn lock(dir: &Path) -> std::io::Result<File> {
 		.mode(0o600)
 		.custom_flags(libc::O_NOFOLLOW)
 		.open(beside(dir, LOCK_SUFFIX))?;
-	file.lock()?;
+	crate::storage::lock::lock_open(&file, &beside(dir, LOCK_SUFFIX), false)?;
 	Ok(file)
 }
 

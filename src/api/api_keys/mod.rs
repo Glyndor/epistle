@@ -331,8 +331,15 @@ impl ApiKeyStore {
 	pub fn open(data_dir: &Path) -> std::io::Result<Self> {
 		let path = data_dir.join("api_keys.toml");
 		let file: ApiKeyFile = match std::fs::read_to_string(&path) {
-			Ok(text) => toml::from_str(&text)
-				.map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?,
+			Ok(text) => toml::from_str(&text).map_err(|error| {
+				std::io::Error::new(
+					std::io::ErrorKind::InvalidData,
+					crate::storage::unparsable::unparsable(
+						"api_keys.toml",
+						crate::storage::unparsable::toml_place(&text, &error),
+					),
+				)
+			})?,
 			Err(error) if error.kind() == std::io::ErrorKind::NotFound => ApiKeyFile::default(),
 			Err(error) => return Err(error),
 		};
@@ -404,8 +411,15 @@ impl ApiKeyStore {
 		let new_state = crate::storage::locked::edit(
 			&self.path,
 			|text| {
-				toml::from_str::<ApiKeyFile>(text)
-					.map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+				toml::from_str::<ApiKeyFile>(text).map_err(|error| {
+					std::io::Error::new(
+						std::io::ErrorKind::InvalidData,
+						crate::storage::unparsable::unparsable(
+							"api_keys.toml",
+							crate::storage::unparsable::toml_place(text, &error),
+						),
+					)
+				})
 			},
 			|state| {
 				toml::to_string_pretty(state)
@@ -500,8 +514,15 @@ impl ApiKeyStore {
 		let new_state = crate::storage::locked::edit(
 			&self.path,
 			|text| {
-				toml::from_str::<ApiKeyFile>(text)
-					.map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+				toml::from_str::<ApiKeyFile>(text).map_err(|error| {
+					std::io::Error::new(
+						std::io::ErrorKind::InvalidData,
+						crate::storage::unparsable::unparsable(
+							"api_keys.toml",
+							crate::storage::unparsable::toml_place(text, &error),
+						),
+					)
+				})
 			},
 			|state| {
 				toml::to_string_pretty(state)
@@ -532,8 +553,15 @@ impl ApiKeyStore {
 		let new_state = crate::storage::locked::edit(
 			&self.path,
 			|text| {
-				toml::from_str::<ApiKeyFile>(text)
-					.map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+				toml::from_str::<ApiKeyFile>(text).map_err(|error| {
+					std::io::Error::new(
+						std::io::ErrorKind::InvalidData,
+						crate::storage::unparsable::unparsable(
+							"api_keys.toml",
+							crate::storage::unparsable::toml_place(text, &error),
+						),
+					)
+				})
 			},
 			|state| {
 				toml::to_string_pretty(state)
@@ -601,8 +629,15 @@ impl ApiKeyStore {
 		let new_state = crate::storage::locked::edit(
 			&self.path,
 			|text| {
-				toml::from_str::<ApiKeyFile>(text)
-					.map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+				toml::from_str::<ApiKeyFile>(text).map_err(|error| {
+					std::io::Error::new(
+						std::io::ErrorKind::InvalidData,
+						crate::storage::unparsable::unparsable(
+							"api_keys.toml",
+							crate::storage::unparsable::toml_place(text, &error),
+						),
+					)
+				})
 			},
 			|state| {
 				toml::to_string_pretty(state)

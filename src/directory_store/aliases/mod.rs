@@ -136,8 +136,12 @@ impl AliasStore {
 pub(crate) fn read_disabled(path: &Path) -> Result<HashSet<String>, StoreError> {
 	match std::fs::read_to_string(path) {
 		Ok(text) => {
-			let file: DisabledAliasesFile = serde_json::from_str(&text)
-				.map_err(|error| StoreError::Invalid(error.to_string()))?;
+			let file: DisabledAliasesFile = serde_json::from_str(&text).map_err(|error| {
+				StoreError::Invalid(crate::storage::unparsable::unparsable(
+					"the disabled aliases file",
+					crate::storage::unparsable::json_place(&error),
+				))
+			})?;
 			Ok(file
 				.addresses
 				.into_iter()

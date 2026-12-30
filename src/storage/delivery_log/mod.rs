@@ -385,7 +385,7 @@ impl DeliveryLog {
 				let stored: Stored = match serde_json::from_slice(&line) {
 					Ok(stored) => stored,
 					Err(error) => {
-						tracing::warn!(file = %file.display(), %error, "delivery log line did not parse");
+						tracing::warn!(file = %file.display(), place = ?crate::storage::unparsable::json_place(&error), "delivery log line did not parse");
 						continue;
 					}
 				};

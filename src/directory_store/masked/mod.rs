@@ -95,8 +95,12 @@ impl MaskedAddressStore {
 		let path = data_dir.join("masked.json");
 		let entries = match std::fs::read_to_string(&path) {
 			Ok(text) => {
-				let file: MaskedFile = serde_json::from_str(&text)
-					.map_err(|error| StoreError::Invalid(error.to_string()))?;
+				let file: MaskedFile = serde_json::from_str(&text).map_err(|error| {
+					StoreError::Invalid(crate::storage::unparsable::unparsable(
+						"the masked addresses file",
+						crate::storage::unparsable::json_place(&error),
+					))
+				})?;
 				super::normalize::masked(file.addresses)
 			}
 			Err(error) if error.kind() == std::io::ErrorKind::NotFound => HashMap::new(),
@@ -289,7 +293,7 @@ impl MaskedAddressStore {
 			&self.path,
 			|text| {
 				serde_json::from_str::<MaskedFile>(text).map_err(|error| {
-					std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string())
+					crate::storage::unparsable::json_io_error("the masked addresses file", &error)
 				})
 			},
 			|state| {
@@ -388,7 +392,7 @@ impl MaskedAddressStore {
 			&self.path,
 			|text| {
 				serde_json::from_str::<MaskedFile>(text).map_err(|error| {
-					std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string())
+					crate::storage::unparsable::json_io_error("the masked addresses file", &error)
 				})
 			},
 			|state| {
@@ -445,7 +449,7 @@ impl MaskedAddressStore {
 			&self.path,
 			|text| {
 				serde_json::from_str::<MaskedFile>(text).map_err(|error| {
-					std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string())
+					crate::storage::unparsable::json_io_error("the masked addresses file", &error)
 				})
 			},
 			|state| {
@@ -498,7 +502,7 @@ impl MaskedAddressStore {
 			&self.path,
 			|text| {
 				serde_json::from_str::<MaskedFile>(text).map_err(|error| {
-					std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string())
+					crate::storage::unparsable::json_io_error("the masked addresses file", &error)
 				})
 			},
 			|state| {
@@ -534,7 +538,7 @@ impl MaskedAddressStore {
 			&self.path,
 			|text| {
 				serde_json::from_str::<MaskedFile>(text).map_err(|error| {
-					std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string())
+					crate::storage::unparsable::json_io_error("the masked addresses file", &error)
 				})
 			},
 			|state| {

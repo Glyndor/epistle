@@ -282,8 +282,13 @@ pub(crate) fn lockdown_records(config: &Config, zone: &str) -> Result<Vec<DnsRec
 			Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
 			Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
 		};
-		let journal: crate::dns::lockdown::Journal = serde_json::from_str(&text)
-			.map_err(|error| format!("the journal {} is not readable: {error}", path.display()))?;
+		let journal: crate::dns::lockdown::Journal =
+			serde_json::from_str(&text).map_err(|error| {
+				crate::storage::unparsable::unparsable(
+					&path.display().to_string(),
+					crate::storage::unparsable::json_place(&error),
+				)
+			})?;
 		records.extend(journal.entries.into_iter().map(|e| e.record));
 	}
 	Ok(records)

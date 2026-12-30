@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 /// How old a staging file must be before it is taken for a leftover. A
 /// process holding the store shared, such as an offline command, may still
 /// be filling a newer one.
-const MIN_AGE: Duration = Duration::from_secs(3_600);
+pub(super) const MIN_AGE: Duration = Duration::from_secs(3_600);
 
 /// Remove the staging files of every mailbox under `data_dir` that are at
 /// least `MIN_AGE` old: the regular files directly in an account's `tmp`

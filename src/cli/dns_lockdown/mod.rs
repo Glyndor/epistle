@@ -232,9 +232,9 @@ pub(super) fn load_journal(path: &Path, domain: &str) -> Result<Option<Journal>,
 		}
 	};
 	let journal: Journal = serde_json::from_str(&text).map_err(|error| {
-		format!(
-			"the journal {} is not readable ({error}); move it aside to start over",
-			path.display()
+		crate::storage::unparsable::unparsable(
+			&path.display().to_string(),
+			crate::storage::unparsable::json_place(&error),
 		)
 	})?;
 	if journal.domain != domain {

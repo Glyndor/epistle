@@ -355,3 +355,21 @@ fn a_slug_cut_on_a_dash_has_no_dash_before_the_dot() {
 	assert_eq!(suffix.len(), 8, "{local}");
 	assert!(!local.contains('-'), "{local}");
 }
+
+#[test]
+fn an_unparsable_masked_file_is_refused_without_quoting_its_value() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	std::fs::write(
+		dir.path().join("masked.json"),
+		"{\"addresses\":\"secret-address@example.test\"}",
+	)
+	.expect("write");
+	let Err(error) = MaskedAddressStore::open(dir.path()) else {
+		panic!("a masked file of the wrong shape is refused");
+	};
+	assert!(matches!(error, StoreError::Invalid(_)), "{error}");
+	assert!(
+		!error.to_string().contains("secret-address@example.test"),
+		"the refusal quotes the address: {error}"
+	);
+}

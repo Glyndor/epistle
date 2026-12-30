@@ -1862,6 +1862,16 @@ folder with it. A restore that is killed before then leaves a `.epistle-restore-
 file there, which holds the archive's credentials, and the operator deletes it by
 hand.
 
+A write that a killed process did not finish leaves a temporary file beside its
+destination. The server removes, at start, those whose name is used only once
+(`<name>.<id>.tmp` and the like) once they are an hour old, from the data
+directory and the folders it writes into. One with a name that is used again,
+such as `.rekey-journal.json.tmp`, stays until the next write replaces it. An
+`.epistle-restore-*` file that a killed restore left beside a destination stays
+too, and the operator deletes it by hand. The server leaves the WebDAV trees,
+`compose/`, `secrets/` and any folder of the operator's alone. An `epistle init` killed while it writes a credential can leave a
+temporary file under `secrets/`, which the operator deletes by hand.
+
 Restore writes every credential at `0600` regardless of what the
 archive recorded: the private-key material, everything under `secrets/`,
 `accounts.toml`, and the per-account credential stores. An archive that

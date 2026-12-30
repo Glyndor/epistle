@@ -141,9 +141,11 @@ impl StateDir {
 			));
 		}
 		serde_json::from_str(&text).map(Some).map_err(|error| {
+			let place = crate::storage::unparsable::json_place(&error);
+			let file = path.display().to_string();
 			std::io::Error::new(
 				std::io::ErrorKind::InvalidData,
-				format!("{}: {error}", path.display()),
+				crate::storage::unparsable::unparsable(&file, place),
 			)
 		})
 	}

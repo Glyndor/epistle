@@ -216,5 +216,8 @@ fn a_ledger_that_cannot_be_read_stops_the_caller() {
 	std::fs::create_dir_all(path.parent().expect("the parent")).expect("the directory");
 	std::fs::write(&path, "{not json").expect("the file is written");
 	let error = store::load(dir.path(), "example.org").expect_err("the ledger is broken");
-	assert!(error.contains("not readable"), "{error}");
+	assert!(
+		error.contains("cannot be parsed at line 1, column 2"),
+		"{error}"
+	);
 }

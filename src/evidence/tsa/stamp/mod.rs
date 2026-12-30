@@ -65,8 +65,12 @@ pub fn waiting(evidence_root: &Path) -> std::io::Result<BTreeMap<String, Waiting
 	else {
 		return Ok(BTreeMap::new());
 	};
-	serde_json::from_slice(&bytes)
-		.map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+	serde_json::from_slice(&bytes).map_err(|error| {
+		crate::storage::unparsable::json_io_error(
+			&evidence_root.join(STATE_FILE).display().to_string(),
+			&error,
+		)
+	})
 }
 
 fn save_waiting(evidence_root: &Path, state: &BTreeMap<String, Waiting>) -> std::io::Result<()> {

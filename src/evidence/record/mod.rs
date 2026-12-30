@@ -332,7 +332,10 @@ impl Record {
 	/// order, no other spacing or escaping. Two different lines can never
 	/// stand for the same record.
 	pub fn parse_canonical(line: &[u8]) -> Result<Record, String> {
-		let record: Record = serde_json::from_slice(line).map_err(|error| error.to_string())?;
+		let record: Record = serde_json::from_slice(line).map_err(|error| {
+			let place = crate::storage::unparsable::json_place(&error);
+			crate::storage::unparsable::unparsable("the evidence record", place)
+		})?;
 		if record.v != FORMAT_VERSION {
 			return Err(format!("format version {}", record.v));
 		}

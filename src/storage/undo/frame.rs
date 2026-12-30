@@ -113,7 +113,9 @@ impl Held {
 			return Err(bad("held submission is truncated"));
 		}
 		let (meta, data) = rest.split_at(length);
-		let meta: Meta = serde_json::from_slice(meta).map_err(std::io::Error::other)?;
+		let meta: Meta = serde_json::from_slice(meta).map_err(|error| {
+			crate::storage::unparsable::json_io_error("the held submission", &error)
+		})?;
 		Ok(Held {
 			id: meta.id,
 			account: meta.account,

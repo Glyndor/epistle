@@ -22,8 +22,9 @@
 //! earlier one while holding a later one. Tests panic on a thread that does.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use crate::storage::lock::FileLock;
+use crate::storage::lock::{FileLock, LOCK_WAIT};
 use crate::storage::write_secret;
 
 /// What [`edit`] can fail with: an `io::Error` for filesystem-level
@@ -81,6 +82,10 @@ impl<E: std::fmt::Display> From<EditError<E>> for std::io::Error {
 /// the latest committed state: a name-collision check under the lock
 /// catches the case where the CLI added an account between the
 /// server's last read and its own write attempt.
+///
+/// The wait for the lock is bounded by [`LOCK_WAIT`]; a file still held
+/// past it is an [`EditError::Io`] for which [`crate::storage::lock::is_busy`]
+/// holds, and nothing is written.
 pub fn edit<T, E, F>(
 	path: &Path,
 	parse: impl Fn(&str) -> std::io::Result<T>,
@@ -111,7 +116,25 @@ pub fn edit_and_commit<T, E, F, R>(
 where
 	F: FnOnce(&mut T) -> Result<(), E>,
 {
-	let _lock = FileLock::acquire(&lock_path(path))?;
+	edit_and_commit_within(path, LOCK_WAIT, parse, serialize, default, mutate, commit)
+}
+
+/// [`edit_and_commit`] with the lock wait given by the caller. A lock
+/// still taken after `wait` is an [`EditError::Io`] for which
+/// [`crate::storage::lock::is_busy`] is true, and nothing is written.
+pub(crate) fn edit_and_commit_within<T, E, F, R>(
+	path: &Path,
+	wait: Duration,
+	parse: impl Fn(&str) -> std::io::Result<T>,
+	serialize: impl Fn(&T) -> std::io::Result<String>,
+	default: impl Fn() -> T,
+	mutate: F,
+	commit: impl FnOnce(T) -> R,
+) -> Result<R, EditError<E>>
+where
+	F: FnOnce(&mut T) -> Result<(), E>,
+{
+	let _lock = FileLock::acquire_within(&lock_path(path), wait)?;
 	let mut state = match std::fs::read_to_string(path) {
 		Ok(text) => parse(&text)?,
 		Err(error) if error.kind() == std::io::ErrorKind::NotFound => default(),

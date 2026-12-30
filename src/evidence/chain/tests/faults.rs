@@ -63,3 +63,23 @@ fn a_sync_that_failed_leaves_the_record_unconfirmed_not_unwritten() {
 		"a failed fdatasync was taken for a record that was not written: {error}"
 	);
 }
+
+#[test]
+fn a_chain_lock_that_stays_taken_fails_the_record_with_nothing_written() {
+	let (_dir, chain) = chain_with_a_record();
+	let held = crate::storage::lock::lock_file_within(
+		&chain.dir.join(".lock"),
+		std::time::Duration::from_secs(1),
+	)
+	.expect("chain lock");
+
+	let error = chain
+		.append_at(at(DAY, 2), accepted(2))
+		.expect_err("the lock is taken");
+	assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+	assert!(!Unconfirmed::is(&error), "{error}");
+	assert!(chain.locked(|| ()).is_err());
+
+	drop(held);
+	assert_eq!(tests_lines(&chain, Day(DAY)), 1);
+}

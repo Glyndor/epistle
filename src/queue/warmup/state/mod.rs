@@ -352,8 +352,15 @@ pub fn load(data_dir: &Path) -> Result<Option<State>, ReadError> {
 	let Some(bytes) = read_private(&file, MAX_STATE_BYTES)? else {
 		return Ok(None);
 	};
-	let mut state: State = serde_json::from_slice(&bytes)
-		.map_err(|error| ReadError::Corrupt(file.display().to_string(), error.to_string()))?;
+	let mut state: State = serde_json::from_slice(&bytes).map_err(|error| {
+		ReadError::Corrupt(
+			file.display().to_string(),
+			crate::storage::unparsable::unparsable(
+				"the warm-up state",
+				crate::storage::unparsable::json_place(&error),
+			),
+		)
+	})?;
 	// A file written by hand may carry more than this server keeps.
 	for group in state.groups.values_mut() {
 		while group.history.len() > MAX_HISTORY {

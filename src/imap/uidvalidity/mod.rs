@@ -15,26 +15,31 @@ use std::path::Path;
 /// `.uidvalidity_lock`, so two sessions creating mailboxes at the same moment
 /// never get the same value, and two sessions opening one new mailbox agree
 /// on the value the first of them wrote.
-pub(super) fn read_or_init(account_dir: &Path, account_root: &AccountRoot) -> u32 {
+///
+/// A lock another holder keeps past its deadline is an error: a value taken
+/// from the clock instead would differ from the one the mailbox then records.
+pub(super) fn read_or_init(account_dir: &Path, account_root: &AccountRoot) -> std::io::Result<u32> {
 	let Ok(path) = state_file(account_dir, StateFile::UidValidity) else {
-		return clock();
+		return Ok(clock());
 	};
 	if let Some(value) = read(account_root, &path) {
-		return value;
+		return Ok(value);
 	}
 	// A mailbox without a directory yet (an INBOX that never received mail)
 	// keeps nothing, so it takes the clock and records no allocation.
 	if !rooted_write::metadata(account_root.data_dir(), account_dir)
 		.is_ok_and(|found| found.is_dir())
 	{
-		return clock();
+		return Ok(clock());
 	}
 	// Without the lock nothing is recorded, so the next open allocates again.
-	let Ok(_lock) = lock(account_root) else {
-		return clock();
+	let _lock = match lock(account_root) {
+		Ok(file) => file,
+		Err(error) if crate::storage::lock::is_busy(&error) => return Err(error),
+		Err(_) => return Ok(clock()),
 	};
 	if let Some(value) = read(account_root, &path) {
-		return value;
+		return Ok(value);
 	}
 	let value = allocate(account_root);
 	// The counter goes first: a crash between the two writes leaves it ahead
@@ -50,7 +55,7 @@ pub(super) fn read_or_init(account_dir: &Path, account_root: &AccountRoot) -> u3
 	{
 		let _ = write(root, account_dir, StateFile::UidValidity, value);
 	}
-	value
+	Ok(value)
 }
 
 /// A UIDVALIDITY this account has not handed out before: seconds since the
@@ -92,11 +97,9 @@ fn in_use(account_root: &AccountRoot) -> Vec<u32> {
 }
 
 fn lock(account_root: &AccountRoot) -> std::io::Result<std::fs::File> {
-	let file = rooted_write::open_lock(
-		account_root.data_dir(),
-		&state_file(account_root.as_path(), StateFile::UidValidityLock)?,
-	)?;
-	file.lock()?;
+	let path = state_file(account_root.as_path(), StateFile::UidValidityLock)?;
+	let file = rooted_write::open_lock(account_root.data_dir(), &path)?;
+	crate::storage::lock::lock_open(&file, &path, false)?;
 	Ok(file)
 }
 

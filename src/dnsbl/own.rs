@@ -137,9 +137,10 @@ pub(crate) fn load(data_dir: &Path) -> Result<Option<State>, String> {
 		Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
 		Err(error) => return Err(format!("{}: {error}", path.display())),
 	};
-	serde_json::from_slice(&bytes)
-		.map(Some)
-		.map_err(|error| format!("{} does not parse: {error}", path.display()))
+	serde_json::from_slice(&bytes).map(Some).map_err(|error| {
+		let place = crate::storage::unparsable::json_place(&error);
+		crate::storage::unparsable::unparsable(STATE_FILE, place)
+	})
 }
 
 pub(crate) fn save(data_dir: &Path, state: &State) -> std::io::Result<()> {

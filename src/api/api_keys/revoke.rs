@@ -17,8 +17,15 @@ impl ApiKeyStore {
 		// Leave the operator's file alone when nothing is bound to the name.
 		match std::fs::read_to_string(&self.path) {
 			Ok(text) => {
-				let file: ApiKeyFile = toml::from_str(&text)
-					.map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+				let file: ApiKeyFile = toml::from_str(&text).map_err(|error| {
+					std::io::Error::new(
+						std::io::ErrorKind::InvalidData,
+						crate::storage::unparsable::unparsable(
+							"api_keys.toml",
+							crate::storage::unparsable::toml_place(&text, &error),
+						),
+					)
+				})?;
 				if !file.keys.iter().any(|key| is_bound_to(key, name)) {
 					return Ok(0);
 				}
@@ -30,8 +37,15 @@ impl ApiKeyStore {
 		let new_state = crate::storage::locked::edit(
 			&self.path,
 			|text| {
-				toml::from_str::<ApiKeyFile>(text)
-					.map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+				toml::from_str::<ApiKeyFile>(text).map_err(|error| {
+					std::io::Error::new(
+						std::io::ErrorKind::InvalidData,
+						crate::storage::unparsable::unparsable(
+							"api_keys.toml",
+							crate::storage::unparsable::toml_place(text, &error),
+						),
+					)
+				})
 			},
 			|state| {
 				toml::to_string_pretty(state)

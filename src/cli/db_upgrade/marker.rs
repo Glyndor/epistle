@@ -53,9 +53,9 @@ pub(in crate::cli) fn read(data_dir: &Path) -> Result<Option<Marker>, String> {
 		Err(error) => return Err(format!("cannot read {}: {error}", file.display())),
 	};
 	let record: Marker = serde_json::from_slice(&bytes).map_err(|error| {
-		format!(
-			"{} is not a database upgrade record: {error}",
-			file.display()
+		crate::storage::unparsable::unparsable(
+			&file.display().to_string(),
+			crate::storage::unparsable::json_place(&error),
 		)
 	})?;
 	if record.version != VERSION {

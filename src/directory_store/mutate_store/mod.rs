@@ -65,7 +65,7 @@ impl AccountStore {
 				toml::from_str::<DynamicFile>(text)
 					.map(super::normalize::file)
 					.map_err(|error| {
-						std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string())
+						crate::storage::unparsable::toml_io_error("the accounts file", text, &error)
 					})
 			},
 			|state| serialize_dynamic_file(self, state),

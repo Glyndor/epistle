@@ -194,8 +194,12 @@ pub(crate) fn decode_state(
 	path: &std::path::Path,
 	bytes: &[u8],
 ) -> Result<Option<RotationState>, RotateError> {
-	let state: RotationState = serde_json::from_slice(bytes)
-		.map_err(|error| RotateError(format!("parse {}: {error}", path.display())))?;
+	let state: RotationState = serde_json::from_slice(bytes).map_err(|error| {
+		RotateError(crate::storage::unparsable::unparsable(
+			&path.display().to_string(),
+			crate::storage::unparsable::json_place(&error),
+		))
+	})?;
 	if state.selector.is_empty() {
 		if state.pending.is_some() {
 			return Ok(Some(state));

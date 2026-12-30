@@ -187,5 +187,11 @@ fn a_key_that_is_not_a_list_stops_the_store_from_opening() {
 		vec![static_account()],
 	)
 	.expect_err("a misspelt list would allow everybody, so the file is refused");
-	assert!(error.to_string().contains("allow_form"), "{error}");
+	assert!(
+		error
+			.to_string()
+			.contains("accounts.toml cannot be parsed at line "),
+		"{error}"
+	);
+	assert!(!error.to_string().contains("partner.example"), "{error}");
 }

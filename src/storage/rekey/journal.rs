@@ -75,7 +75,7 @@ pub fn read(data_dir: &Path) -> std::io::Result<Option<Journal>> {
 	match std::fs::read_to_string(path(data_dir)) {
 		Ok(text) => serde_json::from_str(&text)
 			.map(Some)
-			.map_err(|error| std::io::Error::other(format!("{JOURNAL_FILE}: {error}"))),
+			.map_err(|error| crate::storage::unparsable::json_io_error(JOURNAL_FILE, &error)),
 		Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
 		Err(error) => Err(error),
 	}

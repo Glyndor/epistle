@@ -433,9 +433,11 @@ pub fn last_status(evidence_root: &Path) -> std::io::Result<Option<Status>> {
 	else {
 		return Ok(None);
 	};
-	serde_json::from_slice(&bytes)
-		.map(Some)
-		.map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+	serde_json::from_slice(&bytes).map(Some).map_err(|error| {
+		let place = crate::storage::unparsable::json_place(&error);
+		let message = crate::storage::unparsable::unparsable(STATUS_FILE, place);
+		std::io::Error::new(std::io::ErrorKind::InvalidData, message)
+	})
 }
 
 /// The day a tick ran, for display.

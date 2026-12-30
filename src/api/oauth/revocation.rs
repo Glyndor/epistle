@@ -28,9 +28,13 @@ fn id_hash(id: &str) -> String {
 /// expiry, as revoked until that expiry, in one locked write. Entries that
 /// expired by `now` are dropped from the file.
 pub(super) fn record(dir: &Path, revoked: &[(String, u64)], now: u64) -> std::io::Result<()> {
+	let name = dir.join(FILE).display().to_string();
 	crate::storage::locked::edit(
 		&dir.join(FILE),
-		|text| serde_json::from_str::<Revocations>(text).map_err(std::io::Error::other),
+		|text| {
+			serde_json::from_str::<Revocations>(text)
+				.map_err(|error| crate::storage::unparsable::json_io_error(&name, &error))
+		},
 		|store| serde_json::to_string(store).map_err(std::io::Error::other),
 		Revocations::default,
 		|store| -> std::io::Result<()> {

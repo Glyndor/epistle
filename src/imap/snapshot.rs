@@ -112,7 +112,7 @@ impl Snapshot {
 		// An account that never received mail has no directory yet, so the
 		// data directory is the root that has to exist.
 		let account_dir = crate::util::fs_walk::rooted::check_directories(data_dir, &account_dir)?;
-		let uid_validity = super::uidvalidity::read_or_init(&account_dir, &account_root);
+		let uid_validity = super::uidvalidity::read_or_init(&account_dir, &account_root)?;
 		// Fast path: a fresh metadata index whose stamp matches the current
 		// mailbox generation lets us skip the per-message sidecar reads. Any
 		// doubt (missing, stale, corrupt, wrong version) falls through to the
@@ -124,7 +124,7 @@ impl Snapshot {
 		// could read the new counter next to the old flags and publish that pair.
 		// A mailbox that has no directory yet cannot hold the lock file; the
 		// open then scans and, with nothing locked, publishes no index.
-		let guard = super::modseq::lock(data_dir, &account_dir).ok();
+		let guard = super::modseq::lock_unless_busy(data_dir, &account_dir)?;
 		let generation = super::index::current_generation(data_dir, &account_dir);
 		if let Some(loaded) = super::index::load(data_dir, &account_dir, generation) {
 			let uid_next = super::uid::read_counter(data_dir, &account_dir) + 1;

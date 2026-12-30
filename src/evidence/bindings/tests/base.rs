@@ -90,3 +90,15 @@ fn a_malformed_file_is_refused() {
 		"no last good copy: refuse to start"
 	);
 }
+
+#[test]
+fn damaged_bindings_are_named_without_their_text() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let path = dir.path().join(FILE);
+	std::fs::write(&path, r#"{"accounts": "marker-never-quoted"}"#).expect("write");
+	std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("mode");
+	let message = load(dir.path()).expect_err("not a map").to_string();
+	assert!(message.contains(FILE));
+	assert!(message.contains("line 1, column "));
+	assert!(!message.contains("marker-never-quoted"));
+}

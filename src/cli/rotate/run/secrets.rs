@@ -24,8 +24,12 @@ impl Secrets {
 	pub(in crate::cli::rotate) fn open(dir: &Path) -> Result<Self, String> {
 		let path = dir.join(FILE);
 		let values = match std::fs::read(&path) {
-			Ok(bytes) => serde_json::from_slice(&bytes)
-				.map_err(|error| format!("cannot read {}: {error}", path.display()))?,
+			Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| {
+				crate::storage::unparsable::unparsable(
+					&path.display().to_string(),
+					crate::storage::unparsable::json_place(&error),
+				)
+			})?,
 			Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
 			Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
 		};

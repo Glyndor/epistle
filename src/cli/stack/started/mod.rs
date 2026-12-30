@@ -92,8 +92,12 @@ fn parse_started(json: &str) -> Result<i64, String> {
 
 /// The `StartedAt` of `service`, or `Ok(None)` when it has no row.
 fn parse_service_started(json: &str, service: &str) -> Result<Option<i64>, String> {
-	let rows: Vec<Row> =
-		serde_json::from_str(json).map_err(|error| format!("podup ps output: {error}"))?;
+	let rows: Vec<Row> = serde_json::from_str(json).map_err(|error| {
+		crate::storage::unparsable::unparsable(
+			"the podup ps output",
+			crate::storage::unparsable::json_place(&error),
+		)
+	})?;
 	let Some(row) = rows.into_iter().find(|row| row.service == service) else {
 		return Ok(None);
 	};

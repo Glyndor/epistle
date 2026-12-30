@@ -22,6 +22,10 @@
 //! stay valid. Readers and writers serialise on an `flock` of
 //! `<account>/.jmap_lock`, so concurrent deliveries and IMAP sessions never
 //! reuse a position and a reader never sees a half-written line.
+//!
+//! A change that could not be appended leaves `<account>/.jmap_stale`, which
+//! takes no lock. The next reader or writer starts a new epoch, so every
+//! client resynchronises and none misses the change.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -114,8 +118,9 @@ pub(crate) enum SinceError {
 	Io(std::io::Error),
 }
 
-/// Record `changes` best-effort: a failure is logged, never returned, because
-/// the mail operation it describes has already happened on disk.
+/// Record `changes`. A failure is logged, never returned, because the mail
+/// operation it describes has already happened on disk; the journal is marked
+/// incomplete instead.
 pub(crate) fn note(account_root: &Path, changes: &[Change]) {
 	if let Err(error) = record(account_root, changes) {
 		tracing::warn!(
@@ -123,7 +128,25 @@ pub(crate) fn note(account_root: &Path, changes: &[Change]) {
 			account_root = %crate::log_id::path(account_root),
 			"could not record a JMAP change"
 		);
+		if let Err(error) = state_file(account_root, StateFile::JmapStale)
+			.and_then(|path| std::fs::write(path, b""))
+		{
+			tracing::error!(
+				%error,
+				account_root = %crate::log_id::path(account_root),
+				"could not mark the JMAP journal incomplete: clients may miss a change"
+			);
+		}
 	}
+}
+
+/// Whether a change is missing from the journal. An unreadable answer counts
+/// as missing.
+fn is_stale(account_root: &Path) -> bool {
+	!matches!(
+		state_file(account_root, StateFile::JmapStale).and_then(|path| path.try_exists()),
+		Ok(false)
+	)
 }
 
 /// Append `changes` under the exclusive lock and return the new position.
@@ -223,7 +246,9 @@ fn with_header<T>(
 ) -> std::io::Result<T> {
 	{
 		let _guard = lock(account_root, false)?;
-		if let Some((epoch, floor)) = read_header(account_root) {
+		if !is_stale(account_root)
+			&& let Some((epoch, floor)) = read_header(account_root)
+		{
 			return read(epoch, floor);
 		}
 	}
@@ -297,16 +322,13 @@ fn last_position(journal: &mut File) -> std::io::Result<(u64, u64)> {
 }
 
 fn lock(account_root: &Path, exclusive: bool) -> std::io::Result<File> {
+	let path = state_file(account_root, StateFile::JmapLock)?;
 	let file = std::fs::OpenOptions::new()
 		.create(true)
 		.truncate(false)
 		.write(true)
-		.open(state_file(account_root, StateFile::JmapLock)?)?;
-	if exclusive {
-		file.lock()?;
-	} else {
-		file.lock_shared()?;
-	}
+		.open(&path)?;
+	crate::storage::lock::lock_open(&file, &path, !exclusive)?;
 	Ok(file)
 }
 
@@ -314,17 +336,27 @@ fn lock(account_root: &Path, exclusive: bool) -> std::io::Result<File> {
 /// was lost) is discarded: positions in it can no longer be trusted, and the
 /// new epoch makes every client resync once.
 fn header_or_init(account_root: &Path) -> std::io::Result<(uuid::Uuid, u64)> {
+	if is_stale(account_root) {
+		// The header goes first: a crash after it still ends in a new epoch.
+		// The mark goes before the new epoch exists, so one set from here on
+		// is seen again.
+		remove_state(account_root, StateFile::JmapState)?;
+		remove_state(account_root, StateFile::JmapStale)?;
+	}
 	if let Some(header) = read_header(account_root) {
 		return Ok(header);
 	}
 	let epoch = uuid::Uuid::now_v7();
-	match std::fs::remove_file(state_file(account_root, StateFile::JmapJournal)?) {
-		Ok(()) => {}
-		Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-		Err(error) => return Err(error),
-	}
+	remove_state(account_root, StateFile::JmapJournal)?;
 	write_header(account_root, epoch, 0)?;
 	Ok((epoch, 0))
+}
+
+fn remove_state(account_root: &Path, file: StateFile) -> std::io::Result<()> {
+	match std::fs::remove_file(state_file(account_root, file)?) {
+		Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+		_ => Ok(()),
+	}
 }
 
 /// The header: a UUID epoch, or a decimal one from before epochs were UUIDs.

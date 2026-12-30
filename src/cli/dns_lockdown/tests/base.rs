@@ -289,17 +289,13 @@ fn an_unreadable_journal_stops_before_anything_is_read_or_written() {
 	assert_eq!(run.code, ExitCode::FAILURE);
 	assert!(
 		run.err.starts_with(&format!(
-			"error: the journal {} is not readable (",
+			"error: {} cannot be parsed at line 1, column ",
 			journal_path(&setup).display()
 		)),
 		"{}",
 		run.err
 	);
-	assert!(
-		run.err.ends_with("); move it aside to start over\n"),
-		"{}",
-		run.err
-	);
+	assert!(run.err.ends_with("; repair or remove it\n"), "{}", run.err);
 	assert_eq!(*setup.zone.writes.lock().unwrap(), 0);
 	assert_eq!(
 		std::fs::read_to_string(journal_path(&setup)).unwrap(),

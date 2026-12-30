@@ -379,6 +379,8 @@ pub enum StateFile {
 	JmapState,
 	/// Per-account lock serialising every JMAP journal reader and writer.
 	JmapLock,
+	/// A change is missing from the account's JMAP journal.
+	JmapStale,
 }
 
 impl StateFile {
@@ -398,6 +400,7 @@ impl StateFile {
 			Self::JmapJournal => ".jmap_changes",
 			Self::JmapState => ".jmap_state",
 			Self::JmapLock => ".jmap_lock",
+			Self::JmapStale => ".jmap_stale",
 		}
 	}
 }

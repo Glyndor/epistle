@@ -96,3 +96,18 @@ fn a_counter_left_behind_never_makes_a_uid_be_handed_out_twice() {
 		vec![1, 2, 3, 4]
 	);
 }
+
+#[test]
+fn a_busy_uid_lock_fails_instead_of_assigning() {
+	let (dir, ids) = mailbox(2);
+	let held = super::super::lock(dir.path(), dir.path()).expect("holder");
+
+	let error = resolve_uids(dir.path(), dir.path(), &ids).expect_err("busy lock");
+
+	assert!(crate::storage::lock::is_busy(&error), "{error}");
+	drop(held);
+	assert_eq!(
+		resolve_uids(dir.path(), dir.path(), &ids).expect("uids"),
+		vec![1, 2]
+	);
+}

@@ -23,7 +23,9 @@ mod routing;
 pub(crate) mod save_sent;
 mod spool;
 mod staging;
+mod temporaries;
 pub mod undo;
+pub(crate) mod unparsable;
 pub(crate) mod unshared;
 pub(crate) mod vacation_markers;
 pub mod vacation_store;
@@ -62,6 +64,7 @@ pub use spool::{
 	RecipientStatus, SpoolEntry, StoreOptions,
 };
 pub use staging::sweep as sweep_staging;
+pub use temporaries::{sweep as sweep_temporaries, sweep_at as sweep_temporaries_at};
 pub use vacation_store::{
 	MAX_BODY_BYTES, VacationSetting, clear as clear_vacation, read as read_vacation,
 	write as write_vacation,

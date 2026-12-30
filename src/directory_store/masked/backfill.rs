@@ -37,7 +37,7 @@ impl MaskedAddressStore {
 			&self.path,
 			|text| {
 				serde_json::from_str::<MaskedFile>(text).map_err(|error| {
-					std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string())
+					crate::storage::unparsable::json_io_error("the masked addresses file", &error)
 				})
 			},
 			|state| {
