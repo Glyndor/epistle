@@ -142,6 +142,15 @@ pub enum AntispamCli {
 		#[arg(required = true)]
 		value: String,
 	},
+	/// List, show or reset the sender reputation tallies.
+	///
+	/// The tallies are kept in the database; see `docs/configuration.md`
+	/// (`[antispam] reputation`) for what is counted.
+	Reputation {
+		/// Reputation action.
+		#[command(subcommand)]
+		action: reputation::ReputationAction,
+	},
 }
 
 /// Run the chosen antispam action.
@@ -200,6 +209,9 @@ fn execute(
 				&mut out,
 				&mut err,
 			)
+		}
+		AntispamCli::Reputation { action } => {
+			reputation::execute(path, action, (dry_run, json), &mut out)
 		}
 	}
 }
@@ -531,6 +543,7 @@ pub(crate) fn llm_is_set(config: &Config) -> bool {
 	config.antispam_llm.is_some()
 }
 
+mod reputation;
 pub mod show;
 pub(super) use show::show as show_keys;
 use show::{

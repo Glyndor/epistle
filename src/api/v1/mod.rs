@@ -19,6 +19,7 @@ mod masked;
 mod queue;
 mod queue_access;
 mod queue_detail;
+mod reputation;
 mod scope;
 mod send;
 mod send_cancel;
@@ -155,6 +156,11 @@ pub fn router(max_message_size: usize) -> Router<ApiState> {
 			axum::routing::delete(suppression::remove),
 		)
 		.route("/deliveries", get(deliveries::list))
+		.route("/antispam/reputation", get(reputation::list))
+		.route(
+			"/antispam/reputation/{domain}",
+			get(reputation::show).delete(reputation::reset),
+		)
 		// Explicit body ceiling consistent with the SMTP message-size limit,
 		// rather than relying on the framework default. The cap is the
 		// operator-configured `max_message_size`, so the REST

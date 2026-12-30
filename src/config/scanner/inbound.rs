@@ -19,6 +19,10 @@ const MAX_GREYLIST_LIFETIME_SECS: u64 = 30 * 86_400;
 pub const DEFAULT_REPUTATION_MIN_OBSERVATIONS: u32 = 3;
 /// Most observations a domain may be required to have.
 const MAX_REPUTATION_MIN_OBSERVATIONS: u32 = 1000;
+/// Default days after which a reputation tally has lost half its weight.
+pub const DEFAULT_REPUTATION_HALF_LIFE_DAYS: u32 = 30;
+/// Longest half-life a reputation tally may be given (a year).
+const MAX_REPUTATION_HALF_LIFE_DAYS: u32 = 365;
 
 fn invalid(message: String) -> ConfigError {
 	ConfigError::Invalid(message)
@@ -78,6 +82,21 @@ impl Config {
 				"[antispam] reputation_min_observations must be between {DEFAULT_REPUTATION_MIN_OBSERVATIONS} and {MAX_REPUTATION_MIN_OBSERVATIONS}: {}",
 				antispam.reputation_min_observations
 			)));
+		}
+		if !(1..=MAX_REPUTATION_HALF_LIFE_DAYS).contains(&antispam.reputation_half_life_days) {
+			return Err(invalid(format!(
+				"[antispam] reputation_half_life_days must be between 1 and {MAX_REPUTATION_HALF_LIFE_DAYS}: {}",
+				antispam.reputation_half_life_days
+			)));
+		}
+		for entry in &antispam.reputation_shared_domains {
+			let name = entry.strip_prefix("*.").unwrap_or(entry);
+			super::super::validate_dns_name("[antispam] reputation_shared_domains", name)
+				.map_err(|_| {
+					invalid(format!(
+						"[antispam] reputation_shared_domains entry \"{entry}\" must be a domain name, or *.domain for its subdomains"
+					))
+				})?;
 		}
 		Ok(())
 	}

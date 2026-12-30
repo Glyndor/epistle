@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO reputation_spam_seen (network, scope, value, seen_at) VALUES ($1, $2, $3, now()) ON CONFLICT (network, scope, value) DO UPDATE SET seen_at = now() WHERE reputation_spam_seen.seen_at <= now() - INTERVAL '1 hour'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6df7b6fc75088faba38b5e5cb904293278ea383eb76ece0f3117449d2ed6e5d4"
+}

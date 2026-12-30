@@ -249,6 +249,10 @@ name = "database_password_file"
 path = "tests/db/core/database_password_file.rs"
 
 [[test]]
+name = "database_reputation"
+path = "tests/db/core/database_reputation.rs"
+
+[[test]]
 name = "migrations_expand_contract"
 path = "tests/db/core/migrations_expand_contract.rs"
 

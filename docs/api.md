@@ -951,6 +951,7 @@ curl -s -X DELETE -H "Authorization: Bearer $KEY" "$API/api/v1/accounts/ana?queu
 | `GET`, `POST /api/v1/aliases` | List the address aliases (paged, filtered by `domain` and `account`), make one; scope `alias`; create answers `201`. See [Address aliases](#address-aliases) |
 | `DELETE /api/v1/aliases/{alias}` | Remove an address alias; scope `alias` |
 | `GET`, `POST /api/v1/bans`, `DELETE /api/v1/bans/{subject}`, `GET`, `POST /api/v1/bans/allow`, `DELETE /api/v1/bans/allow/{cidr}` | The bans in force, banning, lifting, and the allow list; scope `ban`. See [Bans](#bans) |
+| `GET /api/v1/antispam/reputation`, `GET` and `DELETE /api/v1/antispam/reputation/{domain}` | The sender reputation tallies, as `epistle antispam reputation` lists, shows and resets them. `manage:read` for the reads and `manage:write` for the reset. Only an unconfined key reaches them (`403` otherwise), and without `[database]` they answer `404`. See [Sender reputation](#sender-reputation) |
 | `GET`, `POST /api/v1/keys`, `DELETE /api/v1/keys/{label}` | List, make and revoke API keys, never reaching further than the key that asks; scope `key`. See [API keys](#api-keys) |
 | `GET`, `POST /api/v1/accounts` | List (not paged), create. A duplicate name or address is `400 invalid_input`, and so is a name that still has data on disk from an account that no longer exists (mailbox, blobs, correspondents, suppression list, app passwords, bound API keys): the message names what is left, and `epistle account purge-trace` clears it. Each listed account carries an optional `id`, its internal identifier (a UUID); it is left out for an account that has none yet (an account of the SQL or LDAP directory gets one when a load of the directory first lists it), and no request takes it. A creation writes `account.created` on `epistle::api::audit`, then `account.password_reset` for the password the account is born with, with the account and the client address; the password and its hash are never in it |
 | `DELETE /api/v1/accounts/{name}` | Removes the account and its data. Only accounts made through the API; one declared in the configuration file is `404 no such dynamic account`. A suspended account is removed only by a key that is not confined (see [Suspending an account](#suspending-an-account)). The removal runs to its end even if the client goes away. A removal that finishes writes `account.removed` on `epistle::api::audit`. One that stops after it began to clear the account, because a step failed or the server dropped the task, writes `account.removal_incomplete` instead: the account may still exist, and running the removal again takes it over. |
@@ -1154,6 +1155,20 @@ not own, so a client that goes away leaves both or neither. The counts above are
 made and written in one step by the store (one transaction under a lock), so
 requests that arrive together at the edge take no more than the room left. A refusal and a request that changed nothing write none. A database
 that fails is a plain `500`: the answer never carries its message.
+
+### Sender reputation
+
+`GET /api/v1/antispam/reputation` returns one page of the tallies,
+`{"items":[{"scope":"domain","value":"example.org","ham":4,"spam":1,"last_seen":"..."}]}`,
+by scope and value: `limit` (100 by default, 500 at most) and `offset`. Each
+count is faded to the moment of the read. `GET /api/v1/antispam/reputation/{domain}`
+returns one tally, and `404` when the domain has no history. `DELETE` on the
+same path removes that domain's tally and the hourly spam cap its networks held
+for it, answers `{"domain":"example.org","removed":1}`, and is audited as
+`reputation.reset`. The sender addresses of a shared domain are listed by the
+collection and reset with `epistle antispam reputation reset`. A key confined to
+domains or bound to an account is refused (`403`). See
+[configuration.md](configuration.md) for what is counted.
 
 ### API keys
 

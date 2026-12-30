@@ -474,7 +474,12 @@ pub async fn remove_account_on(
 	// the lever that lets the retry pick up where the first call
 	// stopped.
 	let bayes_tokens_removed = match bayes {
-		Some(store) => match store.forget_scope(name).await {
+		Some(store) => match async {
+			store.forget_move_days(name).await?;
+			store.forget_scope(name).await
+		}
+		.await
+		{
 			Ok(removed) => removed,
 			Err(error) => {
 				return Err(StoreError::BayesPurge {

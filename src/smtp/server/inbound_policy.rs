@@ -16,6 +16,8 @@ pub struct InboundPolicy {
 	pub(super) mailbox_full: MailboxFull,
 	pub(super) greylist_mask: Mask,
 	pub(super) reputation_min_observations: i64,
+	pub(super) reputation_half_life_days: u32,
+	pub(super) reputation_shared: Vec<String>,
 }
 
 impl Default for InboundPolicy {
@@ -26,6 +28,8 @@ impl Default for InboundPolicy {
 			mailbox_full: MailboxFull::Temporary,
 			greylist_mask: Mask::default(),
 			reputation_min_observations: 3,
+			reputation_half_life_days: crate::antispam::reputation::DEFAULT_HALF_LIFE_DAYS,
+			reputation_shared: Vec::new(),
 		}
 	}
 }
@@ -41,6 +45,13 @@ impl InboundPolicy {
 				v6: config.antispam.greylist_mask_v6,
 			},
 			reputation_min_observations: i64::from(config.antispam.reputation_min_observations),
+			reputation_half_life_days: config.antispam.reputation_half_life_days,
+			reputation_shared: config
+				.antispam
+				.reputation_shared_domains
+				.iter()
+				.map(|domain| domain.to_ascii_lowercase())
+				.collect(),
 		}
 	}
 

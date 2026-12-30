@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM reputation_move_day WHERE day < CURRENT_DATE",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "aad66bfe73dba29f73fca40b45738cb430f82bdb8c01c54e6928c33809da3dd3"
+}

@@ -24,6 +24,22 @@ pub fn open_bayes(
 	};
 	let store = crate::antispam::corpus::BayesStore::open(pool.clone(), &config.data_dir)
 		.inspect_err(|error| eprintln!("error: cannot open bayes corpus key: {error}"))?;
+	// A user's move that teaches the corpus also moves the sender's tally,
+	// when the reputation screen runs at all.
+	let store = if config.antispam.reputation {
+		store.with_move_reputation(crate::antispam::reputation::MoveReputation {
+			half_life_days: config.antispam.reputation_half_life_days,
+			hostname: config.hostname.clone(),
+			shared: config
+				.antispam
+				.reputation_shared_domains
+				.iter()
+				.map(|domain| domain.to_ascii_lowercase())
+				.collect(),
+		})
+	} else {
+		store
+	};
 	let queue = crate::antispam::training_queue::TrainingQueue::start(
 		Arc::new(store.clone()),
 		crypto.clone(),

@@ -1,0 +1,79 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT scope, value, ham_count, spam_count, GREATEST(0, EXTRACT(EPOCH FROM (now() - last_seen)))::float8 AS \"age_secs!\", EXTRACT(EPOCH FROM last_seen)::bigint AS \"last_seen!\" FROM reputation ORDER BY scope, value LIMIT $1 OFFSET $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "scope",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "reputation",
+            "name": "scope"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "value",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "reputation",
+            "name": "value"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "ham_count",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "reputation",
+            "name": "ham_count"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "spam_count",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "reputation",
+            "name": "spam_count"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "age_secs!",
+        "type_info": "Float8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "last_seen!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "6ad36cc60c0d28e6890dc55e8416d0ebee5020ae0a49c8ead2fd128d81844d59"
+}

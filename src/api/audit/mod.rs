@@ -31,6 +31,7 @@ mod account_edit;
 mod alias;
 mod ban;
 mod carried;
+mod delivery;
 mod domain;
 mod keys;
 mod mail;
@@ -43,6 +44,7 @@ pub use account_edit::{
 pub use alias::{AliasEvent, log_alias_change};
 pub use ban::{BanEvent, log_ban_change};
 pub use carried::Carried;
+pub use delivery::reputation::log_reputation_reset;
 pub use domain::{DomainEvent, log_domain_change};
 pub use keys::{KeyEvent, log_key_change};
 pub use mail::{log_send_cancelled, log_sieve_script_change, log_vacation_change};

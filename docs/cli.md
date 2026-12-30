@@ -1293,6 +1293,21 @@ live in the config, and the API key is the name of an environment
 variable the server reads at startup). `--dry-run` prints the validated
 unified diff without writing or restarting.
 
+### Sender reputation (`epistle antispam reputation`)
+
+```sh
+epistle antispam reputation list [--limit N] [--offset N] [--json]
+epistle antispam reputation show DOMAIN|ADDRESS [--json]
+epistle antispam reputation reset DOMAIN|ADDRESS
+```
+
+Lists, shows and resets the sender reputation tallies kept in PostgreSQL. A key
+is a domain, or a full address for a domain in `reputation_shared_domains`. Each
+count is faded to the moment it is read, by `reputation_half_life_days`. `reset`
+removes the tally and the hourly spam cap its networks held for that key; the
+next message is judged afresh. Needs `[database]`. What is counted is set out in
+[configuration.md](configuration.md) under `[antispam] reputation`.
+
 ## Attachments (`epistle attachments`)
 
 ```sh

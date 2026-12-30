@@ -104,6 +104,20 @@ async fn an_account_suppression_list_follows_the_account_scope() {
 }
 
 #[tokio::test]
+async fn a_confined_key_is_refused_the_sender_reputation() {
+	let world = world();
+	let app = router(world.state.clone());
+	for (method, path) in [
+		("GET", "/api/v1/antispam/reputation"),
+		("GET", "/api/v1/antispam/reputation/example.org"),
+		("DELETE", "/api/v1/antispam/reputation/example.org"),
+	] {
+		let (status, _) = request(&app, method, path, Some(tenant_key())).await;
+		assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}");
+	}
+}
+
+#[tokio::test]
 async fn a_confined_key_cannot_add_to_the_global_suppression_list() {
 	let world = world();
 	let app = router(world.state.clone());

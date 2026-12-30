@@ -29,6 +29,7 @@ pub(super) struct Inputs<'a> {
 	pub live: &'a Arc<crate::editable::LiveConfig>,
 	/// The ban store the ban routes manage, with a `[database]`.
 	pub ban_admin: &'a Option<Arc<dyn crate::antispam::bans::operator::BanAdmin>>,
+	pub reputation: &'a Option<(sqlx::PgPool, u32)>,
 	/// Where the configuration was read from, which the health routes name.
 	pub config_path: &'a Option<std::path::PathBuf>,
 	/// The places for health runs, shared by every API listener.
@@ -69,6 +70,7 @@ pub(super) fn build(config: &Config, inputs: Inputs<'_>) -> std::io::Result<crat
 		bayes,
 		live,
 		ban_admin,
+		reputation,
 		config_path,
 		health_gate,
 	} = inputs;
@@ -125,6 +127,9 @@ pub(super) fn build(config: &Config, inputs: Inputs<'_>) -> std::io::Result<crat
 	state = state.with_health_gate(health_gate.clone());
 	if let Some(path) = config_path {
 		state = state.with_config_path(path.clone());
+	}
+	if let Some((pool, half_life)) = reputation {
+		state = state.with_reputation(pool.clone(), *half_life);
 	}
 	if let Some(admin) = ban_admin {
 		state = state.with_ban_admin(Arc::clone(admin));

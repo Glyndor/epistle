@@ -35,6 +35,11 @@ const ROUTES: &[(&str, &str, Audit)] = &[
 		Writes(&["ban.allow_removed"]),
 	),
 	("DELETE", "/api/v1/bans/{subject}", Writes(&["ban.removed"])),
+	(
+		"DELETE",
+		"/api/v1/antispam/reputation/{domain}",
+		Writes(&["reputation.reset"]),
+	),
 	("POST", "/api/v1/domains", Writes(&["domain.added"])),
 	(
 		"PUT",
@@ -283,10 +288,17 @@ const ROUTES: &[(&str, &str, Audit)] = &[
 fn audit_sources() -> Vec<String> {
 	let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/api/audit");
 	let mut texts = Vec::new();
-	for entry in std::fs::read_dir(dir).expect("the audit module") {
-		let path = entry.expect("a directory entry").path();
-		if path.extension().is_some_and(|ext| ext == "rs") {
-			texts.push(std::fs::read_to_string(&path).expect("a source file"));
+	let mut pending = vec![dir];
+	while let Some(current) = pending.pop() {
+		for entry in std::fs::read_dir(current).expect("the audit module") {
+			let path = entry.expect("a directory entry").path();
+			if path.is_dir() {
+				if path.file_name().is_some_and(|name| name != "tests") {
+					pending.push(path);
+				}
+			} else if path.extension().is_some_and(|ext| ext == "rs") {
+				texts.push(std::fs::read_to_string(&path).expect("a source file"));
+			}
 		}
 	}
 	texts

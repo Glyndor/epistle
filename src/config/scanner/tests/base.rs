@@ -255,6 +255,46 @@ fn the_inbound_settings_load() {
 	assert_eq!(antispam.reputation_min_observations, 10);
 }
 
+#[test]
+fn the_reputation_fading_and_shared_domains_default_and_load() {
+	let config = load("").expect("default config");
+	assert_eq!(config.antispam.reputation_half_life_days, 30);
+	assert!(config.antispam.reputation_shared_domains.is_empty());
+
+	let config = load(
+		"[antispam]\nreputation_half_life_days = 7\n\
+		 reputation_shared_domains = [\"big.example\", \"*.mail.example\"]",
+	)
+	.expect("loads");
+	assert_eq!(config.antispam.reputation_half_life_days, 7);
+	assert_eq!(
+		config.antispam.reputation_shared_domains,
+		["big.example", "*.mail.example"]
+	);
+}
+
+#[test]
+fn the_reputation_half_life_and_shared_domains_are_bounded() {
+	for (setting, key) in [
+		("reputation_half_life_days = 0", "reputation_half_life_days"),
+		(
+			"reputation_half_life_days = 366",
+			"reputation_half_life_days",
+		),
+		(
+			"reputation_shared_domains = [\"bad..example\"]",
+			"reputation_shared_domains",
+		),
+		(
+			"reputation_shared_domains = [\"*.\"]",
+			"reputation_shared_domains",
+		),
+	] {
+		let error = load(&format!("[antispam]\n{setting}")).expect_err(setting);
+		assert!(format!("{error:?}").contains(key), "{setting}: {error:?}");
+	}
+}
+
 /// Each floor and ceiling refuses the file, and the error names its key.
 #[test]
 fn each_inbound_floor_is_enforced_and_names_its_key() {

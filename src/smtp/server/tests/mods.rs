@@ -53,7 +53,7 @@ mod refusal;
 mod tests_dmarc_journal;
 
 #[cfg(test)]
-mod tests_sender_verified;
+mod sender;
 
 #[cfg(test)]
 mod tests_recipients;

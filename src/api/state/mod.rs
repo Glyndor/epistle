@@ -184,6 +184,9 @@ struct Inner {
 	dns: dns::DnsChecks,
 	/// The ban store the ban routes manage, when the server has a database.
 	ban_admin: Option<Arc<dyn crate::antispam::bans::operator::BanAdmin>>,
+	/// The database of the sender reputation routes with the half-life the
+	/// tallies fade by, when the server has a database.
+	reputation: Option<(sqlx::PgPool, u32)>,
 	/// What the health routes run and how many runs may overlap.
 	health: health::HealthRuns,
 }
@@ -198,6 +201,7 @@ mod construction;
 mod dns;
 mod event_stream;
 mod health;
+mod reputation;
 pub use health::HealthGate;
 mod hosted;
 mod settings;

@@ -33,6 +33,9 @@ pub fn new_tombstone_set() -> TombstoneSet {
 #[derive(Clone)]
 pub struct BayesStore {
 	pub(in crate::antispam) pool: PgPool,
+	/// When set, a lesson a user's move taught also moves the sender's tally
+	/// in the reputation (see `reputation::adjust_for_move`).
+	pub(in crate::antispam) move_reputation: Option<crate::antispam::reputation::MoveReputation>,
 	pub(in crate::antispam) account_ids: crate::db::account_ids::AccountIds,
 	/// The keyed hash of tokens, built once from the instance key.
 	pub(in crate::antispam) mac: ring::hmac::Key,
@@ -64,6 +67,7 @@ impl BayesStore {
 		let key = load_or_create_key_file(data_dir, KEY_FILE)?;
 		Ok(BayesStore {
 			pool,
+			move_reputation: None,
 			account_ids: crate::db::account_ids::AccountIds::new(data_dir),
 			mac: ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &key),
 			tombstones: new_tombstone_set(),
@@ -79,6 +83,7 @@ impl BayesStore {
 	pub fn with_key(pool: PgPool, key: [u8; 32]) -> Self {
 		BayesStore {
 			pool,
+			move_reputation: None,
 			account_ids: crate::db::account_ids::AccountIds::default(),
 			mac: ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &key),
 			tombstones: new_tombstone_set(),
@@ -94,6 +99,7 @@ impl BayesStore {
 	pub(super) fn detached(&self) -> Self {
 		BayesStore {
 			pool: self.pool.clone(),
+			move_reputation: self.move_reputation.clone(),
 			account_ids: self.account_ids.clone(),
 			mac: self.mac.clone(),
 			tombstones: self.tombstones.clone(),
@@ -101,6 +107,16 @@ impl BayesStore {
 			shared: Arc::new(OnceLock::new()),
 			limits: self.limits,
 		}
+	}
+
+	/// This store with user moves moving the sender reputation (see
+	/// [`crate::antispam::reputation::adjust_for_move`]).
+	pub fn with_move_reputation(
+		mut self,
+		settings: crate::antispam::reputation::MoveReputation,
+	) -> Self {
+		self.move_reputation = Some(settings);
+		self
 	}
 
 	/// This store with other ceilings for [`BayesStore::learn`].
