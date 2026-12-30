@@ -47,6 +47,7 @@ pub mod mtasts;
 pub mod net;
 pub mod oauth;
 pub mod password;
+pub(crate) mod pause;
 pub mod pop3;
 pub mod privdrop;
 pub mod queue;
