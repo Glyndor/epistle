@@ -6,7 +6,7 @@ use axum::http::StatusCode;
 
 use super::super::refresh::{FirstToken, Issued, Next, Outcome, SessionCap, rotate, start_family};
 use super::refresh::{MONTH, now, refresh, refreshing_app, sign_in};
-use super::revocation_family::session_status;
+use super::revoke::revocation_family::session_status;
 use crate::test_support::fixtures;
 
 #[tokio::test]

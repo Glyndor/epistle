@@ -1,7 +1,7 @@
 //! `is_live` reads one fixed file directly under the data dir; a revoked id
 //! is not live, anything else is, and an unreadable store fails closed.
 
-use super::super::revocation::is_live;
+use super::super::super::revocation::is_live;
 
 fn store_with(dir: &std::path::Path, id: &str, expiry: u64) {
 	let hash = crate::api::api_keys::sha256_hash(id);

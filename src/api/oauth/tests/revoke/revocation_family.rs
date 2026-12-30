@@ -9,10 +9,10 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64URL;
 use tower::ServiceExt;
 
-use super::refresh::{post, refresh, refreshing_app, sign_in};
+use super::super::refresh::{post, refresh, refreshing_app, sign_in};
 
 /// The status of a JMAP session request that carries `token`.
-pub(super) async fn session_status(app: &axum::Router, token: &str) -> StatusCode {
+pub(in super::super) async fn session_status(app: &axum::Router, token: &str) -> StatusCode {
 	let mut request = Request::builder()
 		.method("GET")
 		.uri("/jmap/session")
