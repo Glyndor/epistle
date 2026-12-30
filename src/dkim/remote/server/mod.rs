@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use tokio::io::AsyncWriteExt;
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::frame::{MAX_REQUEST_BYTES, ReadError, Reason, SignResponse, read_frame};
 use crate::dkim::{KeyHolder, Refusal};
@@ -78,16 +78,16 @@ impl SignerServer {
 			};
 			let server = server.clone();
 			tokio::spawn(async move {
-				server.exchange(stream).await;
-				drop(slot);
+				server.exchange(stream, Arc::new(slot)).await;
 			});
 		}
 	}
 
 	/// One exchange under the deadline. A client that has not finished by
-	/// then is cut off, whatever it was doing.
-	async fn exchange(&self, mut stream: UnixStream) {
-		match tokio::time::timeout(self.deadline, self.answer_on(&mut stream)).await {
+	/// then is cut off, whatever it was doing. Signing already under way
+	/// keeps the slot until it ends.
+	async fn exchange(&self, mut stream: UnixStream, slot: Arc<OwnedSemaphorePermit>) {
+		match tokio::time::timeout(self.deadline, self.answer_on(&mut stream, &slot)).await {
 			Ok(Ok(())) => {}
 			Ok(Err(error)) => tracing::debug!(%error, "DKIM signer: the exchange failed"),
 			Err(_) => tracing::warn!(
@@ -97,9 +97,13 @@ impl SignerServer {
 		}
 	}
 
-	async fn answer_on(&self, stream: &mut UnixStream) -> std::io::Result<()> {
+	async fn answer_on(
+		&self,
+		stream: &mut UnixStream,
+		slot: &Arc<OwnedSemaphorePermit>,
+	) -> std::io::Result<()> {
 		let answer = match read_frame(stream, MAX_REQUEST_BYTES).await {
-			Ok(body) => self.answer(&body).await,
+			Ok(body) => self.answer(&body, slot.clone()).await,
 			Err(ReadError::TooLarge(announced)) => {
 				tracing::warn!(
 					announced,
@@ -121,7 +125,11 @@ impl SignerServer {
 
 	/// The answer to one request body, `None` when the key holder failed
 	/// without answering (it panicked).
-	pub(super) async fn answer(&self, body: &[u8]) -> Option<SignResponse> {
+	pub(super) async fn answer(
+		&self,
+		body: &[u8],
+		slot: Arc<OwnedSemaphorePermit>,
+	) -> Option<SignResponse> {
 		let request = match admit(body) {
 			Ok(request) => request,
 			Err(reason) => {
@@ -130,9 +138,11 @@ impl SignerServer {
 			}
 		};
 		let holder = self.holder.clone();
-		let signed =
-			tokio::task::spawn_blocking(move || holder.sign_block(&request.domain, &request.block))
-				.await;
+		let signed = tokio::task::spawn_blocking(move || {
+			let _slot = slot;
+			holder.sign_block(&request.domain, &request.block)
+		})
+		.await;
 		match signed {
 			Ok(Ok(fields)) => Some(SignResponse::Signed(fields)),
 			Ok(Err(Refusal::Malformed(_))) => Some(SignResponse::Refused(Reason::Block)),

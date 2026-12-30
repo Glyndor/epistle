@@ -19,6 +19,7 @@ mod down;
 mod hostile;
 mod permissions;
 mod same_bytes;
+mod slot;
 mod slow;
 
 /// A signer serving on a socket inside a fresh temporary directory.
