@@ -142,7 +142,7 @@ pub async fn create(
 		.password_policy()
 		.prepare(&request.password)
 		.map_err(|rejection| ApiError::invalid_input(rejection.message()))?
-		.into_owned();
+		.into_secret();
 	let scram = state.store().scram_enabled();
 	let (password_hash, scram) = state.derive_password(prepared, scram).await?;
 	let name = crate::directory_store::account_name(&request.name);
@@ -294,7 +294,7 @@ pub async fn set_password(
 		.password_policy()
 		.prepare(&request.password)
 		.map_err(|rejection| ApiError::invalid_input(rejection.message()))?
-		.into_owned();
+		.into_secret();
 	let scram_enabled = state.store().scram_enabled();
 	let (hash, scram) = state.derive_password(prepared, scram_enabled).await?;
 	// The reach was checked before the key derivations; the key is read again

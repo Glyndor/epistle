@@ -14,6 +14,7 @@ use super::base::{TOKEN, test_state};
 use super::router;
 use crate::directory_store::DynamicAccount;
 use crate::test_support::fixtures;
+use crate::util::secret::Secret;
 
 fn create_request(name: &str) -> Request<Body> {
 	Request::builder()
@@ -174,7 +175,7 @@ async fn a_derivation_whose_client_is_gone_keeps_its_place_until_it_ends() {
 		let state = state.clone();
 		async move {
 			state
-				.derive_password(fixtures::password().to_string(), false)
+				.derive_password(Secret::new(fixtures::password().to_string()), false)
 				.await
 		}
 	});
@@ -191,7 +192,7 @@ async fn a_derivation_whose_client_is_gone_keeps_its_place_until_it_ends() {
 	until(|| state.password_places_free() == 1).await;
 	assert!(
 		state
-			.derive_password(fixtures::password().to_string(), false)
+			.derive_password(Secret::new(fixtures::password().to_string()), false)
 			.await
 			.is_ok(),
 		"the next write is not refused"

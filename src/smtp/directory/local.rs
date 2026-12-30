@@ -6,6 +6,7 @@ use std::borrow::Cow;
 
 use super::{Directory, Resolution};
 use crate::smtp::address::Address;
+use crate::util::secret::Judged;
 
 impl Directory {
 	/// Whether a local account claims `login`, an account name or one of its
@@ -67,9 +68,9 @@ impl Directory {
 		// Compare in the form the storage layer hashed: NFKC under the
 		// Unicode policy, as given otherwise. No length or character check
 		// here: a stored hash can predate the current rules.
-		let prepared: Cow<str> = match primary {
+		let prepared: Judged<'_> = match primary {
 			Some(candidate) => self.password_policy.login_form(candidate),
-			None => Cow::Borrowed(""),
+			None => Judged::new(Cow::Borrowed("")),
 		};
 		if prepared.is_empty() {
 			// A missing or wrong TOTP code leaves no password to check; the

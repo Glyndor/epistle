@@ -279,7 +279,7 @@ async fn derive_credentials(
 		.password_policy()
 		.prepare(password)
 		.map_err(|rejection| ScimError::invalid(rejection.message()))?
-		.into_owned();
+		.into_secret();
 	let scram = state.store().scram_enabled();
 	state
 		.derive_password(prepared, scram)
