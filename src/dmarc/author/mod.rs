@@ -12,12 +12,13 @@ use std::collections::HashSet;
 
 use mail_parser::{HeaderForm, HeaderValue};
 
-/// The most distinct domains one From may name. A From naming more is
-/// unreadable: no sane message names that many authors.
+/// The most distinct domains of one From that are collected and evaluated:
+/// no sane message names that many authors.
 const MAX_AUTHOR_DOMAINS: usize = 10;
 
-/// The most distinct addresses the fields of one name may list. Over it the
-/// From is unreadable, and so is the Sender.
+/// The most distinct addresses the submission checks keep from the fields of
+/// one name. Over it the Sender is unreadable. The Author Domain has no such
+/// cap: every address is read for its domain.
 const MAX_AUTHOR_ADDRESSES: usize = 100;
 
 /// What the From field of a message says about its author.
@@ -38,14 +39,17 @@ pub enum AuthorDomain {
 	Missing,
 	/// A From field is there, but no domain can be read from it: no address
 	/// in it, an address whose domain is not a domain name, an address with a
-	/// byte that is not UTF-8, or more than `MAX_AUTHOR_DOMAINS` domains or
-	/// `MAX_AUTHOR_ADDRESSES` distinct addresses.
+	/// byte that is not UTF-8.
 	/// The message is not refused on that account; it takes the path of a
 	/// quarantine policy.
 	Unreadable,
 	/// Several distinct domains, in one field or in several. Each one's policy
 	/// is evaluated and the strictest of those that fail is applied.
 	Multiple(Vec<String>),
+	/// More than `MAX_AUTHOR_DOMAINS` distinct domains; these are the first
+	/// ones. A reject policy among them that fails refuses the message, and
+	/// otherwise it takes the path of a quarantine policy.
+	TooManyDomains(Vec<String>),
 	/// The single domain, as its lowercase A-label.
 	One(String),
 }
@@ -198,7 +202,6 @@ pub fn author_domain(raw: &[u8]) -> AuthorDomain {
 		return AuthorDomain::Missing;
 	}
 	let mut domains: Vec<String> = Vec::new();
-	let mut seen: HashSet<String> = HashSet::new();
 	let mut count = 0;
 	let mut literal = false;
 	for field in &fields {
@@ -211,10 +214,6 @@ pub fn author_domain(raw: &[u8]) -> AuthorDomain {
 		}
 		for address in &addresses {
 			count += 1;
-			seen.insert(crate::util::address::normalize(address));
-			if seen.len() > MAX_AUTHOR_ADDRESSES {
-				return AuthorDomain::Unreadable;
-			}
 			if address.contains('\u{FFFD}') {
 				return AuthorDomain::Unreadable;
 			}
@@ -226,10 +225,10 @@ pub fn author_domain(raw: &[u8]) -> AuthorDomain {
 				continue;
 			};
 			if !domains.contains(&domain) {
-				// The first domain past the cap makes the From unreadable, so
-				// the addresses after it are not read.
+				// The first domain past the cap settles the answer, so the
+				// addresses after it are not read.
 				if domains.len() == MAX_AUTHOR_DOMAINS {
-					return AuthorDomain::Unreadable;
+					return AuthorDomain::TooManyDomains(domains);
 				}
 				domains.push(domain);
 			}

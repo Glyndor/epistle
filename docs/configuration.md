@@ -1730,8 +1730,9 @@ A message that fails DMARC is refused when the domain publishes `p=reject`,
 and accepted and filed in the Junk folder when it publishes `p=quarantine`.
 When the From names several domains, the policy of each is applied and the
 strictest one among those that fail counts. A From whose domain cannot be read
-(more than ten domains included) gets `dmarc=permerror` and is filed in Junk,
-never refused.
+gets `dmarc=permerror` and is filed in Junk, never refused. Of a From naming
+more than ten domains the first ten are judged: a reject among them applies,
+and otherwise it is filed the same way.
 Outside the published `pct` sample, the next lower policy applies: reject
 becomes quarantine, and quarantine becomes none (RFC 7489 section 6.6.4).
 Quarantined mail is filed where the spam filter files its own: in `Junk`, in

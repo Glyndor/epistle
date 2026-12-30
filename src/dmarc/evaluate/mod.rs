@@ -54,7 +54,8 @@ pub fn from_domain(raw: &[u8]) -> Option<String> {
 		author::AuthorDomain::One(domain) => Some(domain),
 		author::AuthorDomain::Missing
 		| author::AuthorDomain::Unreadable
-		| author::AuthorDomain::Multiple(_) => None,
+		| author::AuthorDomain::Multiple(_)
+		| author::AuthorDomain::TooManyDomains(_) => None,
 	}
 }
 

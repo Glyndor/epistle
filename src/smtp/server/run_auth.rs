@@ -106,6 +106,23 @@ impl Server {
 							.await;
 							(dmarc, published, crate::dmarc::Aligned::default())
 						}
+						// More domains than are evaluated: a reject among
+						// those read applies; any other answer is the
+						// permerror of an unreadable From.
+						crate::dmarc::author::AuthorDomain::TooManyDomains(domains) => {
+							let (dmarc, published) = crate::dmarc::evaluate_domains(
+								dns.as_ref(),
+								domains,
+								(outcome, domain.as_deref()),
+								&dkim_results,
+							)
+							.await;
+							let (dmarc, published) = match dmarc {
+								crate::dmarc::DmarcOutcome::Reject => (dmarc, published),
+								_ => (crate::dmarc::DmarcOutcome::PermError, None),
+							};
+							(dmarc, published, crate::dmarc::Aligned::default())
+						}
 						// No From header: nothing to align.
 						crate::dmarc::author::AuthorDomain::Missing => (
 							crate::dmarc::DmarcOutcome::PermError,
@@ -180,8 +197,16 @@ impl Server {
 					// An unreadable From is filed as a quarantine policy would
 					// file it, never refused: the sender cannot be checked, and
 					// the owner of no domain asked for a refusal.
+					// Too many domains are filed the same way, unless one of
+					// those read asked for a refusal.
 					let action = match &author {
-						crate::dmarc::author::AuthorDomain::Unreadable => {
+						crate::dmarc::author::AuthorDomain::TooManyDomains(_)
+							if dmarc == crate::dmarc::DmarcOutcome::Reject =>
+						{
+							dmarc
+						}
+						crate::dmarc::author::AuthorDomain::Unreadable
+						| crate::dmarc::author::AuthorDomain::TooManyDomains(_) => {
 							crate::dmarc::DmarcOutcome::Quarantine
 						}
 						_ => dmarc,

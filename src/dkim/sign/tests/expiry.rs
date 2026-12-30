@@ -200,3 +200,30 @@ fn a_rotated_dual_signer_keeps_its_rsa_selector_and_expiry() {
 		assert_eq!(tag(&tags, "x"), Some(signed_at + 3_600));
 	}
 }
+
+#[tokio::test]
+async fn a_changed_t_fails() {
+	let (signer, record) = temp_signer();
+	let signer = signer.with_expiry(Some(3_600));
+	let signature = signer.sign("example.org", RAW).expect("signs");
+	let dns = dns_for(&signer, record);
+	let signed_at = tag(&signature_tags(&signature)[0], "t").expect("t=");
+	let forged = signature.replacen(
+		&format!("t={signed_at};"),
+		&format!("t={};", signed_at - 1),
+		1,
+	);
+	assert_ne!(forged, signature);
+	assert_eq!(outcome(&dns, &forged).await, DkimOutcome::Fail);
+}
+
+#[test]
+fn with_expiry_none_removes_t_and_x() {
+	let (signer, _) = temp_signer();
+	let signer = signer.with_expiry(Some(3_600)).with_expiry(None);
+	let signature = signer.sign("example.org", RAW).expect("signs");
+	let tags = signature_tags(&signature);
+	assert_eq!(tags.len(), 1);
+	assert_eq!(tag(&tags[0], "t"), None);
+	assert_eq!(tag(&tags[0], "x"), None);
+}

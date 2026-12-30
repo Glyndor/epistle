@@ -186,22 +186,29 @@ fn the_same_domain_in_two_fields_is_one_domain() {
 }
 
 #[test]
-fn more_than_ten_distinct_domains_are_unreadable() {
+fn more_than_ten_distinct_domains_keep_the_first_ten() {
 	let ten: Vec<String> = (0..10).map(|i| format!("d{i}.example")).collect();
 	let eleven: Vec<String> = (0..11).map(|i| format!("d{i}.example")).collect();
 	let raw = |domains: &[String]| {
 		let list: Vec<String> = domains.iter().map(|d| format!("u@{d}")).collect();
 		format!("From: {}\r\n\r\n", list.join(", ")).into_bytes()
 	};
-	assert_eq!(author_domain(&raw(&ten)), AuthorDomain::Multiple(ten));
-	assert_eq!(author_domain(&raw(&eleven)), AuthorDomain::Unreadable);
+	assert_eq!(
+		author_domain(&raw(&ten)),
+		AuthorDomain::Multiple(ten.clone())
+	);
+	assert_eq!(
+		author_domain(&raw(&eleven)),
+		AuthorDomain::TooManyDomains(ten)
+	);
 }
 
 #[test]
-fn a_from_naming_far_more_domains_than_the_cap_is_unreadable_at_once() {
+fn a_from_naming_far_more_domains_than_the_cap_stops_at_the_cap() {
 	let list: Vec<String> = (0..100_000).map(|i| format!("u@d{i}.example")).collect();
 	let raw = format!("From: {}\r\n\r\n", list.join(", ")).into_bytes();
-	assert_eq!(author_domain(&raw), AuthorDomain::Unreadable);
+	let first = (0..10).map(|i| format!("d{i}.example")).collect();
+	assert_eq!(author_domain(&raw), AuthorDomain::TooManyDomains(first));
 }
 
 /// A From field is data: a domain of one label is kept as the author domain,

@@ -386,7 +386,10 @@ fn bulk(class: MailClass, recipients: usize, threshold: usize) -> bool {
 fn sending_domain(data: &[u8], sender: &str) -> String {
 	let from = match author_domain(data) {
 		AuthorDomain::One(domain) => Some(domain),
-		AuthorDomain::Missing | AuthorDomain::Unreadable | AuthorDomain::Multiple(_) => None,
+		AuthorDomain::Missing
+		| AuthorDomain::Unreadable
+		| AuthorDomain::Multiple(_)
+		| AuthorDomain::TooManyDomains(_) => None,
 	};
 	from.or_else(|| {
 		sender
