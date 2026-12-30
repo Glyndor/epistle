@@ -252,7 +252,7 @@ fn the_download_keeps_one_directory_per_ref() {
 			 `audit.json` overwrites the first.\nDownload step was:\n{download}"
 		);
 	}
-	let combine = read(".github/scripts/rust_audit_combine.py");
+	let combine = read(".github/scripts/rust_audit/rust_audit_combine.py");
 	assert!(
 		combine.contains("audit-json-*"),
 		"the combine script must read the layout the download produces, one directory per ref."

@@ -166,7 +166,7 @@ class CombineFailsClosed(unittest.TestCase):
                 folder.mkdir()
                 if text is not None:
                     (folder / "audit.json").write_text(text)
-            return subprocess.run(["python3", "-I", str(SCRIPTS / "rust_audit_combine.py"), tmp, "--no-lookup", *extra],
+            return subprocess.run(["python3", "-I", str(SCRIPTS / "rust_audit" / "rust_audit_combine.py"), tmp, "--no-lookup", *extra],
                                   capture_output=True, text=True, check=False)
 
     def test_empty_invalid_or_incomplete_json_is_exit_2_and_never_clean(self):

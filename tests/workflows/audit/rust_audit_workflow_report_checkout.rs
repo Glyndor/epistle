@@ -1,7 +1,7 @@
 //! The audit report job has to have the combine script before it runs it.
 //!
 //! `report` downloads the audit JSON artifacts and then runs
-//! `.github/scripts/rust_audit_combine.py`. Every job in a workflow gets its
+//! `.github/scripts/rust_audit/rust_audit_combine.py`. Every job in a workflow gets its
 //! own workspace, and the checkout the reusable performs happens in the
 //! `audit` job, not here, so the script was simply not on disk: the daily run
 //! failed at the step that was supposed to open the issue, before `gh` was
