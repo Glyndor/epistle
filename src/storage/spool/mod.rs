@@ -250,8 +250,9 @@ impl FsSpool {
 			use std::os::unix::fs::OpenOptionsExt;
 			options.mode(FILE_MODE);
 		}
-		let file = options.open(self.path_in(Path::new("lock"))?)?;
-		file.lock()?;
+		let path = self.path_in(Path::new("lock"))?;
+		let file = options.open(&path)?;
+		crate::storage::lock::lock_open(&file, &path, false)?;
 		Ok(file)
 	}
 

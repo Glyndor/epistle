@@ -8,7 +8,8 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use super::super::locked::{EditError, edit, lock_path};
+use super::super::lock::{FileLock, is_busy};
+use super::super::locked::{EditError, edit, edit_and_commit_within, lock_path};
 
 /// Simple struct used by the round-trip fixtures so TOML has a table
 /// to anchor the values in (TOML lacks a top-level array-of-strings,
@@ -218,4 +219,41 @@ fn lock_path_lives_alongside_the_data_file() {
 
 fn io_err<E: std::fmt::Display>(error: E) -> std::io::Error {
 	std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string())
+}
+
+/// A file that stays locked past the wait gives a busy error, writes nothing,
+/// and is edited once the lock is released.
+#[test]
+fn a_file_held_past_the_wait_is_busy_and_writes_nothing() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let path = dir.path().join("state.txt");
+	let held = FileLock::acquire(&lock_path(&path)).expect("hold the lock");
+	let started = std::time::Instant::now();
+	let edit_once = |wait| {
+		edit_and_commit_within(
+			&path,
+			wait,
+			|text: &str| Ok(text.to_string()),
+			|state: &String| Ok(state.clone()),
+			String::new,
+			|state: &mut String| {
+				state.push('x');
+				Ok::<(), ()>(())
+			},
+			|state: String| state,
+		)
+	};
+	match edit_once(Duration::from_millis(50)) {
+		Err(EditError::Io(error)) => assert!(is_busy(&error), "{error}"),
+		other => panic!("expected a busy error, got {:?}", other.map(|_| ())),
+	}
+	assert!(
+		started.elapsed() < Duration::from_secs(5),
+		"the wait is bounded"
+	);
+	assert!(!path.exists(), "nothing was written");
+	drop(held);
+	let committed = edit_once(Duration::from_millis(50)).expect("released lock");
+	assert_eq!(committed, "x");
+	assert_eq!(std::fs::read_to_string(&path).expect("written"), "x");
 }

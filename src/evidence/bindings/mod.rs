@@ -94,8 +94,15 @@ pub fn load(data_dir: &Path) -> std::io::Result<Bindings> {
 		));
 	}
 	let bytes = super::checkpoint::read_bounded(&path, 16 * 1024 * 1024)?.unwrap_or_default();
-	let bindings: Bindings = serde_json::from_slice(&bytes)
-		.map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+	let bindings: Bindings = serde_json::from_slice(&bytes).map_err(|error| {
+		std::io::Error::new(
+			std::io::ErrorKind::InvalidData,
+			crate::storage::unparsable::unparsable(
+				&path.display().to_string(),
+				crate::storage::unparsable::json_place(&error),
+			),
+		)
+	})?;
 	if bindings.accounts.len() + bindings.credentials.len() > MAX_BINDINGS {
 		return Err(std::io::Error::new(
 			std::io::ErrorKind::InvalidData,

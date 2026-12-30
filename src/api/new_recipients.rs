@@ -55,6 +55,14 @@ pub(crate) fn reserve(
 			Err(CapRefusal::Limited)
 		}
 		Ok(CapOutcome::Allowed { .. } | CapOutcome::Uncapped) => Ok(()),
+		Err(error) if capped && crate::storage::lock::is_busy(&error) => {
+			tracing::warn!(
+				account = %crate::log_id::account(account),
+				%error,
+				"correspondent lock busy; refusing for now"
+			);
+			Err(CapRefusal::Unavailable)
+		}
 		Err(error) if capped => {
 			tracing::error!(
 				account = %crate::log_id::account(account),

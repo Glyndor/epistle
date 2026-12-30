@@ -17,7 +17,7 @@ fn a_mailbox_linked_out_of_the_data_directory_records_nothing_outside() {
 	symlink(&outside, &mailbox).unwrap();
 	let dir = mailbox.join("new");
 
-	let value = read_or_init(&dir, &root);
+	let value = read_or_init(&dir, &root).unwrap();
 
 	assert!(value > 0);
 	assert_eq!(std::fs::read_dir(outside.join("new")).unwrap().count(), 0);
@@ -49,7 +49,7 @@ fn a_lock_file_linked_out_of_the_data_directory_is_refused() {
 	assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
 
 	// Opening the mailbox goes on without the lock and records nothing.
-	assert!(read_or_init(&dir, &root) > 0);
+	assert!(read_or_init(&dir, &root).unwrap() > 0);
 	assert!(!root.as_path().join(".uidvalidity_last").exists());
 	assert!(!dir.join(".uidvalidity").exists());
 	assert_eq!(std::fs::read_to_string(&outside).unwrap(), "kept");

@@ -81,8 +81,12 @@ impl AccountStore {
 	pub fn reload_accounts(&self) -> Result<(), StoreError> {
 		let _lock = Self::lock_of(&self.path)?;
 		let text = read_state(&self.path)?;
-		let parsed: super::DynamicFile =
-			toml::from_str(&text).map_err(|error| StoreError::Invalid(error.to_string()))?;
+		let parsed: super::DynamicFile = toml::from_str(&text).map_err(|error| {
+			StoreError::Invalid(crate::storage::unparsable::unparsable(
+				"accounts.toml",
+				crate::storage::unparsable::toml_place(&text, &error),
+			))
+		})?;
 		let accounts = super::normalize::file(parsed).accounts;
 		// A row another process wrote (the CLI adding an account) brings its
 		// identifier with it: publishing it here, under the lock a writer
@@ -105,7 +109,12 @@ impl AccountStore {
 		let _lock = Self::lock_of(&path)?;
 		let text = read_state(&path)?;
 		let parsed: super::app_passwords::AppPasswordFile =
-			toml::from_str(&text).map_err(|error| StoreError::Invalid(error.to_string()))?;
+			toml::from_str(&text).map_err(|error| {
+				StoreError::Invalid(crate::storage::unparsable::unparsable(
+					"app_passwords.toml",
+					crate::storage::unparsable::toml_place(&text, &error),
+				))
+			})?;
 		let mut in_memory = self.app_passwords.write().expect("app-passwords lock");
 		in_memory.clear();
 		for (name, entry) in parsed.accounts {
@@ -133,8 +142,12 @@ impl AccountStore {
 		let mut mirror = self.masked.write().expect("masked lock");
 		let _lock = Self::lock_of(&path)?;
 		let parsed: super::masked::MaskedFile = match read_existing(&path)? {
-			Some(text) => serde_json::from_str(&text)
-				.map_err(|error| StoreError::Invalid(error.to_string()))?,
+			Some(text) => serde_json::from_str(&text).map_err(|error| {
+				StoreError::Invalid(crate::storage::unparsable::unparsable(
+					"the masked addresses file",
+					crate::storage::unparsable::json_place(&error),
+				))
+			})?,
 			None => super::masked::MaskedFile::default(),
 		};
 		mirror.replace_entries(parsed.addresses);

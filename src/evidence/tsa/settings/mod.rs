@@ -247,8 +247,15 @@ pub fn load(evidence_root: &Path) -> std::io::Result<Settings> {
 	let Some(bytes) = crate::evidence::checkpoint::read_bounded(&path, 64 * 1024)? else {
 		return Ok(Settings::default());
 	};
-	let settings: Settings = serde_json::from_slice(&bytes)
-		.map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+	let settings: Settings = serde_json::from_slice(&bytes).map_err(|error| {
+		std::io::Error::new(
+			std::io::ErrorKind::InvalidData,
+			crate::storage::unparsable::unparsable(
+				&path.display().to_string(),
+				crate::storage::unparsable::json_place(&error),
+			),
+		)
+	})?;
 	settings
 		.validate()
 		.map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error.0))?;

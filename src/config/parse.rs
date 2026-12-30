@@ -109,10 +109,12 @@ fn redacted(
 	for (name, value) in substituted.iter().filter(|(_, value)| !value.is_empty()) {
 		let reference = format!("${{{name}}}");
 		let debug = format!("{value:?}");
-		// The value as the message quotes it is always replaced. The bare value
+		// The value as the message quotes it is always replaced, in double quotes
+		// and in the backticks of an unknown variant or field name. The bare value
 		// is replaced only when it is long enough not to match inside other
 		// words, such as the `u` of `u64`.
 		forms.push((debug.clone(), format!("\"{reference}\"")));
+		forms.push((format!("`{value}`"), format!("`{reference}`")));
 		if value.len() >= MIN_BARE_VALUE_BYTES {
 			if let Some(escaped) = debug
 				.strip_prefix('"')
@@ -128,7 +130,8 @@ fn redacted(
 	// Without the input the error shows its message and the key it is about.
 	let mut bare = source.clone();
 	bare.set_input(None);
-	let mut message = bare.to_string().trim_end().to_string();
+	let mut message =
+		crate::storage::unparsable::without_values(bare.to_string().trim_end()).to_string();
 	for (form, reference) in &forms {
 		message = message.replace(form.as_str(), reference);
 	}

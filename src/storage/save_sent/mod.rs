@@ -34,6 +34,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::imap::mailbox::{self, Flag};
 use crate::storage::MessageCrypto;
+use crate::storage::lock::{LOCK_WAIT, lock_file_within};
 use crate::util::blocking::may_block;
 use crate::util::path_component::{AccountName, FixedDir};
 use crate::util::path_containment::contained_child;
@@ -72,6 +73,10 @@ pub struct Recent {
 	pub message_id: String,
 	pub stored_at: u64,
 }
+
+/// The lock of the guard. A file of its own, never replaced, so that every
+/// writer locks the same thing (the array is replaced by rename).
+const LOCK_FILE: &str = "sent_guard.lock";
 
 /// The per-account guard. Cheap to clone: the only field is the
 /// on-disk path; every operation re-reads the file under a flock.
@@ -143,16 +148,11 @@ struct LockGuard {
 }
 
 impl LockGuard {
+	/// A lock still taken after [`LOCK_WAIT`] is an error and nothing is
+	/// written: going on without it would let two writers drop each other's
+	/// entries.
 	fn acquire(path: &Path) -> std::io::Result<Self> {
-		let file = std::fs::OpenOptions::new()
-			.read(true)
-			.write(true)
-			.create(true)
-			.truncate(false)
-			.open(path)?;
-		// Best effort: if the lock cannot be taken the save goes on, and two
-		// concurrent writers race on the read-modify-write, one wins.
-		let _ = file.lock();
+		let file = may_block(|| lock_file_within(path, LOCK_WAIT))?;
 		Ok(LockGuard { _file: file })
 	}
 }
@@ -169,6 +169,11 @@ impl Guard {
 		let _ = root.child(FixedDir::Tmp)?;
 		let path = contained_child(root.as_path(), "sent_guard.json")?;
 		Ok(Guard { path })
+	}
+
+	/// The lock of this guard.
+	fn lock_path(&self) -> PathBuf {
+		self.path.with_file_name(LOCK_FILE)
 	}
 
 	/// The maximum number of recent Message-IDs kept (used by tests
@@ -211,7 +216,7 @@ impl Guard {
 	/// Replace the on-disk file with `entries`. Uses a temp + rename
 	/// so a crash never leaves a half-written file.
 	fn write_locked(&self, entries: &VecDeque<Entry>) -> std::io::Result<()> {
-		let _lock = LockGuard::acquire(&self.path)?;
+		let _lock = LockGuard::acquire(&self.lock_path())?;
 		// Re-read inside the lock so a sibling process that just wrote
 		// is not silently overwritten.
 		let now = epoch_now();

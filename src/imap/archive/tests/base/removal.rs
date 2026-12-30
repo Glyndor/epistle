@@ -200,19 +200,6 @@ fn a_message_in_a_folder_is_archived_by_the_removal() {
 	assert!(!folder.exists());
 }
 
-/// Whether a process is blocked waiting for the file with this inode, as
-/// `/proc/locks` lists a blocked request with `->` before its entry.
-fn someone_waits_for(inode: u64) -> bool {
-	let text = std::fs::read_to_string("/proc/locks").expect("/proc/locks");
-	text.lines().any(|line| {
-		line.contains("->")
-			&& line.split_whitespace().any(|field| {
-				field.matches(':').count() == 2
-					&& field.rsplit(':').next() == Some(&inode.to_string())
-			})
-	})
-}
-
 /// Create `tmp` locked and rename it over `path`, so `path` names a new inode
 /// that nobody can open before it is complete and locked.
 fn replace_lock_file(data: &Path, tmp: &Path, path: &Path) -> std::fs::File {
@@ -222,10 +209,13 @@ fn replace_lock_file(data: &Path, tmp: &Path, path: &Path) -> std::fs::File {
 	file
 }
 
-/// Wait until `inode` has a blocked waiter, failing at the deadline instead of hanging.
-fn wait_until_waited_for(inode: u64, what: &str) {
+/// Wait until a waiter has found the lock at `path` taken twice more, so at
+/// least one of those attempts was made after this call began: the waiter
+/// asks again and again instead of queueing in the kernel.
+fn wait_until_waited_for(path: &Path, what: &str) {
+	let asked = crate::storage::lock::refused::refused_attempts(path) + 2;
 	let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-	while !someone_waits_for(inode) {
+	while crate::storage::lock::refused::refused_attempts(path) < asked {
 		assert!(std::time::Instant::now() < deadline, "{what}");
 		std::thread::sleep(std::time::Duration::from_millis(1));
 	}
@@ -259,14 +249,14 @@ fn a_replaced_lock_file_is_not_kept_by_a_waiter() {
 		std::thread::spawn(move || crate::imap::modseq::lock(&data, &messages))
 	};
 	// The waiter must open the old file and block on it before the swap.
-	wait_until_waited_for(old_inode, "the waiter never blocked on the old lock file");
+	wait_until_waited_for(&path, "the waiter never blocked on the old lock file");
 	let new_file = replace_lock_file(&data, &tmp, &path);
 	let new_inode = std::fs::metadata(&path).expect("replacement").ino();
 	assert_ne!(new_inode, old_inode, "the path must name the replacement");
 	// Releasing the old file wakes the waiter, which must find the path changed and
 	// block on the replacement instead of keeping the old file.
 	drop(held);
-	wait_until_waited_for(new_inode, "the waiter did not move to the replacement");
+	wait_until_waited_for(&path, "the waiter did not move to the replacement");
 	assert!(
 		!waiter.is_finished(),
 		"the waiter kept a replaced lock file"
@@ -321,12 +311,11 @@ fn a_lock_file_replaced_at_every_attempt_makes_the_waiter_give_up() {
 
 #[test]
 fn a_mailbox_delete_waiting_on_its_lock_does_not_stall_the_runtime() {
-	use std::os::unix::fs::MetadataExt;
 	let dir = tempfile::tempdir().expect("tempdir");
 	let (folder, messages) = folder(dir.path(), "Old");
 	let account = root(dir.path(), "alice");
 	let held = crate::imap::modseq::lock(account.data_dir(), &messages).expect("held lock");
-	let lock_inode = held.metadata().expect("held lock metadata").ino();
+	let lock_path = messages.join(".modseq_lock");
 	let runtime = tokio::runtime::Builder::new_multi_thread()
 		.worker_threads(1)
 		.enable_all()
@@ -337,7 +326,7 @@ fn a_mailbox_delete_waiting_on_its_lock_does_not_stall_the_runtime() {
 
 	// Only once the deletion is blocked on the lock does the runtime get its turn.
 	let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-	while !someone_waits_for(lock_inode) {
+	while crate::storage::lock::refused::refused_attempts(&lock_path) == 0 {
 		assert!(
 			std::time::Instant::now() < deadline,
 			"the deletion never blocked on the lock"

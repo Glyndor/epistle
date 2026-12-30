@@ -167,9 +167,10 @@ pub(crate) fn with_storage_key(desired: String, existing: Option<&str>, data_dir
 /// when they name the old place under data_dir, keeping every other byte of
 /// the file. `Ok(None)` when nothing names the old place.
 pub(crate) fn repoint_config(text: &str, data_dir: &Path) -> Result<Option<String>, String> {
-	let mut document: toml_edit::DocumentMut = text
-		.parse()
-		.map_err(|error| format!("cannot parse the config: {error}"))?;
+	let mut document: toml_edit::DocumentMut =
+		text.parse().map_err(|error: toml_edit::TomlError| {
+			crate::storage::unparsable::unparsable("the config file", toml_edit_place(text, &error))
+		})?;
 	let mut changed = false;
 	for (table, key, name) in [
 		("storage", "encryption_key_file", STORAGE_KEY),
@@ -193,6 +194,19 @@ pub(crate) fn repoint_config(text: &str, data_dir: &Path) -> Result<Option<Strin
 }
 
 pub(crate) mod acme;
+
+/// The place of a `toml_edit` parse error in `text`, from the span the parser
+/// reports, as the line and column counted from 1.
+fn toml_edit_place(text: &str, error: &toml_edit::TomlError) -> Option<(usize, usize)> {
+	let before = text.get(..error.span()?.start)?;
+	let line = before.matches('\n').count() + 1;
+	let column = before
+		.rsplit('\n')
+		.next()
+		.map_or(0, |last| last.chars().count())
+		+ 1;
+	Some((line, column))
+}
 
 #[cfg(test)]
 mod tests;

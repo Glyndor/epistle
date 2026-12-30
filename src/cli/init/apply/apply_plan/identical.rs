@@ -50,22 +50,28 @@ pub(super) fn config_is_identical_to_desired(
 		Some(existing.as_str()),
 		&answers.data_dir,
 	);
-	let mut desired_value: toml::Value = toml::from_str(&desired_bytes)
-		.map_err(|error| ApplyError::ConfigEncode(error.to_string()))?;
+	let mut desired_value: toml::Value = toml::from_str(&desired_bytes).map_err(|error| {
+		ApplyError::ConfigEncode(crate::storage::unparsable::unparsable(
+			"the desired config",
+			crate::storage::unparsable::toml_place(&desired_bytes, &error),
+		))
+	})?;
 	// What `init` writes only into a new file is not part of the comparison,
 	// as it is not part of the merge the apply phase does into this one.
 	super::super::apply_config_merge::without_new_install_defaults(&mut desired_value);
 	let existing_value: toml::Value = toml::from_str(existing).map_err(|error| {
+		let place = crate::storage::unparsable::toml_place(existing, &error);
 		ApplyError::ConfigRead(
 			config_path.to_path_buf(),
-			std::io::Error::other(error.to_string()),
+			std::io::Error::other(crate::storage::unparsable::unparsable("mail.toml", place)),
 		)
 	})?;
 	let merged = apply_config::reconcile(existing_value, desired_value, false);
 	let existing_parsed = toml::from_str(existing).map_err(|error| {
+		let place = crate::storage::unparsable::toml_place(existing, &error);
 		ApplyError::ConfigRead(
 			config_path.to_path_buf(),
-			std::io::Error::other(error.to_string()),
+			std::io::Error::other(crate::storage::unparsable::unparsable("mail.toml", place)),
 		)
 	})?;
 	if merged == existing_parsed {

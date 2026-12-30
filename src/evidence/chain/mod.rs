@@ -231,7 +231,9 @@ impl Chain {
 			.lock()
 			.map_err(|_| std::io::Error::other("evidence chain lock poisoned"))?;
 		let lock = self.lock_file()?;
-		lock.lock()?;
+		// A lock still taken at the deadline fails like a write that failed,
+		// with nothing written.
+		crate::storage::lock::lock_open(&lock, &self.dir.join(".lock"), false)?;
 		Ok(work())
 	}
 
@@ -251,7 +253,9 @@ impl Chain {
 			.lock()
 			.map_err(|_| std::io::Error::other("evidence chain lock poisoned"))?;
 		let lock = self.lock_file()?;
-		lock.lock()?;
+		// A lock still taken at the deadline fails like a write that failed,
+		// with nothing written.
+		crate::storage::lock::lock_open(&lock, &self.dir.join(".lock"), false)?;
 		self.append_held(clock, entry)
 	}
 

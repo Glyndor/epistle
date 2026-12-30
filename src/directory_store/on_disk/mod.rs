@@ -16,8 +16,15 @@ pub fn dynamic_addresses_on_disk(data_dir: &std::path::Path) -> std::io::Result<
 		Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
 		Err(error) => return Err(error),
 	};
-	let file: DynamicFile = toml::from_str(&text)
-		.map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+	let file: DynamicFile = toml::from_str(&text).map_err(|error| {
+		std::io::Error::new(
+			std::io::ErrorKind::InvalidData,
+			crate::storage::unparsable::unparsable(
+				"accounts.toml",
+				crate::storage::unparsable::toml_place(&text, &error),
+			),
+		)
+	})?;
 	Ok(file
 		.accounts
 		.into_iter()

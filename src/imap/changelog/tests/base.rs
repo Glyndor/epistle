@@ -201,3 +201,37 @@ fn an_unreadable_epoch_starts_a_new_one() {
 	let fresh = current(dir.path()).expect("current");
 	assert_eq!(fresh.epoch.get_version_num(), 7);
 }
+
+#[test]
+fn a_busy_journal_lock_is_an_error_not_an_empty_journal() {
+	let dir = root();
+	let start = current(dir.path()).expect("current");
+	record(dir.path(), &[email(Op::Created)]).expect("record");
+	let _held = super::super::lock(dir.path(), true).expect("holder");
+
+	let error = current(dir.path()).expect_err("busy lock");
+
+	assert!(crate::storage::lock::is_busy(&error), "{error}");
+	assert!(matches!(
+		since(dir.path(), start.epoch, 0),
+		Err(SinceError::Io(_))
+	));
+}
+
+#[test]
+fn a_change_the_busy_journal_did_not_take_makes_the_client_resync() {
+	let dir = root();
+	let epoch = current(dir.path()).expect("current").epoch;
+	{
+		let _held = super::super::lock(dir.path(), true).expect("lock");
+		note(dir.path(), &[email(Op::Created)]);
+	}
+
+	assert!(matches!(
+		since(dir.path(), epoch, 0),
+		Err(SinceError::Unknown)
+	));
+	let fresh = current(dir.path()).expect("current").epoch;
+	assert_ne!(fresh, epoch);
+	assert_eq!(current(dir.path()).expect("current").epoch, fresh);
+}

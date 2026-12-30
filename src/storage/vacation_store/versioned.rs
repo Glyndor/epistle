@@ -23,7 +23,6 @@ use uuid::Uuid;
 
 use super::{VacationSetting, stamp, vacation_file};
 use crate::directory_store::AccountId;
-use crate::util::path_component::AccountName;
 
 /// The file whose lock serialises the writes of one account's vacation
 /// setting. It is a file of its own, so the setting is never taken for a lock.
@@ -58,18 +57,7 @@ pub enum EditResult<E> {
 /// Take the account's vacation lock, creating the account directory when it
 /// is not there yet. The lock is released when the returned file is dropped.
 pub(super) fn lock(data_dir: &Path, account: &str) -> io::Result<fs::File> {
-	let path = AccountName::new(account)?.root(data_dir)?.file(LOCK_FILE)?;
-	if let Some(parent) = path.parent() {
-		fs::create_dir_all(parent)?;
-	}
-	let file = fs::OpenOptions::new()
-		.create(true)
-		.truncate(false)
-		.write(true)
-		.open(path)?;
-	// Waiting for another holder must not hold up a runtime worker.
-	crate::util::blocking::may_block(|| file.lock())?;
-	Ok(file)
+	crate::storage::lock::account_file_lock(data_dir, account, LOCK_FILE)
 }
 
 /// Publish `setting` under `state` for the account `account_id`, owner-only,

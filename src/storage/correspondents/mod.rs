@@ -119,15 +119,39 @@ impl CorrespondentStore {
 	// the cap. Retain them during account removal: replacing a lock file
 	// while another caller holds it would split the critical section.
 	fn lock_account(&self, account: &str) -> std::io::Result<fs::File> {
+		self.lock_account_within(account, crate::storage::lock::LOCK_WAIT)
+	}
+
+	fn lock_account_within(
+		&self,
+		account: &str,
+		wait: std::time::Duration,
+	) -> std::io::Result<fs::File> {
 		let path = DigestName::of(account).lock_in_dir(&self.dir)?;
 		let lock = fs::OpenOptions::new()
 			.read(true)
 			.write(true)
 			.create(true)
 			.truncate(false)
-			.open(path)?;
-		lock.lock()?;
-		Ok(lock)
+			.open(&path)?;
+		// Bounded like the other locks of the store: a lock still held past
+		// the wait is a busy error, and nothing is written under it.
+		let deadline = std::time::Instant::now() + wait;
+		loop {
+			match lock.try_lock() {
+				Ok(()) => return Ok(lock),
+				Err(fs::TryLockError::Error(error)) => return Err(error),
+				Err(fs::TryLockError::WouldBlock) if std::time::Instant::now() >= deadline => {
+					return Err(std::io::Error::new(
+						ErrorKind::TimedOut,
+						crate::storage::lock::LockBusy { path },
+					));
+				}
+				Err(fs::TryLockError::WouldBlock) => {
+					std::thread::sleep(std::time::Duration::from_millis(10));
+				}
+			}
+		}
 	}
 
 	/// Whether `account` has previously written to `address`. Lookup is

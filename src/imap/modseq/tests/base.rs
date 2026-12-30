@@ -114,14 +114,13 @@ fn a_lock_file_removed_while_waited_for_is_made_again_and_taken() {
 	let root = dir.path().to_path_buf();
 	let path = root.join(".modseq_lock");
 	let held = lock(&root, &root).expect("first lock");
-	let held_inode = held.metadata().expect("metadata").ino();
 	// An open descriptor keeps the removed inode allocated, so the new file cannot reuse its number.
 	let removed = std::fs::File::open(&path).expect("open the lock file to keep its inode");
 	let waiter = {
 		let root = root.clone();
 		std::thread::spawn(move || lock(&root, &root))
 	};
-	wait_until_waited_for(held_inode, "the waiter never blocked");
+	wait_until_waited_for(&path, "the waiter never blocked");
 	std::fs::remove_file(&path).expect("remove the lock file");
 	drop(held);
 	let guard = join_before_deadline(waiter, "the waiter never finished").expect("taken again");
@@ -166,8 +165,7 @@ fn replaced_under_a_waiter(root: &Path, replacements: usize) -> std::io::Result<
 		std::thread::spawn(move || lock(&root, &root))
 	};
 	for _ in 0..replacements {
-		let inode = held.metadata().expect("metadata").ino();
-		wait_until_waited_for(inode, "the waiter never blocked");
+		wait_until_waited_for(&path, "the waiter never blocked");
 		// The new file is locked and named before the old one is released.
 		let next = replace_lock_file(root, &tmp, &path);
 		drop(std::mem::replace(&mut held, next));
@@ -184,23 +182,13 @@ fn replace_lock_file(root: &Path, tmp: &Path, path: &Path) -> std::fs::File {
 	file
 }
 
-/// Whether a process is blocked waiting for the file with this inode, as
-/// `/proc/locks` lists a blocked request with `->` before its entry.
-fn someone_waits_for(inode: u64) -> bool {
-	let text = std::fs::read_to_string("/proc/locks").expect("/proc/locks");
-	text.lines().any(|line| {
-		line.contains("->")
-			&& line.split_whitespace().any(|field| {
-				field.matches(':').count() == 2
-					&& field.rsplit(':').next() == Some(&inode.to_string())
-			})
-	})
-}
-
-/// Wait until `inode` has a blocked waiter, failing at the deadline instead of hanging.
-fn wait_until_waited_for(inode: u64, what: &str) {
+/// Wait until a waiter has found the lock at `path` taken twice more, so at
+/// least one of those attempts was made after this call began: the waiter
+/// asks again and again instead of queueing in the kernel.
+fn wait_until_waited_for(path: &Path, what: &str) {
+	let asked = crate::storage::lock::refused::refused_attempts(path) + 2;
 	let deadline = Instant::now() + Duration::from_secs(30);
-	while !someone_waits_for(inode) {
+	while crate::storage::lock::refused::refused_attempts(path) < asked {
 		assert!(Instant::now() < deadline, "{what}");
 		std::thread::sleep(Duration::from_millis(1));
 	}
@@ -214,4 +202,16 @@ fn join_before_deadline<T>(handle: std::thread::JoinHandle<T>, what: &str) -> T 
 		std::thread::sleep(Duration::from_millis(1));
 	}
 	handle.join().expect(what)
+}
+
+#[test]
+fn a_busy_modseq_lock_fails_and_advances_nothing() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let first = next_counter(dir.path(), dir.path()).expect("modseq");
+	let _held = lock(dir.path(), dir.path()).expect("holder");
+
+	let error = next_counter(dir.path(), dir.path()).expect_err("busy lock");
+
+	assert!(crate::storage::lock::is_busy(&error), "{error}");
+	assert_eq!(read_counter(dir.path(), dir.path()), first);
 }

@@ -230,6 +230,26 @@ fn open_accepts_legacy_file_without_scopes() {
 	);
 }
 
+/// A file that holds secrets and does not parse is refused with the file's name
+/// and the place of the error. The message quotes no line of the file, so the
+/// secret on the broken line does not reach the operator's log.
+#[test]
+fn open_refuses_an_unparsable_file_without_quoting_it() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let path = dir.path().join("api_keys.toml");
+	std::fs::write(&path, b"[[keys]]\nsecret = \"sk-live-7f3a\" oops\n").expect("write fixture");
+	let error = match ApiKeyStore::open(dir.path()) {
+		Ok(_) => panic!("unparsable"),
+		Err(error) => error,
+	};
+	assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+	let text = error.to_string();
+	assert!(text.contains("api_keys.toml"), "{text}");
+	assert!(text.contains("line 2, column"), "{text}");
+	assert!(!text.contains("sk-live-7f3a"), "{text}");
+	assert!(!text.contains("oops"), "{text}");
+}
+
 /// A key may declare an account and domains at the same time. The two
 /// restrictions are not alternatives: the key is confined by both, so it is
 /// accepted and kept as it was written.
@@ -447,4 +467,20 @@ fn invalid_auto_submitted_value_is_rejected() {
 	assert_eq!(snapshot.len(), 1);
 	assert_eq!(snapshot[0].label, "good");
 	assert!(snapshot[0].auto_submitted, "the running set is unchanged");
+}
+
+#[test]
+fn a_store_with_an_unclosed_token_is_named_without_its_text() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	std::fs::write(
+		dir.path().join("api_keys.toml"),
+		"[[keys]]\ntoken = \"marker-never-quoted\n",
+	)
+	.expect("write");
+	let error = ApiKeyStore::open(dir.path())
+		.err()
+		.expect("the string is not closed");
+	let message = error.to_string();
+	assert!(message.starts_with("api_keys.toml cannot be parsed at line 2, column "));
+	assert!(!message.contains("marker-never-quoted"));
 }

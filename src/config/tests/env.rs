@@ -106,7 +106,7 @@ data_dir = "/var/lib/mail"
 }
 
 /// A one-character value is replaced where the message quotes it and nowhere
-/// else, so the `u` of `u64` in the same message stays readable.
+/// else, so the `u` of `unknown` in the same message stays readable.
 #[test]
 fn a_short_substituted_value_is_replaced_only_where_it_is_quoted() {
 	// SAFETY: the variable name is unique to this test, so no other test
@@ -114,16 +114,16 @@ fn a_short_substituted_value_is_replaced_only_where_it_is_quoted() {
 	unsafe { std::env::set_var("EPISTLE_TEST_SHORT_VALUE", "u") };
 	let file = write_temp(
 		"hostname = \"mail.example.org\"\ndata_dir = \"/var/lib/mail\"\n\
-		 max_message_size = \"${EPISTLE_TEST_SHORT_VALUE}\"\n",
+		 [antispam]\nclamd_on_error = \"${EPISTLE_TEST_SHORT_VALUE}\"\n",
 	);
-	let error = Config::load(file.path()).expect_err("a string is not a size");
+	let error = Config::load(file.path()).expect_err("u is not a variant");
 	// SAFETY: same uniquely-named variable as set above.
 	unsafe { std::env::remove_var("EPISTLE_TEST_SHORT_VALUE") };
 	let message = error.to_string();
 	assert!(
-		message.contains("\"${EPISTLE_TEST_SHORT_VALUE}\""),
+		message.contains("`${EPISTLE_TEST_SHORT_VALUE}`"),
 		"{message}"
 	);
-	assert!(message.contains("u64"), "{message}");
-	assert!(!message.contains("\"u\""), "{message}");
+	assert!(message.contains("unknown variant"), "{message}");
+	assert!(!message.contains("`u`"), "{message}");
 }

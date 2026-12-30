@@ -61,7 +61,9 @@ pub fn read(data_dir: &Path) -> Result<BTreeMap<String, Moved>, String> {
 		Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
 		Err(error) => return Err(format!("cannot read {FILE}: {error}")),
 	};
-	serde_json::from_slice(&bytes).map_err(|error| format!("cannot parse {FILE}: {error}"))
+	serde_json::from_slice(&bytes).map_err(|error| {
+		crate::storage::unparsable::unparsable(FILE, crate::storage::unparsable::json_place(&error))
+	})
 }
 
 fn write(data_dir: &Path, all: &BTreeMap<String, Moved>) -> Result<(), String> {

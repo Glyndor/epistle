@@ -127,7 +127,10 @@ impl Writer {
 			}
 		};
 		let outcome: Outcome = serde_json::from_slice(&bytes).map_err(|error| {
-			format!("the answer of the certificates container is not readable: {error}")
+			crate::storage::unparsable::unparsable(
+				"the answer of the certificates container",
+				crate::storage::unparsable::json_place(&error),
+			)
 		})?;
 		if outcome.id != id {
 			return Err(

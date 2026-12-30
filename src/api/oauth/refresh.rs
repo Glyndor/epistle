@@ -191,7 +191,12 @@ fn end_family(
 /// cannot be understood is an error, as it is for the store itself.
 fn read_ids(dir: &Path) -> std::io::Result<Ids> {
 	match std::fs::read(dir.join(IDS_FILE)) {
-		Ok(bytes) => serde_json::from_slice(&bytes).map_err(std::io::Error::other),
+		Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| {
+			crate::storage::unparsable::json_io_error(
+				&dir.join(IDS_FILE).display().to_string(),
+				&error,
+			)
+		}),
 		Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Ids::default()),
 		Err(error) => Err(error),
 	}
@@ -241,10 +246,14 @@ fn hash(token: &str) -> String {
 /// with. A step never removes an identifier itself: only the last write does,
 /// once the store says the family is gone.
 fn edit<R>(dir: &Path, mutate: impl FnOnce(&mut Store, &mut Ids) -> R) -> std::io::Result<R> {
+	let name = dir.join(FILE).display().to_string();
 	let mut result = None;
 	crate::storage::locked::edit_and_commit(
 		&dir.join(FILE),
-		|text| serde_json::from_str::<Store>(text).map_err(std::io::Error::other),
+		|text| {
+			serde_json::from_str::<Store>(text)
+				.map_err(|error| crate::storage::unparsable::json_io_error(&name, &error))
+		},
 		|store| serde_json::to_string(store).map_err(std::io::Error::other),
 		Store::default,
 		|store| -> std::io::Result<()> {
@@ -387,7 +396,9 @@ fn holds(dir: &Path, presented: &str) -> std::io::Result<bool> {
 		Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
 		Err(error) => return Err(error),
 	};
-	let store = serde_json::from_slice::<Store>(&bytes).map_err(std::io::Error::other)?;
+	let store = serde_json::from_slice::<Store>(&bytes).map_err(|error| {
+		crate::storage::unparsable::json_io_error(&dir.join(FILE).display().to_string(), &error)
+	})?;
 	Ok(store.tokens.contains_key(&hash(presented)))
 }
 
@@ -569,9 +580,9 @@ fn belongs_to(record: &Record, held: Option<AccountId>, name: &str, id: Option<A
 /// cannot be understood.
 fn read_store(dir: &Path) -> std::io::Result<Option<Store>> {
 	match std::fs::read(dir.join(FILE)) {
-		Ok(bytes) => serde_json::from_slice(&bytes)
-			.map(Some)
-			.map_err(std::io::Error::other),
+		Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|error| {
+			crate::storage::unparsable::json_io_error(&dir.join(FILE).display().to_string(), &error)
+		}),
 		Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
 		Err(error) => Err(error),
 	}

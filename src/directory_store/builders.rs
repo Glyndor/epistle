@@ -23,9 +23,12 @@ impl AccountStore {
 	) -> Result<Self, StoreError> {
 		let path = data_dir.join("accounts.toml");
 		let dynamic: DynamicFile = match std::fs::read_to_string(&path) {
-			Ok(text) => normalize::file(
-				toml::from_str(&text).map_err(|error| StoreError::Invalid(error.to_string()))?,
-			),
+			Ok(text) => normalize::file(toml::from_str(&text).map_err(|error| {
+				StoreError::Invalid(crate::storage::unparsable::unparsable(
+					"accounts.toml",
+					crate::storage::unparsable::toml_place(&text, &error),
+				))
+			})?),
 			Err(error) if error.kind() == std::io::ErrorKind::NotFound => DynamicFile::default(),
 			Err(error) => return Err(error.into()),
 		};

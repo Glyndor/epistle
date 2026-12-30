@@ -125,12 +125,16 @@ pub(crate) fn publish_new(
 ///
 /// A lock file removed or replaced while it was waited for is not the lock any
 /// more: the file taken is checked against the name once held, and taken again
-/// when they differ. A folder that does not exist is NotFound.
-pub(super) fn lock(root: &Path, account_dir: &Path) -> std::io::Result<std::fs::File> {
+/// when they differ. A folder that does not exist is NotFound. A lock still
+/// held by another after [`crate::storage::lock::LOCK_WAIT`] is `TimedOut`.
+pub(crate) fn lock(root: &Path, account_dir: &Path) -> std::io::Result<std::fs::File> {
 	let path = state_file(account_dir, StateFile::ModseqLock)?;
+	// One deadline for every attempt: a file replaced again and again does not
+	// restart the wait.
+	let deadline = std::time::Instant::now() + crate::storage::lock::LOCK_WAIT;
 	for _ in 0..LOCK_ATTEMPTS {
 		let file = rooted_write::open_lock(root, &path)?;
-		file.lock()?;
+		crate::storage::lock::lock_open_by(&file, &path, false, deadline)?;
 		if is_at(root, &path, &file)? {
 			return Ok(file);
 		}
@@ -139,6 +143,20 @@ pub(super) fn lock(root: &Path, account_dir: &Path) -> std::io::Result<std::fs::
 		std::io::ErrorKind::WouldBlock,
 		"the mod-sequence lock file was replaced again and again while it was waited for",
 	))
+}
+
+/// [`lock`] for a reader that goes on without the lock when there is no
+/// folder to lock (no directory yet). Every other failure is an error, never a
+/// reason to read or publish unlocked.
+pub(super) fn lock_unless_busy(
+	root: &Path,
+	account_dir: &Path,
+) -> std::io::Result<Option<std::fs::File>> {
+	match lock(root, account_dir) {
+		Ok(file) => Ok(Some(file)),
+		Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+		Err(error) => Err(error),
+	}
 }
 
 /// How many times [`lock`] opens and locks the file again before it gives up.

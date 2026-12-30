@@ -132,7 +132,9 @@ impl Settings {
 
 	/// Parse and check the text of a settings file.
 	pub fn parse(text: &str) -> Result<Self, String> {
-		let settings: Settings = serde_json::from_str(text).map_err(|error| error.to_string())?;
+		let settings: Settings = serde_json::from_str(text).map_err(|error| {
+			crate::storage::unparsable::json_reason("the warm-up settings", &error)
+		})?;
 		settings.validate()?;
 		Ok(settings)
 	}

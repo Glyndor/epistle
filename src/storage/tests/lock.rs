@@ -184,3 +184,71 @@ fn the_lifecycle_lock_is_taken_before_the_domains_lock() {
 		FileLock::acquire(&dir.path().join(".dkim-lifecycle.lock")).expect("lifecycle");
 	let _domains = FileLock::acquire(&lock_of(dir.path(), "domains.toml")).expect("domains");
 }
+
+/// A lock taken on a file that was unlinked from the path is not the lock of
+/// the path: the attempt releases it and says the file was replaced, so the
+/// caller opens the path again instead of holding a lock nobody else sees.
+#[test]
+fn a_lock_on_a_file_no_longer_at_the_path_is_not_granted() {
+	use super::super::lock::{Attempt, attempt_on};
+	let dir = tempfile::tempdir().expect("tempdir");
+	let path = lock_of(dir.path(), "replaced");
+	let stale = open_lock_file(&path).expect("open before the replacement");
+	std::fs::remove_file(&path).expect("unlink the lock file");
+	open_lock_file(&path).expect("recreate the path");
+	let outcome = attempt_on(&path, stale).expect("attempt");
+	assert!(matches!(outcome, Attempt::Replaced));
+}
+
+/// The attempt that found its file replaced lets that file's lock go at once,
+/// so a following attempt on the path takes the lock of the file there now.
+#[test]
+fn a_replaced_attempt_releases_its_lock_and_the_path_takes_the_new_file() {
+	use super::super::lock::{Attempt, attempt_on};
+	let dir = tempfile::tempdir().expect("tempdir");
+	let path = lock_of(dir.path(), "released");
+	let stale = open_lock_file(&path).expect("open before the replacement");
+	std::fs::remove_file(&path).expect("unlink the lock file");
+	open_lock_file(&path).expect("recreate the path");
+	let outcome = attempt_on(&path, stale).expect("attempt");
+	assert!(matches!(outcome, Attempt::Replaced));
+
+	let taken = lock::FileLock::try_acquire(&path).expect("try_acquire");
+	assert!(
+		taken.is_some(),
+		"the file at the path is free after the replacement"
+	);
+}
+
+#[test]
+fn a_store_lock_kept_past_its_deadline_expires_as_busy() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let path = lock_of(dir.path(), "store");
+	let holder = open_lock_file(&path).expect("open in holder");
+	flock_exclusive_blocking(holder.as_raw_fd()).expect("holder flock");
+	let waiter = open_lock_file(&path).expect("open in waiter");
+
+	for shared in [false, true] {
+		let error = lock::lock_open(&waiter, &path, shared).expect_err("busy lock");
+		assert!(lock::is_busy(&error), "{error}");
+	}
+
+	drop(holder);
+	lock::lock_open(&waiter, &path, false).expect("free lock");
+}
+
+#[test]
+fn an_account_lock_never_reaches_outside_and_ends_as_busy() {
+	use super::super::lock::{account_file_lock, is_busy};
+	let dir = tempfile::tempdir().expect("tempdir");
+	let data = dir.path().join("data");
+	std::fs::create_dir(&data).expect("mkdir data");
+	assert!(account_file_lock(&data, "../escape", ".test.lock").is_err());
+	assert!(account_file_lock(&data, "alice", "../escape").is_err());
+	assert_eq!(std::fs::read_dir(dir.path()).expect("read_dir").count(), 1);
+	assert_eq!(std::fs::read_dir(&data).expect("read_dir").count(), 0);
+
+	let _held = account_file_lock(&data, "alice", ".test.lock").expect("first");
+	let busy = account_file_lock(&data, "alice", ".test.lock").expect_err("held");
+	assert!(is_busy(&busy), "{busy}");
+}

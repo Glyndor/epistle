@@ -37,9 +37,9 @@ fn a_kill_between_the_counter_and_the_mailbox_never_repeats_a_value() {
 		AHEAD,
 	)
 	.unwrap();
-	let value = read_or_init(&dir, &root);
+	let value = read_or_init(&dir, &root).unwrap();
 	assert!(value > AHEAD, "{value} is not past the counter {AHEAD}");
-	assert_eq!(read_or_init(&dir, &root), value, "the value moved");
+	assert_eq!(read_or_init(&dir, &root).unwrap(), value, "the value moved");
 }
 
 #[test]
@@ -55,7 +55,7 @@ fn a_kill_after_both_writes_keeps_the_value() {
 	)
 	.unwrap();
 	write(root.data_dir(), &dir, StateFile::UidValidity, AHEAD).unwrap();
-	assert_eq!(read_or_init(&dir, &root), AHEAD);
+	assert_eq!(read_or_init(&dir, &root).unwrap(), AHEAD);
 }
 
 #[test]
@@ -70,12 +70,12 @@ fn staging_files_a_kill_left_behind_are_never_read_as_state() {
 		] {
 			std::fs::write(state_tmp_file(place, file).unwrap(), staging).unwrap();
 		}
-		let value = read_or_init(&dir, &root);
+		let value = read_or_init(&dir, &root).unwrap();
 		assert!(
 			value > 1_000_000,
 			"staging {staging:?} became the value {value}"
 		);
-		assert_eq!(read_or_init(&dir, &root), value);
+		assert_eq!(read_or_init(&dir, &root).unwrap(), value);
 		let stored = std::fs::read_to_string(state_file(&dir, StateFile::UidValidity).unwrap());
 		assert_eq!(stored.unwrap().trim(), value.to_string());
 	}

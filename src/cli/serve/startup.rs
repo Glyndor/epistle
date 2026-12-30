@@ -4,8 +4,13 @@ use crate::config::Config;
 use std::sync::Arc;
 
 /// What the data directory needs before anything reads it: the key the decoy
-/// salts come from, and the removal of the staging files a crash left.
-pub(super) fn prepare_data_dir(data_dir: &std::path::Path) {
+/// salts come from, and the removal of the staging files a crash left. The
+/// returned thread removes the other temporary files; the start does not wait
+/// for it.
+pub(super) fn prepare_data_dir(
+	data_dir: &std::path::Path,
+	now: std::time::SystemTime,
+) -> std::thread::JoinHandle<()> {
 	// A data directory that refuses the key file still starts the server: the
 	// process keeps its own decoy key, so the salts shown for logins nobody
 	// holds change at each start, as they did before the file existed.
@@ -23,6 +28,19 @@ pub(super) fn prepare_data_dir(data_dir: &std::path::Path) {
 		Ok(removed) => tracing::info!(removed, "staging files left by a crash were removed"),
 		Err(error) => tracing::warn!(%error, "staging files could not be swept"),
 	}
+	// The other temporary files are looked for in every folder the server
+	// writes, which on a large store takes longer than a start should, and
+	// nothing the server does next depends on the result.
+	let data_dir = data_dir.to_path_buf();
+	std::thread::spawn(
+		move || match crate::storage::sweep_temporaries_at(&data_dir, now) {
+			0 => {}
+			removed => tracing::info!(
+				removed,
+				"temporary files left by a killed write were removed"
+			),
+		},
+	)
 }
 
 pub(super) fn api_keys(config: &Config) -> Arc<crate::api::ApiKeySet> {

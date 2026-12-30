@@ -46,9 +46,9 @@ pub fn load(data_dir: &Path, zone: &str) -> Result<Ledger, String> {
 		}
 	};
 	let ledger: Ledger = serde_json::from_str(&text).map_err(|error| {
-		format!(
-			"the ledger {} is not readable ({error}); move it aside to start over",
-			path.display()
+		crate::storage::unparsable::unparsable(
+			&path.display().to_string(),
+			crate::storage::unparsable::json_place(&error),
 		)
 	})?;
 	if canonical_name(&ledger.zone) != canonical_name(zone) {

@@ -157,8 +157,7 @@ pub async fn fetch_keys(
 		.build()
 		.map_err(|e| OidcError::Network(e.to_string()))?;
 	let body = get_text(&client, discovery_url).await?;
-	let discovery: Discovery =
-		serde_json::from_str(&body).map_err(|e| OidcError::BadJson(e.to_string()))?;
+	let discovery: Discovery = serde_json::from_str(&body).map_err(|e| bad_json(&e))?;
 	let jwks_uri = parse_endpoint(&discovery.jwks_uri)?;
 	let screened = ensure_jwks_uri_in_scope(&jwks_uri, allow_private_jwks, resolver).await?;
 	// The connection goes to the addresses the screen just judged, not to
@@ -323,12 +322,22 @@ async fn get_text(client: &reqwest::Client, url: &HttpsUrl) -> Result<String, Oi
 	String::from_utf8(body).map_err(|e| OidcError::Network(e.to_string()))
 }
 
+/// The error for a response body that is not the JSON expected. The parser's
+/// message can quote a value of the body, so only the place it failed at is kept.
+fn bad_json(error: &serde_json::Error) -> OidcError {
+	let detail = match crate::storage::unparsable::json_place(error) {
+		Some((line, column)) => format!("the body has a mistake at line {line}, column {column}"),
+		None => "the body is not valid JSON".to_string(),
+	};
+	OidcError::BadJson(detail)
+}
+
 /// Parse a JWKS JSON document into the supported signing keys. RSA (`kty:RSA`,
 /// `n`/`e`) and EC P-256 (`kty:EC`, `crv:P-256`, `x`/`y`) keys are converted to
 /// the bytes `crate::jwt` expects; unusable or unsupported entries are skipped.
 /// Keys marked `use:enc` are skipped (signature verification only).
 pub fn parse_jwks(body: &str, default_alg: Algorithm) -> Result<Vec<Jwk>, OidcError> {
-	let set: JwkSet = serde_json::from_str(body).map_err(|e| OidcError::BadJson(e.to_string()))?;
+	let set: JwkSet = serde_json::from_str(body).map_err(|e| bad_json(&e))?;
 	let mut keys = Vec::new();
 	for raw in set.keys {
 		if raw.use_.as_deref() == Some("enc") {

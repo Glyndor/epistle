@@ -84,6 +84,8 @@ pub(super) fn resolve_uids(
 	// UID.
 	let _guard = match lock(root, account_dir) {
 		Ok(file) => Some(file),
+		// Another scan still holds it: nothing is assigned.
+		Err(error) if crate::storage::lock::is_busy(&error) => return Err(error),
 		Err(error) => {
 			// The lock cannot be taken: the assignment goes on without it,
 			// as it did before, and two scans of this mailbox can race.
@@ -133,8 +135,9 @@ pub(super) fn resolve_uids(
 /// Take the mailbox's UID lock: an exclusive advisory lock on `.uid_lock`,
 /// released when the returned file is dropped.
 fn lock(root: &Path, account_dir: &Path) -> std::io::Result<std::fs::File> {
-	let file = rooted_write::open_lock(root, &state_file(account_dir, StateFile::UidLock)?)?;
-	file.lock()?;
+	let path = state_file(account_dir, StateFile::UidLock)?;
+	let file = rooted_write::open_lock(root, &path)?;
+	crate::storage::lock::lock_open(&file, &path, false)?;
 	Ok(file)
 }
 

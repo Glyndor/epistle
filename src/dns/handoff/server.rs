@@ -289,7 +289,12 @@ fn read_request(path: &Path) -> Result<Request, String> {
 	let bytes = super::writer::read_bounded(path, super::MAX_REQUEST_BYTES)
 		.map_err(|error| format!("the request is not readable: {error}"))?
 		.ok_or_else(|| "the request is not there".to_string())?;
-	serde_json::from_slice(&bytes).map_err(|error| format!("the request is not readable: {error}"))
+	serde_json::from_slice(&bytes).map_err(|error| {
+		crate::storage::unparsable::unparsable(
+			"the request",
+			crate::storage::unparsable::json_place(&error),
+		)
+	})
 }
 
 /// Whether `path` is a symbolic link, which is never followed here.

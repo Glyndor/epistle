@@ -20,6 +20,7 @@ use std::path::Path;
 /// for correctness here).
 ///
 /// [`flock`]: https://man7.org/linux/man-pages/man2/flock.2.html
+#[cfg(test)]
 pub(crate) fn flock_exclusive_blocking(fd: RawFd) -> std::io::Result<()> {
 	loop {
 		let result = unsafe { libc::flock(fd, libc::LOCK_EX) };
@@ -72,6 +73,153 @@ pub(crate) fn open_lock_file(path: &Path) -> std::io::Result<File> {
 		.write(true)
 		.read(true)
 		.open(path)
+}
+
+/// Take the exclusive lock of the account's sidecar file `file` (named in
+/// the account's directory), creating the account directory when it is not
+/// there yet. The lock is released when the returned file is dropped.
+pub(crate) fn account_file_lock(
+	data_dir: &Path,
+	account: &str,
+	file: &str,
+) -> std::io::Result<File> {
+	let path = crate::util::path_component::AccountName::new(account)?
+		.root(data_dir)?
+		.file(file)?;
+	if let Some(parent) = path.parent() {
+		std::fs::create_dir_all(parent)?;
+	}
+	// Waiting for another holder must not hold up a runtime worker. The wait
+	// has a deadline like every other lock wait: a sidecar that stays taken
+	// answers as busy instead of holding the request forever.
+	crate::util::blocking::may_block(|| lock_file_within(&path, LOCK_WAIT))
+}
+
+/// What one attempt at a lock file found.
+pub(crate) enum Attempt {
+	/// The lock is ours and the file is still the one at the path.
+	Held(File),
+	/// Another holder keeps the lock.
+	Busy,
+	/// The lock was taken on a file that is no longer at the path (it was
+	/// unlinked or replaced after it was opened): the lock is released and the
+	/// caller opens the path again.
+	Replaced,
+}
+
+/// One attempt at the exclusive lock on the file at `path`, without blocking.
+fn attempt(path: &Path) -> std::io::Result<Attempt> {
+	attempt_on(path, open_lock_file(path)?)
+}
+
+/// The attempt of [`attempt`] on an already open `file`: take the lock, then
+/// check that `path` still names that file, because a lock on an unlinked
+/// file excludes nobody who opens the path afresh.
+pub(crate) fn attempt_on(path: &Path, file: File) -> std::io::Result<Attempt> {
+	match flock_exclusive_nonblocking(file.as_raw_fd()) {
+		Ok(()) => {}
+		Err(error) if error.raw_os_error() == Some(libc::EWOULDBLOCK) => {
+			return Ok(Attempt::Busy);
+		}
+		Err(error) => return Err(error),
+	}
+	if same_file_at(&file, path)? {
+		Ok(Attempt::Held(file))
+	} else {
+		Ok(Attempt::Replaced)
+	}
+}
+
+/// True when `path` names the file `open` refers to (same device and inode).
+/// A path that no longer exists names no file.
+fn same_file_at(open: &File, path: &Path) -> std::io::Result<bool> {
+	use std::os::unix::fs::MetadataExt;
+	let opened = open.metadata()?;
+	match std::fs::metadata(path) {
+		Ok(current) => Ok(current.dev() == opened.dev() && current.ino() == opened.ino()),
+		Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+		Err(error) => Err(error),
+	}
+}
+
+/// Take the exclusive lock on the file at `path`, waiting at most `wait`, and
+/// return the locked file. A lock still taken at the deadline is an
+/// `io::ErrorKind::TimedOut` error carrying [`LockBusy`].
+pub(crate) fn lock_file_within(path: &Path, wait: std::time::Duration) -> std::io::Result<File> {
+	let deadline = std::time::Instant::now() + wait;
+	loop {
+		match attempt(path)? {
+			Attempt::Held(file) => return Ok(file),
+			Attempt::Busy => {
+				#[cfg(test)]
+				refused::note(path);
+			}
+			Attempt::Replaced => {}
+		}
+		if std::time::Instant::now() >= deadline {
+			return Err(std::io::Error::new(
+				std::io::ErrorKind::TimedOut,
+				LockBusy {
+					path: path.to_path_buf(),
+				},
+			));
+		}
+		std::thread::sleep(BOUNDED_POLL);
+	}
+}
+
+/// Lock the already open store lock `file` (named by `path`), shared or
+/// exclusive, giving up at `deadline`. A lock still taken then is the same
+/// `TimedOut` [`LockBusy`] error as [`lock_file_within`]: the caller changes
+/// nothing and answers "try later", never "there is nothing here".
+pub(crate) fn lock_open_by(
+	file: &File,
+	path: &Path,
+	shared: bool,
+	deadline: std::time::Instant,
+) -> std::io::Result<()> {
+	use std::fs::TryLockError;
+	#[cfg(test)]
+	reached::note(path);
+	let attempt = || {
+		let taken = if shared {
+			file.try_lock_shared()
+		} else {
+			file.try_lock()
+		};
+		match taken {
+			Ok(()) => Ok(true),
+			Err(TryLockError::WouldBlock) => Ok(false),
+			Err(TryLockError::Error(error)) => Err(error),
+		}
+	};
+	if attempt()? {
+		return Ok(());
+	}
+	// Only a lock that is taken costs the runtime worker a hand-over.
+	crate::util::blocking::may_block(|| {
+		loop {
+			#[cfg(test)]
+			refused::note(path);
+			if std::time::Instant::now() >= deadline {
+				return Err(std::io::Error::new(
+					std::io::ErrorKind::TimedOut,
+					LockBusy {
+						path: path.to_path_buf(),
+					},
+				));
+			}
+			std::thread::sleep(BOUNDED_POLL);
+			if attempt()? {
+				return Ok(());
+			}
+		}
+	})
+}
+
+/// [`lock_open_by`] with the store's usual wait, [`LOCK_WAIT`], from now.
+pub(crate) fn lock_open(file: &File, path: &Path, shared: bool) -> std::io::Result<()> {
+	lock_open_by(file, path, shared, std::time::Instant::now() + LOCK_WAIT)
 }
 
 /// An exclusive advisory lock on a sibling file. The lock is released
@@ -131,37 +279,105 @@ impl FileLock {
 		}
 	}
 
-	/// Acquire an exclusive lock on `path`, creating the file if absent.
-	/// Blocks until the kernel grants the lock.
+	/// Acquire an exclusive lock on `path`, waiting at most [`LOCK_WAIT`].
+	/// A lock still taken at the deadline is an `io::ErrorKind::TimedOut`
+	/// error carrying [`LockBusy`]. Every caller takes this one, so no
+	/// request, listener or background task waits without end.
 	pub fn acquire(path: &Path) -> std::io::Result<Self> {
-		let file = open_lock_file(path)?;
-		#[cfg(test)]
-		let ranked = super::lock_order::taking(path);
-		#[cfg(test)]
-		reached::note(path);
-		flock_exclusive_blocking(file.as_raw_fd())?;
-		Ok(FileLock {
-			file,
-			#[cfg(test)]
-			_ranked: ranked,
-		})
+		Self::acquire_within(path, LOCK_WAIT)
 	}
 
 	/// Try to acquire an exclusive lock on `path` without blocking.
 	/// Returns `Ok(None)` when another holder keeps the lock; the
 	/// `Ok(Some(_))` arm means the caller now holds an exclusive lock.
+	///
+	/// A lock taken on a file that was replaced under the path is released and
+	/// the path is opened again, a few times; when it keeps changing the answer
+	/// is `Ok(None)`, the same as a busy lock, and the caller tries again.
 	pub fn try_acquire(path: &Path) -> std::io::Result<Option<Self>> {
-		let file = open_lock_file(path)?;
-		match flock_exclusive_nonblocking(file.as_raw_fd()) {
-			Ok(()) => Ok(Some(FileLock {
-				file,
-				#[cfg(test)]
-				_ranked: Default::default(),
-			})),
-			Err(error) if error.raw_os_error() == Some(libc::EWOULDBLOCK) => Ok(None),
-			Err(error) => Err(error),
+		for _ in 0..REPLACED_RETRIES {
+			match attempt(path)? {
+				Attempt::Held(file) => return Ok(Some(Self::held(file))),
+				Attempt::Busy => {
+					#[cfg(test)]
+					refused::note(path);
+					return Ok(None);
+				}
+				Attempt::Replaced => {}
+			}
+		}
+		Ok(None)
+	}
+
+	fn held(file: File) -> Self {
+		FileLock {
+			file,
+			#[cfg(test)]
+			_ranked: Default::default(),
 		}
 	}
+
+	/// Acquire an exclusive lock on `path`, waiting at most `wait`.
+	/// A lock still taken at the deadline is an `io::ErrorKind::TimedOut`
+	/// error carrying [`LockBusy`]; [`is_busy`] tells it apart from other
+	/// timeouts.
+	pub fn acquire_within(path: &Path, wait: std::time::Duration) -> std::io::Result<Self> {
+		#[cfg(test)]
+		let ranked = super::lock_order::taking(path);
+		#[cfg(test)]
+		reached::note(path);
+		let lock = Self::held(lock_file_within(path, wait)?);
+		#[cfg(test)]
+		let mut lock = lock;
+		#[cfg(test)]
+		{
+			lock._ranked = ranked;
+		}
+		Ok(lock)
+	}
+}
+
+/// The default deadline of [`FileLock::acquire`]: how long a storage write
+/// waits for another holder before answering busy. Long enough to ride out
+/// a sibling write of a few seconds, short enough that a request never waits
+/// without end.
+#[cfg(not(test))]
+pub const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+// Short under test, so that a busy lock answers within the time budget of a test.
+#[cfg(test)]
+pub const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The pause between two attempts of [`FileLock::acquire_within`].
+const BOUNDED_POLL: std::time::Duration = std::time::Duration::from_millis(10);
+
+/// How many times [`FileLock::try_acquire`] opens the path again when the
+/// file it locked was replaced under the path.
+const REPLACED_RETRIES: usize = 3;
+
+/// The error payload of a bounded lock wait that ran out: the lock file
+/// another process keeps.
+#[derive(Debug)]
+pub struct LockBusy {
+	/// The lock file that stayed taken.
+	pub path: std::path::PathBuf,
+}
+
+impl std::fmt::Display for LockBusy {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		write!(
+			f,
+			"another epistle process holds {}, try again",
+			self.path.display()
+		)
+	}
+}
+
+impl std::error::Error for LockBusy {}
+
+/// True when `error` is a bounded lock wait that ran out ([`LockBusy`]).
+pub fn is_busy(error: &std::io::Error) -> bool {
+	error.kind() == std::io::ErrorKind::TimedOut
+		&& error.get_ref().is_some_and(|inner| inner.is::<LockBusy>())
 }
 
 impl Drop for FileLock {
@@ -171,6 +387,37 @@ impl Drop for FileLock {
 		// races a kernel teardown has no caller to surface it to, and
 		// re-trying would not yield a different answer.
 		let _ = unsafe { libc::flock(self.file.as_raw_fd(), libc::LOCK_UN) };
+	}
+}
+
+/// Tests that need to know a caller keeps asking for a lock it cannot take
+/// (a waiter that polls with [`FileLock::try_acquire`] never queues in the
+/// kernel) count the refused attempts per lock file.
+#[cfg(test)]
+pub(crate) mod refused {
+	use std::collections::BTreeMap;
+	use std::path::{Path, PathBuf};
+	use std::sync::Mutex;
+
+	static COUNTS: Mutex<BTreeMap<PathBuf, usize>> = Mutex::new(BTreeMap::new());
+
+	/// Count one [`FileLock::try_acquire`] of `path` that found the lock held.
+	pub(crate) fn note(path: &Path) {
+		*COUNTS
+			.lock()
+			.expect("refused")
+			.entry(path.to_path_buf())
+			.or_insert(0) += 1;
+	}
+
+	/// How many refused [`FileLock::try_acquire`] calls on `path` there have been.
+	pub(crate) fn refused_attempts(path: &Path) -> usize {
+		COUNTS
+			.lock()
+			.expect("refused")
+			.get(path)
+			.copied()
+			.unwrap_or(0)
 	}
 }
 
@@ -194,7 +441,7 @@ pub(crate) mod reached {
 		counter
 	}
 
-	pub(super) fn note(path: &Path) {
+	pub(crate) fn note(path: &Path) {
 		for (watched, counter) in WATCHED.lock().expect("watched").iter() {
 			if watched == path {
 				counter.add_permits(1);

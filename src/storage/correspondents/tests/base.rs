@@ -5,7 +5,7 @@ use std::time::Duration;
 use super::*;
 
 /// Open a correspondent store rooted at the tempdir.
-fn open(dir: &std::path::Path) -> CorrespondentStore {
+pub(super) fn open(dir: &std::path::Path) -> CorrespondentStore {
 	CorrespondentStore::open(dir).expect("open")
 }
 

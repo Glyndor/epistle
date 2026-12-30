@@ -447,7 +447,7 @@ async fn serve(
 	crate::privdrop::drop_privileges(config.privileges.as_ref())?;
 	// The decoy key and the staging sweep write and remove files under the data
 	// directory, so they run as the service user, not as root.
-	startup::prepare_data_dir(&config.data_dir);
+	startup::prepare_data_dir(&config.data_dir, std::time::SystemTime::now());
 	// Runs `timedatectl`: a child started before the drop would be root's.
 	crate::clock::check_drift(&metrics);
 	// Every pass that writes under the data directory starts from here on.

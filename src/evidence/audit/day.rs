@@ -12,7 +12,12 @@ use crate::evidence::record::{sha256, to_hex};
 use crate::evidence::verify::Break;
 
 pub(super) fn parse(bytes: &[u8]) -> Result<Checkpoint, String> {
-	serde_json::from_slice(bytes).map_err(|error| format!("unreadable checkpoint ({error})"))
+	serde_json::from_slice(bytes).map_err(|error| {
+		crate::storage::unparsable::unparsable(
+			"the checkpoint",
+			crate::storage::unparsable::json_place(&error),
+		)
+	})
 }
 
 /// What judging one day's checkpoint found.

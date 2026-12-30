@@ -94,7 +94,12 @@ pub fn archive(
 	match rooted::read_to_string(data_dir, source.join("rotation.json")) {
 		Ok(text) => {
 			let state: super::rotate::RotationState =
-				serde_json::from_str(&text).map_err(|error| error.to_string())?;
+				serde_json::from_str(&text).map_err(|error| {
+					crate::storage::unparsable::unparsable(
+						&source.join("rotation.json").display().to_string(),
+						crate::storage::unparsable::json_place(&error),
+					)
+				})?;
 			history.push(state.selector);
 			history.extend(state.rsa.iter().map(|rsa| rsa.selector.clone()));
 			if let Some(previous) = state.previous {

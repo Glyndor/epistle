@@ -88,7 +88,7 @@ pub(crate) fn append_to(
 	}
 	let mut file = options.open(&path)?;
 	// Hold the file lock through all writes, including partial-write retries.
-	file.lock()?;
+	crate::storage::lock::lock_open(&file, &path, false)?;
 	file.write_all(&line)
 }
 

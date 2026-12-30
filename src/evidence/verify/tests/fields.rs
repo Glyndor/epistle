@@ -67,8 +67,8 @@ fn reordered_spacing_or_duplicate_fields_are_refused() {
 	let duplicated = text.replacen("{\"v\":1,", "{\"v\":1,\"v\":1,", 1);
 	write(dir.path(), &[duplicated.into_bytes()]);
 	assert!(
-		first_break(dir.path()).contains("duplicate field"),
-		"a duplicate key is named"
+		first_break(dir.path()).contains("cannot be parsed at line 1,"),
+		"a duplicate key is refused as a record that does not parse"
 	);
 }
 

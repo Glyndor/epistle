@@ -71,9 +71,13 @@ pub(in crate::cli::init) fn key_envs(path: &Path) -> std::io::Result<Vec<String>
 		Err(error) => return Err(error),
 	};
 	let value: toml::Value = toml::from_str(&text).map_err(|error| {
+		let file = path.display().to_string();
 		std::io::Error::new(
 			std::io::ErrorKind::InvalidData,
-			format!("{} is not a configuration: {error}", path.display()),
+			crate::storage::unparsable::unparsable(
+				&file,
+				crate::storage::unparsable::toml_place(&text, &error),
+			),
 		)
 	})?;
 	let mut names: Vec<String> = Vec::new();
