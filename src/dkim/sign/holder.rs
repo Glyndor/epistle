@@ -48,6 +48,7 @@ impl KeyHolder for Signer {
 	fn sign_block(&self, domain: &str, block: &HeaderBlock) -> Result<String, Refusal> {
 		block.check()?;
 		let body_hash = BASE64.encode(block.body_hash);
+		let window = self.window_now();
 		// ed25519 first, then the optional RSA signature.
 		let mut out = self
 			.one_signature(
@@ -57,6 +58,7 @@ impl KeyHolder for Signer {
 				&block.names,
 				&body_hash,
 				&block.canonical,
+				window,
 				&|input| {
 					// RFC 8463 section 3: an Ed25519-SHA256 signature covers the
 					// SHA-256 digest of the header data, not the data itself.
@@ -73,6 +75,7 @@ impl KeyHolder for Signer {
 				&block.names,
 				&body_hash,
 				&block.canonical,
+				window,
 				&|input| rsa_sign(&rsa.key, input),
 			) {
 			out.push_str(&line);

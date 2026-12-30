@@ -44,7 +44,21 @@ pub struct Dkim {
 	/// absent from this list keep using the default `[dkim]` key.
 	#[serde(default)]
 	pub domain: Vec<DkimDomain>,
+	/// Seconds a signature stays valid after it is made. When set, every
+	/// signature carries `t=` (the time it was made) and `x=` (`t=` plus this
+	/// value), so a receiver stops accepting it after that. Absent (the
+	/// default) writes neither tag. Bounded by `SIGNATURE_EXPIRY_MIN_SECS`
+	/// and `SIGNATURE_EXPIRY_MAX_SECS` when the configuration loads.
+	#[serde(default)]
+	pub signature_expiry_secs: Option<u64>,
 }
+
+/// The shortest `signature_expiry_secs` accepted. A shorter signature would
+/// expire while the queue still retries the mail it signs.
+pub const SIGNATURE_EXPIRY_MIN_SECS: u64 = 3600;
+
+/// The longest `signature_expiry_secs` accepted: one year.
+pub const SIGNATURE_EXPIRY_MAX_SECS: u64 = 31_536_000;
 
 /// A per-domain DKIM override: signs mail whose `d=` is `name` with
 /// these keys, falling back to the configured `[dkim]` keys for every
@@ -90,6 +104,23 @@ impl Dkim {
 			 and set rsa_selector and rsa_key_file. \
 			 From version {version} the server refuses to start without them.",
 			version = DKIM_RSA_REQUIRED_FROM,
+		))
+	}
+
+	/// Warning text when `signature_expiry_secs` is shorter than the outbound
+	/// give-up window `give_up_secs`: mail still queued after the signatures
+	/// expire would bounce on a receiver that checks `x=`. `None` when the
+	/// setting is absent or long enough.
+	pub fn expiry_shorter_than_queue_warning(&self, give_up_secs: u64) -> Option<String> {
+		let expiry = self.signature_expiry_secs?;
+		if expiry >= give_up_secs {
+			return None;
+		}
+		Some(format!(
+			"[dkim] signature_expiry_secs ({expiry}) is shorter than the outbound \
+			 give-up window ({give_up_secs}): mail still queued after its signature \
+			 expires is refused by receivers that check x=. Raise signature_expiry_secs \
+			 above queue_give_up_secs."
 		))
 	}
 

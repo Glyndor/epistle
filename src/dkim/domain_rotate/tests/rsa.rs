@@ -9,7 +9,7 @@ use super::support::{DAY, INTERVAL, Zone, domain};
 
 /// `b.example` signing with an ed25519 and an RSA key of its own, both
 /// published.
-fn dual(dir: &std::path::Path, zone: &Zone) -> super::support::Domain {
+pub(super) fn dual(dir: &std::path::Path, zone: &Zone) -> super::support::Domain {
 	let mut d = domain(dir, "b.example", zone);
 	let rsa_file = d.dir().join("rsa.pem");
 	let (pem, txt) = crate::dkim::generate_rsa_key(2048).expect("rsa key");

@@ -8,11 +8,17 @@
 //! strictly here than there would let a second, unnoticed From field ride
 //! along under a signature or a DMARC pass.
 
+use std::collections::HashSet;
+
 use mail_parser::{HeaderForm, HeaderValue};
 
 /// The most distinct domains one From may name. A From naming more is
 /// unreadable: no sane message names that many authors.
 const MAX_AUTHOR_DOMAINS: usize = 10;
+
+/// The most distinct addresses the fields of one name may list. Over it the
+/// From is unreadable, and so is the Sender.
+const MAX_AUTHOR_ADDRESSES: usize = 100;
 
 /// What the From field of a message says about its author.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,7 +38,8 @@ pub enum AuthorDomain {
 	Missing,
 	/// A From field is there, but no domain can be read from it: no address
 	/// in it, an address whose domain is not a domain name, an address with a
-	/// byte that is not UTF-8, or more than `MAX_AUTHOR_DOMAINS` domains.
+	/// byte that is not UTF-8, or more than `MAX_AUTHOR_DOMAINS` domains or
+	/// `MAX_AUTHOR_ADDRESSES` distinct addresses.
 	/// The message is not refused on that account; it takes the path of a
 	/// quarantine policy.
 	Unreadable,
@@ -122,16 +129,29 @@ pub fn author(raw: &[u8]) -> Author {
 /// envelope sender, so a message is held to the lists of each address it
 /// claims to come from. Empty when the header block is not UTF-8 or has none.
 pub fn all_addresses(raw: &[u8]) -> Vec<String> {
+	distinct_addresses(from_fields(raw).unwrap_or_default()).0
+}
+
+/// The addresses of the field `values`, in the envelope's form, each once and
+/// in order, and whether they are all of them: the reading stops at the first
+/// distinct address past `MAX_AUTHOR_ADDRESSES`.
+fn distinct_addresses(values: impl IntoIterator<Item = String>) -> (Vec<String>, bool) {
 	let mut out: Vec<String> = Vec::new();
-	for value in from_fields(raw).unwrap_or_default() {
+	let mut seen: HashSet<String> = HashSet::new();
+	for value in values {
 		for address in addresses(&value) {
 			let address = crate::util::address::normalize(&address);
-			if !out.contains(&address) {
-				out.push(address);
+			if seen.contains(&address) {
+				continue;
 			}
+			if out.len() == MAX_AUTHOR_ADDRESSES {
+				return (out, false);
+			}
+			seen.insert(address.clone());
+			out.push(address);
 		}
 	}
-	out
+	(out, true)
 }
 
 /// Every address of every `Sender` field of `raw`, in the lowercase form the
@@ -140,26 +160,20 @@ pub fn all_addresses(raw: &[u8]) -> Vec<String> {
 /// message may carry more, and each is something the message says it was sent
 /// by. Empty when the header block is not UTF-8 or has none.
 pub fn all_sender_addresses(raw: &[u8]) -> Vec<String> {
-	let mut out: Vec<String> = Vec::new();
-	for value in named_fields(raw, "sender").unwrap_or_default() {
-		for address in addresses(&value) {
-			let address = crate::util::address::normalize(&address);
-			if !out.contains(&address) {
-				out.push(address);
-			}
-		}
-	}
-	out
+	distinct_addresses(named_fields(raw, "sender").unwrap_or_default()).0
 }
 
 /// Whether a `Sender` field of `raw` cannot be read: the header block is not
-/// UTF-8, or a field names no address at all. A check that goes through the
+/// UTF-8, a field names no address at all, or the fields list more than
+/// `MAX_AUTHOR_ADDRESSES`. A check that goes through the
 /// addresses of the fields would pass such a message without having checked
 /// anything, so the caller refuses it.
 pub fn sender_unreadable(raw: &[u8]) -> bool {
 	match named_fields(raw, "sender") {
 		None => true,
-		Some(fields) => fields.iter().any(|value| addresses(value).is_empty()),
+		Some(fields) => {
+			fields.iter().any(|value| addresses(value).is_empty()) || !distinct_addresses(fields).1
+		}
 	}
 }
 
@@ -184,6 +198,7 @@ pub fn author_domain(raw: &[u8]) -> AuthorDomain {
 		return AuthorDomain::Missing;
 	}
 	let mut domains: Vec<String> = Vec::new();
+	let mut seen: HashSet<String> = HashSet::new();
 	let mut count = 0;
 	let mut literal = false;
 	for field in &fields {
@@ -196,6 +211,10 @@ pub fn author_domain(raw: &[u8]) -> AuthorDomain {
 		}
 		for address in &addresses {
 			count += 1;
+			seen.insert(crate::util::address::normalize(address));
+			if seen.len() > MAX_AUTHOR_ADDRESSES {
+				return AuthorDomain::Unreadable;
+			}
 			if address.contains('\u{FFFD}') {
 				return AuthorDomain::Unreadable;
 			}

@@ -70,3 +70,37 @@ fn half_an_rsa_pair_is_named_exactly() {
 		)
 	);
 }
+
+fn expiry(secs: &str) -> Option<String> {
+	message(
+		&dkim(&format!("signature_expiry_secs = {secs}\n")),
+		&[],
+		&[],
+	)
+}
+
+#[test]
+fn expiry_absent_or_within_the_bounds_is_accepted() {
+	assert_eq!(message(&dkim(""), &[], &[]), None);
+	for secs in ["3600", "86400", "31536000"] {
+		assert_eq!(expiry(secs), None, "{secs} is in range");
+	}
+}
+
+#[test]
+fn expiry_below_one_hour_is_refused_and_names_the_key() {
+	assert_eq!(
+		expiry("3599").as_deref(),
+		Some("[dkim] signature_expiry_secs must be between 3600 and 31536000 seconds, got 3599")
+	);
+}
+
+#[test]
+fn expiry_above_one_year_is_refused_and_names_the_key() {
+	assert_eq!(
+		expiry("31536001").as_deref(),
+		Some(
+			"[dkim] signature_expiry_secs must be between 3600 and 31536000 seconds, got 31536001"
+		)
+	);
+}

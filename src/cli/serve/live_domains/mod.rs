@@ -87,7 +87,7 @@ fn reload_signers(signer: &crate::dkim::PerDomainSigner, config: &Config) {
 			next.push(kept.clone());
 			continue;
 		}
-		match super::dkim::load_domain_signer(entry, &config.data_dir) {
+		match super::dkim::load_domain_signer(entry, dkim.signature_expiry_secs, &config.data_dir) {
 			Ok(loaded) => next.push(loaded),
 			Err(error) => tracing::error!(
 				domain = %name,

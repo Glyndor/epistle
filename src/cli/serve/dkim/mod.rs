@@ -48,21 +48,28 @@ pub(in crate::cli) fn load_per_domain_signers(
 ) -> std::io::Result<Vec<crate::dkim::DomainSigner>> {
 	let mut loaded = Vec::with_capacity(dkim.domain.len());
 	for entry in &dkim.domain {
-		loaded.push(load_domain_signer(entry, data_dir)?);
+		loaded.push(load_domain_signer(
+			entry,
+			dkim.signature_expiry_secs,
+			data_dir,
+		)?);
 	}
 	Ok(loaded)
 }
 
 /// Load the signer of one `[[dkim.domain]]` entry, the way
-/// [`load_per_domain_signers`] loads each.
+/// [`load_per_domain_signers`] loads each. `expiry_secs` is the `[dkim]`
+/// `signature_expiry_secs`, which every signer of the block shares.
 pub(in crate::cli) fn load_domain_signer(
 	entry: &crate::config::DkimDomain,
+	expiry_secs: Option<u64>,
 	data_dir: &std::path::Path,
 ) -> std::io::Result<crate::dkim::DomainSigner> {
 	let active = crate::dkim::domain_rotate::active_keys(entry, data_dir)
 		.map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
 	let mut signer = crate::dkim::Signer::load(&active.ed.selector, &active.ed.key_file)
-		.map_err(std::io::Error::other)?;
+		.map_err(std::io::Error::other)?
+		.with_expiry(expiry_secs);
 	if let Some(rsa) = &active.rsa {
 		signer = signer
 			.with_rsa(&rsa.selector, &rsa.key_file)
@@ -131,10 +138,17 @@ pub(in crate::cli) fn build_split_with_companions(
 		{
 			tracing::warn!("{warning}");
 		}
+		let give_up = config
+			.queue_give_up_secs
+			.unwrap_or(crate::queue::schedule::DEFAULT_GIVE_UP_SECS);
+		if let Some(warning) = dkim.expiry_shorter_than_queue_warning(give_up) {
+			tracing::warn!("{warning}");
+		}
 		let active = crate::dkim::rotate::active_ed25519(dkim, &config.data_dir)
 			.map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
 		let mut signer = crate::dkim::Signer::load(&active.selector, &active.key_file)
-			.map_err(std::io::Error::other)?;
+			.map_err(std::io::Error::other)?
+			.with_expiry(dkim.signature_expiry_secs);
 		let rsa = crate::dkim::rotate::active_rsa(dkim, &config.data_dir)
 			.map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
 		if let Some(rsa) = rsa {

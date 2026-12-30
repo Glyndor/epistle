@@ -9,6 +9,7 @@ use crate::spf::{DnsFailure, DnsLookup};
 use super::canon;
 use super::key_record::{self, Service};
 use super::signature::{Algorithm, Canon, strip_b};
+use body_hash::BodyHashes;
 
 /// Outcome of one signature (RFC 8601 keywords).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,6 +101,7 @@ pub async fn verify_message(dns: &dyn DnsLookup, raw: &[u8]) -> Vec<DkimResult> 
 	// every signature reads them from that index instead of walking the
 	// headers again for each name it lists.
 	let header_index = HeaderIndex::build(&message);
+	let mut bodies = BodyHashes::new(message.body);
 	let mut results = Vec::with_capacity(signatures.len());
 	for (index, header) in signatures {
 		results.push(
@@ -107,6 +109,7 @@ pub async fn verify_message(dns: &dyn DnsLookup, raw: &[u8]) -> Vec<DkimResult> 
 				dns,
 				&message,
 				&header_index,
+				&mut bodies,
 				index,
 				header.value,
 				Service::Mail,
@@ -134,6 +137,7 @@ pub(crate) async fn verify_tlsrpt(dns: &dyn DnsLookup, raw: &[u8]) -> bool {
 		return false;
 	}
 	let header_index = HeaderIndex::build(&message);
+	let mut bodies = BodyHashes::new(message.body);
 	for (index, header) in message.headers.iter().enumerate() {
 		if !header.name.eq_ignore_ascii_case("DKIM-Signature") {
 			continue;
@@ -148,6 +152,7 @@ pub(crate) async fn verify_tlsrpt(dns: &dyn DnsLookup, raw: &[u8]) -> bool {
 				dns,
 				&message,
 				&header_index,
+				&mut bodies,
 				index,
 				header.value,
 				Service::TlsRpt,
@@ -191,6 +196,7 @@ async fn verify_one(
 	dns: &dyn DnsLookup,
 	message: &Message<'_>,
 	header_index: &HeaderIndex,
+	bodies: &mut BodyHashes<'_>,
 	signature_index: usize,
 	signature_value: &str,
 	service: Service,
@@ -256,15 +262,15 @@ async fn verify_one(
 	//     outright, never silently truncate to `l=`).
 	//   - `l=` equal, or `l=` absent             -> hash the canonical
 	//     body as today.
-	let canonical_body = canon::body(signature.body_canon, message.body);
+	let body = bodies.of(signature.body_canon);
 	match signature.body_length {
-		Some(length) if length > canonical_body.len() => {
+		Some(length) if length > body.length => {
 			return DkimResult {
 				outcome: DkimOutcome::PermError,
 				domain,
 			};
 		}
-		Some(length) if length < canonical_body.len() => {
+		Some(length) if length < body.length => {
 			return DkimResult {
 				outcome: DkimOutcome::Fail,
 				domain,
@@ -272,8 +278,7 @@ async fn verify_one(
 		}
 		Some(_) | None => {}
 	}
-	let body_hash = ring::digest::digest(&ring::digest::SHA256, &canonical_body);
-	if body_hash.as_ref() != signature.body_hash.as_slice() {
+	if body.digest.as_ref() != signature.body_hash.as_slice() {
 		return DkimResult {
 			outcome: DkimOutcome::Fail,
 			domain,
@@ -476,5 +481,6 @@ fn parse_header(raw: &str) -> Option<Header<'_>> {
 	})
 }
 
+mod body_hash;
 #[cfg(test)]
 pub(crate) mod tests;

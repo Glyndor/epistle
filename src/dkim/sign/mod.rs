@@ -79,6 +79,7 @@ pub struct Signer {
 	selector: String,
 	key: Ed25519KeyPair,
 	rsa: Option<Arc<RsaSigner>>,
+	expiry_secs: Option<u64>,
 }
 
 /// An additional RSA-SHA256 signing key with its own selector.
@@ -114,6 +115,7 @@ impl Signer {
 			selector: selector.to_string(),
 			key: load_ed25519_key(key_file)?,
 			rsa: None,
+			expiry_secs: None,
 		})
 	}
 
@@ -131,6 +133,14 @@ impl Signer {
 		Ok(self)
 	}
 
+	/// Write `t=` and `x=` on every signature this signer makes, `secs` after
+	/// the time it is made. `None` writes neither tag. The range is checked by
+	/// the configuration loader, not here.
+	pub fn with_expiry(mut self, secs: Option<u64>) -> Self {
+		self.expiry_secs = secs;
+		self
+	}
+
 	/// Replace the ed25519 signing material and, when `rsa` names a
 	/// selector and key file, the RSA key too. Without `rsa` the loaded RSA
 	/// key (if any) is retained. Nothing is replaced unless every new key
@@ -141,7 +151,10 @@ impl Signer {
 		key_file: &std::path::Path,
 		rsa: Option<(&str, &std::path::Path)>,
 	) -> Result<Self, SignerError> {
-		let signer = Self::load(selector, key_file)?;
+		let signer = Signer {
+			expiry_secs: self.expiry_secs,
+			..Self::load(selector, key_file)?
+		};
 		match rsa {
 			Some((rsa_selector, rsa_key_file)) => signer.with_rsa(rsa_selector, rsa_key_file),
 			None => Ok(Signer {
@@ -186,6 +199,20 @@ impl Signer {
 		holder::sign_message(self, domain, raw)
 	}
 
+	/// The `t=` and `x=` window of the signatures made now, or `None` when
+	/// no expiry is configured. Both signatures of one call share it.
+	fn window_now(&self) -> Option<wire::Window> {
+		let secs = self.expiry_secs?;
+		let signed_at = std::time::SystemTime::now()
+			.duration_since(std::time::UNIX_EPOCH)
+			.unwrap_or_default()
+			.as_secs();
+		Some(wire::Window {
+			signed_at,
+			expires_at: signed_at.saturating_add(secs),
+		})
+	}
+
 	/// Build one `DKIM-Signature` header line for a given algorithm/selector.
 	#[allow(clippy::too_many_arguments)]
 	fn one_signature(
@@ -196,9 +223,10 @@ impl Signer {
 		names: &str,
 		body_hash: &str,
 		header_input: &str,
+		window: Option<wire::Window>,
 		sign: &dyn Fn(&[u8]) -> Option<Vec<u8>>,
 	) -> Option<String> {
-		let value = wire::unsigned(algorithm, selector, domain, names, body_hash)?;
+		let value = wire::unsigned(algorithm, selector, domain, names, body_hash, window)?;
 		let mut dkim_line = canon::header(Canon::Relaxed, "DKIM-Signature", &value);
 		dkim_line.truncate(dkim_line.len() - 2);
 		let mut hash_input = header_input.to_string();

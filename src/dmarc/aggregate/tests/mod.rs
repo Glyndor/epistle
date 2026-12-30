@@ -6,3 +6,4 @@ pub(super) mod message;
 pub(super) mod report_from;
 pub(super) mod report_id;
 pub(super) mod subdomain;
+pub(super) mod worker;

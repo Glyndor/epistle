@@ -5,7 +5,7 @@ use std::pin::Pin;
 
 use crate::spf::{DnsFailure, DnsLookup};
 
-fn temp_signer() -> (Signer, String) {
+pub(super) fn temp_signer() -> (Signer, String) {
 	let (pem, record) = generate_key().expect("generate");
 	let mut file = tempfile::NamedTempFile::new().expect("temp file");
 	file.write_all(pem.as_bytes()).expect("write key");
@@ -15,8 +15,8 @@ fn temp_signer() -> (Signer, String) {
 	(signer, record)
 }
 
-struct OneKeyDns {
-	records: HashMap<String, Vec<String>>,
+pub(super) struct OneKeyDns {
+	pub(super) records: HashMap<String, Vec<String>>,
 }
 
 impl DnsLookup for OneKeyDns {
