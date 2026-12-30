@@ -348,44 +348,57 @@ fn a_failing_count_near_the_integer_limit_saturates() {
 	assert_eq!(report.failing_count(), u64::MAX);
 }
 
-/// A DMARC aggregate with a `<!DOCTYPE>` declaring an internal entity
-/// and the entity referenced inside the body must not expand the
-/// reference. quick-xml 0.42 ships a `PredefinedEntityResolver` that
-/// only resolves the five XML predefined entities (`lt`, `gt`, `amp`,
-/// `apos`, `quot`); the resolver ignores `<!ENTITY>` declarations in
-/// the DOCTYPE, so any reference the deserialiser hits comes back as
-/// `EscapeError::UnrecognizedEntity`. The error short-circuits the
-/// parse into our `ParseError::Invalid`, which means the report is
-/// dropped and counted, never expanded into the billion-laughs bomb
-/// the entity chain (`&outer;` -> `&inner;&inner;&inner;&inner;`)
-/// would have produced.
+/// A minimal report whose `<!DOCTYPE>` is `doctype` (empty for none) and whose
+/// `<org_name>` is `org_name`. Everything else is valid, so only the entity
+/// reference decides the outcome.
+fn report_xml(doctype: &str, org_name: &str) -> String {
+	format!(
+		"<?xml version=\"1.0\"?>\n{doctype}<feedback>\n  <report_metadata>\n    <org_name>{org_name}</org_name>\n    <report_id>rid</report_id>\n    <date_range><begin>0</begin><end>1</end></date_range>\n  </report_metadata>\n  <policy_published>\n    <domain>example.org</domain>\n    <p>none</p>\n    <pct>100</pct>\n  </policy_published>\n  <record/>\n</feedback>\n"
+	)
+}
+
+/// A DMARC aggregate whose `<!DOCTYPE>` declares an internal entity, and whose
+/// body references that entity, is refused and never expanded. The parser is
+/// `quick_xml::de::from_str`, which resolves only the five XML predefined
+/// entities (the deserializer of quick-xml 0.43, where the reference is
+/// resolved): the declared `outer` is unknown to it, so the reference is refused as
+/// `EscapeError::UnrecognizedEntity` and the billion-laughs chain
+/// (`&outer;` -> `&inner;&inner;&inner;&inner;`) is never expanded. The error
+/// reaches us as `ParseError::Invalid` with quick-xml's generic "ill-formed
+/// XML" text, so the test pins the variant and checks that the declared value
+/// does not leak into the text. The same DOCTYPE with a plain name must parse,
+/// which shows the reference is what is refused; a report with no DOCTYPE must
+/// parse too.
 #[test]
 fn a_dmarc_xml_with_internal_entities_does_not_expand_them() {
-	let xml = r#"<?xml version="1.0"?>
-<!DOCTYPE feedback [
-  <!ENTITY inner "pwned">
-  <!ENTITY outer "&inner;&inner;&inner;&inner;">
-]>
-<feedback>
-  <report_metadata>
-    <org_name>&outer;</org_name>
-    <report_id>rid</report_id>
-    <date_range><begin>0</begin><end>1</end></date_range>
-  </report_metadata>
-  <policy_published>
-    <domain>example.org</domain>
-    <p>none</p>
-    <pct>100</pct>
-  </policy_published>
-  <record/>
-</feedback>
-"#;
-	let err = parse(xml.as_bytes()).expect_err("unknown entity refused");
-	let ParseError::Invalid(text) = &err;
+	let doctype = "<!DOCTYPE feedback [\n  <!ENTITY inner \"pwned\">\n  <!ENTITY outer \"&inner;&inner;&inner;&inner;\">\n]>\n";
+	let hostile = report_xml(doctype, "&outer;");
+	let same_doctype_plain = report_xml(doctype, "plain");
+	let parsed =
+		parse(same_doctype_plain.as_bytes()).expect("the same DOCTYPE with a plain name parses");
+	assert_eq!(parsed.org_name, "plain");
+	let no_doctype = report_xml("", "plain");
+	parse(no_doctype.as_bytes()).expect("the report without a DOCTYPE parses");
+	let Err(ParseError::Invalid(text)) = parse(hostile.as_bytes()) else {
+		panic!("a hostile report with a declared entity reference must be refused");
+	};
 	assert!(
-		text.contains("unrecognized entity"),
-		"unexpected error text: {text}"
+		!text.contains("pwned"),
+		"error text leaks the entity value: {text}"
 	);
+}
+
+/// An entity that refers to itself is refused at the reference too; it is
+/// not followed in a loop.
+#[test]
+fn a_self_referencing_entity_is_refused() {
+	let looped = report_xml(
+		"<!DOCTYPE feedback [\n  <!ENTITY loop \"&loop;\">\n]>\n",
+		"&loop;",
+	);
+	let Err(ParseError::Invalid(_)) = parse(looped.as_bytes()) else {
+		panic!("a self-referencing entity must be refused");
+	};
 }
 
 /// A row count above the cap is stored as the cap, and a count at the cap is
