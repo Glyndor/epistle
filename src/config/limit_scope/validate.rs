@@ -101,6 +101,11 @@ impl Config {
 				),
 			)?;
 			let label = format!("[[limit_scope]] {kind} \"{name}\"");
+			if matches!(kind, "domain" | "account") && scope.caps.max_webhooks.is_some() {
+				return Err(invalid(format!(
+					"{label} sets max_webhooks: webhooks are declared by a tenant, not by a {kind}"
+				)));
+			}
 			if !seen.insert((kind, name.to_ascii_lowercase())) {
 				return Err(invalid(format!("{label} is declared more than once")));
 			}

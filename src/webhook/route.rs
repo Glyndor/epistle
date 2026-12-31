@@ -1,5 +1,5 @@
-//! Which webhook an event goes to: the one of the tenant that owns the
-//! hosted domain the event belongs to, or the server-wide one.
+//! Which webhook an event goes to: those of the tenant that owns the
+//! hosted domain the event belongs to, or else the server-wide one.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -8,8 +8,8 @@ use super::{Endpoint, Webhook, WebhookEvent};
 use crate::config::Config;
 
 /// The poster for a configuration: the server-wide `[webhook]` when it is on,
-/// and the `[tenant.webhook]` of every tenant that has one. `None` when no
-/// endpoint can be used. A destination the webhook client refuses leaves that
+/// and the `[tenant.webhook]` entries of every tenant that has any. `None` when
+/// no endpoint can be used. A destination the webhook client refuses leaves that
 /// webhook without a poster and says so, and the others keep theirs: the
 /// webhook is advisory, and a configuration that loaded before the
 /// destination policy must still start the server.
@@ -21,18 +21,30 @@ pub fn from_config(config: &Config) -> Option<Webhook> {
 			})
 			.ok()
 	});
-	let mut tenants: HashMap<String, Option<Arc<Endpoint>>> = HashMap::new();
+	let tenants = routes(config);
+	let any_tenant = tenants.values().any(|endpoints| !endpoints.is_empty());
+	(default.is_some() || any_tenant).then_some(Webhook {
+		default: default.map(Arc::new),
+		tenants,
+		metrics: None,
+	})
+}
+
+/// The endpoints of every domain that a tenant with webhooks owns.
+fn routes(config: &Config) -> HashMap<String, Vec<Arc<Endpoint>>> {
+	let mut tenants: HashMap<String, Vec<Arc<Endpoint>>> = HashMap::new();
 	for tenant in &config.tenants {
 		let Some(section) = &tenant.webhook else {
 			continue;
 		};
-		// A tenant whose webhook is off or cannot be used keeps its domains
+		// A tenant whose webhooks are off or cannot be used keeps its domains
 		// out of the server-wide webhook as well: the entry exists, empty.
-		let endpoint = section
-			.enabled
-			.then(|| Endpoint::from_section(section))
-			.and_then(|built| {
-				built
+		let built: Vec<Endpoint> = section
+			.0
+			.iter()
+			.filter(|webhook| webhook.enabled)
+			.filter_map(|webhook| {
+				Endpoint::from_section(webhook)
 					.map_err(|error| {
 						tracing::warn!(
 							%error,
@@ -42,25 +54,25 @@ pub fn from_config(config: &Config) -> Option<Webhook> {
 					})
 					.ok()
 			})
-			.map(Arc::new);
+			.collect();
+		let webhooks = built.len();
+		let endpoints: Vec<Arc<Endpoint>> = built
+			.into_iter()
+			.map(|endpoint| Arc::new(endpoint.sharing(webhooks)))
+			.collect();
 		for domain in &tenant.domains {
 			let domain = domain.to_ascii_lowercase();
 			// A domain alias delivers as its target, so its events are the
 			// target's tenant's.
 			for (alias, target) in &config.domain_aliases {
 				if target.eq_ignore_ascii_case(&domain) {
-					tenants.insert(alias.to_ascii_lowercase(), endpoint.clone());
+					tenants.insert(alias.to_ascii_lowercase(), endpoints.clone());
 				}
 			}
-			tenants.insert(domain, endpoint.clone());
+			tenants.insert(domain, endpoints.clone());
 		}
 	}
-	let any_tenant = tenants.values().any(Option::is_some);
-	(default.is_some() || any_tenant).then_some(Webhook {
-		default: default.map(Arc::new),
-		tenants,
-		metrics: None,
-	})
+	tenants
 }
 
 /// The one hosted domain a set of addresses sits in, lowercase; `None` when

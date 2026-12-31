@@ -18,6 +18,7 @@ mod id;
 mod route;
 mod waiting;
 
+pub(crate) use admitted::GivenUp;
 use endpoint::Endpoint;
 pub use route::{account_owner, from_config, single_domain};
 
@@ -213,16 +214,17 @@ pub const TEST_MESSAGE: &str = "epistle webhook test: connectivity check, no mai
 
 /// Posts events to the configured endpoints with a bounded timeout: the
 /// server-wide one and, for the domains of a tenant that has its own, the
-/// tenant's. An event goes to exactly one of them, chosen by the hosted
-/// domain it belongs to (see [`Webhook::notify_for`]).
+/// tenant's. An event goes to the server-wide one or to the tenant's, never
+/// to both, chosen by the hosted domain it belongs to (see
+/// [`Webhook::notify_for`]).
 pub struct Webhook {
 	/// The server-wide `[webhook]`: where the events of every domain that no
 	/// tenant webhook claims go, and the server's own events.
 	default: Option<Arc<Endpoint>>,
-	/// Hosted domain (lowercase) to the endpoint of the tenant that owns it.
-	/// `None` is a tenant whose webhook is switched off or cannot be used: its
-	/// domains' events go nowhere, not to the server-wide webhook.
-	tenants: HashMap<String, Option<Arc<Endpoint>>>,
+	/// Hosted domain (lowercase) to the endpoints of the tenant that owns it.
+	/// Empty is a tenant whose webhooks are all switched off or cannot be
+	/// used: its domains' events go nowhere, not to the server-wide webhook.
+	tenants: HashMap<String, Vec<Arc<Endpoint>>>,
 	metrics: Option<Arc<crate::metrics::Metrics>>,
 }
 
@@ -406,11 +408,11 @@ impl Webhook {
 		}
 	}
 
-	/// The endpoints an event of `domain` goes to: one, or none.
+	/// The endpoints an event of `domain` goes to.
 	fn endpoints_for(&self, domain: Option<&str>) -> Vec<Arc<Endpoint>> {
 		match domain.and_then(|domain| self.tenants.get(&domain.to_ascii_lowercase())) {
-			Some(tenant) => tenant.iter().cloned().collect(),
-			None => self.default.iter().cloned().collect(),
+			Some(tenant) => tenant.clone(),
+			None => self.default.as_slice().to_vec(),
 		}
 	}
 

@@ -1,6 +1,7 @@
 //! An event that holds its places before anything runs for it.
 
 use std::sync::Arc;
+use std::task::Poll;
 
 use uuid::Uuid;
 
@@ -8,6 +9,11 @@ use super::admission::{self, Slot};
 use super::endpoint::{Attempt, Endpoint};
 use super::waiting::{Event, Waiting};
 use super::{Notification, Webhook, WebhookEvent, id};
+
+/// The endpoints that had no place within their wait, so that a caller with
+/// more events does not wait for them again.
+#[derive(Default)]
+pub(crate) struct GivenUp(Vec<Arc<Endpoint>>);
 
 /// The first attempts one event was admitted to, one per endpoint that had a
 /// place. Dropped unsent, each counts as failed.
@@ -37,20 +43,65 @@ impl Webhook {
 		admitted
 	}
 
-	/// [`Webhook::admit_as`] that waits for each place instead of losing the
-	/// event, under the id the event itself carries. Nothing is held for the
-	/// event until it has its places: a caller that gives up counts it.
+	/// [`Webhook::admit_as`] that waits for a place instead of losing the
+	/// event at once, under the id the event itself carries. The places of
+	/// every endpoint of the event are taken at once, each wait bounded by
+	/// `wait`: an endpoint with no free place loses its own copy and never
+	/// holds back another endpoint. An endpoint in `given_up` is not waited
+	/// for, its place is only tried; one that runs out of its wait joins it.
 	pub(crate) async fn admit_in_turn(
 		&self,
 		domain: Option<&str>,
 		event: &WebhookEvent,
+		wait: std::time::Duration,
+		given_up: &mut GivenUp,
 	) -> Admitted {
 		let mut places = Vec::new();
+		// The waits are polled here, not spawned: a runtime that is closing
+		// cancels what is spawned on it, and a cancelled wait would take its
+		// endpoint out of the count.
+		let mut waits = Vec::new();
 		for endpoint in self.endpoints_for(domain) {
-			let slot = endpoint.first.wait().await;
-			places.push((endpoint, slot));
+			if given_up.0.iter().any(|past| Arc::ptr_eq(past, &endpoint)) {
+				let slot = endpoint.first.take();
+				places.push((endpoint, slot));
+				continue;
+			}
+			waits.push(Box::pin(async move {
+				let first = endpoint.first.clone();
+				let slot = tokio::time::timeout(wait, first.wait())
+					.await
+					.ok()
+					.flatten();
+				(endpoint, slot)
+			}));
 		}
-		self.hold(id::of(event), event, places).0
+		std::future::poll_fn(|context| {
+			waits.retain_mut(|waiting| match waiting.as_mut().poll(context) {
+				Poll::Ready((endpoint, slot)) => {
+					if slot.is_none() {
+						given_up.0.push(Arc::clone(&endpoint));
+					}
+					places.push((endpoint, slot));
+					false
+				}
+				Poll::Pending => true,
+			});
+			if waits.is_empty() {
+				Poll::Ready(())
+			} else {
+				Poll::Pending
+			}
+		})
+		.await;
+		let (admitted, full) = self.hold(id::of(event), event, places);
+		if full > 0 {
+			tracing::warn!(
+				endpoints = full,
+				"webhook event dropped: no place for a first attempt in time"
+			);
+		}
+		admitted
 	}
 
 	/// The admitted attempts at one event, and how many endpoints had no

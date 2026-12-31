@@ -1464,6 +1464,15 @@ a `[tenant.webhook]` of its own, with the same four keys (`url`, `secret`,
 `enabled`, `allow_private_webhooks`), so each tenant's receiver gets the events
 of the tenant's domains and signs them with the tenant's secret:
 
+A tenant may declare several, as `[[tenant.webhook]]` entries: each one gets
+every event of the tenant, is retried on its own and signs with a secret no
+other tenant uses. `max_webhooks` of the [limit scopes](#limits-and-limit_scope)
+says how many (5 by default). The server-wide webhook and a tenant's only one
+may each have 128 first attempts in flight, of 512 for the whole process;
+several webhooks of one tenant share those 128 in equal parts (25 each for
+five), and an event that finds no place for one of them is dropped for it and
+counted as failed.
+
 ```toml
 [webhook]                          # the default, and the server's own events
 url = "https://ops.example/hook"
@@ -3153,7 +3162,7 @@ submission_rate_limit_per_min = 200   # recipients per minute for the whole tena
 | `max_domains` | Maximum number of domains this tenant may declare. Absent means no cap. The cap cannot be lower than `domains.len()` because that would make the tenant unloadable. |
 | `submission_rate_limit_per_min` | Aggregate submission rate ceiling for the tenant: recipients per minute, summed across every authenticated sender in every domain of the tenant. Applies on top of the per-account `submission_rate_limit_per_min`, not in place of it. |
 | `encryption_key_file` | Path to a `0600` file holding this tenant's own base64 32-byte at-rest key (`epistle storage-keygen`), ideally off the data disk. Needs `name` and a `[storage]` key. Read at start: a missing, unreadable or group-readable file stops the server, and two tenants (or a tenant and the server) with the same key are refused. Used for writes once `[storage] tenant_keys = true`. See the security guide's "Keys per tenant". |
-| `webhook` | A `[tenant.webhook]` table: where the events of the tenant's domains go, instead of the `[webhook]` default. See [a webhook per tenant](#a-webhook-per-tenant-tenantwebhook). |
+| `webhook` | A `[tenant.webhook]` table, or several `[[tenant.webhook]]` up to `max_webhooks`: where the events of the tenant's domains go, instead of the `[webhook]` default. See [a webhook per tenant](#a-webhook-per-tenant-tenantwebhook). |
 
 Rules:
 
@@ -3455,6 +3464,7 @@ max_message_size = 10485760               # below the server's, at least 65536
 | `max_lists_per_domain` | Aliases with a `list_id` in one domain. Checked by `epistle alias add`. | unlimited |
 | `max_members_per_list` | Members of one alias or list. Checked by `epistle alias add` and `epistle alias member add`. | unlimited |
 | `max_api_keys_per_account` | API keys bound to one account (`--account`). Keys that name no account are administrative and are not counted. Checked by `epistle api-key create`. | unlimited |
+| `max_webhooks` | Webhooks one tenant declares (`[[tenant.webhook]]`). `[limits]` or a tenant entry, which can lower the cap and never raise it; a domain or account entry that sets it is refused. | 5 |
 | `max_app_passwords_per_account` | App passwords of one account. Checked by `epistle app-password create`. | unlimited |
 | `max_sessions_per_account` | OAuth refresh-token families of one account, the sessions that survive a restart. | 50 |
 | `sessions_when_full` | `end_oldest` (the family that expires first is ended to make room) or `refuse` (the grant is answered `access_denied` with the reason). The most specific scope that sets it wins. | `end_oldest` |

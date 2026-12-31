@@ -14,9 +14,12 @@ use super::waiting::Waiting;
 /// The most first attempts in flight in the whole process.
 pub(super) const MAX_FIRST_ATTEMPTS: usize = 512;
 
-/// The most first attempts in flight to one endpoint. Above the recipients
-/// one message commonly has, and well under the bound of the process, so a
-/// slow endpoint leaves places for the others.
+/// The most first attempts in flight to one endpoint, well under the bound of
+/// the process, so a slow endpoint leaves places for the others. The server-wide
+/// webhook has all of them, and the webhooks of one tenant share them, each with
+/// an equal part of at least one: a tenant that declares more webhooks takes no
+/// more of the process. Above 128 webhooks the parts add up to more than this;
+/// only `max_webhooks` caps their number, 5 unless the operator raises it.
 pub(super) const MAX_FIRST_ATTEMPTS_PER_ENDPOINT: usize = 128;
 
 static PROCESS: LazyLock<Arc<Semaphore>> =
@@ -36,10 +39,11 @@ pub(super) struct Slot {
 }
 
 impl FirstAttempts {
-	pub(super) fn new() -> Self {
+	/// The admission of an endpoint that may have `places` first attempts.
+	pub(super) fn new(places: usize) -> Self {
 		FirstAttempts {
 			process: Arc::clone(&PROCESS),
-			endpoint: Arc::new(Semaphore::new(MAX_FIRST_ATTEMPTS_PER_ENDPOINT)),
+			endpoint: Arc::new(Semaphore::new(places)),
 		}
 	}
 

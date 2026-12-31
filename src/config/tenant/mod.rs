@@ -55,11 +55,12 @@ pub struct Tenant {
 	#[serde(default)]
 	pub encryption_key_file: Option<std::path::PathBuf>,
 	/// Where this tenant's events go, instead of the server-wide
-	/// `[webhook]`: a tenant's receiver sees the events of the tenant's
+	/// `[webhook]`, one `[tenant.webhook]` or several `[[tenant.webhook]]`
+	/// up to `max_webhooks`: a tenant's receiver sees the events of the tenant's
 	/// domains and nobody else's, and signs with its own secret. Absent
 	/// keeps the tenant's events on the server-wide webhook.
 	#[serde(default)]
-	pub webhook: Option<crate::config::Webhook>,
+	pub webhook: Option<crate::config::TenantWebhooks>,
 }
 
 #[cfg(test)]

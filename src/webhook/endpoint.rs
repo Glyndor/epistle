@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use tokio::sync::Semaphore;
 
-use super::admission::FirstAttempts;
+use super::admission::{FirstAttempts, MAX_FIRST_ATTEMPTS_PER_ENDPOINT};
 use super::{WebhookError, destination, sign};
 
 /// Waits before the first, second and third retry. A failed event is tried
@@ -22,7 +22,8 @@ pub(super) const RETRY_DELAYS: [Duration; 3] = [
 
 /// Retry tasks one endpoint may hold at once. A receiver that is down fills
 /// its own bound and nothing else: the bound belongs to the endpoint, not to
-/// the webhook or to the process.
+/// the webhook or to the process. It is not divided between the webhooks of a
+/// tenant: the process has no total of retries for them to fill.
 pub(super) const MAX_PENDING_RETRIES: usize = 64;
 
 /// Where one receiver is reached and how its requests are signed.
@@ -100,9 +101,17 @@ impl Endpoint {
 			url: url.to_string(),
 			secret,
 			permits: Arc::new(Semaphore::new(MAX_PENDING_RETRIES)),
-			first: FirstAttempts::new(),
+			first: FirstAttempts::new(MAX_FIRST_ATTEMPTS_PER_ENDPOINT),
 			delays: RETRY_DELAYS,
 		})
+	}
+
+	/// The same endpoint as one of `webhooks` that share the places of the
+	/// first attempts.
+	pub(super) fn sharing(mut self, webhooks: usize) -> Self {
+		let places = MAX_FIRST_ATTEMPTS_PER_ENDPOINT / webhooks.max(1);
+		self.first = FirstAttempts::new(places.max(1));
+		self
 	}
 
 	/// The same endpoint with other waits before its retries, for tests.

@@ -4,8 +4,8 @@
 use std::collections::{HashMap, HashSet};
 
 use super::{Config, ConfigError};
-use crate::config::Tenant;
 use crate::config::validate_dns_name;
+use crate::config::{Limit, Tenant};
 
 impl Config {
 	pub(super) fn validate_tenants(&self) -> Result<(), ConfigError> {
@@ -127,38 +127,67 @@ impl Config {
 	/// with a secret no other webhook uses: an event of one tenant must never
 	/// verify as another's, and the server-wide receiver is not a tenant's.
 	pub(super) fn validate_tenant_webhooks(&self) -> Result<(), ConfigError> {
-		let mut holders: HashMap<&str, String> = HashMap::new();
+		// Each secret with the position of the tenant that signs with it (none
+		// for the server-wide one) and its name for the message.
+		let mut holders: HashMap<&str, (Option<usize>, String)> = HashMap::new();
 		if let Some(secret) = self.webhook.as_ref().and_then(|w| w.secret.as_deref()) {
-			holders.insert(secret, "the server-wide [webhook]".to_string());
+			holders.insert(secret, (None, "the server-wide [webhook]".to_string()));
 		}
-		for tenant in &self.tenants {
-			let Some(webhook) = &tenant.webhook else {
+		for (position, tenant) in self.tenants.iter().enumerate() {
+			let Some(webhooks) = &tenant.webhook else {
 				continue;
 			};
 			let label = tenant_label(tenant);
-			webhook.validate_as(&format!("[tenant.webhook] of tenant \"{label}\""))?;
-			if tenant.domains.is_empty() {
+			if let Some(max) = self.max_webhooks_of(tenant)
+				&& webhooks.0.len() as u64 > max
+			{
 				return Err(ConfigError::Invalid(format!(
-					"[tenant.webhook] of tenant \"{label}\" receives nothing: the tenant lists no domains"
+					"tenant \"{label}\" declares {} webhooks and max_webhooks allows {max}",
+					webhooks.0.len()
 				)));
 			}
-			let Some(secret) = webhook.secret.as_deref() else {
-				continue;
-			};
-			let owner = format!("tenant \"{label}\"");
-			match holders.get(secret) {
-				Some(other) => {
+			for webhook in &webhooks.0 {
+				webhook.validate_as(&format!("[tenant.webhook] of tenant \"{label}\""))?;
+				if tenant.domains.is_empty() {
 					return Err(ConfigError::Invalid(format!(
-						"[tenant.webhook] of {owner} signs with the same secret as {other}; \
-						 a tenant's events must be signed with a secret of its own"
+						"[tenant.webhook] of tenant \"{label}\" receives nothing: the tenant lists no domains"
 					)));
 				}
-				None => {
-					holders.insert(secret, owner);
+				let Some(secret) = webhook.secret.as_deref() else {
+					continue;
+				};
+				let owner = format!("tenant \"{label}\"");
+				match holders.get(secret) {
+					Some((holder, other)) if *holder != Some(position) => {
+						return Err(ConfigError::Invalid(format!(
+							"[tenant.webhook] of {owner} signs with the same secret as {other}; \
+							 a tenant's events must be signed with a secret of its own"
+						)));
+					}
+					Some(_) => {}
+					None => {
+						holders.insert(secret, (Some(position), owner));
+					}
 				}
 			}
 		}
 		Ok(())
+	}
+
+	/// The most webhooks `tenant` may declare: what its `[[limit_scope]]`
+	/// says, else `[limits]`, else 5. `None` for `"unlimited"`.
+	fn max_webhooks_of(&self, tenant: &Tenant) -> Option<u64> {
+		let scoped = tenant.name.as_deref().and_then(|name| {
+			self.limit_scopes
+				.iter()
+				.find(|scope| scope.tenant.as_deref() == Some(name))
+				.and_then(|scope| scope.caps.max_webhooks)
+		});
+		match scoped.or(self.limits.max_webhooks) {
+			Some(Limit::Max(max)) => Some(max),
+			Some(Limit::Unlimited) => None,
+			None => Some(crate::limits::DEFAULT_WEBHOOKS),
+		}
 	}
 }
 

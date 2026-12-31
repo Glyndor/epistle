@@ -33,7 +33,7 @@ async fn a_removal_follows_the_owner_of_the_entry_and_a_tenant_that_is_off_hears
 		Some((&alpha_url, &fresh_secret())),
 		Some((&beta_url, &fresh_secret())),
 	);
-	config.tenants[1].webhook.as_mut().expect("beta").enabled = false;
+	config.tenants[1].webhook.as_mut().expect("beta").0[0].enabled = false;
 	let dir = tempfile::tempdir().expect("tempdir");
 	let spool = FsSpool::open(dir.path()).expect("spool");
 	let mut ids = Vec::new();

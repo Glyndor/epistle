@@ -13,11 +13,11 @@ use std::time::Duration;
 use tokio::task::JoinSet;
 
 use crate::storage::{DeliveryLog, DeliveryOutcome, DeliveryRecord, Envelope, FsSpool};
-use crate::webhook::{Webhook, WebhookEvent};
+use crate::webhook::{GivenUp, Webhook, WebhookEvent};
 
 /// How [`remove_bounded`] posts the events of a removal: at most `in_flight`
 /// at a time, and it waits for all of them for at most `deadline`. A server
-/// that does not wait gives each turn `deadline` to find its place.
+/// that does not wait gives the events `deadline`, in all, to find a place.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Bounds {
 	/// The most events in flight at once.
@@ -31,6 +31,10 @@ const COMMAND: Bounds = Bounds {
 	in_flight: 8,
 	deadline: Duration::from_secs(60),
 };
+
+/// The longest a removal waits for the place of one endpoint, well under the
+/// total: an endpoint that runs out of it is not waited for again.
+pub(crate) const FIRST_PLACE_WAIT: Duration = Duration::from_secs(5);
 
 /// An event with the hosted domain it belongs to.
 type Posting = (Option<String>, WebhookEvent);
@@ -179,9 +183,10 @@ fn spawn_postings(webhook: &Arc<Webhook>, postings: Vec<Posting>) {
 
 /// Post the events at most `bounds.in_flight` at a time, each taking its place
 /// when its turn comes, so the events of a large removal leave places for the
-/// others. A turn that finds no place within `bounds.deadline` ends the
-/// posting; the events left then, or as the server stops, are counted as
-/// failed.
+/// others. An endpoint with no place loses its own copy of the event, and
+/// after [`FIRST_PLACE_WAIT`] without one it is not waited for again. The
+/// posting ends `bounds.deadline` after it began; the events left then, or as
+/// the server stops, are counted as failed.
 pub(crate) fn post_in_turns(
 	webhook: Arc<Webhook>,
 	postings: Vec<Posting>,
@@ -194,14 +199,20 @@ pub(crate) fn post_in_turns(
 	};
 	async move {
 		let mut posts = JoinSet::new();
+		let until = tokio::time::Instant::now() + bounds.deadline;
+		let mut given_up = GivenUp::default();
 		for (domain, event) in postings {
 			if posts.len() >= bounds.in_flight {
 				posts.join_next().await;
 			}
-			let turn = webhook.admit_in_turn(domain.as_deref(), &event);
-			let Ok(admitted) = tokio::time::timeout(bounds.deadline, turn).await else {
+			let left = until.saturating_duration_since(tokio::time::Instant::now());
+			if left.is_zero() {
 				break;
-			};
+			}
+			let wait = left.min(FIRST_PLACE_WAIT);
+			let admitted = webhook
+				.admit_in_turn(domain.as_deref(), &event, wait, &mut given_up)
+				.await;
 			unposted.left -= 1;
 			posts.spawn(admitted.send(true));
 		}

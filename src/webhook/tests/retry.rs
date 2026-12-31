@@ -76,10 +76,7 @@ const FAST: [Duration; 3] = [Duration::from_millis(2); 3];
 /// Shorten the retry waits of every endpoint of `webhook`. For tests that
 /// wait for a failure the production waits (5 s and up) would be too long.
 pub(super) fn fast_retries(mut webhook: Webhook) -> Webhook {
-	let tenants = webhook
-		.tenants
-		.values_mut()
-		.filter_map(|tenant| tenant.as_mut());
+	let tenants = webhook.tenants.values_mut().flatten();
 	// A tenant's endpoint is shared by its domains and aliases, so each slot
 	// gets a copy; the copies share the permits, so the bound is the same.
 	for endpoint in webhook.default.iter_mut().chain(tenants) {
@@ -423,7 +420,7 @@ async fn a_full_bound_drops_one_tenants_event_and_leaves_another_retrying() {
 	let alpha_endpoint = webhook
 		.tenants
 		.get("a.example")
-		.and_then(|tenant| tenant.as_ref())
+		.and_then(|tenant| tenant.first())
 		.expect("alpha's endpoint");
 	let _held: Vec<_> = (0..endpoint::MAX_PENDING_RETRIES)
 		.map(|_| {
@@ -438,7 +435,7 @@ async fn a_full_bound_drops_one_tenants_event_and_leaves_another_retrying() {
 	let beta_endpoint = webhook
 		.tenants
 		.get_mut("b.example")
-		.and_then(|tenant| tenant.as_mut())
+		.and_then(|tenant| tenant.first_mut())
 		.and_then(Arc::get_mut)
 		.expect("beta's endpoint");
 	beta_endpoint.delays = FAST;
