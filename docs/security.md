@@ -52,7 +52,9 @@ control, its test and the residual risks, see the [threat model](threat-model.md
   server takes it when it starts) and the configured cost is shown by
   `epistle status` (area `argon2`). A hash below the cost in force, account
   password or app password, is rewritten at the next correct sign-in; a
-  stronger one is never lowered.
+  stronger one is never lowered. Only accounts in `accounts.toml` are
+  rewritten; an account in `[[accounts]]`, SQL or LDAP keeps the hash its own
+  source holds.
 - **Breached / common passwords are refused locally**, with no network call.
   The bundled set merges the curated starter list under `src/password/`
   with the NCSC top-100k most-used passwords from `danielmiessler/SecLists`
@@ -994,7 +996,7 @@ the ones the build ships with. Replacement steps for stored credentials are in
 
 | Protects | Algorithm | Parameters | Where they are set | How to change them |
 | --- | --- | --- | --- | --- |
-| Account and app passwords | Argon2id, version 0x13, PHC string | 19456 KiB memory, 2 passes, 1 lane. Each `[auth]` value may only be raised, up to 1 GiB, 20 passes and 16 lanes | Defaults in `src/smtp/auth/cost.rs`; hashing in `src/smtp/auth/mod.rs`; keys in `src/config/auth/mod.rs` | Set `argon2_memory_kib`, `argon2_iterations` or `argon2_parallelism` under `[auth]`. A stored hash weaker than the new values is rewritten on the next successful login (`src/directory_store/password_rehash/mod.rs`). Other hashes keep their own parameters until then |
+| Account and app passwords | Argon2id, version 0x13, PHC string | 19456 KiB memory, 2 passes, 1 lane. Each `[auth]` value may only be raised, up to 1 GiB, 20 passes and 16 lanes | Defaults in `src/smtp/auth/cost.rs`; hashing in `src/smtp/auth/mod.rs`; keys in `src/config/auth/mod.rs` | Set `argon2_memory_kib`, `argon2_iterations` or `argon2_parallelism` under `[auth]`. A hash in `accounts.toml` weaker than the new values is rewritten on the next successful login (`src/directory_store/password_rehash/mod.rs`); an account in `[[accounts]]`, SQL or LDAP keeps the hash its own source holds. Other hashes keep their own parameters until then |
 | SCRAM-SHA-256 and SCRAM-SHA-256-PLUS verifiers | PBKDF2-HMAC-SHA256 for the verifier; SCRAM with `tls-server-end-point` channel binding for PLUS | 600000 iterations | `SCRAM_ITERATIONS` in `src/smtp/scram/mod.rs`; `[auth] scram_iterations` in `src/config/auth/mod.rs` | Raise `[auth] scram_iterations`. It cannot go below 600000 (`src/smtp/scram/iterations.rs`). A verifier with fewer iterations is raised on the next successful PLAIN or LOGIN login (`src/smtp/directory/scram_upgrade.rs`). PLUS is offered only inside TLS |
 | API keys and the `sha256:` form of the static API token | SHA-256 digest, stored as `sha256:<hex>` | No parameters; unsalted digest | `src/api/api_keys/mod.rs` | Not a setting. Rotate with `epistle api-key rotate LABEL`, or generate a new static token and run `epistle token-hash` |
 | Second factor (TOTP) | HMAC-SHA1 inside the RFC 6238 TOTP construction | 30-second step, 6 digits, one step of clock skew accepted on each side | `src/totp/mod.rs` | Not a setting. HMAC-SHA1 stays because authenticator apps implement RFC 6238 with it by default, and a different hash would fail for them. Reset a secret with DELETE then POST `/api/v1/accounts/{name}/totp` |
