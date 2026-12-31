@@ -21,3 +21,19 @@ fn rejects_unknown_keys() {
 	);
 	assert!(result.is_err());
 }
+
+#[test]
+fn debug_masks_the_credentials_of_the_directory_url() {
+	let password = "x".repeat(12);
+	let token = "y".repeat(12);
+	let acme: Acme = toml::from_str(&format!(
+		"directory_url = \"https://user:{password}@ca.example.org/dir?token={token}\"\ndomains = [\"mail.example.org\"]\n"
+	))
+	.expect("parse");
+	let shown = format!("{acme:?}");
+	assert!(!shown.contains(&password), "the password is shown");
+	assert!(!shown.contains(&token), "the token is shown");
+	for part in ["https", "ca.example.org", "/dir"] {
+		assert!(shown.contains(part), "{part} is missing");
+	}
+}

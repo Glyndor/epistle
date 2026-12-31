@@ -91,12 +91,14 @@ impl Policy {
 	pub fn for_directory(directory_url: &str) -> Result<Self, AcmeError> {
 		let base = Url::parse(directory_url).map_err(|error| {
 			AcmeError::Protocol(format!(
-				"the ACME directory URL {directory_url} is not a URL: {error}"
+				"the ACME directory URL {} is not a URL: {error}",
+				crate::config::shown_url(directory_url)
 			))
 		})?;
 		if !matches!(base.scheme(), "http" | "https") {
 			return Err(AcmeError::Protocol(format!(
-				"the ACME directory URL {directory_url} must be http or https"
+				"the ACME directory URL {} must be http or https",
+				crate::config::shown_url(directory_url)
 			)));
 		}
 		let directory = match base.host() {
@@ -105,7 +107,8 @@ impl Policy {
 			Some(Host::Domain(name)) => destination_name(name),
 			None => {
 				return Err(AcmeError::Protocol(format!(
-					"the ACME directory URL {directory_url} names no host"
+					"the ACME directory URL {} names no host",
+					crate::config::shown_url(directory_url)
 				)));
 			}
 		};
