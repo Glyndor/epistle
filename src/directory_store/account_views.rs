@@ -65,6 +65,35 @@ fn comparable(
 }
 
 impl HeldAccounts<'_> {
+	/// Every static and dynamic account, once: its name, its addresses and
+	/// the identifier [`Self::id_of`] would give it, in one walk. A static
+	/// account hides a dynamic one of the same name.
+	pub(crate) fn every_account(
+		&self,
+	) -> impl Iterator<Item = (&str, &[String], Option<super::AccountId>)> {
+		let store = self.store;
+		let fixed = store.static_accounts.iter().map(move |account| {
+			(
+				account.name.as_str(),
+				account.addresses.as_slice(),
+				store.account_id_in(&[], &account.name),
+			)
+		});
+		let dynamic = self
+			.file
+			.accounts
+			.iter()
+			.filter(move |account| !store.is_static(&account.name))
+			.map(|account| {
+				(
+					account.name.as_str(),
+					account.addresses.as_slice(),
+					account.id,
+				)
+			});
+		fixed.chain(dynamic)
+	}
+
 	/// The dynamic account `name`, as `accounts.toml` has it now.
 	pub(crate) fn row(&self, name: &str) -> Option<&DynamicAccount> {
 		self.file

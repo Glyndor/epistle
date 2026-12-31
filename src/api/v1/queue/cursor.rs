@@ -47,22 +47,50 @@ fn key() -> Option<&'static LessSafeKey> {
 
 /// Seal the position the walk stopped at, so the client carries it without
 /// learning the id of an entry it cannot see.
-///
-/// The marker is the nonce, the sealed position and the tag of the seal.
 pub fn seal(position: Uuid) -> Option<String> {
+	seal_bytes(PREFIX, CONTEXT, position.as_bytes())
+}
+
+/// Seal `plain` under the key of the process, bound to `context`.
+///
+/// The marker is `prefix`, then the nonce, the sealed bytes and the tag of
+/// the seal.
+pub fn seal_bytes(prefix: &str, context: &[u8], plain: &[u8]) -> Option<String> {
 	let key = key()?;
 	let mut nonce = [0u8; NONCE_LEN];
 	SystemRandom::new().fill(&mut nonce).ok()?;
-	let mut sealed = position.as_bytes().to_vec();
+	let mut sealed = plain.to_vec();
 	key.seal_in_place_append_tag(
 		Nonce::assume_unique_for_key(nonce),
-		Aad::from(CONTEXT),
+		Aad::from(context),
 		&mut sealed,
 	)
 	.ok()?;
 	let mut marker = nonce.to_vec();
 	marker.append(&mut sealed);
-	Some(format!("{PREFIX}{}", base().encode(marker)))
+	Some(format!("{prefix}{}", base().encode(marker)))
+}
+
+/// The bytes a marker sealed with `prefix` and `context` carries; `None` for
+/// anything this process did not seal that way.
+pub fn open_bytes(prefix: &str, context: &[u8], marker: &str) -> Option<Vec<u8>> {
+	let encoded = marker.strip_prefix(prefix)?;
+	let mut bytes = base().decode(encoded).ok()?;
+	if bytes.len() <= NONCE_LEN {
+		return None;
+	}
+	let mut nonce = [0u8; NONCE_LEN];
+	nonce.copy_from_slice(&bytes[..NONCE_LEN]);
+	let key = key()?;
+	let plain = key
+		.open_within(
+			Nonce::assume_unique_for_key(nonce),
+			Aad::from(context),
+			&mut bytes,
+			NONCE_LEN..,
+		)
+		.ok()?;
+	Some(plain.to_vec())
 }
 
 /// The position a cursor names: the id of an entry, or the sealed position
@@ -75,23 +103,7 @@ pub fn anchor(cursor: &str) -> Option<Uuid> {
 	if let Ok(id) = Uuid::parse_str(cursor) {
 		return Some(id);
 	}
-	let encoded = cursor.strip_prefix(PREFIX)?;
-	let mut bytes = base().decode(encoded).ok()?;
-	if bytes.len() <= NONCE_LEN {
-		return None;
-	}
-	let mut nonce = [0u8; NONCE_LEN];
-	nonce.copy_from_slice(&bytes[..NONCE_LEN]);
-	let key = key()?;
-	let plain = key
-		.open_within(
-			Nonce::assume_unique_for_key(nonce),
-			Aad::from(CONTEXT),
-			&mut bytes,
-			NONCE_LEN..,
-		)
-		.ok()?;
-	Uuid::from_slice(plain).ok()
+	Uuid::from_slice(&open_bytes(PREFIX, CONTEXT, cursor)?).ok()
 }
 
 #[cfg(test)]

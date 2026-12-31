@@ -732,7 +732,7 @@ queued a message; look in `/api/v1/deliveries` or the queue, or send an
 ## What happened to a message
 
 `GET /api/v1/deliveries` (scope `read`) is the per-recipient delivery log,
-newest day first. It is kept for `[storage] delivery_log_days` (30 by
+newest record first. It is kept for `[storage] delivery_log_days` (30 by
 default); with `0` it answers `404`.
 
 ```sh
@@ -744,7 +744,8 @@ curl -s -H "Authorization: Bearer $KEY" \
 {"entries": [{"time": 1792346437, "spool_id": "01a15026-ff4b-7411-a7e9-9292a7662720",
   "account": "billing", "from": "billing@example.org", "recipient": "customer@example.net",
   "outcome": "failed", "remote": "mx.example.net", "reply": "550 5.1.1 no such user",
-  "attempt": 3, "extra": {"order": "A-1042"}}]}
+  "attempt": 3, "extra": {"order": "A-1042"}}],
+  "next_cursor": "d1.3q2-7wAAAA"}
 ```
 
 | Filter | Meaning |
@@ -752,15 +753,29 @@ curl -s -H "Authorization: Bearer $KEY" \
 | `recipient` | Exact address |
 | `account` | The sending account. Ignored for a key bound to one account, which sees only its own records |
 | `since` | `30s`, `15m`, `24h`, `7d` or an RFC 3339 time |
+| `until` | The upper end, in the same forms; a duration counts back from now. Refused when it is before `since` |
 | `outcome` | `delivered`, `deferred`, `failed`, `suppressed`, `canceled` |
-| `limit` | 1 to 100, default 50. There is no cursor: narrow with the filters |
+| `limit` | 1 to 100, default 50 |
+| `cursor` | The `next_cursor` of the page before, with the same filters |
+
+`next_cursor` is there while older records may remain and absent on the last
+page. It is opaque. Records appended after a page was read are not in the pages
+that follow it; ask again without `cursor` to see them. When the days a cursor
+points into have been swept, the answer is an empty last page. A cursor is not
+accepted after the server restarts (`400`): start again without it.
+
+One request reads at most 50000 records and 16 MiB of the log, so a page can
+hold fewer than `limit` records, or none, and still carry `next_cursor`; follow
+it to go further back.
 
 `delivered` is a remote server accepting the message; `deferred` a temporary
 failure being retried (a record is written again only when the reason
 changes); `failed` a permanent refusal or expiry in the queue; `suppressed`
 the recipient was on a suppression list; `canceled` an operator removed the
 entry through the API or `epistle queue remove`. A key confined to some
-domains sees no records, because they carry an account and not a domain.
+domains sees the records of the accounts that live entirely inside them,
+and only those whose sender lies in them too; a record with no account is
+never shown to it.
 
 `GET /api/v1/queue` lists what is still waiting (`limit` 1 to 100, `cursor`
 from `next_cursor`), `DELETE /api/v1/queue/{id}` removes an entry and records

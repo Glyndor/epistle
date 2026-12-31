@@ -152,8 +152,8 @@ const NUMBERS: &[(&str, &[&str], &str)] = &[
 	("src/api/v1/queue.rs", &["MAX_LIMIT"], "(`limit` 1 to {}"),
 	(
 		"src/api/v1/deliveries/mod.rs",
-		&["DEFAULT_LIMIT"],
-		"default {}. There is no cursor",
+		&["MAX_LIMIT", "DEFAULT_LIMIT"],
+		"`limit` | 1 to {}, default {}",
 	),
 	(
 		"src/storage/delivery_log/mod.rs",

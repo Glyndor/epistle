@@ -1,6 +1,6 @@
 //! `GET /api/v1/queue` and `DELETE /api/v1/queue/{id}`.
 
-mod cursor;
+pub(super) mod cursor;
 
 use axum::extract::{Path, Query, State};
 use axum::{Extension, Json};

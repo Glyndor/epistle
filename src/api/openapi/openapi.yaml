@@ -3031,11 +3031,13 @@ paths:
       tags: [Queue]
       summary: The per-recipient delivery log
       description: |-
-        Newest day first. There is no cursor: narrow with `since`, `outcome`
-        or `recipient`. A key bound to one account reads it with `mail:read`
-        and sees only its own records; every other key needs `manage:read`.
-        A key confined to some domains sees none, because records
-        carry an account, not a domain. Records are kept for
+        Newest record first. `next_cursor` gives the older ones. One request
+        reads at most 50000 records and 16 MiB of the log, so a page can come
+        back short, or empty, with a `next_cursor`. A key bound to one account
+        reads it with `mail:read` and sees only its own records; every other key needs `manage:read`.
+        A key confined to some domains sees only the records of accounts that
+        live entirely inside them, and only those whose sender lies in them too;
+        a record with no account is never shown to it. Records are kept for
         `[storage] delivery_log_days` (30 by default); with `0` the log is
         off and this answers `404`.
       x-epistle-scope: [mail:read, manage:read]
@@ -3060,6 +3062,14 @@ paths:
             timestamp. Records at or after it are returned.
           schema:
             type: string
+        - name: until
+          in: query
+          required: false
+          description: |-
+            The same forms as `since`; a duration counts back from now. Records
+            at or before it are returned. An `until` before `since` is refused.
+          schema:
+            type: string
         - name: outcome
           in: query
           required: false
@@ -3072,6 +3082,12 @@ paths:
           schema:
             type: integer
             default: 50
+        - name: cursor
+          in: query
+          required: false
+          description: The `next_cursor` of the page before, carried back as it is, with the same filters. It stops being accepted when the server restarts.
+          schema:
+            type: string
       responses:
         "200":
           description: The records.
@@ -3085,6 +3101,9 @@ paths:
                     type: array
                     items:
                       $ref: "#/components/schemas/DeliveryEntry"
+                  next_cursor:
+                    type: string
+                    description: "Present when older records may remain; absent on the last page. It is opaque: carry it back as the `cursor` of the next page."
         "400":
           $ref: "#/components/responses/InvalidInput"
         "401":
@@ -3095,6 +3114,12 @@ paths:
           $ref: "#/components/responses/AuthRateLimited"
         "500":
           $ref: "#/components/responses/Internal"
+        "503":
+          description: "`unavailable`: the account store is busy; try again."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
   /api/v1/send/{id}:
     delete:
       operationId: cancelSend
