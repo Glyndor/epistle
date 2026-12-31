@@ -36,6 +36,7 @@ mod subid_area;
 mod test_support;
 mod tls_area;
 mod tls_tlsa;
+mod updates_area;
 mod warmup_area;
 
 pub(in crate::cli) use boot_area::print_summary as print_boot_summary;
@@ -109,6 +110,8 @@ pub enum CheckArea {
 	/// Accounts low on recovery codes. Only warns.
 	#[value(name = "second_factor")]
 	SecondFactor,
+	/// Whether a newer release exists, from the last update check.
+	Updates,
 }
 
 impl CheckArea {
@@ -135,6 +138,7 @@ impl CheckArea {
 		CheckArea::Deliverability,
 		CheckArea::Argon2,
 		CheckArea::SecondFactor,
+		CheckArea::Updates,
 	];
 
 	/// The name used on the command line and as the JSON key.
@@ -161,6 +165,7 @@ impl CheckArea {
 			CheckArea::Deliverability => "deliverability",
 			CheckArea::Argon2 => "argon2",
 			CheckArea::SecondFactor => "second_factor",
+			CheckArea::Updates => "updates",
 		}
 	}
 }
@@ -536,6 +541,7 @@ async fn check_area(area: CheckArea, ctx: &Ctx) -> AreaReport {
 		CheckArea::Deliverability => deliverability_area::check(ctx).await,
 		CheckArea::Argon2 => argon2_area::check(ctx).await,
 		CheckArea::SecondFactor => second_factor_area::check(ctx).await,
+		CheckArea::Updates => updates_area::check(ctx).await,
 	}
 }
 

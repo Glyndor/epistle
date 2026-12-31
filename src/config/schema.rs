@@ -399,6 +399,9 @@ pub struct Config {
 	/// Outbound event webhooks. Present enables notifications, unless it
 	/// says `enabled = false`; read it through [`Config::active_webhook`].
 	pub webhook: Option<Webhook>,
+	/// The daily look for a newer release. Absent checks once a day.
+	#[serde(default)]
+	pub updates: super::Updates,
 	/// Per-instance message-size cap in bytes. `None` keeps the
 	/// historical default of 25 MiB (the same value the SMTP
 	/// `SIZE` extension, the JMAP `maxSizeRequest` / upload cap and

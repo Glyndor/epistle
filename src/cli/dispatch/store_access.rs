@@ -94,6 +94,7 @@ pub(super) fn guard(command: &Command) -> Result<Option<FileLock>, String> {
 		| Command::Srs { .. }
 		| Command::Rotate { .. }
 		| Command::Webhook { .. }
+		| Command::Updates { .. }
 		| Command::Alert { .. }
 		| Command::Relay { .. }
 		| Command::Service { .. }

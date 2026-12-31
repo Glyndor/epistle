@@ -5,8 +5,8 @@
 //! prints text, or prints two documents, fails here.
 //!
 //! The leaves are found by walking `--help`, and each must be in `CASES`,
-//! in `SKIPPED` with its reason, or in `EXEMPT`, so a new command cannot be
-//! added without choosing.
+//! in `SKIPPED` (`sweep_skipped.rs`) with its reason, or in `EXEMPT`, so a new
+//! command cannot be added without choosing.
 
 use std::collections::BTreeSet;
 

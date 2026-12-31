@@ -51,6 +51,21 @@ macro_rules! operations_commands {
 				#[command(subcommand)]
 				action: crate::cli::webhook::admin::WebhookCli,
 			},
+			/// Check for a newer release, or switch the daily check on or off.
+			Updates {
+				/// Configuration file; accepted before or after the action.
+				#[arg(long, value_name = "FILE", global = true, default_value = DEFAULT_CONFIG)]
+				config: PathBuf,
+				/// Print the validated diff without writing or restarting.
+				#[arg(long, global = true)]
+				dry_run: bool,
+				/// Print the result as one JSON object on stdout.
+				#[arg(long, global = true)]
+				json: bool,
+				/// Update check action.
+				#[command(subcommand)]
+				action: crate::cli::updates::UpdatesCli,
+			},
 			/// Manage metric alert rules.
 			Alert {
 				/// Configuration file; accepted before or after the alert action.

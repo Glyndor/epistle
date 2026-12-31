@@ -174,7 +174,8 @@ fn status_covers_every_area_in_a_stable_order() {
 			"evidence",
 			"deliverability",
 			"argon2",
-			"second_factor"
+			"second_factor",
+			"updates"
 		]
 	);
 }

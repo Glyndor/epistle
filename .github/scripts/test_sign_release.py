@@ -13,7 +13,7 @@ TAG = "v1.2.3"
 NAMES = ["SHA256SUMS", f"epistle-{TAG}-x86_64-linux", f"epistle-{TAG}.cdx.json",
          "epistle_1.2.3_amd64.deb", "epistle_1.2.3_arm64.deb",
          "epistle-1.2.3-1.glyndor.any.x86_64.rpm", "epistle-1.2.3-1.glyndor.any.aarch64.rpm",
-         "epistle-1.2.3-1-x86_64.pkg.tar.zst"]
+         "epistle-1.2.3-1-x86_64.pkg.tar.zst", "releases.json"]
 
 
 def run(*args, env=None):

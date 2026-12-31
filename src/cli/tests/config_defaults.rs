@@ -54,6 +54,7 @@ fn config_path(command: &Command) -> Option<&Path> {
 		| Command::Srs { config, .. }
 		| Command::Rotate { config, .. }
 		| Command::Webhook { config, .. }
+		| Command::Updates { config, .. }
 		| Command::Alert { config, .. }
 		| Command::Antispam { config, .. }
 		| Command::Attachments { config, .. }

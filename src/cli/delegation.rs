@@ -51,6 +51,8 @@ impl Command {
 			// service account can open.
 			| Command::Panel { .. }
 			| Command::Webhook { .. }
+			// Writes the state of the check under the data directory.
+			| Command::Updates { .. }
 			| Command::Alert { .. }
 			| Command::Antispam { .. }
 			| Command::Attachments { .. }

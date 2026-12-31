@@ -777,6 +777,24 @@ list in the configuration file and keeps working (`senders.deny` does not
 refuse accounts of this server that sign in, which `deny_from` does); see
 [the configuration reference](configuration.md#rules-of-an-account-or-an-alias).
 
+## Update check
+
+The check is on by default;
+[`[updates] check = false`](configuration.md#updates) turns it off. Once a day
+the server makes two `GET` requests over HTTPS to the latest release of the
+project on GitHub (or to the mirror in `[updates] url`): one for its signed
+release list and one for the signature.
+They carry no identifier, no configuration, no counts and no version, and their
+`User-Agent` is `epistle`. The host that answers sees what any connection shows:
+the server's address.
+
+The list is accepted only when its Ed25519 signature verifies under the release
+key the binary carries, it is no larger than 256 KiB, every version in it parses
+and it is not older than one already accepted. Anything else is logged and the
+previous answer stays. A redirect is followed only to `https` on a public
+address, no proxy is used, and a check gives up after 10 seconds. Nothing is
+downloaded or installed.
+
 ## Data at rest
 
 epistle does not encrypt the data volume itself, and its own message

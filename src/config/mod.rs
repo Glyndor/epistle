@@ -62,6 +62,7 @@ mod tenant;
 mod tls;
 mod transport;
 mod undo_send;
+mod updates;
 mod validate;
 mod validate_limits;
 mod webhook;
@@ -126,6 +127,7 @@ pub use tenant::Tenant;
 pub use tls::Tls;
 pub use transport::{Transport, TransportKind, select as select_transport};
 pub use undo_send::{DEFAULT_MAX_SECS, HARD_MAX_SECS, UndoScope, UndoSend};
+pub use updates::Updates;
 pub use webhook::Webhook;
 pub use wkd::Wkd;
 

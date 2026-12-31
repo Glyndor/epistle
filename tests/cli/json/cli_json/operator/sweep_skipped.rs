@@ -116,6 +116,18 @@ pub(crate) const SKIPPED: &[(&str, &str)] = &[
 	),
 	("init", "tests/cli/json/cli_json/operator/init.rs"),
 	(
+		"updates check",
+		"asks the public release index; src/cli/updates/tests",
+	),
+	(
+		"updates enable",
+		"edits [updates] as the other section commands do; src/cli/updates/tests",
+	),
+	(
+		"updates disable",
+		"edits [updates] as the other section commands do; src/cli/updates/tests",
+	),
+	(
 		"restore",
 		"reads an archive on stdin; src/cli/dispatch/restore/tests/base.rs",
 	),
