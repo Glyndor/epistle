@@ -1,4 +1,6 @@
 use super::*;
+use crate::util::percent;
+use url::Url;
 
 // RFC 6238 Appendix B uses the ASCII secret "12345678901234567890".
 const SECRET: &[u8] = b"12345678901234567890";
@@ -49,4 +51,50 @@ fn base32_decode_roundtrips_known_secret() {
 	);
 	// Invalid characters fail.
 	assert!(decode_base32_secret("0189!").is_none());
+}
+
+#[test]
+fn a_typed_code_is_placed_on_its_step() {
+	let secret = encode_base32(SECRET);
+	let now = 1_000_000u64;
+	let step = now / STEP_SECONDS;
+	let code = format!("{:06}", totp(SECRET, now));
+	assert_eq!(accepted_step(&secret, &code, now), Some(step));
+	assert_eq!(
+		accepted_step(&secret, &code, now + STEP_SECONDS),
+		Some(step)
+	);
+	assert_eq!(accepted_step(&secret, &code[1..], now), None);
+	assert_eq!(accepted_step(&secret, "12345a", now), None);
+}
+
+#[test]
+fn provisioning_uri_parses_back_to_the_same_issuer_account_and_secret() {
+	let issuer = "Acme #1 & Co: X";
+	let account = "ana.s-1";
+	let secret = "JBSWY3DPEHPK3PXP";
+	let uri = provisioning_uri(issuer, account, secret);
+	let parsed = Url::parse(&uri).expect("the provisioning URI parses");
+	assert_eq!(parsed.scheme(), "otpauth");
+	assert_eq!(parsed.host_str(), Some("totp"));
+	assert_eq!(parsed.fragment(), None);
+	let label = String::from_utf8(percent::decode(&parsed.path()[1..])).expect("utf-8");
+	assert_eq!(label, format!("{issuer}:{account}"));
+	let params: Vec<(String, String)> = parsed
+		.query_pairs()
+		.map(|(key, value)| (key.into_owned(), value.into_owned()))
+		.collect();
+	assert_eq!(
+		params,
+		vec![
+			("secret".to_owned(), secret.to_owned()),
+			("issuer".to_owned(), issuer.to_owned()),
+		]
+	);
+}
+
+#[test]
+fn a_time_at_the_end_of_the_range_is_judged_without_overflow() {
+	let step = matching_step(&[1u8; 20], 0, u64::MAX);
+	assert!(step.is_none_or(|step| step >= u64::MAX / 30 - 1));
 }

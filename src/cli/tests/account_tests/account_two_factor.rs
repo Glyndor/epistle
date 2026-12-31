@@ -161,3 +161,26 @@ fn account_run_two_factor_show_unknown_account_fails() {
 	.expect("parses");
 	assert_eq!(cli.run(), ExitCode::from(2));
 }
+
+#[test]
+fn a_secret_is_not_cleared_on_an_account_re_created_during_the_confirmation() {
+	use crate::cli::account::two_factor_disable_with;
+	let dir = tempfile::tempdir().expect("tempdir");
+	let store = open_store(dir.path());
+	seed_bob(&store);
+	store
+		.set_totp("bob", Some("JBSWY3DPEHPK3PXP".to_string()))
+		.expect("enrol");
+	let mut out = Vec::new();
+	let code = two_factor_disable_with(&store, "bob", &mut out, false, |_question| {
+		// The account is replaced by a new one with its own secret.
+		store.remove("bob").expect("remove");
+		seed_bob(&store);
+		store
+			.set_totp("bob", Some("KRSXG5CTMVRXEZLU".to_string()))
+			.expect("enrol again");
+		Ok(())
+	});
+	assert_eq!(code, ExitCode::from(crate::cli::exit::REFUSED));
+	assert!(store.dynamic_account("bob").unwrap().totp_secret.is_some());
+}

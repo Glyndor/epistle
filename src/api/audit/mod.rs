@@ -71,6 +71,8 @@ pub enum AuditEvent {
 	TotpEnrolled,
 	/// A dynamic account's TOTP secret was cleared (2FA disabled).
 	TotpDisabled,
+	/// The recovery codes of a second factor were replaced.
+	TotpRecoveryReplaced,
 	/// A masked email address was minted for an account.
 	MaskedCreated,
 	/// A masked email address was disabled or re-enabled.
@@ -115,6 +117,7 @@ impl AuditEvent {
 			AuditEvent::PasswordReset => "account.password_reset",
 			AuditEvent::TotpEnrolled => "account.totp_enrolled",
 			AuditEvent::TotpDisabled => "account.totp_disabled",
+			AuditEvent::TotpRecoveryReplaced => "account.totp_recovery_codes_replaced",
 			AuditEvent::MaskedCreated => "masked.created",
 			AuditEvent::MaskedUpdated => "masked.updated",
 			AuditEvent::MaskedRemoved => "masked.removed",
@@ -258,13 +261,28 @@ pub fn log_auth_attempt(
 	);
 }
 
-/// Emit `auth.busy`: an attempt the LDAP directory could not decide.
-/// `reached` says whether the bind went out to the directory. The fields
-/// are the same for every login.
-pub fn log_auth_busy(login: &str, client_ip: Option<IpAddr>, protocol: Protocol, reached: bool) {
+/// What left an attempt undecided.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Busy {
+	/// The LDAP directory. `reached` says whether the bind went out to it.
+	Ldap {
+		/// Whether the bind went out to the directory.
+		reached: bool,
+	},
+	/// The second factor store, held by another writer.
+	SecondFactor,
+}
+
+/// Emit `auth.busy`: an attempt left undecided. The fields are the same for
+/// every login.
+pub fn log_auth_busy(login: &str, client_ip: Option<IpAddr>, protocol: Protocol, busy: Busy) {
 	let client_ip = client_ip
 		.map(|ip| ip.to_string())
 		.unwrap_or_else(|| "unknown".to_string());
+	let (reason, reached) = match busy {
+		Busy::Ldap { reached } => ("ldap", reached),
+		Busy::SecondFactor => ("second_factor", false),
+	};
 	tracing::info!(
 		target: "epistle::auth",
 		event = AuditEvent::AuthBusy.as_str(),
@@ -272,7 +290,8 @@ pub fn log_auth_busy(login: &str, client_ip: Option<IpAddr>, protocol: Protocol,
 		client_ip = %client_ip,
 		protocol = protocol.as_str(),
 		reached = reached,
-		"authentication attempt left undecided by the directory"
+		reason = reason,
+		"authentication attempt left undecided"
 	);
 }
 

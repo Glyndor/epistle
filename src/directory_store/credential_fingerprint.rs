@@ -2,8 +2,18 @@
 //! a sign-in (an OAuth refresh token) can tell that the password or the second
 //! factor changed since it was issued.
 
-use super::AccountStore;
 use super::credential_reset::hash_digest;
+use super::{AccountStore, DynamicAccount};
+
+impl DynamicAccount {
+	/// The digest of the credentials this row holds, the one
+	/// [`AccountStore::credential_fingerprint`] reports for it. A writer that
+	/// compares it under the store's lock changes only the credentials it
+	/// looked at.
+	pub(crate) fn credential_marker(&self) -> String {
+		super::password_rehash::fingerprint(self)
+	}
+}
 
 impl AccountStore {
 	/// A digest of the password hash of `name` and, for a dynamic account, of

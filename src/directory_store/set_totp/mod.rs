@@ -14,6 +14,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 
 use crate::storage::{KeyOwner, MessageCrypto};
+use crate::util::secret::Secret;
 
 /// Prefix of a sealed secret. The version lets the format change later
 /// without guessing at what an old value holds.
@@ -29,7 +30,7 @@ const UNREADABLE_SECRET: &str = "!unreadable";
 /// server key. A value only a retired server key opens is resealed under
 /// the current one, so a key rotation does not depend on the retired key
 /// forever.
-fn seal(crypto: &MessageCrypto, secret: &str) -> Result<String, super::StoreError> {
+pub(super) fn seal(crypto: &MessageCrypto, secret: &str) -> Result<String, super::StoreError> {
 	if secret.starts_with(SEALED_PREFIX) {
 		if let Some(plain) = under_retired_key(crypto, secret) {
 			let envelope = crypto.seal_for(&KeyOwner::Server, &plain)?;
@@ -47,10 +48,10 @@ fn seal(crypto: &MessageCrypto, secret: &str) -> Result<String, super::StoreErro
 
 /// The opened secret of a sealed value that a key other than the current
 /// server key opens, or `None`.
-fn under_retired_key(crypto: &MessageCrypto, stored: &str) -> Option<zeroize::Zeroizing<Vec<u8>>> {
+fn under_retired_key(crypto: &MessageCrypto, stored: &str) -> Option<Secret<Vec<u8>>> {
 	let envelope = BASE64.decode(stored.strip_prefix(SEALED_PREFIX)?).ok()?;
 	match crypto.open_owned(&envelope) {
-		Ok((plain, owner)) if owner != KeyOwner::Server => Some(zeroize::Zeroizing::new(plain)),
+		Ok((plain, owner)) if owner != KeyOwner::Server => Some(Secret::new(plain)),
 		_ => None,
 	}
 }
@@ -58,18 +59,7 @@ fn under_retired_key(crypto: &MessageCrypto, stored: &str) -> Option<zeroize::Ze
 /// The base32 secret for a stored value, or [`UNREADABLE_SECRET`] when a
 /// sealed value cannot be opened.
 pub(super) fn open(crypto: &MessageCrypto, stored: &str) -> String {
-	let Some(encoded) = stored.strip_prefix(SEALED_PREFIX) else {
-		return stored.to_string();
-	};
-	let opened = BASE64
-		.decode(encoded)
-		.ok()
-		// A sealed value must carry the envelope; without it `decode` would
-		// hand back the bytes unchanged as if they were cleartext.
-		.filter(|envelope| crate::storage::is_envelope(envelope))
-		.and_then(|envelope| crypto.decode(&envelope).ok())
-		.and_then(|plain| String::from_utf8(plain).ok());
-	opened.unwrap_or_else(|| {
+	try_open(crypto, stored).unwrap_or_else(|| {
 		tracing::warn!(
 			target: "epistle::auth",
 			event = "totp.secret.unreadable",
@@ -77,6 +67,22 @@ pub(super) fn open(crypto: &MessageCrypto, stored: &str) -> String {
 		);
 		UNREADABLE_SECRET.to_string()
 	})
+}
+
+/// The base32 secret for a stored value, or `None` when a sealed value cannot
+/// be opened.
+pub(super) fn try_open(crypto: &MessageCrypto, stored: &str) -> Option<String> {
+	let Some(encoded) = stored.strip_prefix(SEALED_PREFIX) else {
+		return Some(stored.to_string());
+	};
+	BASE64
+		.decode(encoded)
+		.ok()
+		// A sealed value must carry the envelope; without it `decode` would
+		// hand back the bytes unchanged as if they were cleartext.
+		.filter(|envelope| crate::storage::is_envelope(envelope))
+		.and_then(|envelope| crypto.decode(&envelope).ok())
+		.and_then(|plain| String::from_utf8(plain).ok())
 }
 
 impl super::AccountStore {
@@ -97,10 +103,40 @@ impl super::AccountStore {
 		secret: Option<String>,
 		authorize: impl FnOnce(&super::DynamicAccount) -> bool,
 	) -> Result<(), super::StoreError> {
+		match self.replace_totp(name, secret, authorize, |_| Ok(()))? {
+			Some(unsynced) => Err(super::StoreError::Io(unsynced)),
+			None => Ok(()),
+		}
+	}
+
+	/// [`Self::set_totp_if`] with the second-factor records of the change.
+	///
+	/// Lock order: the accounts lock is taken first, then the ledger lock, in
+	/// every path. `records` runs under the accounts lock, after `authorize`
+	/// has passed, and writes the records of the change, answering what it
+	/// replaced in `undo`. When the accounts write fails, those writes are put
+	/// back, so a refused or failed change leaves the records as they were.
+	/// Records of a replaced secret are dropped only when no other account
+	/// still uses that secret.
+	///
+	/// An `accounts.toml` that is in place but could not be made durable is a
+	/// change made: its records stay, and the error is answered beside success.
+	pub(crate) fn replace_totp(
+		&self,
+		name: &str,
+		secret: Option<String>,
+		authorize: impl FnOnce(&super::DynamicAccount) -> bool,
+		records: impl FnOnce(&mut Vec<super::second_factor::Undo>) -> std::io::Result<()>,
+	) -> Result<Option<std::io::Error>, super::StoreError> {
+		let secret = secret.map(Secret::new);
 		let stored = secret
-			.map(|secret| seal(&self.crypto, &secret))
+			.as_ref()
+			.map(|secret| seal(&self.crypto, secret))
 			.transpose()?;
-		self.mutate_store(|state| {
+		let mut previous = None;
+		let mut undo = Vec::new();
+		let mut replaced: Option<String> = None;
+		let written = self.mutate_store_bounded(|state| {
 			let target = state
 				.accounts
 				.iter_mut()
@@ -109,13 +145,107 @@ impl super::AccountStore {
 			if !authorize(target) {
 				return Err(super::StoreError::NotFound(name.to_string()));
 			}
-			target.totp_secret = stored;
+			previous = std::mem::replace(&mut target.totp_secret, stored);
 			super::credential_reset::second_factor_replaced(target);
+			records(&mut undo).map_err(super::StoreError::Io)?;
+			// The same secret set again keeps the step it was last accepted at.
+			let Some(previous) = previous.as_deref() else {
+				return Ok(());
+			};
+			let old = try_open(&self.crypto, previous);
+			if secret
+				.as_ref()
+				.is_some_and(|secret| old.as_deref() == Some(secret.as_str()))
+			{
+				return Ok(());
+			}
+			let Some(old) = old else {
+				tracing::warn!(
+					target: "epistle::auth",
+					event = "totp.records.not_removed",
+					"a replaced second factor cannot be opened, so its records stay"
+				);
+				return Ok(());
+			};
+			replaced = Some(old);
 			Ok(())
-		})?;
-		Ok(())
+		});
+		let unsynced = match written {
+			Ok(()) => None,
+			Err(super::StoreError::Io(error)) if crate::storage::renamed(&error) => Some(error),
+			Err(error) => {
+				for change in undo.into_iter().rev() {
+					if let Err(restore) = change.restore() {
+						tracing::warn!(
+							target: "epistle::auth",
+							event = "totp.records.not_restored",
+							error = %restore,
+							"the second-factor records of a refused change could not be put back"
+						);
+					}
+				}
+				return Err(error);
+			}
+		};
+		if let Some(old) = replaced
+			&& let Err(error) = self.forget_replaced(&old)
+		{
+			tracing::warn!(
+				target: "epistle::auth",
+				event = "totp.records.not_removed",
+				error = %error,
+				"the records of a replaced second factor could not be removed"
+			);
+		}
+		Ok(unsynced)
 	}
 
+	/// Drop the records of the secret `old`, which an account held before,
+	/// unless an account in `accounts.toml` keeps it, the one that changed
+	/// included: it may hold `old` again by now. This runs once
+	/// `accounts.toml` holds the new secret: a crash before that leaves the
+	/// records in place, never the old secret without them.
+	pub(in crate::directory_store) fn forget_replaced(
+		&self,
+		old: &str,
+	) -> Result<(), super::StoreError> {
+		let _accounts =
+			super::second_factor::lock_bounded(&self.path).map_err(super::StoreError::Io)?;
+		let text = super::reload_api::read_state(&self.path)?;
+		let parsed: super::DynamicFile = toml::from_str(&text).map_err(|error| {
+			super::StoreError::Invalid(crate::storage::unparsable::unparsable(
+				"accounts.toml",
+				crate::storage::unparsable::toml_place(&text, &error),
+			))
+		})?;
+		let accounts = super::normalize::file(parsed).accounts;
+		if kept_by_any(self, &accounts, old) {
+			return Ok(());
+		}
+		self.factor_ledger().forget_undoable(old)?;
+		Ok(())
+	}
+}
+
+/// Whether any account in `accounts` keeps `secret` as its second factor,
+/// the account that changed it included. Two accounts may share a secret, and
+/// the records of a secret belong to both.
+pub(crate) fn kept_by_any(
+	store: &super::AccountStore,
+	accounts: &[super::DynamicAccount],
+	secret: &str,
+) -> bool {
+	accounts.iter().any(|account| {
+		account
+			.totp_secret
+			.as_deref()
+			.and_then(|stored| try_open(&store.crypto, stored))
+			.as_deref()
+			== Some(secret)
+	})
+}
+
+impl super::AccountStore {
 	/// Rewrite `accounts.toml` so every TOTP secret that only a retired
 	/// server key opens is sealed under the current one. Returns how many
 	/// there were; nothing is written when there are none.

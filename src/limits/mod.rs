@@ -25,6 +25,14 @@ pub use gate::Gate;
 pub(crate) use reach::{Reach, key};
 pub use tenant_accounts::TenantAccountCaps;
 
+/// Seconds since the Unix epoch, the clock a second factor is judged by.
+pub(crate) fn epoch_now() -> u64 {
+	std::time::SystemTime::now()
+		.duration_since(std::time::UNIX_EPOCH)
+		.map(|d| d.as_secs())
+		.unwrap_or(0)
+}
+
 use crate::config::{Caps, Config, Limit, SessionsWhenFull};
 
 /// A thing an account, a domain or a message may not have too many of.

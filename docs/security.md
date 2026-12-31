@@ -118,6 +118,28 @@ control, its test and the residual risks, see the [threat model](threat-model.md
 - **TOTP** two-factor (RFC 6238) is checked in the IMAP/SMTP auth paths. The
   secret is encrypted at rest only when at-rest encryption is on (see "Data at
   rest").
+- **A code serves once.** The server keeps the time step of the last code it
+  accepted for a factor, on disk and shared between processes, and refuses a
+  code of that step or an earlier one on every path that checks TOTP. Of two
+  sign-ins with one code at once, one is admitted. A mail client that saved the
+  password followed by a code is refused when it reconnects: give it an app
+  password. WebDAV clients send the credential with every request, so each
+  request needs a new code.
+- **Recovery codes.** Ten single-use codes of 80 bits
+  (`abcd-efgh-ijkl-mnop`), shown once by `epistle account 2fa enroll` and
+  `epistle account 2fa recovery regenerate` and kept as argon2id hashes, are
+  typed where the TOTP code goes. They sign in over the mail protocols' PLAIN
+  and LOGIN, which require TLS, over the API and on the authorization page, not
+  over WebDAV. A wrong or used code is refused as a wrong password is and counts
+  for the same bans; checking a candidate that has the shape of a code costs one
+  password hash more, for every login alike. Each use is logged
+  (`auth.recovery_code_used`), `epistle status` warns at two or fewer left, or
+  when the records cannot be read, and removing or replacing the secret removes
+  the codes. The exception is a sealed secret that cannot be opened (the storage
+  key is unavailable): the factor is removed, its records stay, matching no
+  other secret, and `epistle account 2fa disable` says so. A sign-in over a
+  protocol closed to the account does not use a code up. Both records are in
+  `second_factor.toml` in the data directory.
 - **One set of account rules for every way in.** PLAIN, LOGIN, SCRAM, OAUTHBEARER,
   XOAUTH2, SASL EXTERNAL, app passwords, POP3, ManageSieve, WebDAV and the API
   credential check all end in the same decision (`Directory::admit_login`): a

@@ -16,6 +16,7 @@ pub(super) mod postmaster;
 pub(super) mod protocol;
 pub(super) mod protocol_refusal;
 pub(super) mod reset;
+pub(super) mod second_factor_busy;
 pub(super) mod switches;
 pub(super) mod timing;
 

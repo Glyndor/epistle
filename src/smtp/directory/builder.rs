@@ -103,12 +103,35 @@ impl Directory {
 		self
 	}
 
-	/// Attach TOTP secrets (account name → base32 secret) for two-factor auth.
-	pub fn with_totp(mut self, totp: impl IntoIterator<Item = (String, String)>) -> Self {
+	/// Attach TOTP secrets (account name → base32 secret) together with the
+	/// records that refuse a used code and hold the recovery codes.
+	pub(crate) fn with_second_factors(
+		mut self,
+		totp: impl IntoIterator<Item = (String, String)>,
+		ledger: crate::directory_store::FactorLedger,
+	) -> Self {
+		self.factors = Some(ledger);
+		self.with_secrets(totp)
+	}
+
+	/// Attach TOTP secrets with no records, so a code is never used up.
+	#[cfg(test)]
+	pub fn with_totp(self, totp: impl IntoIterator<Item = (String, String)>) -> Self {
+		self.with_secrets(totp)
+	}
+
+	fn with_secrets(mut self, totp: impl IntoIterator<Item = (String, String)>) -> Self {
 		self.totp = totp
 			.into_iter()
 			.map(|(name, secret)| (name.to_ascii_lowercase(), secret))
 			.collect();
+		self
+	}
+
+	/// Attach the records that refuse a used code and hold the recovery codes.
+	#[cfg(test)]
+	pub fn with_factor_ledger(mut self, ledger: crate::directory_store::FactorLedger) -> Self {
+		self.factors = Some(ledger);
 		self
 	}
 

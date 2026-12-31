@@ -48,7 +48,8 @@ pub enum ForwardSubcommand {
 /// Sub-action on `epistle account 2fa`.
 #[derive(Debug, Args)]
 pub struct TwoFactorArgs {
-	/// show prints enrolment status, disable clears the TOTP secret.
+	/// show prints enrolment status, enroll adds a second factor, disable
+	/// clears it, recovery manages its single-use codes.
 	#[command(subcommand)]
 	pub action: TwoFactorSubcommand,
 }
@@ -66,11 +67,42 @@ pub enum TwoFactorSubcommand {
 		#[arg(long)]
 		json: bool,
 	},
+	/// Enrol a second factor and confirm it with its first code.
+	///
+	/// Print the `otpauth://` URI for an authenticator app, ask for its first
+	/// code and only then put the factor in force, in place of any other. The
+	/// recovery codes are printed once.
+	Enroll {
+		/// The account login name.
+		#[arg(value_name = "NAME", value_parser = crate::cli::account::name::parse)]
+		name: String,
+	},
+	/// Manage the recovery codes of the second factor.
+	Recovery {
+		/// What to do with the codes.
+		#[command(subcommand)]
+		action: RecoverySubcommand,
+	},
 	/// Remove the account's TOTP secret.
 	///
 	/// Drop the TOTP secret so the account can log in with its password alone.
 	/// Destructive: a confirmation prompt opens on a terminal.
 	Disable {
+		/// The account login name.
+		#[arg(value_name = "NAME", value_parser = crate::cli::account::name::parse)]
+		name: String,
+		/// Skip the interactive confirmation. A non-interactive run
+		/// without `--yes` is refused with exit code 2.
+		#[arg(long, short = 'y')]
+		yes: bool,
+	},
+}
+
+/// What to do with the recovery codes of an account.
+#[derive(Debug, ClapSubcommand)]
+pub enum RecoverySubcommand {
+	/// Replace the codes with a new set, printed once.
+	Regenerate {
 		/// The account login name.
 		#[arg(value_name = "NAME", value_parser = crate::cli::account::name::parse)]
 		name: String,

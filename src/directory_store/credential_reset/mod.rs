@@ -165,6 +165,7 @@ impl AccountStore {
 		placeholder: &str,
 	) -> Result<Vec<String>, StoreError> {
 		let mut reset = Vec::new();
+		let mut secrets: Vec<String> = Vec::new();
 		self.mutate_store(|state| {
 			for target in targets {
 				let Some(account) = state
@@ -185,13 +186,18 @@ impl AccountStore {
 				account.password_hash = placeholder.to_string();
 				account.rehashed = None;
 				account.scram = None;
-				account.totp_secret = None;
+				if let Some(secret) = account.totp_secret.take() {
+					secrets.push(secret);
+				}
 				credentials_changed(account);
 				account.password_changed_at = Some(crate::storage::delivery_log::now_epoch());
 				reset.push(account.name.clone());
 			}
 			Ok(())
 		})?;
+		for secret in &secrets {
+			self.forget_factor(secret);
+		}
 		Ok(reset)
 	}
 

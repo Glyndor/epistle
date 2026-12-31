@@ -52,7 +52,7 @@ function name is the stable reference.
 | 2.2.3 Secure notification of auth events | Met | Auth failures are logged as counts (no credentials); delivery/security events flow to webhooks. |
 | 2.4.1 Passwords stored with an approved KDF (Argon2) | Met | argon2id PHC everywhere (`src/smtp/auth/mod.rs::hash_password`/`verify_password`); 16-byte CSPRNG salt via `ring::SystemRandom`. Config rejects any non-argon2id stored hash (`src/config/validate/mod.rs`). |
 | 2.5.x Credential recovery does not reveal the credential | Met | Verification returns a bare `false` on any error; no reset oracle in the server. |
-| 2.6 / 2.8 Look-up / OTP verifiers (TOTP) | Partial | TOTP verified with a constant-time compare and a bounded ±1 step window (`src/totp/mod.rs::verify`, `crate::util::constant_time::eq`). **No replay guard / no recovery codes.** The secret is sealed (`enc:v1:`) when `encrypt_at_rest` is on with an `encryption_key_file`, and stored as base32 otherwise (`src/directory_store/set_totp/mod.rs`). Both gaps are listed under [Known gaps](#known-gaps) (they need persistent state). |
+| 2.6 / 2.8 Look-up / OTP verifiers (TOTP) | Met | TOTP verified with a constant-time compare and a bounded ±1 step window (`src/totp/mod.rs::matching_step`, `crate::util::constant_time::eq`); a code of the last accepted step or an earlier one is refused, and ten single-use recovery codes are kept as argon2id hashes (`src/directory_store/second_factor`). The secret is sealed (`enc:v1:`) when `encrypt_at_rest` is on with an `encryption_key_file`, and stored as base32 otherwise (`src/directory_store/set_totp/mod.rs`). |
 | 2.7 Out-of-band verifier | N/A | No SMS/email OOB second factor is offered. |
 | 2.9 Cryptographic verifier (SCRAM) | Met | SCRAM-SHA-256 / -SHA-256-PLUS: password never on the wire, channel binding to the cert (`tls-server-end-point`), downgrade flag rejected when -PLUS is offered (`src/smtp/scram/mod.rs`, `src/imap/session/auth/mod.rs`). |
 | 2.10.1 No user-enumeration oracle | Met | Unknown login and wrong password both resolve to `None` with an identical reply in every protocol (`src/smtp/directory/mod.rs::authenticate_with_ip`/`credentials`). |
@@ -235,11 +235,6 @@ These are real ASVS L3 deficiencies. Each needs more than a surgical change: a
 correct fix is a feature (persistent state, key management, or a network/data
 integration).
 
-- **TOTP replay and recovery codes (V2.6/V2.8).** The OTP has no
-  last-consumed-step replay guard and no single-use recovery codes. Each needs
-  persistent per-account state. The secret itself is sealed at rest when
-  `encrypt_at_rest` is on with an `encryption_key_file`
-  (`src/directory_store/set_totp/mod.rs`).
 - **The operator token is not scoped (V4.1.3 least privilege).** A single
   operator token authorizes every account's mail. This is by design (the
   consumer is the operator/panel) and is not a cross-tenant leak; an API key
@@ -252,7 +247,7 @@ integration).
 | Chapter | Met | N/A | Gap |
 |---|---|---|---|
 | V1 Architecture | 9 | 0 | 0 |
-| V2 Authentication | 10 | 1 | 2 (both partial)\* |
+| V2 Authentication | 11 | 1 | 1 (partial)\* |
 | V3 Session | 3 | 3 | 0 |
 | V4 Access Control | 7 | 0 | 1 (partial) |
 | V5 Validation | 8 | 0 | 0 |
@@ -266,7 +261,7 @@ integration).
 | V13 API | 5 | 1 | 0 |
 | V14 Configuration | 4 | 1 | 0 |
 
-\* The remaining V2 gaps are the brute-force throttling that needs the
-PostgreSQL store for its shared part, and TOTP replay and recovery codes; the
-scoped-API-key item is the V4 partial. Breached-password rejection (V2.1.7) and
+\* The remaining V2 gap is the brute-force throttling that needs the
+PostgreSQL store for its shared part; the scoped-API-key item is the V4
+partial. Breached-password rejection (V2.1.7) and
 a printable-ASCII character-set policy are covered by tests (`src/password`).

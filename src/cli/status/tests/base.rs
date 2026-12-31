@@ -173,7 +173,8 @@ fn status_covers_every_area_in_a_stable_order() {
 			"clock",
 			"evidence",
 			"deliverability",
-			"argon2"
+			"argon2",
+			"second_factor"
 		]
 	);
 }

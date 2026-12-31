@@ -93,6 +93,30 @@ fn a_local_account_with_totp_is_not_signed_in_by_an_entry_of_the_same_uid() {
 }
 
 #[test]
+fn the_right_password_without_the_second_factor_is_not_completed_by_ldap() {
+	// The fake directory accepts every bind, so only the local claim on the
+	// login stands between these passwords and a sign-in.
+	let wrong = format!(
+		"{:06}",
+		(current_totp_code().parse::<u32>().expect("code") + 500_000) % 1_000_000
+	);
+	for uid in [TWO_FACTOR, "intruder"] {
+		let directory = gate_directory().with_ldap(Some(ldap_holding(uid)));
+		for login in [TWO_FACTOR, "carol@example.org", "carol+tag@example.org"] {
+			for tail in ["", wrong.as_str()] {
+				let typed = format!("{}{tail}", fixtures::password());
+				assert_eq!(
+					directory.authenticate(login, &typed, Protocol::Imaps),
+					None,
+					"{uid} {login} {}",
+					tail.len()
+				);
+			}
+		}
+	}
+}
+
+#[test]
 fn an_entry_named_like_a_local_account_is_refused_under_another_login() {
 	let directory = gate_directory().with_ldap(Some(ldap_holding(TWO_FACTOR)));
 	assert_eq!(sign_in(&directory, "someone-else"), None);

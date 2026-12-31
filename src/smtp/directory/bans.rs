@@ -20,6 +20,7 @@
 //! proof, and both key the ban store the same way (`ip:<peer>` and
 //! `account:<login>`).
 
+use super::local::Held;
 use super::*;
 use crate::antispam::bans;
 
@@ -246,7 +247,14 @@ impl Directory {
 		// the same way one found by the first question is: a success must
 		// not lift it for the other clients.
 		let bypassed = bypassed || bypassed_now;
-		let local_or_ldap = match local {
+		// Left undecided, as an LDAP busy is: no strike, not a failed login.
+		if matches!(local, Err(Held::Busy)) {
+			crate::api::log_auth_busy(login, ip, protocol, crate::api::Busy::SecondFactor);
+			return hash_gate::Verdict::Busy;
+		}
+		// Refused like any other from here on, LDAP included, without the strike.
+		let unstruck = matches!(local, Err(Held::Unreadable));
+		let local_or_ldap = match local.ok().flatten() {
 			Some(found) => Some(found),
 			// Local/SQL credentials did not match: try the live LDAP bind, if any.
 			None => match self.ldap.as_ref().map(|ldap| {
@@ -288,17 +296,24 @@ impl Directory {
 					// `auth.busy` is written for every login, with the same
 					// fields.
 					let reached = busy == crate::directory_store::LdapBusy::Reached;
-					crate::api::log_auth_busy(login, ip, protocol, reached);
+					crate::api::log_auth_busy(
+						login,
+						ip,
+						protocol,
+						crate::api::Busy::Ldap { reached },
+					);
 					if self.credentials(login).is_some() {
 						self.record_auth_outcome(login, None, ip, protocol);
-						self.record_ban_outcome(
-							login,
-							resolved_account.as_deref(),
-							false,
-							bypassed,
-							ip,
-							protocol,
-						);
+						if !unstruck {
+							self.record_ban_outcome(
+								login,
+								resolved_account.as_deref(),
+								false,
+								bypassed,
+								ip,
+								protocol,
+							);
+						}
 					} else if reached {
 						self.record_client_failure(ip, protocol);
 					}
@@ -322,14 +337,16 @@ impl Directory {
 		// app-password CIDR miss, a protocol allowlist denial). An unknown
 		// login never reaches the account side.
 		let account_for_record = verified_account.or(resolved_account.as_deref());
-		self.record_ban_outcome(
-			login,
-			account_for_record,
-			verified.is_some(),
-			bypassed,
-			ip,
-			protocol,
-		);
+		if !unstruck {
+			self.record_ban_outcome(
+				login,
+				account_for_record,
+				verified.is_some(),
+				bypassed,
+				ip,
+				protocol,
+			);
+		}
 		match verified {
 			Some((account, label)) => hash_gate::Verdict::Admitted { account, label },
 			None => hash_gate::Verdict::Refused,
