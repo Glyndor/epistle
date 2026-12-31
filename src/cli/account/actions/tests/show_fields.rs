@@ -44,6 +44,7 @@ fn show_dynamic_reports_forwards_catch_all_and_two_factor() {
 	store
 		.add(DynamicAccount {
 			credential_generation: 0,
+			password_changed_at: None,
 			rules: Default::default(),
 			id: None,
 			reset: None,
@@ -96,6 +97,7 @@ fn show_dynamic_two_factor_yes_when_totp_enrolled() {
 	store
 		.add(DynamicAccount {
 			credential_generation: 0,
+			password_changed_at: None,
 			rules: Default::default(),
 			id: None,
 			reset: None,

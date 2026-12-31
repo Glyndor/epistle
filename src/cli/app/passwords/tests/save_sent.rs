@@ -17,6 +17,7 @@ fn seed_dynamic_account(dir: &std::path::Path) {
 	.expect("open store");
 	let alice = DynamicAccount {
 		credential_generation: 0,
+		password_changed_at: None,
 		rules: Default::default(),
 		id: None,
 		reset: None,

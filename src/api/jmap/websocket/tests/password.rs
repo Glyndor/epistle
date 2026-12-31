@@ -33,6 +33,7 @@ fn bob_state(dir: &std::path::Path) -> (ApiState, String) {
 		.store()
 		.add(DynamicAccount {
 			credential_generation: 0,
+			password_changed_at: None,
 			rules: Default::default(),
 			id: None,
 			reset: None,

@@ -21,9 +21,26 @@ use crate::api::state::{AccountView, ApiState, ClientIp, MatchedAuth};
 use crate::directory_store::removal::{QueuePolicy, Removed};
 use crate::directory_store::{DynamicAccount, StoreError};
 
+#[cfg(test)]
+mod tests;
+
+/// One account of the listing.
+#[derive(Serialize)]
+struct Listed {
+	#[serde(flatten)]
+	account: AccountView,
+	/// Whether the account is disabled: it cannot sign in.
+	disabled: bool,
+	/// When the password of an API-managed account was last set, in RFC 3339
+	/// UTC; `null` for a password not changed since the upgrade, and for an
+	/// account declared in the configuration file, in SQL or in LDAP, which
+	/// epistle does not keep.
+	credentials_changed_at: Option<String>,
+}
+
 #[derive(Serialize)]
 pub struct Accounts {
-	accounts: Vec<AccountView>,
+	accounts: Vec<Listed>,
 }
 
 pub async fn list(
@@ -31,13 +48,40 @@ pub async fn list(
 	Extension(auth): Extension<MatchedAuth>,
 ) -> Json<Accounts> {
 	let principal = Principal::for_token(&state, &auth);
-	Json(Accounts {
-		accounts: state
-			.accounts()
-			.into_iter()
-			.filter(|account| principal.admits_account(&account.name, &account.addresses))
-			.collect(),
-	})
+	// One snapshot of the dynamic rows serves every dynamic account listed: the
+	// view and the metadata of an account come from the same row.
+	let rows = state.store().dynamic_accounts();
+	crate::pause::at(
+		"accounts_listing_snapshots",
+		&state.data_dir().to_string_lossy(),
+	);
+	let configured = state
+		.accounts()
+		.into_iter()
+		.filter(|account| !account.dynamic)
+		.map(|account| (account, None));
+	let dynamic = rows.iter().map(|row| {
+		let account = AccountView {
+			id: row.id,
+			name: row.name.clone(),
+			display_name: row.display_name.clone(),
+			addresses: row.addresses.clone(),
+			dynamic: true,
+		};
+		(account, Some(row))
+	});
+	let accounts = configured
+		.chain(dynamic)
+		.filter(|(account, _)| principal.admits_account(&account.name, &account.addresses))
+		.map(|(account, row)| Listed {
+			account,
+			disabled: row.is_some_and(|row| row.disabled),
+			credentials_changed_at: row
+				.and_then(|row| row.password_changed_at)
+				.map(crate::clock::rfc3339),
+		})
+		.collect();
+	Json(Accounts { accounts })
 }
 
 /// Reject a mutation aimed at an account outside the caller's domains.

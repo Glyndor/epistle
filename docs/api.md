@@ -975,6 +975,13 @@ curl -s -X DELETE -H "Authorization: Bearer $KEY" "$API/api/v1/accounts/ana?queu
 Reading and writing the `Created`, `Removed` and other bodies is in the
 OpenAPI document, which also has every response code per route.
 
+`GET /api/v1/accounts` also gives each account `disabled` (true while it cannot
+sign in) and `credentials_changed_at`, the time its password was last set (or
+removed by a forced reset), in RFC 3339 UTC. It is `null` for an account whose password has not changed since
+the upgrade, and for an account declared in the configuration file, in SQL or in
+LDAP, which the server does not keep. A key confined to a domain sees both
+fields only for its own accounts.
+
 ### DNS
 
 `GET /api/v1/dns/records` answers `{"records": [...], "skipped": [...],
