@@ -29,6 +29,7 @@ fn every_parameter_is_listed() {
 		"{}",
 		report.detail
 	);
+	assert!(report.detail.contains("accounts.toml"), "{}", report.detail);
 	let shown: Vec<_> = report
 		.items
 		.iter()

@@ -29,7 +29,7 @@ fn summary(cost: Argon2Cost) -> AreaReport {
 		Item::new("parallelism", Level::Ok, cost.parallelism.to_string()),
 	];
 	let text = format!(
-		"argon2id configured m={} KiB, t={}, p={}; a weaker stored hash is rewritten at the next sign-in",
+		"argon2id configured m={} KiB, t={}, p={}; a weaker hash in accounts.toml is rewritten at the next sign-in",
 		cost.memory_kib, cost.iterations, cost.parallelism
 	);
 	AreaReport::from_items(items, text)
