@@ -1,6 +1,7 @@
 //! Free-busy text helpers: the requested range, XML attributes and the VFREEBUSY object.
 
 use super::*;
+use crate::webdav::caldav_busy::Answer;
 
 /// Extract the `start`/`end` of a CalDAV `<C:time-range start=... end=.../>` (a
 /// free-busy-query). Both are iCalendar UTC datetimes; either may be missing.
@@ -76,18 +77,23 @@ fn format_datetime(secs: i64) -> String {
 }
 
 /// Build a `VFREEBUSY` iCalendar object for `periods` within `[start, end)`.
-pub(super) fn vfreebusy(start: i64, end: i64, periods: &[Period]) -> String {
+pub(super) fn vfreebusy(start: i64, end: i64, periods: &Answer) -> String {
 	let mut out = String::from(
 		"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//epistle//CalDAV//EN\r\nBEGIN:VFREEBUSY\r\n",
 	);
 	out.push_str(&format!("DTSTART:{}\r\n", format_datetime(start)));
 	out.push_str(&format!("DTEND:{}\r\n", format_datetime(end)));
-	for (busy_start, busy_end) in periods {
-		out.push_str(&format!(
-			"FREEBUSY;FBTYPE=BUSY:{}/{}\r\n",
-			format_datetime(*busy_start),
-			format_datetime(*busy_end)
-		));
+	for (kind, listed) in [
+		("BUSY", &periods.busy),
+		("BUSY-TENTATIVE", &periods.tentative),
+	] {
+		for (busy_start, busy_end) in listed {
+			out.push_str(&format!(
+				"FREEBUSY;FBTYPE={kind}:{}/{}\r\n",
+				format_datetime(*busy_start),
+				format_datetime(*busy_end)
+			));
+		}
 	}
 	out.push_str("END:VFREEBUSY\r\nEND:VCALENDAR\r\n");
 	out

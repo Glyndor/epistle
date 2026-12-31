@@ -1,4 +1,4 @@
-use super::{ReportKind, is_calendar, report_kind, unfold};
+use super::{ReportKind, is_calendar, report_kind, unfold, vevents};
 use crate::test_support::fixtures;
 use crate::webdav::router;
 use axum::Router;
@@ -197,4 +197,12 @@ async fn options_advertises_calendar_access() {
 	let allow = resp_headers.get(header::ALLOW).unwrap().to_str().unwrap();
 	assert!(allow.contains("REPORT"));
 	assert!(allow.contains("POST"));
+}
+
+/// A `VEVENT` left open must stay busy when the next `BEGIN:VEVENT` starts.
+#[test]
+fn an_unclosed_vevent_is_kept_when_the_next_one_begins() {
+	let text = "BEGIN:VEVENT\r\nUID:a\r\nDTSTART:20260115T090000Z\r\nBEGIN:VEVENT\r\nUID:b\r\nDTSTART:20260115T100000Z\r\nDTEND:20260115T110000Z\r\nEND:VEVENT\r\n";
+	let uids: Vec<String> = vevents(text).into_iter().map(|event| event.uid).collect();
+	assert_eq!(uids, ["a", "b"]);
 }

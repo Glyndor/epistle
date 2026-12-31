@@ -8,8 +8,8 @@
 //! `text-match`.
 //!
 //! `time-range` (§9.9) may be open at either end and is matched against
-//! every occurrence of a recurring component, through the same
-//! [`super::rrule`] expansion free-busy uses, with the component's length
+//! every occurrence of a recurring component, through the same series
+//! expansion and time zones free-busy uses, with the component's length
 //! taken from `DTEND`, `DUE` or `DURATION` (an all-day `DTSTART` lasts a
 //! day). It is honoured on `VEVENT` and `VTODO` only.
 //!
@@ -26,6 +26,7 @@
 //! that gets an unfiltered answer to a filtered query would show the wrong
 //! calendar.
 
+use crate::webdav::work::{self, Refused};
 use std::sync::Arc;
 
 use axum::http::{StatusCode, header};
@@ -33,6 +34,12 @@ use axum::response::{IntoResponse, Response};
 
 use super::caldav_filter_xml::{Element, children, elements, tag_attr, unescape};
 use super::rrule;
+use super::series::{Context, Object};
+use super::tz::Blocks;
+
+mod overlap;
+mod search;
+pub(crate) use search::{Search, Times, search};
 
 /// `403 Forbidden` with the `CALDAV:supported-filter` precondition.
 pub fn unsupported_filter_response() -> Response {
@@ -287,8 +294,8 @@ pub(super) async fn search_off_workers<T: Send + Sync + 'static>(
 	bytes: Vec<u8>,
 	granted: usize,
 	search: fn(&T, &str, &mut usize) -> Result<bool, TooMuchWork>,
-) -> (Result<bool, TooMuchWork>, usize, Vec<u8>) {
-	let searched = tokio::task::spawn_blocking(move || {
+) -> Result<(Result<bool, TooMuchWork>, usize, Vec<u8>), Refused> {
+	let searched = work::blocking(move || {
 		let (verdict, spent) = {
 			let text = String::from_utf8_lossy(&bytes);
 			let mut left = granted;
@@ -298,7 +305,10 @@ pub(super) async fn search_off_workers<T: Send + Sync + 'static>(
 		(verdict, spent, bytes)
 	})
 	.await;
-	searched.unwrap_or_else(|_| (Err(TooMuchWork::Object), 0, Vec::new()))
+	match searched {
+		Err(Refused::Failed) => Ok((Err(TooMuchWork::Object), 0, Vec::new())),
+		answer => answer,
+	}
 }
 
 /// Whether the object matches the filter.
@@ -323,6 +333,16 @@ pub fn matches_within(
 	ics: &str,
 	left: &mut usize,
 ) -> Result<bool, TooMuchWork> {
+	matches_in(filter, ics, left, &mut Times::default())
+}
+
+/// [`matches_within`] with the times of the object read as `times` says.
+fn matches_in(
+	filter: &CalendarQueryFilter,
+	ics: &str,
+	left: &mut usize,
+	times: &mut Times,
+) -> Result<bool, TooMuchWork> {
 	if filter.components.is_empty() {
 		return Ok(true);
 	}
@@ -331,11 +351,23 @@ pub fn matches_within(
 		// Part of the object is unseen, so it cannot be judged.
 		return Err(TooMuchWork::Object);
 	}
+	// Only a time-range needs to know when the components happen.
+	let timed = filter.components.iter().any(|c| c.time_range.is_some());
+	let (object, mut blocks) = if timed {
+		let timings = components.iter().map(|comp| comp.timing()).collect();
+		(Object::new(timings), Blocks::read(ics))
+	} else {
+		(Object::new(Vec::new()), Blocks::default())
+	};
+	let mut seen = overlap::Seen::default();
 	for comp_filter in &filter.components {
+		if let Some(range) = comp_filter.time_range {
+			times.resolver.cover(range.start, range.end);
+		}
 		let mut matched = false;
 		let mut unknown = false;
 		// Every component of the object is looked at, those of another name too.
-		for comp in &components {
+		for (index, comp) in components.iter().enumerate() {
 			*left = left.checked_sub(1).ok_or(TooMuchWork::Budget)?;
 			if comp.name != comp_filter.name {
 				continue;
@@ -344,7 +376,14 @@ pub fn matches_within(
 				// The object holds such a component, so it cannot be absent.
 				return Ok(false);
 			}
-			match component_matches(comp_filter, comp, left)? {
+			let mut context = Context {
+				resolver: &mut times.resolver,
+				blocks: &mut blocks,
+				floating: &times.floating,
+				cancel: None,
+			};
+			let placed = (&object, index, &mut context, &mut seen);
+			match component_matches(comp_filter, comp, placed, left)? {
 				Verdict::Matched => {
 					matched = true;
 					break;
@@ -377,6 +416,7 @@ pub fn matches_within(
 fn component_matches(
 	filter: &CompFilter,
 	comp: &super::caldav_filter_ical::Component,
+	(object, index, context, seen): (&Object, usize, &mut Context<'_>, &mut overlap::Seen),
 	left: &mut usize,
 ) -> Result<Verdict, TooMuchWork> {
 	if !prop_filters_pass(filter, comp, left)? {
@@ -385,7 +425,10 @@ fn component_matches(
 	let Some(range) = filter.time_range else {
 		return Ok(Verdict::Matched);
 	};
-	Ok(comp.overlaps(range, left))
+	let todo = comp.name == "VTODO";
+	Ok(overlap::overlaps(
+		object, index, todo, range, context, seen, left,
+	))
 }
 
 /// Whether every prop-filter of the filter accepts the component. Each value

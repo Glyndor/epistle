@@ -8,8 +8,9 @@
 //!   element into `calendar-multiget`, `calendar-query` and `free-busy-query`.
 //! - the `calendar-data`/`getetag` `207 Multi-Status` builder.
 //! - free-busy: scan every `VEVENT` in the target calendar, expand its `RRULE`
-//!   (see [`super::rrule`]) over the requested UTC range, and emit a
-//!   `text/calendar` `VFREEBUSY` with one `FREEBUSY` period per busy instance.
+//!   (see [`super::rrule`]) in its own time zone over the requested range, and
+//!   emit a `text/calendar` `VFREEBUSY` with one `FREEBUSY` period per busy or
+//!   tentative instance.
 //! - the scheduling Outbox `POST` (RFC 6638 §6): a `VFREEBUSY` request returns
 //!   the authenticated account's own free/busy across all its calendars.
 //!
@@ -26,6 +27,7 @@
 //!   and returned verbatim — no server-side alarm delivery.
 //! - The supported `RRULE` subset is documented on [`super::rrule`].
 
+use crate::webdav::work::Refused;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -158,12 +160,38 @@ async fn report_within(root: &Path, target: &Path, body: &[u8], read_allowance: 
 				return Refusal::BodyTooLarge.response();
 			}
 			let filter = match super::caldav_filter::parse(&text) {
-				Ok(filter) => Arc::new(filter),
+				Ok(filter) => filter,
 				Err(_) => return super::caldav_filter::unsupported_filter_response(),
 			};
+			// The zone of floating times is read once, for all the ranges.
+			let range = filter
+				.components
+				.iter()
+				.filter_map(|c| c.time_range)
+				.reduce(|a, b| super::caldav_filter::TimeRange {
+					start: a.start.min(b.start),
+					end: a.end.max(b.end),
+				});
+			let floating = match range {
+				Some(range) => {
+					match super::tz::floating_off_workers(
+						target.to_path_buf(),
+						root.to_path_buf(),
+						range.start,
+						range.end,
+					)
+					.await
+					{
+						Ok(zone) => zone,
+						Err(refused) => return refused.response(),
+					}
+				}
+				None => Arc::default(),
+			};
+			let filter = Arc::new(super::caldav_filter::Search::new(filter, floating));
 			let mut reply = Reply::new(HEAD, MAX_REPORT_BYTES);
 			let request = super::href::resource(root, target).unwrap_or_default();
-			collect_events_filtered(
+			if let Err(refused) = collect_events_filtered(
 				root,
 				target,
 				&filter,
@@ -172,14 +200,17 @@ async fn report_within(root: &Path, target: &Path, body: &[u8], read_allowance: 
 				data,
 				read_allowance,
 			)
-			.await;
+			.await
+			{
+				return refused.response();
+			}
 			reply.finish("")
 		}
 		ReportKind::FreeBusy => {
 			if body.len() > MAX_FILTER_BODY {
 				return Refusal::BodyTooLarge.response();
 			}
-			free_busy_report(target, &text).await
+			free_busy_report(root, target, &text).await
 		}
 	}
 }
@@ -187,11 +218,11 @@ async fn report_within(root: &Path, target: &Path, body: &[u8], read_allowance: 
 /// Answer a `free-busy-query`: parse the `<C:time-range>` and emit a
 /// `text/calendar` `VFREEBUSY` covering the busy instances in `target`. A
 /// missing or malformed range is `400`.
-async fn free_busy_report(target: &Path, body: &str) -> Response {
+async fn free_busy_report(root: &Path, target: &Path, body: &str) -> Response {
 	let Some((start, end)) = time_range(body) else {
 		return StatusCode::BAD_REQUEST.into_response();
 	};
-	let periods = match busy_periods(&[target.to_path_buf()], start, end).await {
+	let periods = match busy_periods(&[target.to_path_buf()], root, start, end).await {
 		Ok(periods) => periods,
 		Err(error) => return busy_error(error),
 	};
@@ -219,7 +250,7 @@ pub async fn outbox_post(account_root: &Path, body: &[u8]) -> Response {
 	let Ok(calendars) = calendar_dirs(account_root).await else {
 		return busy_error(BusyError::Unreadable);
 	};
-	let periods = match busy_periods(&calendars, start, end).await {
+	let periods = match busy_periods(&calendars, account_root, start, end).await {
 		Ok(periods) => periods,
 		Err(error) => return busy_error(error),
 	};
@@ -293,6 +324,7 @@ fn busy_error(error: BusyError) -> Response {
 		)
 			.into_response(),
 		BusyError::Unreadable => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+		BusyError::Full => crate::webdav::work::busy(),
 	}
 }
 
@@ -342,14 +374,14 @@ async fn push_event(reply: &mut Reply, href: &str, disk: &Path, data: bool) {
 async fn collect_events_filtered(
 	root: &Path,
 	collection: &Path,
-	filter: &Arc<super::caldav_filter::CalendarQueryFilter>,
+	filter: &Arc<super::caldav_filter::Search>,
 	request: &str,
 	reply: &mut Reply,
 	data: bool,
 	read_allowance: usize,
-) {
+) -> Result<(), Refused> {
 	let Ok(mut dir) = tokio::fs::read_dir(collection).await else {
-		return;
+		return Ok(());
 	};
 	// One budget for the whole request: every object draws from it, so the
 	// per-object bound cannot be multiplied by the size of the collection.
@@ -395,7 +427,7 @@ async fn collect_events_filtered(
 		// fit it ends the listing, which says so.
 		if bytes.len() > read_left {
 			reply.truncated(request);
-			return;
+			return Ok(());
 		}
 		read_left -= bytes.len();
 		// Apply the filter, on the blocking pool. An empty filter (no
@@ -404,16 +436,16 @@ async fn collect_events_filtered(
 		// and pays for what it spends.
 		if request_left == 0 {
 			reply.truncated(request);
-			return;
+			return Ok(());
 		}
 		let granted = request_left.min(MAX_QUERY_WORK);
 		let (verdict, spent, bytes) = super::caldav_filter::search_off_workers(
 			Arc::clone(filter),
 			bytes,
 			granted,
-			super::caldav_filter::matches_within,
+			super::caldav_filter::search,
 		)
-		.await;
+		.await?;
 		request_left -= spent;
 		match verdict {
 			Ok(true) => {}
@@ -423,7 +455,7 @@ async fn collect_events_filtered(
 				// after this point can be searched, so say the answer is
 				// cut short instead of leaving the rest out.
 				reply.truncated(request);
-				return;
+				return Ok(());
 			}
 			Err(_) => {
 				// The object could not be judged: it holds more property
@@ -447,9 +479,10 @@ async fn collect_events_filtered(
 			reply.too_large(&href);
 		} else {
 			reply.truncated(request);
-			return;
+			return Ok(());
 		}
 	}
+	Ok(())
 }
 
 mod freebusy_text;

@@ -101,6 +101,7 @@ impl Config {
 		self.validate_dkim()?;
 		self.validate_max_recipients()?;
 		self.validate_message_limits()?;
+		self.calendar.validate()?;
 		if let Some(external) = &self.clock_external {
 			external.validate().map_err(ConfigError::Invalid)?;
 		}

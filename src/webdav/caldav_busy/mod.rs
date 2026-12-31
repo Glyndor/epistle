@@ -5,19 +5,22 @@
 //! A request is refused (`BusyError::TooMuchWork`, answered `403` with
 //! `DAV:number-of-matches-within-limits`) rather than answered with a partial
 //! picture, because a free-busy answer that silently omits busy time reads as
-//! free time. The same holds for an event that repeats by a rule this server
-//! does not evaluate (`403`) and for a calendar that cannot be read (`500`).
+//! free time. The same holds for an event, or its `VTIMEZONE`, that repeats by
+//! a rule this server does not evaluate (`403`) and for a calendar that cannot
+//! be read (`500`).
 //! The bounds are [`MAX_WINDOW_SECS`] (how wide the range may be),
 //! [`MAX_ITEMS`] (calendar files plus events examined), [`MAX_FILE_BYTES`]
 //! (one calendar file; a larger one counts as busy for the whole range) and [`MAX_PERIODS`] (busy periods in the answer, after
 //! overlapping ones are merged).
 
-use std::path::PathBuf;
+use crate::webdav::work::{self, Refused};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::caldav::{Period, vevents};
-use super::rrule;
+use super::series::{self, Context, Object};
+use super::tz::{self, Blocks, Resolver, Stop, Zone};
 
 /// The widest range, in seconds, one free-busy request may cover (400 days).
 pub const MAX_WINDOW_SECS: i64 = 400 * 86_400;
@@ -43,6 +46,17 @@ pub(super) enum BusyError {
 	Unsupported,
 	/// A calendar could not be read; the answer would omit its events.
 	Unreadable,
+	/// The server had no place to run the scan in time.
+	Full,
+}
+
+impl From<Refused> for BusyError {
+	fn from(refused: Refused) -> Self {
+		match refused {
+			Refused::Busy => Self::Full,
+			Refused::Failed => Self::Unreadable,
+		}
+	}
 }
 
 /// The bounds one scan runs under. Production uses [`Limits::standard`]; the
@@ -70,10 +84,21 @@ impl Limits {
 	}
 }
 
+/// The busy and the tentative periods of a range.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Answer {
+	pub(super) busy: Vec<Period>,
+	pub(super) tentative: Vec<Period>,
+}
+
 /// What a scan has gathered so far.
 #[derive(Default)]
 pub(super) struct Scan {
 	periods: Vec<Period>,
+	/// The periods of events with `STATUS:TENTATIVE`.
+	tentative: Vec<Period>,
+	/// The zone of floating times in the calendar being scanned.
+	floating: Arc<Zone>,
 	/// Calendar files plus events examined.
 	items: usize,
 	/// Periods handed to merges, to show the merging is amortised.
@@ -93,10 +118,11 @@ impl Drop for CancelOnDrop {
 	}
 }
 
-/// Scan every `.ics` in each calendar in `calendars`, expand each `VEVENT`'s
-/// recurrence over `[start, end)`, and return the busy periods (clamped to the
-/// window). Each occurrence contributes `[occurrence, occurrence + duration)`,
-/// and an occurrence that starts before the window and runs into it counts.
+/// Scan every `.ics` in each calendar in `calendars`, expand each `VEVENT`
+/// over `[start, end)`, and return the busy and tentative periods (clamped to
+/// the window). An occurrence that starts before the window and runs into it
+/// counts. Floating times are read in the zone of the calendar, else of the
+/// account at `account_root`, else of the server.
 /// A calendar file larger than the size bound is not read: it is counted as
 /// busy for the whole window, the safe answer for something unknown.
 /// Children that are themselves symlinks are skipped, they may have been
@@ -105,22 +131,39 @@ impl Drop for CancelOnDrop {
 /// request rather than reading as free.
 pub(super) async fn busy_periods(
 	calendars: &[PathBuf],
+	account_root: &Path,
 	start: i64,
 	end: i64,
-) -> Result<Vec<Period>, BusyError> {
-	busy_periods_within(calendars, start, end, Limits::standard()).await
+) -> Result<Answer, BusyError> {
+	free_busy_within(calendars, account_root, start, end, Limits::standard()).await
 }
 
-fn missing(error: &std::io::Error) -> bool {
-	error.kind() == std::io::ErrorKind::NotFound
-}
-
+/// Every period, busy or tentative, under the bounds of a test.
+#[cfg(test)]
 pub(super) async fn busy_periods_within(
 	calendars: &[PathBuf],
 	start: i64,
 	end: i64,
 	limits: Limits,
 ) -> Result<Vec<Period>, BusyError> {
+	let root = calendars.first().cloned().unwrap_or_default();
+	let answer = free_busy_within(calendars, &root, start, end, limits).await?;
+	let mut periods = [answer.busy, answer.tentative].concat();
+	periods.sort_unstable();
+	Ok(periods)
+}
+
+fn missing(error: &std::io::Error) -> bool {
+	error.kind() == std::io::ErrorKind::NotFound
+}
+
+pub(super) async fn free_busy_within(
+	calendars: &[PathBuf],
+	account_root: &Path,
+	start: i64,
+	end: i64,
+	limits: Limits,
+) -> Result<Answer, BusyError> {
 	if end.saturating_sub(start) > limits.window_secs {
 		return Err(BusyError::TooMuchWork);
 	}
@@ -132,6 +175,9 @@ pub(super) async fn busy_periods_within(
 			Err(error) if missing(&error) => continue,
 			Err(_) => return Err(BusyError::Unreadable),
 		};
+		scan.floating =
+			tz::floating_off_workers(calendar.clone(), account_root.to_path_buf(), start, end)
+				.await?;
 		loop {
 			let child = match dir.next_entry().await {
 				Ok(Some(child)) => child,
@@ -174,38 +220,54 @@ pub(super) async fn busy_periods_within(
 				Err(_) => return Err(BusyError::Unreadable),
 			};
 			// Parsing and expanding are CPU work: keep them off the async workers.
-			let (back, outcome) = tokio::task::spawn_blocking(move || {
+			let (back, outcome) = work::blocking(move || {
 				let mut scan = scan;
 				let text = String::from_utf8_lossy(&data);
 				let outcome = collect_busy(&text, start, end, &mut scan, limits);
 				(scan, outcome)
 			})
-			.await
-			.map_err(|_| BusyError::Unreadable)?;
+			.await?;
 			scan = back;
 			outcome?;
 		}
 	}
 	scan.periods.sort_unstable();
-	if scan.periods.len() > limits.periods {
-		merge_overlapping(&mut scan.periods);
-		if scan.periods.len() > limits.periods {
+	scan.tentative.sort_unstable();
+	if scan.held() > limits.periods {
+		scan.merge();
+		if scan.held() > limits.periods {
 			return Err(BusyError::TooMuchWork);
 		}
 	}
-	Ok(scan.periods)
+	let answer = Answer {
+		busy: scan.periods,
+		tentative: scan.tentative,
+	};
+	Ok(answer)
+}
+
+impl Scan {
+	fn held(&self) -> usize {
+		self.periods.len() + self.tentative.len()
+	}
+
+	fn merge(&mut self) {
+		merge_overlapping(&mut self.periods);
+		merge_overlapping(&mut self.tentative);
+	}
 }
 
 /// Parse the `VEVENT`s in one iCalendar object and add the busy periods their
 /// occurrences produce within `[start, end)` to `scan`. The periods are
 /// merged only once they pass twice the bound, and the request fails if the
 /// merged ones still pass the bound itself, so each merge is paid for by at
-/// least as many new periods as it holds. Every event and every occurrence
-/// expanded counts against the item bound.
+/// least as many new periods as it holds. Every event, occurrence, exception,
+/// override and time zone step counts against the item bound.
 ///
-/// An event whose repetition this server does not evaluate is refused, unless
-/// it cannot reach the range (it starts after it, or its `UNTIL` is before
-/// it): then it is not looked at, so a finished series never spoils a
+/// Cancelled and transparent occurrences take no time. An event whose
+/// repetition, or whose `VTIMEZONE`, this server does not evaluate is refused,
+/// unless it cannot reach the range (it starts after it, or its `UNTIL` is
+/// before it): then it is not looked at, so a finished series never spoils a
 /// calendar.
 pub(super) fn collect_busy(
 	ics: &str,
@@ -217,7 +279,13 @@ pub(super) fn collect_busy(
 	if let Some(observe) = limits.observe {
 		observe();
 	}
-	for event in vevents(ics) {
+	// Zones are resolved afresh for each object: a resolver keeps the text of
+	// every definition it built, which over a whole calendar has no bound.
+	let mut resolver = Resolver::default();
+	resolver.cover(start, end);
+	let object = Object::new(vevents(ics));
+	let mut blocks = Blocks::read(ics);
+	for index in 0..object.len() {
 		if scan.cancel.load(Ordering::Relaxed) {
 			return Err(BusyError::Unreadable);
 		}
@@ -225,68 +293,38 @@ pub(super) fn collect_busy(
 		if scan.items > limits.items {
 			return Err(BusyError::TooMuchWork);
 		}
-		let Some(dtstart) = event.dtstart else {
-			continue;
+		let mut left = limits.items.saturating_sub(scan.items);
+		let mut context = Context {
+			resolver: &mut resolver,
+			blocks: &mut blocks,
+			floating: &scan.floating,
+			cancel: Some(&scan.cancel),
 		};
-		let duration = event.duration().max(0);
-		// An occurrence that starts before the window can still run into it.
-		let from = start.saturating_sub(duration);
-		if event.rdate_unreadable {
-			return Err(BusyError::Unsupported);
+		let found = series::instances(&object, index, (start, end), true, &mut context, &mut left)
+			.map_err(|stop| match stop {
+				Stop::TooMuchWork => BusyError::TooMuchWork,
+				Stop::Unsupported => BusyError::Unsupported,
+			})?;
+		scan.items = scan.items.saturating_add(found.charged);
+		if found.exceeded || scan.items > limits.items {
+			return Err(BusyError::TooMuchWork);
 		}
-		let mut instants = Vec::new();
-		let budget = limits.items.saturating_sub(scan.items);
-		scan.items = scan.items.saturating_add(event.rdates.len());
-		instants.extend(
-			event
-				.rdates
-				.iter()
-				.copied()
-				.filter(|at| *at >= from && *at < end),
-		);
-		match event.rrule.as_deref() {
-			None => {
-				instants.extend(rrule::expand_bounded(dtstart, None, from, end, budget).0);
-			}
-			Some(text) => {
-				let rule = rrule::parse_rule(text);
-				match rule.as_ref().filter(|rule| !rule.unsupported) {
-					Some(rule) => {
-						let (found, exceeded) =
-							rrule::expand_bounded(dtstart, Some(rule), from, end, budget);
-						scan.items = scan.items.saturating_add(found.len());
-						if exceeded || scan.items > limits.items {
-							return Err(BusyError::TooMuchWork);
-						}
-						instants.extend(found);
-					}
-					None => {
-						let until = rule
-							.as_ref()
-							.and_then(|r| r.until)
-							.or_else(|| rrule::until_of(text));
-						let reaches = dtstart < end && until.is_none_or(|until| until >= from);
-						if reaches {
-							return Err(BusyError::Unsupported);
-						}
-					}
+		for instance in found.instances {
+			let member = object.member(instance.member);
+			let busy_end = instance.end.min(end);
+			let busy_start = instance.start.max(start);
+			if member.takes_time() && busy_end > busy_start {
+				if member.tentative {
+					scan.tentative.push((busy_start, busy_end));
+				} else {
+					scan.periods.push((busy_start, busy_end));
 				}
 			}
 		}
-		if scan.items > limits.items {
-			return Err(BusyError::TooMuchWork);
-		}
-		for occ in instants {
-			let busy_end = occ.saturating_add(duration).min(end);
-			let busy_start = occ.max(start);
-			if busy_end > busy_start {
-				scan.periods.push((busy_start, busy_end));
-			}
-		}
-		if scan.periods.len() > limits.periods.saturating_mul(2) {
-			scan.merged += scan.periods.len() as u64;
-			merge_overlapping(&mut scan.periods);
-			if scan.periods.len() > limits.periods {
+		if scan.held() > limits.periods.saturating_mul(2) {
+			scan.merged += scan.held() as u64;
+			scan.merge();
+			if scan.held() > limits.periods {
 				return Err(BusyError::TooMuchWork);
 			}
 		}

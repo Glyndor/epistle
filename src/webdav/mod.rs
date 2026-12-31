@@ -49,10 +49,13 @@ pub mod quota;
 mod reply;
 mod report_bounds;
 pub mod rrule;
+mod series;
 pub mod sync;
 mod sync_report;
 #[cfg(test)]
 mod test_support;
+pub(crate) mod tz;
+mod work;
 
 /// Shared handler state: the directory (for authentication) and the data root
 /// under which each account's `dav` tree lives.

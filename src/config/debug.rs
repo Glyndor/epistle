@@ -29,6 +29,7 @@ impl std::fmt::Debug for Config {
 			.field("greylist_delay_secs", &self.greylist_delay_secs)
 			.field("srs_secret", &self.srs_secret.as_ref().map(|_| "***"))
 			.field("srs_domain", &self.srs_domain)
+			.field("calendar", &self.calendar)
 			.field("quota_bytes", &self.quota_bytes)
 			.field("queue_give_up_secs", &self.queue_give_up_secs)
 			.field("queue_retry_base_secs", &self.queue_retry_base_secs)

@@ -47,15 +47,15 @@ fn endless_folding_preserves_the_property_and_event_boundary() {
 }
 
 #[test]
-fn secondly_without_end_uses_the_current_single_start_fallback() {
+fn secondly_without_end_matches_its_start_and_is_unknown_after() {
 	isolated(
-		"calendar::secondly_without_end_uses_the_current_single_start_fallback",
+		"calendar::secondly_without_end_matches_its_start_and_is_unknown_after",
 		|| {
 			let ics = calendar(&event("FREQ=SECONDLY", ""));
 			let at_start = filter("20260101T000000Z", "99990101T000000Z", "");
 			let later = filter("20260101T000001Z", "99990101T000000Z", "");
 			assert!(measured(|| matches(&at_start, &ics)));
-			assert!(!measured(|| matches(&later, &ics)));
+			assert!(measured(|| caldav_filter::matches(&later, &ics)).is_err());
 		},
 	);
 }

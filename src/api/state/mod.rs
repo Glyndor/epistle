@@ -241,7 +241,7 @@ pub use bearer::require_bearer_token;
 mod auth_queue;
 
 mod auth;
-pub(crate) use auth::{DeriveError, PASSWORD_BUSY_RETRY_SECS};
+pub(crate) use auth::{DeriveError, PASSWORD_BUSY_RETRY_SECS, PasswordGate};
 
 mod bayes;
 

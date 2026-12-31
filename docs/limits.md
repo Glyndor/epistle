@@ -395,24 +395,28 @@ deviation is visible later.
 
 ## Known limits of CalDAV free-busy
 
-The free-busy answer (`free-busy-query` and the scheduling Outbox `POST`) is
-exact for events in UTC. These cases are not handled yet, and a calendar that
-uses them can be answered as free when it is busy:
+The free-busy answer (`free-busy-query` and the scheduling Outbox `POST`) and
+the time ranges of `calendar-query` read times the same way. A `TZID` is looked
+up in the time zone database of the host or container image
+(`/usr/share/zoneinfo`), else in the `VTIMEZONE` of the same object, else in a
+table of the names Outlook writes. Floating times and all-day events are read
+in the zone of the calendar (the `calendar-timezone` object kept as
+`.calendar-timezone` in the collection), else of the account (the same file at
+the root of its tree), else of
+[`[calendar] default_timezone`](configuration.md#calendar). These limits remain:
 
-- Free-busy treats times with a zone (`DTSTART;TZID=...`) and floating times as
-  UTC. An event at 08:00 in Bogota or Madrid is read as 08:00 UTC, so it is
-  placed hours away from where it is, and a `UNTIL` in local time is compared
-  as UTC. Clients write most timed events this way. Resolving the zone needs a
-  time zone database, which the server does not carry.
-- A `RDATE` with a `PERIOD` value uses the length of the event, not the length
-  of the period.
-- `EXDATE`, `STATUS:CANCELLED`, `TRANSP:TRANSPARENT` and `RECURRENCE-ID`
-  overrides are ignored: an excluded, cancelled or moved occurrence still
-  counts as busy (the safe side).
-- A `UNTIL` given as a date, for an event that starts at a time of day, ends
-  the series at the start of that date.
+- An event whose `TZID` none of these resolves counts as busy at every offset it
+  could have, from 14 hours before its wall-clock time to 12 hours after its
+  end. The log names each such identifier once.
+- Zone data comes with the host's or image's `tzdata` package, so an update of
+  that package changes it. A host without one, such as Windows, resolves a
+  `TZID` from the `VTIMEZONE` alone.
+- A `DURATION` in days on a timed event is read as that many times 24 hours,
+  also across a daylight-saving change.
 
 Rules the server does not evaluate (`BYSETPOS`, `BYWEEKNO`, `BYYEARDAY`, time
-parts, frequencies finer than a day, `YEARLY` with `BYDAY` and no `BYMONTH`) are
-refused with `403` when their event can reach the range asked for, never
-answered as free.
+parts, frequencies finer than a day, `YEARLY` with `BYDAY` and no `BYMONTH`),
+in an event or in the `VTIMEZONE` it needs, are refused with `403` when the
+event can reach the range asked for, never answered as free. Zone expansion,
+exceptions and overrides count against `caldav-freebusy-items`.
+

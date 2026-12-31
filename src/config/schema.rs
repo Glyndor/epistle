@@ -78,6 +78,9 @@ pub struct Config {
 	/// networks that skip the sender screens and the full-mailbox answer.
 	#[serde(default)]
 	pub smtp: Smtp,
+	/// How calendar times that name no zone are read.
+	#[serde(default)]
+	pub calendar: super::Calendar,
 	/// Where forwarded mail may go and how much of it an account may send.
 	#[serde(default)]
 	pub forwarding: super::Forwarding,
