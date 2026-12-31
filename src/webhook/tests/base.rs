@@ -87,7 +87,7 @@ async fn delivers_signed_payload() {
 		subject: None,
 		message_id: None,
 	};
-	webhook.notify(&event).await;
+	webhook.notify_received(&event, [0; 32]).await;
 
 	let (body, sig) = captured.lock().expect("lock").clone().expect("a request");
 	assert!(body.contains("message_received"), "{body}");
@@ -104,12 +104,15 @@ async fn unsigned_delivery_omits_signature_header() {
 	let url = mock_server(captured.clone()).await;
 	let webhook = Webhook::new_allowing_private(&url, None).expect("webhook");
 	webhook
-		.notify(&WebhookEvent::MessageReceived {
-			account: "a".into(),
-			from: "b@c".into(),
-			subject: None,
-			message_id: None,
-		})
+		.notify_received(
+			&WebhookEvent::MessageReceived {
+				account: "a".into(),
+				from: "b@c".into(),
+				subject: None,
+				message_id: None,
+			},
+			[0; 32],
+		)
 		.await;
 	let (_, sig) = captured.lock().expect("lock").clone().expect("request");
 	assert!(sig.is_none(), "unsigned webhook must not send a signature");
@@ -120,12 +123,15 @@ async fn unreachable_endpoint_fails_open() {
 	// Port 1 refuses; notify must return without panicking.
 	let webhook = Webhook::new_allowing_private("http://127.0.0.1:1/hook", None).expect("webhook");
 	webhook
-		.notify(&WebhookEvent::MessageReceived {
-			account: "a".into(),
-			from: "b@c".into(),
-			subject: None,
-			message_id: None,
-		})
+		.notify_received(
+			&WebhookEvent::MessageReceived {
+				account: "a".into(),
+				from: "b@c".into(),
+				subject: None,
+				message_id: None,
+			},
+			[0; 32],
+		)
 		.await;
 }
 
@@ -381,4 +387,30 @@ fn a_private_destination_is_reached_when_the_operator_allows_it() {
 #[test]
 fn a_public_destination_is_accepted() {
 	assert!(Webhook::new("https://hooks.example/mail", None).is_ok());
+}
+
+#[tokio::test]
+async fn a_received_message_posted_with_notify_is_counted_and_not_posted() {
+	let captured: Captured = Arc::new(Mutex::new(None));
+	let url = mock_server(captured.clone()).await;
+	let metrics = Arc::new(crate::metrics::Metrics::new());
+	let webhook = Webhook::new_allowing_private(&url, None)
+		.expect("webhook")
+		.with_metrics(metrics.clone());
+	let event = WebhookEvent::MessageReceived {
+		account: "alice".into(),
+		from: "bob@example.net".into(),
+		subject: None,
+		message_id: None,
+	};
+	webhook.notify(&event).await;
+	assert!(
+		captured.lock().expect("lock").is_none(),
+		"nothing was posted"
+	);
+	let rendered = metrics.render();
+	assert!(
+		rendered.contains("mail_webhook_failed_total 1\n"),
+		"{rendered}"
+	);
 }

@@ -235,13 +235,15 @@ impl SplitDelivery {
 			// Notify the webhook for messages that actually landed: every recipient
 			// except those that were not stored, by a rule of theirs or a full mailbox.
 			if let Some(webhook) = &self.webhook {
+				// Names the accepted message, so that its event keeps its id.
+				let digest = crate::evidence::record::sha256(&local_message.data);
 				for recipient in &local_message.recipients {
 					if was_refused(&delivered.refused, recipient) {
 						continue;
 					}
 					let webhook = webhook.clone();
 					let event = Self::message_event(recipient, &local_message);
-					tokio::spawn(async move { webhook.notify(&event).await });
+					tokio::spawn(async move { webhook.notify_received(&event, digest).await });
 				}
 			}
 			// One failure report per reason, naming only the recipients that reason refused.

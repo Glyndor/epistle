@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use tokio::sync::Semaphore;
 
+use super::admission::FirstAttempts;
 use super::{WebhookError, destination, sign};
 
 /// Waits before the first, second and third retry. A failed event is tried
@@ -34,6 +35,8 @@ pub(super) struct Endpoint {
 	pub(super) permits: Arc<Semaphore>,
 	/// The waits before each retry: [`RETRY_DELAYS`] unless a test shortens them.
 	pub(super) delays: [Duration; 3],
+	/// The places of the first attempts.
+	pub(super) first: FirstAttempts,
 }
 
 /// The result of one POST.
@@ -97,6 +100,7 @@ impl Endpoint {
 			url: url.to_string(),
 			secret,
 			permits: Arc::new(Semaphore::new(MAX_PENDING_RETRIES)),
+			first: FirstAttempts::new(),
 			delays: RETRY_DELAYS,
 		})
 	}

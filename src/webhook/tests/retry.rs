@@ -12,6 +12,7 @@ use axum::http::{HeaderMap, StatusCode};
 
 use super::support::{settle, tenant_config};
 use super::*;
+use crate::webhook::endpoint::Attempt;
 
 /// What a scripted receiver got: body and signature of each request.
 #[derive(Default)]
@@ -19,6 +20,13 @@ pub(super) struct Scripted {
 	/// The status answered to each request in turn; 204 once the script ends.
 	statuses: Mutex<VecDeque<u16>>,
 	seen: Mutex<Vec<(String, Option<String>)>>,
+}
+
+impl Scripted {
+	/// The body of each request, in order.
+	pub(super) fn bodies(&self) -> Vec<String> {
+		posts(self).into_iter().map(|(body, _)| body).collect()
+	}
 }
 
 /// A receiver that answers the given statuses in order.
