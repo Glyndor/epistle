@@ -36,6 +36,24 @@ fn a_message_named_for_check_is_copied_and_the_line_points_at_the_copy() {
 }
 
 #[test]
+fn a_key_named_for_account_keys_add_is_copied_and_the_line_points_at_the_copy() {
+	let source = tempfile::tempdir().unwrap();
+	let home = tempfile::tempdir().unwrap();
+	let key = source.path().join("bob.asc");
+	fs::write(&key, b"key bytes").unwrap();
+	fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).unwrap();
+	let line = os(&["account", "keys", "add", "bob", key.to_str().unwrap()]);
+	let stage = Stage::prepare(&line, home.path(), 0, &keep).unwrap();
+	let staged = PathBuf::from(&stage.args()[4]);
+	assert!(
+		staged.starts_with(home.path()),
+		"the staged copy is not under the home"
+	);
+	assert_eq!(fs::read(&staged).unwrap(), b"key bytes");
+	assert_eq!(stage.args()[..4], line[..4]);
+}
+
+#[test]
 fn a_message_over_the_staging_limit_is_refused_and_leaves_nothing() {
 	let source = tempfile::tempdir().unwrap();
 	let home = tempfile::tempdir().unwrap();
