@@ -111,6 +111,16 @@ pub(super) fn warn_externally_referenced(
 		}
 	}
 
+	if !config.sealing.sealed.is_empty() {
+		crate::cli::style::warn_to(
+			warnings,
+			"the configuration holds sealed credentials, and the storage key that opens them is \
+			 not in this archive: a restore needs both. Sealed:",
+		);
+		for name in &config.sealing.sealed {
+			let _ = writeln!(warnings, "  - {name}");
+		}
+	}
 	encryption_key.extend(super::keys_note::tenant_and_retired_keys(config));
 	if !encryption_key.is_empty() {
 		crate::cli::style::warn_to(

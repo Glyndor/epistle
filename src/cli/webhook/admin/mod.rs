@@ -227,12 +227,22 @@ fn execute_with(
 			let private = crate::webhook::destination::names_private(&url);
 			let shown =
 				json!({ "url": url, "secret": if secret.is_some() { "set" } else { "unchanged" } });
-			let change: resource::Change = Box::new(move |document, _| {
+			let change: resource::Change = Box::new(move |document, config| {
 				let mut fields = vec![("url", Some(TomlValue::from(url)))];
 				if private {
 					fields.push(("allow_private_webhooks", Some(TomlValue::from(true))));
 				}
 				if let Some(secret) = secret {
+					let was_sealed = document
+						.table_string(&["webhook"], "secret")
+						.is_some_and(|old| crate::config::sealed::is_sealed(&old));
+					let secret = crate::config::sealed::seal_new(
+						config,
+						"webhook.secret",
+						&secret,
+						was_sealed,
+					)
+					.map_err(resource::ResourceError::Failure)?;
 					fields.push(("secret", Some(TomlValue::from(secret))));
 				}
 				document

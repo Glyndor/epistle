@@ -41,6 +41,7 @@ impl Command {
 			| Command::Status { .. }
 			| Command::Check { .. }
 			| Command::Relay { .. }
+			| Command::Secret { .. }
 			| Command::Dns { .. }
 			| Command::Storage { .. }
 			| Command::Srs { .. }

@@ -321,6 +321,16 @@ pub fn apply(answers: &Answers) -> ApplyOutcome {
 		}
 	}
 
+	// With encryption at rest on, what was just written in the clear is
+	// sealed.
+	let before = existing.as_ref().map(|existing| existing.text.as_str());
+	if let Err(error) = crate::cli::secret::seal_written(&answers.config_path, before) {
+		report.steps.push(ReportStep::Skipped {
+			name: "sealing the new secrets".to_string(),
+			reason: crate::config::sealed::left_in_plaintext(&error),
+		});
+	}
+
 	// The compose file is the last step. It is independent of the
 	// config and the keys, but a config-write failure must not
 	// leave a half-rendered compose file on disk.

@@ -26,19 +26,24 @@ impl Config {
 
 	/// Parse the text and apply what loading changes, without validating:
 	/// the step `parse_text` and `parse_text_lenient` share.
-	fn parse_unvalidated(raw: &str, path: &Path) -> Result<Self, ConfigError> {
+	fn parse_unvalidated(raw: &str, path: &Path) -> Result<(Self, Option<String>), ConfigError> {
 		Self::parse_unvalidated_with(raw, path, true)
 	}
 
 	/// [`Self::parse_unvalidated`], laying the domain state file over the
-	/// configuration file only when `overlay` is set.
-	fn parse_unvalidated_with(raw: &str, path: &Path, overlay: bool) -> Result<Self, ConfigError> {
+	/// configuration file only when `overlay` is set. The second result names
+	/// the sealed settings that could not be opened.
+	fn parse_unvalidated_with(
+		raw: &str,
+		path: &Path,
+		overlay: bool,
+	) -> Result<(Self, Option<String>), ConfigError> {
 		let (expanded, substituted) = expand_env(raw)?;
-		let mut config: Config =
-			toml::from_str(&expanded).map_err(|source| ConfigError::Parse {
-				path: path.to_path_buf(),
-				source: Box::new(redacted(&source, &expanded, &substituted)),
-			})?;
+		let config: Config = toml::from_str(&expanded).map_err(|source| ConfigError::Parse {
+			path: path.to_path_buf(),
+			source: Box::new(redacted(&source, &expanded, &substituted)),
+		})?;
+		let (mut config, unopened) = super::sealed::open_loaded(config, raw, &expanded, path)?;
 		config.mixed_case = config.normalize_identifiers();
 		config.adjusted = config.raise_to_floors();
 		let ignored = config.ignore_legacy_values();
@@ -54,7 +59,7 @@ impl Config {
 			config.domain_seed = crate::domain::state::DomainSeed::capture(&config);
 			config.alias_seed = Some(config.alias.clone());
 		}
-		Ok(config)
+		Ok((config, unopened))
 	}
 
 	/// Load and validate the configuration file alone, without the domain
@@ -63,14 +68,20 @@ impl Config {
 	pub(crate) fn load_ignoring_domains_file(path: &Path) -> Result<Self, ConfigError> {
 		super::permissions::check_permissions(path, "config file")?;
 		let raw = super::read::text(path)?;
-		let config = Self::parse_unvalidated_with(&raw, path, false)?;
+		let (config, unopened) = Self::parse_unvalidated_with(&raw, path, false)?;
+		if let Some(why) = unopened {
+			return Err(ConfigError::Invalid(why));
+		}
 		config.validate()?;
 		Ok(config)
 	}
 
 	/// Parse and validate text already read from a verified config descriptor.
 	pub(crate) fn parse_text(raw: &str, path: &Path) -> Result<Self, ConfigError> {
-		let config = Self::parse_unvalidated(raw, path)?;
+		let (config, unopened) = Self::parse_unvalidated(raw, path)?;
+		if let Some(why) = unopened {
+			return Err(ConfigError::Invalid(why));
+		}
 		config.validate()?;
 		config.install_process_settings();
 		Ok(config)
@@ -81,8 +92,9 @@ impl Config {
 	/// validation failure is kept in [`Config::validation_error`] instead of
 	/// stopping the load.
 	pub(crate) fn parse_text_lenient(raw: &str, path: &Path) -> Result<Self, ConfigError> {
-		let mut config = Self::parse_unvalidated(raw, path)?;
-		config.validation_error = config.validate().err().map(|error| error.to_string());
+		let (mut config, unopened) = Self::parse_unvalidated(raw, path)?;
+		config.validation_error =
+			unopened.or_else(|| config.validate().err().map(|error| error.to_string()));
 		if config.validation_error.is_none() {
 			config.install_process_settings();
 		}

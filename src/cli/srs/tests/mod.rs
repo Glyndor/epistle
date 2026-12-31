@@ -9,6 +9,7 @@ use crate::test_support::fixtures::fresh_secret;
 
 mod edit;
 mod reference;
+mod sealed;
 
 fn no_restart(_: &Config, _: StackAction) -> ExitCode {
 	panic!("a test host has no compose file, so nothing may be restarted")

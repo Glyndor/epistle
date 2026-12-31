@@ -118,3 +118,10 @@ fn a_file_that_only_shares_the_prefix_and_the_suffix_survives_the_sweep() {
 		assert_eq!(fs::read(path).unwrap(), b"operator file");
 	}
 }
+
+#[test]
+fn a_staged_copy_of_another_owner_is_not_taken() {
+	assert!(super::super::ours(1000, 1000, 1002));
+	assert!(super::super::ours(1002, 1000, 1002));
+	assert!(!super::super::ours(1001, 1000, 1002));
+}

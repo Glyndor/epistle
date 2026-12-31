@@ -108,6 +108,16 @@ pub(super) fn add(
 				.clone()
 				.or_else(|| existing.and_then(|rule| rule.password.clone()))
 				.ok_or("--username needs --password-stdin: pipe the password in as one line")?;
+			let name = config
+				.transport
+				.iter()
+				.position(|rule| rule.kind == TransportKind::Relay && target.matches(rule))
+				.map(|index| format!("transport[{index}].password"));
+			let was_sealed = name
+				.as_ref()
+				.is_some_and(|name| config.sealing.sealed.contains(name));
+			let name = name.as_deref().unwrap_or("transport.password");
+			let password = crate::config::sealed::seal_new(config, name, &password, was_sealed)?;
 			Some((user.to_string(), password))
 		}
 	};

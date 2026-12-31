@@ -922,9 +922,10 @@ the mail and JMAP blobs of its accounts are sealed with it.
 retired_key_files`, put the new one in `encryption_key_file`, restart, and run
 `epistle storage tenant-keys migrate` with the stack stopped. A retired key is
 only read, never written with. The run moves every message and blob it sealed,
-and the TOTP secrets, under the new key. Remove the retired entry once the
-queue has drained and the evidence it sealed has aged out; until then
-`epistle status` keeps a warning on it.
+and the TOTP secrets, under the new key. Once the queue has drained and the
+evidence the retired key sealed has aged out, run `epistle secret seal --all`,
+check that it gives no warning about a retired key, and only then remove the key
+from `retired_key_files`; until then `epistle status` keeps a warning on it.
 
 ## Logs and account names
 
@@ -1034,6 +1035,38 @@ Backups copy stored credentials and ciphertext verbatim: apply the same access
 controls and retire obsolete backups after planned credential replacement.
 External OAuth bearer tokens and pending authorization grants are held in memory;
 they are not durable credential stores and must be renewed after expiry/restart.
+
+## Sealed credentials
+
+With a `[storage]` key, a secret written in `mail.toml`, or the content of a
+secret file it names, may be `enc:v1:<base64>`: the secret sealed under the
+server storage key. This covers relay, LDAP, webhook, SRS, OAuth signing, DNS
+provider, S3 and database credentials. Plain values keep working, and
+`epistle status` and `config-check` name each one that is readable.
+`epistle secret seal` seals them and `epistle secret unseal` writes them in the
+clear again ([CLI](cli.md#sealed-credentials-epistle-secret)). With
+`encrypt_at_rest` on, `relay add`, `webhook set`,
+`dns provider set --store-token`, `srs split`, `srs rotate` and `init` write what
+they create sealed.
+
+Sealing protects copies: a copy of the configuration, of a secret file or of a
+backup gives nothing away without the storage key, which is kept outside
+`data_dir`. It does not protect against root on the host, who can read both the
+sealed values and the key. A restore needs the archive and the key.
+
+A sealed value that cannot be opened stops the start and names the setting; it
+is never used as the secret. Two seals of one secret differ.
+
+The certificates container holds the DNS provider credential and no storage key,
+since that key also opens the mail: its credential stays unsealed, in a file
+only the owner can read. The password file the stack's database reads stays
+unsealed too. Environment variables are not sealed, and neither are DKIM, TLS
+and ARC private keys or the storage keys themselves.
+
+After moving a key to `retired_key_files` by hand, `epistle secret seal --all`
+seals them again under the new key, except the database password file, which is
+left as it is. A release that does not know the sealed
+form needs `epistle secret unseal` first; `epistle stack rollback` runs it.
 
 ## What protects what
 

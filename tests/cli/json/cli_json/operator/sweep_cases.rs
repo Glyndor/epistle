@@ -12,6 +12,10 @@ pub(crate) const CASES: &[(&str, &[&str], Expect)] = &[
 	("config-check", &[], Done),
 	("dkim-keygen", &["--out", "@TMP/sweep-dkim.pem"], Done),
 	("storage-keygen", &[], Done),
+	// The sweep has no [storage] key, so there is nothing to seal with and
+	// nothing sealed to write back.
+	("secret seal", &[], Refused(1)),
+	("secret unseal", &[], Done),
 	("oauth-keygen", &["--out", "@TMP/sweep-oauth.toml"], Done),
 	("verify", &[], Done),
 	("srv-records", &[], Done),

@@ -146,7 +146,9 @@ pub(super) fn run(
 		return resource::preview(&document, change, &edit, out);
 	}
 	if let (Some(destination), Some(token)) = (&destination, &token) {
-		super::secret::store(destination, token)?;
+		let was_sealed = crate::cli::secret::holds_sealed(destination);
+		let bytes = crate::cli::secret::stored_token(&config, token, was_sealed)?;
+		super::secret::store(destination, token, &bytes)?;
 	}
 	// The compose file is staged and validated before the config is replaced,
 	// and a refused replacement restores the one that was there: the running

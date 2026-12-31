@@ -147,7 +147,7 @@ pub(super) fn replace(
 }
 
 #[cfg(unix)]
-pub(super) fn preserve_owner(file: &File, metadata: &Metadata) -> std::io::Result<()> {
+pub(crate) fn preserve_owner(file: &File, metadata: &Metadata) -> std::io::Result<()> {
 	use std::os::fd::AsRawFd;
 	use std::os::unix::fs::MetadataExt;
 	let current = file.metadata()?;
@@ -172,7 +172,7 @@ pub(super) fn same_file(a: &Metadata, b: &Metadata) -> bool {
 }
 
 #[cfg(not(unix))]
-pub(super) fn preserve_owner(_file: &File, _metadata: &Metadata) -> std::io::Result<()> {
+pub(crate) fn preserve_owner(_file: &File, _metadata: &Metadata) -> std::io::Result<()> {
 	Ok(())
 }
 

@@ -11,3 +11,4 @@ mod lock_residue;
 mod registry;
 mod resume;
 mod run;
+mod sealed;

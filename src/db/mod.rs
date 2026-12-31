@@ -227,11 +227,8 @@ fn apply_tls_floor(opts: PgConnectOptions, tls: DatabaseTls) -> PgConnectOptions
 /// `InvalidData` error. The validator discards the trimmed string; the
 /// connect call discards nothing.
 pub(crate) fn read_password_file_contents(path: &Path) -> Result<String, PasswordFileError> {
-	use std::io::Read as _;
-	let mut file = open_password_file(path)?;
-	let mut raw = String::new();
-	file.read_to_string(&mut raw)
-		.map_err(PasswordFileError::Io)?;
+	let file = open_password_file(path)?;
+	let raw = crate::config::sealed::read_capped(file).map_err(PasswordFileError::Io)?;
 	let trimmed = match raw.strip_suffix('\n') {
 		// A `\n` was present at the end. If a `\r` immediately
 		// preceded it (the CRLF a Windows editor would leave), drop
@@ -248,7 +245,15 @@ pub(crate) fn read_password_file_contents(path: &Path) -> Result<String, Passwor
 	if trimmed.is_empty() {
 		return Err(PasswordFileError::Empty);
 	}
-	Ok(trimmed)
+	// The sealed form ends where its base64 does, whatever follows in the file.
+	let trimmed = if crate::config::sealed::is_sealed(&trimmed) {
+		trimmed.trim_end().to_owned()
+	} else {
+		trimmed
+	};
+	let setting = format!("[database] password_file {}", path.display());
+	crate::config::sealed::reveal(&setting, trimmed)
+		.map_err(|why| PasswordFileError::Io(std::io::Error::other(why)))
 }
 
 /// Read the password file at `path`, strip one trailing line ending

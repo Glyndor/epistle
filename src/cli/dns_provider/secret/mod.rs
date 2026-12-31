@@ -55,7 +55,7 @@ pub(super) fn token(
 }
 
 /// Write the token to the destination, or refuse to replace a different one.
-pub(super) fn store(path: &Path, token: &str) -> Result<(), String> {
+pub(super) fn store(path: &Path, token: &str, bytes: &str) -> Result<(), String> {
 	match fs::symlink_metadata(path) {
 		Ok(metadata) => {
 			if !metadata.is_file() {
@@ -65,6 +65,10 @@ pub(super) fn store(path: &Path, token: &str) -> Result<(), String> {
 				.map_err(|_| "DNS secret destination must be readable and private (0600)")?;
 			if existing.token() != token {
 				return Err("DNS secret destination already contains a different token; move it aside before retrying".into());
+			}
+			// The same token, still in the clear where it is now to be sealed.
+			if bytes != token && !crate::cli::secret::holds_sealed(path) {
+				return write(path, bytes);
 			}
 			return Ok(());
 		}
@@ -81,7 +85,11 @@ pub(super) fn store(path: &Path, token: &str) -> Result<(), String> {
 		fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
 			.map_err(|_| "cannot restrict DNS secrets directory to 0700")?;
 	}
-	crate::storage::write_secret(path, token.as_bytes())
+	write(path, bytes)
+}
+
+fn write(path: &Path, bytes: &str) -> Result<(), String> {
+	crate::storage::write_secret(path, bytes.as_bytes())
 		.map_err(|_| "cannot write DNS secret file".into())
 }
 

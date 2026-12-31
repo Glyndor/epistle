@@ -162,7 +162,7 @@ impl S3BlobConfig {
 	/// the serde schema's job.
 	pub(crate) fn resolve_secret(&self) -> std::io::Result<String> {
 		if let Some(path) = &self.secret_access_key_file {
-			use std::os::unix::fs::PermissionsExt;
+			use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 			let meta = crate::privdrop::identity::metadata(path)?;
 			if meta.permissions().mode() & 0o077 != 0 {
 				return Err(std::io::Error::other(format!(
@@ -171,7 +171,13 @@ impl S3BlobConfig {
 					meta.permissions().mode() & 0o777,
 				)));
 			}
-			let value = crate::privdrop::identity::read_to_string(path)?;
+			let mut options = std::fs::OpenOptions::new();
+			options.read(true).custom_flags(libc::O_NONBLOCK);
+			let file = crate::privdrop::identity::open_with(&options, path)?;
+			if !file.metadata()?.is_file() {
+				return Err(std::io::Error::other("it is not a regular file"));
+			}
+			let value = crate::config::sealed::read_capped(file)?;
 			let trimmed = value.trim();
 			if trimmed.is_empty() {
 				return Err(std::io::Error::other(format!(
@@ -179,7 +185,9 @@ impl S3BlobConfig {
 					path.display()
 				)));
 			}
-			return Ok(trimmed.to_string());
+			let setting = format!("secret_access_key_file {}", path.display());
+			return crate::config::sealed::reveal(&setting, trimmed.to_string())
+				.map_err(std::io::Error::other);
 		}
 		if let Some(var) = &self.secret_access_key_env {
 			let value = std::env::var(var).map_err(|_| {

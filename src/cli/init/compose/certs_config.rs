@@ -26,6 +26,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 use toml_edit::DocumentMut;
 
+use crate::config::sealed::{self, SlotKind};
 use crate::domain::state::DomainsFile;
 
 /// The top-level keys and tables copied from the configuration of `mail`:
@@ -298,6 +299,32 @@ pub(crate) fn read(data_dir: &Path) -> Result<Option<Vec<u8>>, String> {
 	}
 }
 
+/// The first DNS credential of `text` that is sealed, inline or in its file.
+fn sealed_dns(text: &str) -> Option<String> {
+	let mut document = text.parse::<DocumentMut>().ok()?;
+	let mut found = None;
+	sealed::visit(&mut document, &mut |slot, value| {
+		if found.is_some() || !slot.name.starts_with("dns") {
+			return;
+		}
+		let Some(text) = value.as_str() else {
+			return;
+		};
+		// A `${VAR}` stands for what loading reads in its place.
+		let expanded = sealed::expanded(text);
+		let text = expanded.as_deref().unwrap_or(text);
+		let held = match slot.kind {
+			SlotKind::Value => sealed::is_sealed(text),
+			SlotKind::File => sealed::read_bounded(Path::new(text))
+				.is_ok_and(|content| sealed::is_sealed(content.trim())),
+		};
+		if held {
+			found = Some(slot.name.to_string());
+		}
+	});
+	found
+}
+
 /// Write the file for the configuration at `mail_config`, owner-only, in a
 /// directory only the service account can enter. `Ok(None)` when the file is
 /// already what it would be; otherwise the line to tell the operator.
@@ -310,6 +337,12 @@ pub(crate) fn read(data_dir: &Path) -> Result<Option<Vec<u8>>, String> {
 pub(crate) fn write(data_dir: &Path, mail_config: &Path) -> Result<Option<String>, String> {
 	let source = crate::cli::regular::read::read_to_string(mail_config)
 		.map_err(|error| format!("cannot read {}: {error}", mail_config.display()))?;
+	if let Some(setting) = sealed_dns(&source) {
+		return Err(format!(
+			"{setting} is sealed, and the certificates container has no storage key to open it: \
+			 run `epistle secret unseal` first"
+		));
+	}
 	let state_path = crate::domain::state::path(data_dir);
 	let state = DomainsFile::read(&state_path)
 		.map_err(|error| format!("cannot read {}: {error}", state_path.display()))?;

@@ -30,9 +30,11 @@ impl ScopedSecret {
 	/// accessible (`0600`/`0400`), failing closed otherwise.
 	pub fn from_file(zone: impl Into<String>, path: &Path) -> std::io::Result<Self> {
 		ensure_private(path)?;
-		let token = crate::privdrop::identity::read_to_string(path)?
+		let token = crate::config::sealed::read_bounded(path)?
 			.trim()
 			.to_string();
+		let token = crate::config::sealed::reveal(&format!("the file {}", path.display()), token)
+			.map_err(std::io::Error::other)?;
 		if token.is_empty() {
 			return Err(std::io::Error::other("secret file is empty"));
 		}

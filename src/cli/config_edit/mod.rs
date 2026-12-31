@@ -13,8 +13,9 @@ mod sweep;
 mod tables;
 mod transaction;
 pub(crate) use diff::unified as unified_diff;
+pub(crate) use file::preserve_owner;
 pub(super) use file::read_through_link;
-pub(crate) use sweep::{announce_swept, sweep_orphans};
+pub(crate) use sweep::{announce_swept, staged_path, sweep_beside, sweep_orphans};
 pub(crate) use transaction::{Companion, commit_pair};
 
 pub(crate) use restart::{
@@ -59,6 +60,11 @@ impl ConfigDocument {
 			document,
 			metadata,
 		})
+	}
+
+	/// The document itself, for an edit that reaches into many tables.
+	pub(crate) fn toml_mut(&mut self) -> &mut DocumentMut {
+		&mut self.document
 	}
 
 	/// Render the edited document, preserving untouched TOML syntax.

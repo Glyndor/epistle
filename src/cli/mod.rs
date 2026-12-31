@@ -46,6 +46,7 @@ mod reports;
 mod resource;
 mod role_addresses;
 mod rotate;
+mod secret;
 mod serve;
 mod service;
 mod srv;

@@ -16,5 +16,6 @@ pub(super) mod rotation;
 pub(super) mod streaming;
 pub(super) mod vanished;
 
+pub(super) mod sealed;
 pub(super) mod source;
 pub(super) mod stack_database;

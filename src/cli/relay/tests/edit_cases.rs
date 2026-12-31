@@ -258,3 +258,62 @@ fn remove_leaves_a_non_relay_rule_with_the_same_selector_alone() {
 		"only the relay rule may be removed; the fail rule for the same domain stays"
 	);
 }
+
+#[test]
+fn add_seals_the_password_when_encryption_is_on_and_keeps_a_sealed_one_sealed() {
+	use std::os::unix::fs::PermissionsExt;
+	let keys = tempfile::tempdir().expect("tempdir");
+	let key = keys.path().join("server.key");
+	std::fs::write(&key, crate::storage::generate_key_base64().expect("csprng")).expect("key");
+	std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+	let storage = |on: bool| {
+		format!("[storage]\nencrypt_at_rest = {on}\nencryption_key_file = {key:?}\n{RULES}")
+	};
+	let add = |file: &std::path::Path, password: &str| {
+		execute_with(
+			file,
+			parse(&[
+				"add",
+				"--host",
+				"smtp.example.net",
+				"--starttls",
+				"--username",
+				"u",
+				"--password-stdin",
+			]),
+			false,
+			false,
+			&mut std::io::BufReader::new(password.as_bytes()),
+			&mut Vec::new(),
+			&mut Vec::new(),
+			no_restart,
+		)
+		.unwrap_or_else(|error| panic!("{error}"))
+	};
+	let password = |file: &std::path::Path| {
+		let config = Config::load(file).expect("loads");
+		assert!(
+			config.sealing.plain.is_empty(),
+			"{:?}",
+			config.sealing.plain
+		);
+		config.transport[0].password.clone()
+	};
+	let (_dir, file) = test_config(&storage(true));
+
+	let _ = add(file.path(), "first-pass\n");
+	let after = std::fs::read_to_string(file.path()).expect("config");
+	assert!(after.contains("enc:v1:"), "{after}");
+	assert!(!after.contains("first-pass"), "{after}");
+	assert_eq!(password(file.path()).as_deref(), Some("first-pass"));
+
+	std::fs::write(
+		file.path(),
+		after.replace("encrypt_at_rest = true", "encrypt_at_rest = false"),
+	)
+	.expect("switch off");
+	let _ = add(file.path(), "second-pass\n");
+	let after = std::fs::read_to_string(file.path()).expect("config");
+	assert!(!after.contains("second-pass"), "{after}");
+	assert_eq!(password(file.path()).as_deref(), Some("second-pass"));
+}
