@@ -280,7 +280,50 @@ impl ApiState {
 		.await;
 		derived.ok().flatten().ok_or(DeriveError::Failed)
 	}
+
+	/// Run `work` on a blocking thread, in a place of the password gate. The
+	/// wait for the place is bounded: past it the answer is `Busy` and nothing
+	/// was started. Work that started is awaited to its end and its result is
+	/// the answer; it stays bounded because it waits at most for its file
+	/// locks, 5 s each, and computes its hashes. The place travels with the
+	/// work, so a dropped request does not free it while the work still runs;
+	/// a write already begun is not cancelled.
+	pub(crate) async fn gated_blocking<T: Send + 'static>(
+		&self,
+		work: impl FnOnce(&ApiState) -> T + Send + 'static,
+	) -> Result<T, DeriveError> {
+		let deadline = tokio::time::Instant::now() + GATED_WAIT_LIMIT;
+		let place = tokio::time::timeout_at(deadline, self.inner.password_gate.enter())
+			.await
+			.map_err(|_| DeriveError::Busy)?
+			.ok_or(DeriveError::Busy)?;
+		// A wait that used the whole deadline starts nothing: the caller is
+		// told that nothing was done.
+		if tokio::time::Instant::now() >= deadline {
+			return Err(DeriveError::Busy);
+		}
+		let state = self.clone();
+		tokio::task::spawn_blocking(move || {
+			let _place = place;
+			work(&state)
+		})
+		.await
+		.map_err(|_| DeriveError::Failed)
+	}
+
+	/// Count a wrong second-factor code from `client_ip` as a failed sign-in:
+	/// it spends the same allowance as a wrong bearer token.
+	pub(crate) fn count_failed_code(&self, client_ip: Option<std::net::IpAddr>) {
+		self.inner
+			.auth_limiter
+			.lock()
+			.unwrap_or_else(|poisoned| poisoned.into_inner())
+			.record_failure(client_ip, std::time::Instant::now());
+	}
 }
+
+/// How long a request waits for a place in the password gate.
+const GATED_WAIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Seconds a refused password write is asked to wait before it is tried again.
 pub(crate) const PASSWORD_BUSY_RETRY_SECS: u64 = 1;

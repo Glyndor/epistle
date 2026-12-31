@@ -22,7 +22,7 @@ const BYTES: usize = 10;
 /// Characters between two dashes.
 const GROUP: usize = 4;
 /// The length of a written code.
-const WRITTEN: usize = 19;
+pub(crate) const WRITTEN: usize = 19;
 
 /// The password and the recovery code `candidate` ends with, when it ends with
 /// the shape of one.

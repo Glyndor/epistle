@@ -1,6 +1,7 @@
 //! `/api/v1` routes. Each route module mirrors its path.
 
 mod account_edit;
+mod account_totp;
 mod accounts;
 mod aliases;
 mod archive;
@@ -120,7 +121,19 @@ pub fn router(max_message_size: usize) -> Router<ApiState> {
 		)
 		.route(
 			"/accounts/{name}/totp",
-			axum::routing::post(accounts::enroll_totp).delete(accounts::disable_totp),
+			axum::routing::post(account_totp::enroll)
+				.delete(accounts::disable_totp)
+				.layer(DefaultBodyLimit::max(account_totp::MAX_BODY)),
+		)
+		.route(
+			"/accounts/{name}/totp/confirm",
+			axum::routing::post(account_totp::confirm)
+				.layer(DefaultBodyLimit::max(account_totp::MAX_BODY)),
+		)
+		.route(
+			"/accounts/{name}/totp/recovery-codes",
+			axum::routing::post(account_totp::recovery_codes)
+				.layer(DefaultBodyLimit::max(account_totp::MAX_BODY)),
 		)
 		.route("/accounts/{name}/disable", post(account_edit::disable))
 		.route("/accounts/{name}/enable", post(account_edit::enable))

@@ -129,6 +129,16 @@ const ROUTES: &[(&str, &str, Audit)] = &[
 	),
 	(
 		"POST",
+		"/api/v1/accounts/{name}/totp/confirm",
+		Writes(&["account.totp_enrolled"]),
+	),
+	(
+		"POST",
+		"/api/v1/accounts/{name}/totp/recovery-codes",
+		Writes(&["account.totp_recovery_codes_replaced"]),
+	),
+	(
+		"POST",
 		"/api/v1/accounts/{name}/disable",
 		Writes(&["account.disabled"]),
 	),

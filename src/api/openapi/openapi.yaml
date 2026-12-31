@@ -1912,13 +1912,28 @@ paths:
     post:
       operationId: enrollTotp
       tags: [Accounts]
-      summary: Generate and store a fresh TOTP secret
+      summary: Generate a fresh TOTP secret
       description: |-
-        Replaces any secret the account had and takes effect at once; there
-        is no confirmation step. The secret is returned here and nowhere else.
+        The secret replaces any the account had and takes effect at once.
+        With `require_confirmation` it waits ten minutes for
+        `POST .../totp/confirm` instead, and the factor the account has stays
+        until then. The default, `false`, becomes `true` in the next release.
+        The secret is returned here and nowhere else. The body may be left
+        out. Audited as `account.totp_enrolled` when the secret takes effect.
       x-epistle-scope: [manage:write]
       parameters:
         - $ref: "#/components/parameters/AccountName"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                require_confirmation:
+                  type: boolean
+                  default: false
       responses:
         "200":
           description: The secret and its provisioning URI.
@@ -1933,16 +1948,30 @@ paths:
                     description: Base32 secret.
                   otpauth_uri:
                     type: string
+        "400":
+          $ref: "#/components/responses/InvalidInput"
         "401":
           $ref: "#/components/responses/Unauthenticated"
         "403":
           $ref: "#/components/responses/AccountBoundKey"
         "404":
           $ref: "#/components/responses/NotFound"
+        "413":
+          description: The body is over 4 KiB. `text/plain`.
+          content:
+            text/plain:
+              schema:
+                type: string
         "429":
           $ref: "#/components/responses/AuthRateLimited"
         "500":
           $ref: "#/components/responses/Internal"
+        "503":
+          description: "`unavailable`: the second-factor store is busy; try again."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
     delete:
       operationId: disableTotp
       tags: [Accounts]
@@ -1967,6 +1996,123 @@ paths:
           $ref: "#/components/responses/AuthRateLimited"
         "500":
           $ref: "#/components/responses/Internal"
+  /api/v1/accounts/{name}/totp/confirm:
+    post:
+      operationId: confirmTotp
+      tags: [Accounts]
+      summary: Put a waiting TOTP secret in force
+      description: |-
+        Takes a code of the secret that `require_confirmation` left waiting,
+        puts the secret in force and answers ten recovery codes, shown here
+        and nowhere else. A wrong code is `403` and spends the same allowance
+        as a failed sign-in; five drop the secret. Audited as
+        `account.totp_enrolled`.
+      x-epistle-scope: [manage:write]
+      parameters:
+        - $ref: "#/components/parameters/AccountName"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [code]
+              properties:
+                code:
+                  type: string
+      responses:
+        "200":
+          description: The factor is in force.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [totp, recovery_codes]
+                properties:
+                  totp:
+                    type: boolean
+                  recovery_codes:
+                    type: array
+                    items:
+                      type: string
+        "400":
+          $ref: "#/components/responses/InvalidInput"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/AccountBoundKey"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: "`conflict`: no enrolment waits for a code, or the credentials changed since it started."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "413":
+          description: The body is over 4 KiB. `text/plain`.
+          content:
+            text/plain:
+              schema:
+                type: string
+        "429":
+          $ref: "#/components/responses/AuthRateLimited"
+        "500":
+          $ref: "#/components/responses/Internal"
+        "503":
+          description: "`unavailable`: the second-factor store is busy; try again."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+  /api/v1/accounts/{name}/totp/recovery-codes:
+    post:
+      operationId: replaceRecoveryCodes
+      tags: [Accounts]
+      summary: Replace the recovery codes of an account
+      description: |-
+        Answers ten new single-use codes, shown here and nowhere else; the
+        earlier ones stop working. Audited as
+        `account.totp_recovery_codes_replaced`.
+      x-epistle-scope: [manage:write]
+      parameters:
+        - $ref: "#/components/parameters/AccountName"
+      responses:
+        "200":
+          description: The new codes.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [recovery_codes]
+                properties:
+                  recovery_codes:
+                    type: array
+                    items:
+                      type: string
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/AccountBoundKey"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: "`conflict`: the account has no second factor."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "429":
+          $ref: "#/components/responses/AuthRateLimited"
+        "500":
+          $ref: "#/components/responses/Internal"
+        "503":
+          description: "`unavailable`: the second-factor store is busy; try again."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
   /api/v1/accounts/{name}/disable:
     post:
       operationId: disableAccount

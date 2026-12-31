@@ -128,9 +128,10 @@ control, its test and the residual risks, see the [threat model](threat-model.md
   password. WebDAV clients send the credential with every request, so each
   request needs a new code.
 - **Recovery codes.** Ten single-use codes of 80 bits
-  (`abcd-efgh-ijkl-mnop`), shown once by `epistle account 2fa enroll` and
-  `epistle account 2fa recovery regenerate` and kept as argon2id hashes, are
-  typed where the TOTP code goes. They sign in over the mail protocols' PLAIN
+  (`abcd-efgh-ijkl-mnop`), shown once when a factor is confirmed or the set is
+  replaced (`epistle account 2fa enroll` and `... recovery regenerate`, or the
+  [API routes](api.md)) and kept as argon2id hashes, are typed where the TOTP
+  code goes. They sign in over the mail protocols' PLAIN
   and LOGIN, which require TLS, over the API and on the authorization page, not
   over WebDAV. A wrong or used code is refused as a wrong password is and counts
   for the same bans; checking a candidate that has the shape of a code costs one
@@ -141,7 +142,10 @@ control, its test and the residual risks, see the [threat model](threat-model.md
   key is unavailable): the factor is removed, its records stay, matching no
   other secret, and `epistle account 2fa disable` says so. A sign-in over a
   protocol closed to the account does not use a code up. Both records are in
-  `second_factor.toml` in the data directory.
+  `second_factor.toml` in the data directory. A secret that waits for its first
+  code over the API is kept there too, one for each account, and is dropped from
+  the file at the next read of the waiting secrets or write of the records after
+  its ten minutes.
 - **One set of account rules for every way in.** PLAIN, LOGIN, SCRAM, OAUTHBEARER,
   XOAUTH2, SASL EXTERNAL, app passwords, POP3, ManageSieve, WebDAV and the API
   credential check all end in the same decision (`Directory::admit_login`): a

@@ -3,6 +3,7 @@
 //! secret or the account does.
 
 use super::ledger::{FactorLedger, lock_bounded};
+use super::pending::Pending;
 use super::recovery::Issued;
 use crate::directory_store::{AccountId, AccountStore, DynamicAccount, StoreError, set_totp};
 
@@ -19,6 +20,15 @@ pub(crate) struct NewCodes {
 	/// Why the change may not survive a power failure, when it could not be
 	/// made durable.
 	pub(crate) unsynced: Option<std::io::Error>,
+}
+
+/// A secret that waits for its first code, opened.
+pub(crate) struct WaitingFactor {
+	pub(crate) secret: String,
+	/// The credentials the account held when the secret was made.
+	pub(crate) marker: String,
+	/// The secret as the records keep it, which names this enrolment.
+	pub(crate) stored: String,
 }
 
 impl AccountStore {
@@ -41,6 +51,100 @@ impl AccountStore {
 		self.factor_ledger().codes(&secret)
 	}
 
+	/// Keep `secret` waiting for a first code of `name`, in place of any that
+	/// waits already. The factor in force stays. `authorize` is asked about the
+	/// account as it is under the store's lock, and a refusal answers like an
+	/// account that does not exist.
+	pub(crate) fn begin_totp_if(
+		&self,
+		name: &str,
+		secret: &str,
+		authorize: impl FnOnce(&DynamicAccount) -> bool,
+	) -> Result<(), StoreError> {
+		let held = self.hold_accounts_bounded()?;
+		let (marker, id) = held
+			.row(name)
+			.filter(|account| !held.removal_pending(name) && authorize(account))
+			.map(|account| (account.credential_marker(), account.id))
+			.ok_or_else(|| StoreError::NotFound(name.to_string()))?;
+		self.begin_totp(name, secret, marker, id)
+	}
+
+	/// [`Self::begin_totp_if`] once the account was judged.
+	pub(in crate::directory_store) fn begin_totp(
+		&self,
+		name: &str,
+		secret: &str,
+		marker: String,
+		id: Option<AccountId>,
+	) -> Result<(), StoreError> {
+		let stored = set_totp::seal(&self.crypto, secret)?;
+		self.factor_ledger()
+			.put_pending(name, Pending::new(stored, marker, id))?;
+		Ok(())
+	}
+
+	/// The secret that waits for `name`, while its time lasts.
+	pub(crate) fn pending_totp(&self, name: &str) -> Result<Option<WaitingFactor>, StoreError> {
+		Ok(self.factor_ledger().pending(name)?.and_then(|pending| {
+			let secret = set_totp::try_open(&self.crypto, &pending.secret)?;
+			Some(WaitingFactor {
+				secret,
+				marker: pending.marker,
+				stored: pending.secret,
+			})
+		}))
+	}
+
+	/// Count a wrong code against the enrolment kept as `stored`.
+	pub(crate) fn miss_pending_totp(&self, name: &str, stored: &str) -> Result<(), StoreError> {
+		self.factor_ledger().miss_pending(name, stored)?;
+		Ok(())
+	}
+
+	/// Put the waiting secret in force as [`Self::activate_totp_if`] does. `None`
+	/// when it no longer waits, so of two confirmations at once one activates
+	/// it, and one that a later change of the factor dropped activates nothing.
+	/// When the activation is not written the secret waits again.
+	pub(crate) fn confirm_totp_if(
+		&self,
+		name: &str,
+		waiting: &WaitingFactor,
+		step: u64,
+		issued: Issued,
+		authorize: impl FnOnce(&DynamicAccount) -> bool,
+	) -> Result<Option<NewCodes>, StoreError> {
+		let mut gone = false;
+		let written = self.activate(
+			name,
+			waiting.secret.clone(),
+			step,
+			issued,
+			authorize,
+			|waited| {
+				if waited? == Some(waiting.stored.as_str()) {
+					return Ok(());
+				}
+				gone = true;
+				Err(std::io::Error::other("the secret no longer waits"))
+			},
+		);
+		match written {
+			Ok(codes) => Ok(Some(codes)),
+			Err(_) if gone => Ok(None),
+			// Refused because of the change that dropped the secret.
+			Err(StoreError::NotFound(_))
+				if self
+					.factor_ledger()
+					.pending(name)?
+					.is_none_or(|pending| pending.secret != waiting.stored) =>
+			{
+				Ok(None)
+			}
+			Err(error) => Err(error),
+		}
+	}
+
 	/// Put `secret` in force for `name`, whose code of `step` confirmed it, with
 	/// the recovery codes of `issued`, and answer those codes. `authorize` is
 	/// that of [`AccountStore::set_totp_if`].
@@ -52,20 +156,36 @@ impl AccountStore {
 		issued: Issued,
 		authorize: impl FnOnce(&DynamicAccount) -> bool,
 	) -> Result<NewCodes, StoreError> {
+		self.activate(name, secret, step, issued, authorize, |_| Ok(()))
+	}
+
+	/// [`Self::activate_totp_if`] that asks `claim` about the secret that waited
+	/// before anything is written.
+	fn activate(
+		&self,
+		name: &str,
+		secret: String,
+		step: u64,
+		issued: Issued,
+		authorize: impl FnOnce(&DynamicAccount) -> bool,
+		claim: impl FnOnce(std::io::Result<Option<&str>>) -> std::io::Result<()>,
+	) -> Result<NewCodes, StoreError> {
 		let Issued { codes, set } = issued;
 		// The records are written only once `authorize` has passed under the
 		// accounts lock, so a confirmation that loses changes nothing in the
 		// ledger. When the accounts write fails, only the records of this call
 		// are put back.
 		let mut records_unsynced = None;
-		let unsynced = self.replace_totp(name, Some(secret.clone()), authorize, |undo| {
-			let (change, unsynced) =
-				self.factor_ledger()
-					.install_undoable(&secret, set, Some(step))?;
-			undo.push(change);
-			records_unsynced = unsynced;
-			Ok(())
-		})?;
+		let unsynced =
+			self.replace_totp(name, Some(secret.clone()), authorize, |waited, undo| {
+				claim(waited)?;
+				let (change, unsynced) =
+					self.factor_ledger()
+						.install_undoable(&secret, set, Some(step))?;
+				undo.push(change);
+				records_unsynced = unsynced;
+				Ok(())
+			})?;
 		Ok(NewCodes {
 			codes,
 			unsynced: unsynced.or(records_unsynced),
@@ -147,8 +267,9 @@ impl AccountStore {
 	) -> Result<(), StoreError> {
 		// Lock order: the accounts lock first, then the ledger lock. The
 		// accounts lock also keeps the account that holds the name in place
-		// while the records are decided.
-		let _accounts = lock_bounded(&self.path).map_err(StoreError::Io)?;
+		// until the records are decided and dropped, so that no enrolment of a
+		// new holder of the name is written in between.
+		let _lock = lock_bounded(&self.path).map_err(StoreError::Io)?;
 		let ledger = self.factor_ledger();
 		// The rows as the file holds them now: another process may have added
 		// or removed an account since this one last loaded the file.
@@ -164,6 +285,7 @@ impl AccountStore {
 		// The account being removed is the one that held the name with `id`,
 		// which is none for an account that had no identifier.
 		let removed = |account: &DynamicAccount| account.name == name && account.id == id;
+		let held = accounts.iter().any(|account| account.name == name);
 		if let Some(secret) = stored.and_then(|stored| set_totp::try_open(&self.crypto, stored)) {
 			// The records of a secret that another account still keeps stay.
 			let kept = accounts.iter().any(|account| {
@@ -179,6 +301,7 @@ impl AccountStore {
 				ledger.forget(&secret)?;
 			}
 		}
+		ledger.drop_pending(name, id, held)?;
 		Ok(())
 	}
 }

@@ -39,6 +39,12 @@ impl ApiState {
 		self.inner.password_gate.free()
 	}
 
+	/// Test-only: take a password derivation place and keep it.
+	#[cfg(test)]
+	pub(crate) async fn hold_password_place(&self) -> tokio::sync::OwnedSemaphorePermit {
+		self.inner.password_gate.enter().await.expect("a place")
+	}
+
 	/// Test-only: requests in line for a password derivation place now.
 	#[cfg(test)]
 	pub(crate) fn password_line_waiting(&self) -> usize {

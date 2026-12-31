@@ -354,56 +354,6 @@ pub async fn set_password(
 	Ok(Json(PasswordChanged { updated: name }))
 }
 
-/// The enrolled TOTP secret and its `otpauth://` provisioning URI.
-#[derive(Serialize)]
-pub struct TotpEnrolled {
-	secret: String,
-	otpauth_uri: String,
-}
-
-/// POST `/accounts/{name}/totp`: generate and store a fresh TOTP secret (2FA).
-pub async fn enroll_totp(
-	State(state): State<ApiState>,
-	Extension(client_ip): Extension<ClientIp>,
-	Extension(auth): Extension<MatchedAuth>,
-	Path(name): Path<String>,
-) -> Result<Json<TotpEnrolled>, ApiError> {
-	let principal = Principal::for_token(&state, &auth);
-	require_in_scope(&state, &principal, &name)?;
-	require_admin_write(&state, &principal, &name)?;
-	// Refused before a secret is made or removed, for a key confined to
-	// domains and an account the operator suspended.
-	if !principal.admits_suspended(state.store().is_disabled(&name)) {
-		return Err(ApiError::forbidden(CREDENTIALS_OR_NAME));
-	}
-	use ring::rand::SecureRandom;
-	let mut bytes = [0u8; 20];
-	ring::rand::SystemRandom::new()
-		.fill(&mut bytes)
-		.map_err(|_| ApiError::internal())?;
-	let secret = crate::totp::encode_base32(&bytes);
-	// The reach was checked before the secret was made; the key is read again
-	// and asked about the account as it is when the secret is written.
-	state
-		.store()
-		.set_totp_if(&name, Some(secret.clone()), |account| {
-			let now = Principal::for_token(&state, &auth);
-			now.admits_scope(Scope::ManageWrite)
-				&& now.admits_account(&account.name, &account.addresses)
-				&& admits_admin_write(&state, &now, &account.name)
-				&& now.admits_suspended(account.disabled)
-		})
-		.map_err(store_error)?;
-	let hosted = state.domains();
-	let issuer = hosted.first().map(String::as_str).unwrap_or("mail");
-	let otpauth_uri = format!("otpauth://totp/{issuer}:{name}?secret={secret}&issuer={issuer}");
-	audit::log_privilege_change(AuditEvent::TotpEnrolled, &name, client_ip.0);
-	Ok(Json(TotpEnrolled {
-		secret,
-		otpauth_uri,
-	}))
-}
-
 /// DELETE `/accounts/{name}/totp`: disable two-factor auth for the account.
 pub async fn disable_totp(
 	State(state): State<ApiState>,

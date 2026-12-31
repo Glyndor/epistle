@@ -44,3 +44,40 @@ async fn with_no_place_and_no_line_every_request_is_refused_at_once() {
 	assert!(gate.enter().await.is_none());
 	assert_eq!(gate.waiting(), 0);
 }
+
+#[tokio::test(start_paused = true)]
+async fn work_that_started_is_awaited_to_its_end_and_its_result_is_the_answer() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let state = crate::api::tests::base::test_state(dir.path(), 0).with_password_gate(1, 4);
+	let place = state.hold_password_place().await;
+	let (started, running) = tokio::sync::oneshot::channel();
+	let (release, released) = std::sync::mpsc::channel::<()>();
+	let task = tokio::spawn({
+		let state = state.clone();
+		async move {
+			state
+				.gated_blocking(move |_| {
+					started.send(()).expect("started");
+					released.recv().expect("released");
+					7
+				})
+				.await
+				.ok()
+		}
+	});
+	while state.password_line_waiting() == 0 {
+		tokio::task::yield_now().await;
+	}
+
+	// The wait uses nearly all its allowance, and the work runs far past it.
+	tokio::time::advance(Duration::from_secs(29)).await;
+	drop(place);
+	running.await.expect("running");
+	tokio::time::advance(Duration::from_secs(120)).await;
+	for _ in 0..10 {
+		tokio::task::yield_now().await;
+	}
+	release.send(()).expect("release");
+
+	assert_eq!(task.await.expect("join"), Some(7));
+}

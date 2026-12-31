@@ -295,6 +295,18 @@ pub(super) const RULES: &[Rule] = &[
 		Domain::AccountParam,
 		"two_factor_and_display_name_of_another_tenants_account_are_out_of_reach",
 	),
+	rule(
+		"/api/v1/accounts/{name}/totp/confirm",
+		"manage:write",
+		Domain::AccountParam,
+		"two_factor_and_display_name_of_another_tenants_account_are_out_of_reach",
+	),
+	rule(
+		"/api/v1/accounts/{name}/totp/recovery-codes",
+		"manage:write",
+		Domain::AccountParam,
+		"two_factor_and_display_name_of_another_tenants_account_are_out_of_reach",
+	),
 	// `a_confined_key_adds_addresses_in_its_own_domains_only` fixes the domains; the test named here fixes
 	// the suspended account.
 	rule(

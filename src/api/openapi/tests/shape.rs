@@ -179,7 +179,9 @@ fn every_operation_is_complete_and_operation_ids_are_unique() {
 			);
 		}
 		if let Some(body) = operation.get("requestBody") {
-			assert_eq!(body["required"], true, "{at}: requestBody.required");
+			// Enrolling a second factor is the one body that may be left out.
+			let needed = id != "enrollTotp";
+			assert_eq!(body["required"], needed, "{at}: requestBody.required");
 			for (media, content) in body["content"].as_object().expect("content") {
 				assert!(media.contains('/'), "{at}: media type {media}");
 				assert!(content["schema"].is_object(), "{at}: schema of {media}");
