@@ -57,6 +57,17 @@ pub(crate) struct Index {
 	pub(crate) releases: Vec<Release>,
 }
 
+/// A list older than this cannot say that no newer release exists: an old one
+/// can be served again and again, with its signature still valid.
+const LIST_TOO_OLD: u64 = 180 * 86_400;
+
+impl Index {
+	/// Whether the list is too old at `now` to say that nothing is newer.
+	pub(crate) fn too_old(&self, now: u64) -> bool {
+		now.saturating_sub(self.published) > LIST_TOO_OLD
+	}
+}
+
 /// Why an answer of the index address is not taken. The previous one stays.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Rejected {

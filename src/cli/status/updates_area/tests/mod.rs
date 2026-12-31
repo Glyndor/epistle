@@ -79,3 +79,43 @@ fn a_latest_check_without_a_trusted_answer_reads_as_unknown() {
 		assert!(!report.detail.contains("up to date"), "{}", report.detail);
 	}
 }
+
+/// A list made at `published`, last checked at `checked_at`.
+fn listed(published: u64, releases: &[(&str, u64, bool)], checked_at: u64) -> State {
+	State {
+		index: Some(sample(published, releases)),
+		checked_at: Some(checked_at),
+		..State::default()
+	}
+}
+
+#[test]
+fn a_list_180_days_old_is_up_to_date_and_names_its_day() {
+	let state = listed(0, &[("1.0.0", 0, false)], 180 * DAY);
+	let report = verdict(&state, "1.0.0", 180 * DAY);
+	assert_eq!(report.status, Level::Ok);
+	assert!(report.detail.starts_with("up to date"), "{}", report.detail);
+	assert!(report.detail.ends_with("2026-09-21"), "{}", report.detail);
+}
+
+#[test]
+fn a_list_one_second_older_than_180_days_is_unknown() {
+	let state = listed(0, &[("1.0.0", 0, false)], 180 * DAY + 1);
+	let report = verdict(&state, "1.0.0", 180 * DAY + 1);
+	assert_eq!(report.status, Level::Ok);
+	assert!(report.detail.starts_with("unknown"), "{}", report.detail);
+	assert!(report.detail.contains("2026-09-21"), "{}", report.detail);
+	assert!(!report.detail.contains("up to date"), "{}", report.detail);
+}
+
+#[test]
+fn an_old_list_with_a_newer_release_still_warns() {
+	let state = listed(0, &[("1.1.0", 0, false)], 180 * DAY + 1);
+	let report = verdict(&state, "1.0.0", 180 * DAY + 1);
+	assert_eq!(report.status, Level::Warn);
+	assert!(
+		report.detail.contains("a release exists: 1.1.0"),
+		"{}",
+		report.detail
+	);
+}

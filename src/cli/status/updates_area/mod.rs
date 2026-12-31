@@ -40,6 +40,8 @@ pub(super) async fn check(ctx: &Ctx) -> AreaReport {
 /// The verdict for a server of version `current`. A security release out for a
 /// week fails and a check that has not succeeded for two weeks warns. While the
 /// latest check has no answer that can be trusted, nothing reads as up to date.
+/// A list older than 180 days reads as unknown, since it cannot show that
+/// nothing is newer.
 fn verdict(state: &State, current: &str, now: u64) -> AreaReport {
 	let found = state.index.as_ref().map(|index| standing(index, current));
 	let newer = found
@@ -82,9 +84,18 @@ fn verdict(state: &State, current: &str, now: u64) -> AreaReport {
 	}
 	match newer {
 		Some(newer) => AreaReport::single(Level::Warn, newer),
-		None if state.checked_at.is_some() => {
-			AreaReport::ok(format!("up to date: {current} is the newest release"))
-		}
-		None => AreaReport::ok("no update check has succeeded yet"),
+		None => match &state.index {
+			Some(index) if state.checked_at.is_some() && index.too_old(now) => {
+				AreaReport::ok(format!(
+					"unknown: the release list is from {}, too old to say that no newer release exists",
+					index.date
+				))
+			}
+			Some(index) if state.checked_at.is_some() => AreaReport::ok(format!(
+				"up to date: {current} is the newest release in the list of {}",
+				index.date
+			)),
+			_ => AreaReport::ok("no update check has succeeded yet"),
+		},
 	}
 }
