@@ -70,6 +70,25 @@ pub use vacation_store::{
 	write as write_vacation,
 };
 
+/// Whether a record whose stored identifier is `stored` (the text of its
+/// `account_id` field, `None` when it has none) belongs to an account other
+/// than the one that holds its name now, `holder`. Text that is present but is
+/// not an identifier is foreign whatever the holder is: it is withheld, and is
+/// never read as if no identifier had been stored. With no holder to compare
+/// with, an identifier that parses is not foreign.
+pub(crate) fn is_foreign(
+	stored: Option<&str>,
+	holder: Option<crate::directory_store::AccountId>,
+) -> bool {
+	match stored {
+		None => false,
+		Some(text) => match text.trim().parse::<crate::directory_store::AccountId>() {
+			Ok(id) => !crate::directory_store::same_holder(Some(id), holder),
+			Err(_) => true,
+		},
+	}
+}
+
 /// Atomically write `bytes` to `path` with owner-only (`0600`) permissions.
 ///
 /// The file is created `O_EXCL` at `0600` from the start — never written at the

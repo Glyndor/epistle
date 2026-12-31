@@ -242,4 +242,6 @@ pub enum Subcommand {
 	/// Manage per-account catch-all domains (deliver unknown local users in a
 	/// domain to this account).
 	CatchAll(CatchAllArgs),
+	/// Manage the public keys others encrypt to (OpenPGP, S/MIME).
+	Keys(crate::cli::account::KeysArgs),
 }

@@ -11,6 +11,7 @@
 use std::collections::BTreeSet;
 
 use crate::harness::{PASSWORD, add_account, env, epistle};
+use crate::sweep_cases::CASES;
 use crate::sweep_skipped::SKIPPED;
 
 /// Leaves that read no configuration file and so take no `--config`.
@@ -23,13 +24,12 @@ const NO_CONFIG: &[&str] = &[
 
 /// What a case must do.
 #[derive(Clone, Copy, Debug)]
-enum Expect {
+pub(crate) enum Expect {
 	/// Exit 0 and one JSON document on stdout.
 	Done,
 	/// Refused with this exit code and nothing on stdout.
 	Refused(i32),
 }
-use Expect::{Done, Refused};
 
 /// Leaves whose stdout is the product, or that never return. They take no
 /// `--json`; `src/cli/tests/json_everywhere.rs` holds the reasons.
@@ -45,245 +45,6 @@ const EXEMPT: &[&str] = &[
 	"mobileconfig",
 	"autoconfig",
 	"autodiscover",
-];
-
-const ID: &str = "01a142e5-edcf-7490-9152-8a1a76b72933";
-
-/// The cases, in the order they run on one shared setup (account `bob`
-/// exists, `srs_secret` is set and the delivery log is on).
-#[rustfmt::skip]
-const CASES: &[(&str, &[&str], Expect)] = &[
-	("config-check", &[], Done),
-	("dkim-keygen", &["--out", "@TMP/sweep-dkim.pem"], Done),
-	("storage-keygen", &[], Done),
-	("oauth-keygen", &["--out", "@TMP/sweep-oauth.toml"], Done),
-	("verify", &[], Done),
-	("srv-records", &[], Done),
-	("token-hash", &[], Done),
-	("rotate", &["--all", "--dry-run"], Done),
-	("reports", &[], Done),
-	("suppression list", &[], Done),
-	("suppression add", &["gone@example.net"], Done),
-	("suppression show", &["gone@example.net"], Done),
-	("suppression export", &[], Done),
-	("suppression import", &["@TMP/sweep-suppression.txt"], Done),
-	("suppression remove", &["gone@example.net"], Done),
-	("suppression tenant list", &["acme"], Done),
-	("suppression tenant remove", &["acme", "gone@example.net"], Done),
-	("account list", &[], Done),
-	("account list", &["--aliases"], Done),
-	(
-		"account add",
-		&["alice", "--address", "alice@example.org"],
-		Done,
-	),
-	("account show", &["alice"], Done),
-	("account set-name", &["alice", "Alice A"], Done),
-	("account password", &["alice"], Done),
-	("account disable", &["alice"], Done),
-	("account enable", &["alice"], Done),
-	("account address add", &["alice", "a2@example.org"], Done),
-	("account address remove", &["alice", "a2@example.org"], Done),
-	("account quota", &["alice", "1G"], Done),
-	("account protocols", &["alice", "imap,smtp"], Done),
-	("account save-sent", &["alice", "off"], Done),
-	("account find-log-id", &["acct-000000000000"], Refused(2)),
-	("account 2fa show", &["alice"], Done),
-	("account 2fa disable", &["alice", "--yes"], Done),
-	("account forward list", &["alice"], Done),
-	("account forward add", &["alice", "out@example.com"], Done),
-	(
-		"account forward remove",
-		&["alice", "out@example.com"],
-		Done,
-	),
-	("account catch-all list", &["alice"], Done),
-	("account catch-all add", &["alice", "example.org"], Done),
-	("account catch-all remove", &["alice", "example.org"], Done),
-	("queue list", &[], Done),
-	("queue undo list", &[], Done),
-	("queue undo cancel", &[ID], Refused(2)),
-	("queue show", &[ID], Refused(2)),
-	("queue retry", &["--all"], Done),
-	("queue hold", &["--all"], Done),
-	("queue release", &["--all"], Done),
-	("queue destinations", &[], Done),
-	("queue release-destination", &["--all"], Done),
-	("queue remove", &[ID, "--yes"], Refused(2)),
-	("warmup status", &[], Done),
-	("warmup plan", &["--all"], Done),
-	("warmup start", &["--all", "--yes"], Done),
-	("warmup enable", &["--yes"], Done),
-	("warmup pause", &[], Done),
-	("warmup resume", &[], Done),
-	("warmup set", &["gmail", "--next", "--yes"], Done),
-	("warmup reset", &["gmail", "--yes"], Done),
-	("warmup disable", &["--yes"], Done),
-	("delivery list", &[], Done),
-	("delivery show", &[ID], Refused(2)),
-	("delivery export", &[], Done),
-	("masked list", &["bob"], Done),
-	("masked add", &["bob", "--label", "shop"], Done),
-	("masked remove", &["bob", "nobody@example.org"], Refused(2)),
-	("masked enable", &["bob", "nobody@example.org"], Refused(2)),
-	("masked disable", &["bob", "nobody@example.org"], Refused(2)),
-	("app-password list", &[], Done),
-	("app-password create", &["bob", "phone"], Done),
-	("app-password rotate", &["bob", "phone", "--yes"], Done),
-	("app-password rename", &["bob", "phone", "mobile"], Done),
-	("app-password revoke", &["bob", "mobile", "--yes"], Done),
-	("archive list", &["bob"], Done),
-	("archive restore", &["bob", ID], Refused(1)),
-	("archive purge", &["bob", "--yes"], Done),
-	("domain list", &[], Done),
-	("domain show", &["example.org"], Done),
-	("domain add", &["example.net"], Done),
-	("domain disable", &["example.net", "--yes"], Done),
-	("domain enable", &["example.net"], Done),
-	("domain set", &["example.net", "--quota", "1G"], Done),
-	(
-		"domain alias add",
-		&["alias.example.net", "example.net"],
-		Done,
-	),
-	("domain alias remove", &["alias.example.net", "--yes"], Done),
-	("domain remove", &["example.net", "--yes"], Done),
-	("panel admin-id", &[], Refused(2)),
-	("domain import", &["--yes"], Done),
-	("srs show", &[], Done),
-	("srs split", &[], Done),
-	("srs rotate", &["example.org"], Done),
-	("suppression", &[], Done),
-	("delivery", &[], Done),
-	("queue", &[], Done),
-	("limits set", &["quota", "2G", "--dry-run"], Done),
-	("limits unset", &["quota", "--dry-run"], Done),
-	("limits show", &[], Done),
-	("limits set", &["quota", "2G"], Done),
-	("limits unset", &["quota"], Done),
-	("dns provider show", &[], Done),
-	(
-		"dns provider set",
-		&["manual", "--zone", "example.org"],
-		Done,
-	),
-	("dns provider check", &[], Done),
-	("dns provider unset", &[], Done),
-	("storage blobs show", &[], Done),
-	("storage cleanup", &[], Done),
-	("storage blobs set fs", &[], Done),
-	("storage blobs set s3", &["--endpoint", "https://s3.example.net", "--bucket", "mail", "--region", "us-east-1", "--access-key-id", "AKIAEXAMPLE", "--secret-env", "EPISTLE_SWEEP_S3", "--force"], Done),
-	// Back to the filesystem: the removal of an account below opens the blob store
-	// of the configuration, and the secret of this one is not in the environment.
-	("storage blobs set fs", &[], Done),
-	// The sweep has no [storage] key, so the run is refused before touching
-	// anything; the runs themselves are src/cli/storage/tenant_keys/tests.
-	("storage tenant-keys migrate", &["--dry-run"], Refused(1)),
-	("webhook show", &[], Done),
-	("webhook set", &["https://hooks.example.net/in"], Done),
-	("alert list", &[], Done),
-	("alert add", &["spool", "--metric", "accepted", "--op", ">", "--threshold", "100", "--window", "5m", "--webhook"], Done),
-	("webhook disable", &["--yes"], Done),
-	("webhook enable", &[], Done),
-	("alert show", &["spool"], Done),
-	("alert disable", &["spool"], Done),
-	("alert enable", &["spool"], Done),
-	("alert remove", &["spool"], Done),
-	("webhook unset", &[], Done),
-	("relay list", &[], Done),
-	("relay show", &[], Refused(2)),
-	(
-		"relay add",
-		&["--domain", "example.net", "--host", "relay.example.net"],
-		Done,
-	),
-	("relay disable", &["--domain", "example.net", "--yes"], Done),
-	("relay enable", &["--domain", "example.net"], Done),
-	("relay remove", &["--domain", "example.net"], Done),
-	("service list", &[], Done),
-	("service enable", &["webdav"], Done),
-	// Between enable and disable, so webdav is a listener `set` can move.
-	("service set", &["webdav", "--bind", "127.0.0.1"], Done),
-	("service disable", &["webdav"], Done),
-	("antispam show", &[], Done),
-	("antispam set", &["greylist-delay", "5m"], Done),
-	("antispam add", &["dnsbl-zones", "zen.spamhaus.org"], Done),
-	(
-		"antispam remove",
-		&["dnsbl-zones", "zen.spamhaus.org"],
-		Done,
-	),
-	("antispam unset", &["greylist-delay"], Done),
-	("attachments policy show", &[], Done),
-	("attachments policy set", &["mode", "quarantine"], Done),
-	("attachments policy unset", &["mode"], Done),
-	("attachments check", &["@TMP/sweep.eml"], Done),
-	("alias list", &[], Done),
-	("alias add", &["team@example.org", "bob@example.org"], Done),
-	("alias show", &["team@example.org"], Done),
-	(
-		"alias member add",
-		&["team@example.org", "alice@example.org"],
-		Done,
-	),
-	(
-		"alias member remove",
-		&["team@example.org", "alice@example.org"],
-		Done,
-	),
-	(
-		"alias sender add",
-		&["team@example.org", "alice@example.org"],
-		Done,
-	),
-	(
-		"alias sender remove",
-		&["team@example.org", "alice@example.org"],
-		Done,
-	),
-	("alias disable", &["team@example.org"], Done),
-	("alias enable", &["team@example.org"], Done),
-	("alias remove", &["team@example.org", "--yes"], Done),
-	("tls show", &[], Refused(1)),
-	("api-key list", &[], Done),
-	("api-key create", &["ci", "--scope", "read"], Done),
-	("api-key set", &["ci", "--auto-submitted", "on"], Done),
-	("api-key rotate", &["ci"], Done),
-	("api-key revoke", &["ci", "--yes"], Done),
-	("account remove", &["alice", "--queue", "drain", "--yes"], Done),
-	("db status", &[], Refused(3)),
-
-	("evidence verify", &[], Done),
-	("evidence policy show", &[], Done),
-	(
-		"evidence policy set",
-		&["--class", "personal", "--mode", "metadata", "--days", "30"],
-		Done,
-	),
-	("evidence timestamp show", &[], Done),
-	("evidence timestamp disable", &["--yes"], Done),
-	("evidence timestamp enable", &[], Done),
-	("evidence key show", &[], Refused(2)),
-	("evidence acknowledge", &["--reason", "sweep", "--yes"], Done),
-	(
-		"evidence abandon",
-		&["01a142e5-edcf-7490-9152-8a1a76b72933", "--reason", "sweep", "--yes"],
-		Refused(2),
-	),
-	("evidence clock accept", &["--yes"], Done),
-	(
-		"evidence export",
-		&["--message-id", "<none@example.org>", "--out", "@TMP/sweep-bundle"],
-		Refused(2),
-	),
-	(
-		"evidence check",
-		&["@TMP/sweep-no-bundle", "--key", "abababababababababababababababababababababababababababababababab"],
-		Refused(1),
-	),
-	("account set", &["bob", "--default-class", "marketing"], Done),
-	("stack resources", &[], Done),
-	("stack resources set", &["clamav", "--memory", "2g"], Done),
 ];
 
 /// `--help` of `path`, and the leaves below it.
@@ -375,6 +136,12 @@ fn every_leaf_honours_json() {
 				"imported@example.net\n",
 			)
 			.expect("write sweep-suppression.txt");
+		}
+		if *path == "account keys add" {
+			// A version 4 public key packet and a user identifier.
+			let mut key = vec![0xc6, 12, 4, 0, 0, 0, 1, 22, 9, 9, 9, 9, 9, 9, 0xcd, 17];
+			key.extend_from_slice(b"alice@example.org");
+			std::fs::write(env.dir.path().join("sweep-key.pgp"), key).expect("write sweep-key.pgp");
 		}
 		if *path == "attachments check" {
 			std::fs::write(

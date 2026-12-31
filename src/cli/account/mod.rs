@@ -31,6 +31,7 @@ mod dispatch;
 mod encryption_key;
 mod forward_catch_all;
 pub(super) mod json;
+mod keys;
 pub(super) mod list_aliases;
 mod log_id;
 pub(super) mod name;
@@ -59,6 +60,7 @@ pub(super) use forward_catch_all::{
 	catch_all_add_with_store, catch_all_list, catch_all_remove_with_store, forward_add_with_store,
 	forward_list, forward_remove_with_store,
 };
+pub use keys::KeysArgs;
 pub(super) use log_id::find_log_id_with_store;
 pub(super) use parse::{parse_on_off, parse_protocol_list, parse_quota_size};
 pub use rules::{EntriesArgs, RulesArgs, RulesSubcommand};
@@ -318,5 +320,6 @@ pub(super) fn run(
 		Subcommand::Forward(args) => dispatch_forward(args, config_path, json, out),
 		Subcommand::CatchAll(args) => dispatch_catch_all(args, config_path, json, out),
 		Subcommand::TwoFactor(args) => dispatch_two_factor(args, config_path, json, out),
+		Subcommand::Keys(args) => keys::run(args, config_path, json, out),
 	}
 }

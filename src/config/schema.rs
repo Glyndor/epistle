@@ -466,6 +466,10 @@ pub struct Config {
 	/// alert engine entirely (the default).
 	#[serde(default)]
 	pub alerts: Vec<Alert>,
+	/// Whether others find the accounts' OpenPGP keys through Web Key
+	/// Directory. Off by default.
+	#[serde(default)]
+	pub wkd: super::Wkd,
 	/// Seconds a successful authentication keeps an (account, network)
 	/// pair on the bypass list that lets a banned account sign in from
 	/// a network the owner has used before. Absent uses the 30-day

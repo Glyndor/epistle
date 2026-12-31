@@ -38,8 +38,8 @@ mod mail;
 mod queue;
 mod suppression;
 pub use account_edit::{
-	AddressEvent, QuotaEvent, SuspensionEvent, log_address_change, log_privilege_change_by_key,
-	log_quota_change, log_suspension_change,
+	AddressEvent, QuotaEvent, SuspensionEvent, log_address_change, log_privilege_change_by_command,
+	log_privilege_change_by_key, log_quota_change, log_suspension_change,
 };
 pub use alias::{AliasEvent, log_alias_change};
 pub use ban::{BanEvent, log_ban_change};
@@ -77,6 +77,10 @@ pub enum AuditEvent {
 	MaskedUpdated,
 	/// A masked email address was removed from an account.
 	MaskedRemoved,
+	/// A public key of an account was added.
+	PublicKeyAdded,
+	/// A public key of an account was removed.
+	PublicKeyRemoved,
 	/// An account's display name was set or cleared.
 	DisplayNameChanged,
 	/// A message was put back from an account's archive into its mailbox.
@@ -114,6 +118,8 @@ impl AuditEvent {
 			AuditEvent::MaskedCreated => "masked.created",
 			AuditEvent::MaskedUpdated => "masked.updated",
 			AuditEvent::MaskedRemoved => "masked.removed",
+			AuditEvent::PublicKeyAdded => "public_key.added",
+			AuditEvent::PublicKeyRemoved => "public_key.removed",
 			AuditEvent::DisplayNameChanged => "account.display_name_changed",
 			AuditEvent::ArchiveRestored => "account.archive_restored",
 			AuditEvent::LoginSucceeded => "auth.login_succeeded",

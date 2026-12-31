@@ -1827,6 +1827,55 @@ server rule that rejects, tags or forwards, and the CLI and API to manage
 either. They need a decision on where the script lives and what the user may
 see of it, and are tracked in the issue.
 
+### `[wkd]`
+
+The public keys of end-to-end encryption, and Web Key Directory, by which a
+mail client finds the OpenPGP key of an address. The server encrypts and signs
+nothing and never holds a private key.
+
+| Key | Default | What it does |
+|---|---|---|
+| `enabled` | `false` | Publish the OpenPGP keys of the accounts through Web Key Directory. |
+| `domains` | every hosted domain | The hosted domains they are published for. |
+
+```toml
+[wkd]
+enabled = true
+domains = ["example.org"]
+```
+
+**The keys.** The operator adds them with
+[`epistle account keys`](cli.md#public-keys). They are kept whether or not
+`[wkd]` is on. A key is an OpenPGP certificate (armored or binary) or an S/MIME
+certificate (PEM or DER); it has to name an address of the account, in a user
+identifier for OpenPGP, and in a `rfc822Name` or the subject for S/MIME. S/MIME
+keys are stored and listed, not published. An account holds at most 8 keys, a
+key at most 64 KiB and 16 addresses, and an OpenPGP certificate at most 256
+packets. A file with private material is refused.
+
+**Nothing is verified cryptographically.** The server reads enough to tell that
+the file is one certificate, which addresses it names and its fingerprint. It
+checks no signature, expiry or revocation: the client that fetches a key does.
+The certificate is published as it was added, its other user identifiers
+included.
+
+**Discovery.** Key discovery is HTTPS only. With `[wkd]` on, the `autoconfigs`
+listener (not the plain `autoconfig` one, which serves no key) answers both
+forms of Web Key Directory:
+`https://openpgpkey.<domain>/.well-known/openpgpkey/<domain>/hu/<hash>` and
+`https://<domain>/.well-known/openpgpkey/hu/<hash>`, with the matching `policy`
+files. An address without a key and an address that does not exist get the same
+answer. An added key shows within 30 seconds; a removed one can be served for up
+to 60 seconds plus the time of one scan of the accounts. A key is published for
+an address only while that address delivers to the account. Clients lower only
+the ASCII letters of a local part before they hash it, so a local part with
+capital letters outside ASCII is not found by them.
+
+With `[acme]`, list `<domain>` itself in `[acme] domains`, point it at this
+server, and do not publish `openpgpkey.<domain>`: clients use the direct form
+only when that name does not resolve. With a certificate supplied otherwise
+that covers `openpgpkey.<domain>`, publish it as a CNAME to the mail hostname.
+
 ### `[own_ip_blocklist]`
 A periodic check of the server's own `public_ipv4` and `public_ipv6` against
 DNS blocklist zones, so a listing is found before the big providers start

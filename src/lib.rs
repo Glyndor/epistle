@@ -67,6 +67,7 @@ pub mod totp;
 pub mod util;
 pub mod webdav;
 pub mod webhook;
+pub mod wkd;
 
 #[cfg(test)]
 mod hostile_public_http;

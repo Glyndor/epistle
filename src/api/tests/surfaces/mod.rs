@@ -58,9 +58,9 @@ fn concrete(path: &str) -> String {
 }
 
 /// The paths of the document that other listeners serve: the client setup
-/// documents, the ACME responder and the metrics. They belong to no surface of
-/// the API listener.
-const OTHER_LISTENERS: [&str; 7] = [
+/// documents, the ACME responder, the metrics and the key directory. They
+/// belong to no surface of the API listener.
+const OTHER_LISTENERS: [&str; 11] = [
 	"/mail/config-v1.1.xml",
 	"/.well-known/autoconfig/mail/config-v1.1.xml",
 	"/autodiscover/autodiscover.xml",
@@ -68,6 +68,10 @@ const OTHER_LISTENERS: [&str; 7] = [
 	"/mobileconfig",
 	"/.well-known/acme-challenge/{token}",
 	"/metrics",
+	"/.well-known/openpgpkey/hu/{hash}",
+	"/.well-known/openpgpkey/policy",
+	"/.well-known/openpgpkey/{domain}/hu/{hash}",
+	"/.well-known/openpgpkey/{domain}/policy",
 ];
 
 /// Every `(path, METHOD)` of the document that the API listener serves.

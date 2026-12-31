@@ -118,6 +118,7 @@ impl std::fmt::Debug for Config {
 			.field("oauth", &self.oauth)
 			.field("ldap", &self.ldap)
 			.field("webhook", &self.webhook)
+			.field("wkd", &self.wkd)
 			.field("tenants", &self.tenants)
 			.field("antispam_scopes", &self.antispam_scopes)
 			.field("limits", &self.limits)

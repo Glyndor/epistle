@@ -25,6 +25,7 @@ pub mod tenant_limits;
 pub mod v1;
 
 pub use api_keys::{ApiKey, ApiKeySet, ApiKeySetSnapshot, ApiKeyStore};
+pub(crate) use audit::log_privilege_change_by_command;
 pub use audit::{
 	AuditEvent, log_auth_attempt, log_auth_busy, log_privilege_change, log_send_limited,
 };

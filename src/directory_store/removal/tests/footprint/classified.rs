@@ -21,6 +21,14 @@ pub(super) struct Kept {
 
 pub(super) const CLEARED: &[Cleared] = &[
 	Cleared {
+		store: ".public-keys.json",
+		modules: &["directory_store/public_keys"],
+		proof: (
+			"directory_store/public_keys/tests.rs",
+			"removing_an_account_removes_its_keys",
+		),
+	},
+	Cleared {
 		store: "accounts.toml",
 		modules: &[
 			"cli/backup",
