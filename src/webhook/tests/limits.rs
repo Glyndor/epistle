@@ -77,7 +77,7 @@ async fn tenant_alias_drops_when_domain_endpoint_has_no_retry_permits() {
 	let endpoint = webhook
 		.tenants
 		.get("a.example")
-		.and_then(Option::as_ref)
+		.and_then(|e| e.first())
 		.expect("tenant endpoint");
 	let _held: Vec<_> = (0..endpoint::MAX_PENDING_RETRIES)
 		.map(|_| {

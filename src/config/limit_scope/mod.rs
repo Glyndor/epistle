@@ -100,6 +100,9 @@ pub struct Caps {
 	pub max_lists_per_domain: Option<Limit>,
 	/// Members one alias or list may have.
 	pub max_members_per_list: Option<Limit>,
+	/// Webhooks of one tenant (`[[tenant.webhook]]`). The server default is 5.
+	/// A domain or account entry that sets it is refused.
+	pub max_webhooks: Option<Limit>,
 	/// API keys bound to one account.
 	pub max_api_keys_per_account: Option<Limit>,
 	/// App passwords one account may hold.

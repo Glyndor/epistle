@@ -20,6 +20,7 @@ fn nothing_configured_caps_nothing_but_the_old_sessions_cap_and_the_message() {
 		let expected = match kind {
 			Kind::MessageSize => Some(10_485_760),
 			Kind::Sessions => Some(50),
+			Kind::Webhooks => Some(5),
 			_ => None,
 		};
 		assert_eq!(value(&limits, kind, &bob), expected, "{kind:?}");

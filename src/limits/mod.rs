@@ -48,6 +48,8 @@ pub enum Kind {
 	Lists,
 	/// Members of one alias or list.
 	ListMembers,
+	/// Webhooks of one tenant.
+	Webhooks,
 	/// API keys bound to one account.
 	ApiKeys,
 	/// App passwords of one account.
@@ -59,14 +61,18 @@ pub enum Kind {
 /// How many refresh families an account may hold when nothing says otherwise.
 pub const DEFAULT_SESSIONS: u64 = 50;
 
+/// How many webhooks a tenant may declare when nothing says otherwise.
+pub const DEFAULT_WEBHOOKS: u64 = 5;
+
 impl Kind {
 	/// Every kind.
-	pub const ALL: [Kind; 8] = [
+	pub const ALL: [Kind; 9] = [
 		Kind::MessageSize,
 		Kind::Addresses,
 		Kind::Aliases,
 		Kind::Lists,
 		Kind::ListMembers,
+		Kind::Webhooks,
 		Kind::ApiKeys,
 		Kind::AppPasswords,
 		Kind::Sessions,
@@ -80,6 +86,7 @@ impl Kind {
 			Kind::Aliases => "max_aliases_per_domain",
 			Kind::Lists => "max_lists_per_domain",
 			Kind::ListMembers => "max_members_per_list",
+			Kind::Webhooks => "max_webhooks",
 			Kind::ApiKeys => "max_api_keys_per_account",
 			Kind::AppPasswords => "max_app_passwords_per_account",
 			Kind::Sessions => "max_sessions_per_account",
@@ -94,6 +101,7 @@ impl Kind {
 			Kind::Aliases => caps.max_aliases_per_domain,
 			Kind::Lists => caps.max_lists_per_domain,
 			Kind::ListMembers => caps.max_members_per_list,
+			Kind::Webhooks => caps.max_webhooks,
 			Kind::ApiKeys => caps.max_api_keys_per_account,
 			Kind::AppPasswords => caps.max_app_passwords_per_account,
 			Kind::Sessions => caps.max_sessions_per_account,
@@ -105,6 +113,7 @@ impl Kind {
 	pub fn server_value(self, server: &Caps) -> Option<Limit> {
 		self.pick(server).or(match self {
 			Kind::Sessions => Some(Limit::Max(DEFAULT_SESSIONS)),
+			Kind::Webhooks => Some(Limit::Max(DEFAULT_WEBHOOKS)),
 			_ => None,
 		})
 	}
@@ -117,6 +126,7 @@ impl Kind {
 			Kind::Aliases => "aliases per domain",
 			Kind::Lists => "mailing lists per domain",
 			Kind::ListMembers => "members per alias or list",
+			Kind::Webhooks => "webhooks per tenant",
 			Kind::ApiKeys => "API keys per account",
 			Kind::AppPasswords => "app passwords per account",
 			Kind::Sessions => "sessions per account",
@@ -130,6 +140,7 @@ impl Kind {
 			Kind::Addresses => "remove an address",
 			Kind::Aliases | Kind::Lists => "remove one",
 			Kind::ListMembers => "remove a member",
+			Kind::Webhooks => "remove a webhook",
 			Kind::ApiKeys => "revoke an API key",
 			Kind::AppPasswords => "remove an app password",
 			Kind::Sessions => "sign out of a session",

@@ -493,3 +493,46 @@ fn a_runtime_that_ends_counts_the_events_of_a_server_cancel_as_failed() {
 		metrics.render()
 	);
 }
+
+#[test]
+fn a_posting_polled_as_its_runtime_closes_counts_every_event_as_failed() {
+	// A server that stops while a worker is polling the posting: what it
+	// spawns from then on is cancelled at once.
+	let closed = tokio::runtime::Runtime::new().expect("runtime");
+	let handle = closed.handle().clone();
+	drop(closed);
+	let _inside = handle.enter();
+	let metrics = Arc::new(crate::metrics::Metrics::new());
+	let webhook = Arc::new(
+		Webhook::new_allowing_private("http://127.0.0.1:9/hook", None)
+			.expect("webhook")
+			.with_metrics(metrics.clone()),
+	);
+	let postings = (0..30)
+		.map(|i| {
+			let event = crate::webhook::WebhookEvent::Canceled {
+				spool_id: uuid::Uuid::now_v7(),
+				recipient: format!("r{i}@remote.example"),
+				extra: BTreeMap::new(),
+			};
+			(None, event)
+		})
+		.collect();
+	let bounds = crate::queue::cancel::Bounds {
+		in_flight: 8,
+		deadline: Duration::from_secs(60),
+	};
+	let mut posting = std::pin::pin!(crate::queue::cancel::post_in_turns(
+		webhook, postings, bounds
+	));
+	let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+	assert!(
+		posting.as_mut().poll(&mut context).is_ready(),
+		"nothing is left to wait for"
+	);
+	let rendered = metrics.render();
+	assert!(
+		rendered.contains("mail_webhook_failed_total 30\n"),
+		"{rendered}"
+	);
+}

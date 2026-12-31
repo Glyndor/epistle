@@ -37,7 +37,11 @@ fn a_tenant_may_carry_its_own_webhook() {
 		tenant("beta", "b.example", ""),
 	))
 	.expect("loads");
-	let alpha = config.tenants[0].webhook.as_ref().expect("alpha's webhook");
+	let alpha = &config.tenants[0]
+		.webhook
+		.as_ref()
+		.expect("alpha's webhook")
+		.0[0];
 	assert_eq!(alpha.url, "https://alpha.example/hook");
 	assert!(alpha.enabled);
 	assert!(config.tenants[1].webhook.is_none());
@@ -157,4 +161,116 @@ fn an_alert_still_needs_the_servers_own_webhook() {
 		),
 	));
 	assert!(message.contains("no [webhook] section"), "{message}");
+}
+
+fn several(count: usize) -> String {
+	(0..count)
+		.map(|n| {
+			format!(
+				"[[tenant.webhook]]\nurl = \"https://alpha.example/{n}\"\nsecret = \"{}\"\n",
+				fresh_secret()
+			)
+		})
+		.collect()
+}
+
+#[test]
+fn a_tenant_declares_up_to_five_webhooks_unless_a_scope_says_otherwise() {
+	let config = load(&tenant("alpha", "a.example", &several(5))).expect("at the cap");
+	assert_eq!(
+		config.tenants[0]
+			.webhook
+			.as_ref()
+			.map(|hooks| hooks.0.len()),
+		Some(5)
+	);
+	assert!(refusal(&tenant("alpha", "a.example", &several(6))).contains("max_webhooks"));
+	let tightened = format!(
+		"{}[[limit_scope]]\ntenant = \"alpha\"\nmax_webhooks = 1\n",
+		tenant("alpha", "a.example", &several(2))
+	);
+	assert!(refusal(&tightened).contains("max_webhooks allows 1"));
+	let raised = format!(
+		"[limits]\nmax_webhooks = 6\n{}",
+		tenant("alpha", "a.example", &several(6))
+	);
+	load(&raised).expect("the server raises it");
+	let by_domain = "[[limit_scope]]\ndomain = \"a.example\"\nmax_webhooks = 1\n";
+	assert!(refusal(by_domain).contains("declared by a tenant"));
+}
+
+/// `[[tenant.webhook]]` entries signing with `secrets`, in order.
+fn signing_with(host: &str, secrets: &[&str]) -> String {
+	let entry = |(n, secret)| {
+		format!("[[tenant.webhook]]\nurl = \"https://{host}.example/{n}\"\nsecret = \"{secret}\"\n")
+	};
+	secrets.iter().enumerate().map(entry).collect()
+}
+
+#[test]
+fn one_tenant_may_sign_two_webhooks_with_one_secret() {
+	let shared = fresh_secret();
+	let hooks = signing_with("alpha", &[&shared, &shared]);
+	load(&tenant("alpha", "a.example", &hooks)).expect("loads");
+}
+
+#[test]
+fn a_secret_two_webhooks_of_one_tenant_share_is_still_refused_to_another() {
+	let shared = fresh_secret();
+	let message = refusal(&format!(
+		"{}{}",
+		tenant(
+			"alpha",
+			"a.example",
+			&signing_with("alpha", &[&shared, &shared])
+		),
+		tenant("beta", "b.example", &signing_with("beta", &[&shared])),
+	));
+	assert!(message.contains("tenant \"alpha\""), "{message}");
+	assert!(message.contains("tenant \"beta\""), "{message}");
+}
+
+#[test]
+fn a_tenants_second_webhook_may_not_sign_with_the_servers_secret() {
+	let shared = fresh_secret();
+	let hooks = signing_with("alpha", &[&fresh_secret(), &shared]);
+	let message = refusal(&format!(
+		"[webhook]\nurl = \"https://ops.example/hook\"\nsecret = \"{shared}\"\n{}",
+		tenant("alpha", "a.example", &hooks),
+	));
+	assert!(message.contains("server-wide [webhook]"), "{message}");
+}
+
+#[test]
+fn the_cap_counts_each_tenant_separately() {
+	let config = load(&format!(
+		"{}{}",
+		tenant("alpha", "a.example", &several(3)),
+		tenant("beta", "b.example", &several(3)),
+	))
+	.expect("three each, under a cap of five");
+	assert_eq!(config.tenants.len(), 2);
+}
+
+#[test]
+fn a_tenant_without_a_name_is_capped_by_the_server() {
+	let message = refusal(&format!(
+		"[[tenant]]\ndomains = [\"a.example\"]\n{}",
+		several(6)
+	));
+	assert!(message.contains("max_webhooks"), "{message}");
+}
+
+#[test]
+fn a_tenant_entry_may_not_raise_the_servers_webhook_cap() {
+	for (scoped, count) in [("3", 2), ("\"unlimited\"", 6)] {
+		let message = refusal(&format!(
+			"[limits]\nmax_webhooks = 1\n{}[[limit_scope]]\ntenant = \"alpha\"\nmax_webhooks = {scoped}\n",
+			tenant("alpha", "a.example", &several(count))
+		));
+		assert!(
+			message.contains("a scope only tightens"),
+			"{scoped}: {message}"
+		);
+	}
 }

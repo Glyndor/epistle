@@ -34,7 +34,7 @@ pub(super) fn plan(path: &Path, config: &Config) -> Result<(Vec<Step>, Vec<Strin
 		tenant
 			.webhook
 			.as_ref()
-			.is_some_and(|hook| hook.secret.is_some())
+			.is_some_and(|hooks| hooks.0.iter().any(|hook| hook.secret.is_some()))
 	}) {
 		let name = tenant.name.as_deref().unwrap_or("(unnamed)");
 		notes.push(format!(
