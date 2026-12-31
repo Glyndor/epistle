@@ -46,6 +46,29 @@ async fn a_fully_published_domain_is_ok() {
 	assert_eq!(report.detail, "7 records ok");
 }
 
+/// Split DNS behind NAT: the reverse name is left out for want of a public
+/// address, which the configuration did not ask for. SPF has no public
+/// address to be judged for either, so the area warns.
+#[tokio::test]
+async fn a_private_address_is_listed_as_not_checked_behind_nat() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let (key, txt) = dkim_key(dir.path(), "dkim.pem");
+	let config = config(dir.path(), &key, "mail");
+	let mut dns = FakeDns::healthy();
+	publish(&mut dns, "mail", &txt);
+	dns.addresses.insert(
+		"mail.example.org".into(),
+		vec!["192.168.1.5".parse().expect("ip")],
+	);
+	dns.ptr.clear();
+	let report = evaluate(&config, &dns).await;
+	assert_eq!(report.status, Level::Warn, "{report:?}");
+	assert_eq!(
+		report.detail,
+		"5 records ok, 1 inconclusive (example.org), 1 not checked behind NAT (192.168.1.5); run `epistle verify-dns`"
+	);
+}
+
 #[tokio::test]
 async fn a_missing_record_is_drift_and_fails() {
 	let dir = tempfile::tempdir().expect("tempdir");

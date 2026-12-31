@@ -996,11 +996,34 @@ certificate; the list may then lack a record, and the server's log names the
 input. The answer never names a file.
 
 `GET /api/v1/dns/verify` answers what `epistle verify-dns --json` prints,
-`{"ok": false, "groups": [{"name": "example.org", "checks": [...]}]}`, with
-each check `ok`, `missing`, `error` (a lookup that failed, inconclusive) or
-`skipped`. Drift is a normal `200` with `ok: false`. The server asks its own
+`{"ok": false, "result": "drift", "groups": [{"name": "example.org", "checks": [...]}]}`,
+with each check `ok`, `missing`, `error` (the check could not be made; for a
+failed lookup the `detail` says `timeout`, `server failure`, `refused` or
+`DNSSEC bogus`) or `skipped`.
+`result` is `ok` when everything was verified, `drift` when a record is missing
+or wrong, and `unknown` when nothing wrong was seen and something could not be
+checked; `ok` is true only for `ok`. Drift is a normal `200`. The server asks its own
 resolver, built for each check, so it reuses no answer an earlier check cached;
 the name servers it asks may still hold a cached answer of their own.
+
+Besides `kind`, `name`, `status` and `detail`, a check carries:
+
+| Field | Value |
+| --- | --- |
+| `type` | The record type: `A`, `AAAA`, `MX`, `TXT`, `CNAME`, `SRV`, `CAA`, `TLSA` or `PTR`. When the configuration does not set the host's addresses, the checks of `kind` `A/AAAA` are one per address family that resolves (both when neither does) |
+| `expected` | The value to publish, a TXT value unsplit, as the listing prints it; for a PTR, the mail hostname. `null` when the configuration names none, such as a DKIM key that cannot be read |
+| `found` | The values the resolver returned, `[]` when it answered that there are none, `null` when the record was not looked up (`skipped`) or its lookup failed; at most 256, each cut at 4096 characters |
+| `required` | `true` for MX, SPF, DKIM, DMARC, the host's addresses and PTR; `false` for MTA-STS, TLS-RPT, SRV, CNAME, CAA, TLSA and supplied TXT records |
+| `publishable` | `false` for a PTR, which only the provider of the IP address sets |
+
+Each group carries `ready`: `true` when every required record is right, `false`
+when one is missing or wrong, and `null` when none is wrong and at least one
+could not be checked. Optional records and skipped ones never change it.
+
+SPF, DMARC, MTA-STS and TLS-RPT are right when exactly one record carries their
+tag, whatever else it says, except that a domain which sends nothing needs the
+null SPF. A DKIM record is right when its `p=` is the public key that signs.
+Every other record has to say what `expected` says.
 
 Both take `?domain=example.org` to cover one hosted domain, and both are
 reads: scope `read`.
@@ -1009,11 +1032,17 @@ reads: scope `read`.
   records of the hostname and its TLSA record in the list, and the hostname's
   addresses and reverse DNS as the first group of the check. Naming a `domain`
   leaves the host out.
-- A key confined to some domains gets those domains and never the host. A
+- A key confined to some domains gets those domains and never the host. Its SPF
+  record is looked for and not evaluated, because an evaluation asks for the
+  names the record holds. The SPF check of a domain that sends is `error` when
+  the record is published, which makes `ready` `null` unless another required
+  record is missing, and `result` is then at best `unknown`. A CNAME name with
+  an address and no CNAME is `error` too, its target not being looked up. A
   `domain` outside its reach and one the server does not host are both
   `404 no such domain`. A key bound to one account is refused with `403`.
 - Bounds. A listing covers at most 200 domains and a check at most 20, because
-  each domain is about a dozen lookups; past that the answer is `400` and
+  each domain is about a dozen lookups with the generated records (more when
+  an SPF record has includes of its own); past that the answer is `400` and
   names `?domain=`. Two checks run at once on a server; the third is `429`
   with `Retry-After`. A check not finished in 45 seconds is `504 timeout`, and
   a resolver that cannot start is `503 unavailable`. The two places for a check

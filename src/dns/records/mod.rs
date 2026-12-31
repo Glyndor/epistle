@@ -11,7 +11,9 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 
 use super::provider::{DnsProvider, DnsRecord, ProviderError, RecordKind};
 use super::service_records::service_records;
+mod exchangers;
 pub use super::service_records::{ServiceRecords, SrvService};
+pub(crate) use exchangers::apply_expected_mx;
 
 /// Map an ACME directory URL to the CA we expect to issue certs for this
 /// domain. Returns `None` for unknown directories — emitting a wrong CAA

@@ -17,9 +17,20 @@ use std::pin::Pin;
 pub(super) struct FakeDns {
 	pub(super) txt: HashMap<String, Vec<String>>,
 	pub(super) mx: HashMap<String, Vec<String>>,
-	addresses: HashMap<String, Vec<IpAddr>>,
+	pub(super) addresses: HashMap<String, Vec<IpAddr>>,
 	ptr: HashMap<IpAddr, Vec<String>>,
 	fail: bool,
+}
+
+impl FakeDns {
+	/// Give the mail host a public address, for an SPF record to be
+	/// evaluated against.
+	pub(super) fn host_address(&mut self) {
+		self.addresses.insert(
+			"mail.example.org".into(),
+			vec!["203.0.113.10".parse().expect("address")],
+		);
+	}
 }
 
 impl DnsLookup for FakeDns {
@@ -247,6 +258,7 @@ async fn one_spf_and_one_unrelated_txt_does_not_flag_a_match() {
 			"google-site-verification=abc123".into(),
 		],
 	);
+	dns.host_address();
 	let checks = check_domain("example.org", "mail.example.org", &[], &dns).await;
 	assert_eq!(status(&checks, "SPF"), Status::Ok);
 }
@@ -283,6 +295,7 @@ async fn one_quoted_spf_does_not_double_count() {
 		.insert("example.org".into(), vec!["mail.example.org".into()]);
 	dns.txt
 		.insert("example.org".into(), vec!["\"v=spf1 mx -all\"".into()]);
+	dns.host_address();
 	let checks = check_domain("example.org", "mail.example.org", &[], &dns).await;
 	assert_eq!(status(&checks, "SPF"), Status::Ok);
 }
@@ -359,8 +372,9 @@ async fn apex_ns_records_do_not_count_as_spf() {
 	// SPF. The TXT resolver returns the lot as one bag.
 	dns.txt.insert(
 		"example.org".into(),
-		vec!["ns1.example.com.".into(), "v=spf1 -all".into()],
+		vec!["ns1.example.com.".into(), "v=spf1 mx -all".into()],
 	);
+	dns.host_address();
 	let checks = check_domain("example.org", "mail.example.org", &[], &dns).await;
 	assert_eq!(
 		status(&checks, "SPF"),

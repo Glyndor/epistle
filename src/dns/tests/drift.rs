@@ -101,6 +101,11 @@ async fn fully_configured_domain_passes() {
 		vec!["v=DKIM1; k=ed25519; p=AAAA".into()],
 	);
 
+	dns.addresses.insert(
+		"mail.example.org".into(),
+		vec!["203.0.113.10".parse().expect("address")],
+	);
+
 	let checks = check_domain(
 		"example.org",
 		"mail.example.org",
@@ -133,14 +138,15 @@ async fn mx_to_wrong_host_is_drift() {
 }
 
 #[tokio::test]
-async fn lookup_failure_is_inconclusive_not_drift() {
+async fn lookup_failure_is_unknown_not_drift() {
 	let dns = FakeDns {
 		fail: true,
 		..Default::default()
 	};
 	let checks = check_domain("example.org", "mail.example.org", &[], &dns).await;
-	// Errors must not be counted as drift (all_ok stays true).
-	assert!(all_ok(&checks), "{checks:?}");
+	// Errors are neither drift nor verified.
+	assert_eq!(Outcome::of(&checks), Outcome::Unknown, "{checks:?}");
+	assert!(!all_ok(&checks), "{checks:?}");
 	assert_eq!(status(&checks, "SPF"), Status::LookupError);
 }
 

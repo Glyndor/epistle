@@ -10,6 +10,7 @@ use crate::spf::DnsFailure;
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::pin::Pin;
+use std::process::ExitCode;
 
 #[derive(Default)]
 pub(super) struct FakeDns {
@@ -17,6 +18,7 @@ pub(super) struct FakeDns {
 	pub(super) mx: HashMap<String, Vec<String>>,
 	pub(super) addresses: HashMap<String, Vec<IpAddr>>,
 	pub(super) ptr: HashMap<IpAddr, Vec<String>>,
+	pub(super) cname: HashMap<String, Vec<String>>,
 }
 
 impl DnsLookup for FakeDns {
@@ -48,6 +50,18 @@ impl DnsLookup for FakeDns {
 		let v = self.ptr.get(&ip).cloned().unwrap_or_default();
 		Box::pin(async move { Ok(v) })
 	}
+	fn values(
+		&self,
+		name: &str,
+		kind: &crate::dns::provider::RecordKind,
+	) -> Pin<Box<dyn Future<Output = Result<Vec<String>, DnsFailure>> + Send + '_>> {
+		// A CNAME is answered from the fixture: a name without one has no
+		// records, which is what a healthy zone returns. Any other type is a
+		// failed lookup, not an empty answer.
+		let answer = matches!(kind, crate::dns::provider::RecordKind::Cname)
+			.then(|| self.cname.get(name).cloned().unwrap_or_default());
+		Box::pin(async move { answer.ok_or(DnsFailure::Temporary) })
+	}
 }
 
 #[tokio::test]
@@ -76,27 +90,10 @@ async fn report_fails_and_prints_on_missing_records() {
 }
 
 #[tokio::test]
-async fn report_succeeds_when_records_present() {
+async fn a_record_that_is_not_ok_shows_what_to_publish_and_what_was_found() {
 	let mut dns = FakeDns::default();
-	dns.mx
-		.insert("example.org".into(), vec!["mail.example.org".into()]);
 	dns.txt
-		.insert("example.org".into(), vec!["v=spf1 -all".into()]);
-	dns.txt
-		.insert("_dmarc.example.org".into(), vec!["v=DMARC1; p=none".into()]);
-	dns.txt
-		.insert("_mta-sts.example.org".into(), vec!["v=STSv1; id=1".into()]);
-	// The hostname resolves, the PTR confirms the round trip, and the
-	// configured addresses are None so the host check falls back to the
-	// resolver's answer.
-	dns.addresses.insert(
-		"mail.example.org".into(),
-		vec!["203.0.113.10".parse().unwrap()],
-	);
-	dns.ptr.insert(
-		"203.0.113.10".parse().unwrap(),
-		vec!["mail.example.org".into()],
-	);
+		.insert("example.org".into(), vec!["unrelated text".into()]);
 	let mut out = Vec::new();
 	let config: Config = toml::from_str(
 		"hostname = 'mail.example.org'\ndata_dir = '/var/lib/mail'\ndomains = ['example.org']\n",
@@ -113,7 +110,61 @@ async fn report_succeeds_when_records_present() {
 		crate::cli::style::Progress::start("checking"),
 	)
 	.await;
-	assert_eq!(code, ExitCode::SUCCESS);
+	assert_ne!(code, ExitCode::SUCCESS);
+	let text = String::from_utf8(out).expect("utf8");
+	assert!(text.contains("      expected: v=spf1 mx -all\n"), "{text}");
+	assert!(text.contains("      found: unrelated text\n"), "{text}");
+	assert!(text.contains("      found: nothing\n"), "{text}");
+}
+
+/// A resolver that answers nothing: every lookup fails.
+struct Down;
+
+impl DnsLookup for Down {
+	fn txt(
+		&self,
+		_name: &str,
+	) -> Pin<Box<dyn Future<Output = Result<Vec<String>, DnsFailure>> + Send + '_>> {
+		Box::pin(async { Err(DnsFailure::Temporary) })
+	}
+	fn addresses(
+		&self,
+		_name: &str,
+	) -> Pin<Box<dyn Future<Output = Result<Vec<IpAddr>, DnsFailure>> + Send + '_>> {
+		Box::pin(async { Err(DnsFailure::Temporary) })
+	}
+	fn mx(
+		&self,
+		_name: &str,
+	) -> Pin<Box<dyn Future<Output = Result<Vec<String>, DnsFailure>> + Send + '_>> {
+		Box::pin(async { Err(DnsFailure::Temporary) })
+	}
+}
+
+#[tokio::test]
+async fn a_record_that_was_not_answered_is_not_shown_as_absent() {
+	let mut out = Vec::new();
+	let config: Config = toml::from_str(
+		"hostname = 'mail.example.org'\ndata_dir = '/var/lib/mail'\ndomains = ['example.org']\n\
+		 [dns_publish]\nskip = ['mta-sts']\n",
+	)
+	.expect("config");
+	let code = report(
+		&["example.org".to_string()],
+		"mail.example.org",
+		None,
+		None,
+		&Down,
+		&config,
+		(false, &mut out),
+		crate::cli::style::Progress::start("checking"),
+	)
+	.await;
+	assert_ne!(code, ExitCode::SUCCESS);
+	let text = String::from_utf8(out).expect("utf8");
+	assert!(text.contains("      found: lookup failed\n"), "{text}");
+	assert!(text.contains("skipped by configuration"), "{text}");
+	assert!(!text.contains("found: nothing"), "{text}");
 }
 
 fn check(status: Status) -> Check {
@@ -130,6 +181,7 @@ fn symbols_cover_every_status() {
 	assert_eq!(symbol(&check(Status::Ok).status), "ok  ");
 	assert_eq!(symbol(&check(Status::Missing).status), "MISS");
 	assert_eq!(symbol(&check(Status::LookupError).status), "err ");
+	assert_eq!(symbol(&check(Status::Skipped).status), "skip");
 }
 
 #[test]
@@ -379,6 +431,11 @@ fn on_a_terminal_each_record_carries_its_symbol_inside_the_width() {
 	let text = String::from_utf8(out).expect("utf8");
 	assert!(text.contains("\x1b[31m✘ missing"), "{text}");
 	for line in text.lines().map(visible) {
+		// A value to publish is never cut, so it can be copied whole.
+		let value = line.trim_start();
+		if value.starts_with("expected:") || value.starts_with("found:") {
+			continue;
+		}
 		assert!(line.chars().count() <= 40, "{line:?}");
 		assert!(!line.contains("MISS"), "{line:?}");
 	}

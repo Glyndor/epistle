@@ -67,6 +67,7 @@ impl Config {
 		self.validate_disabled_domains()?;
 		self.validate_send_only_domains()?;
 		self.validate_receive_only_domains()?;
+		self.validate_mx_expected()?;
 		self.dns.validate()?;
 		self.dns_publish.validate(&self.domains)?;
 		self.own_ip_blocklist.validate(&self.dnsbl_zones)?;

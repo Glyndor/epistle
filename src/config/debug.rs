@@ -56,6 +56,7 @@ impl std::fmt::Debug for Config {
 			.field("data_dir", &self.data_dir)
 			.field("domains", &self.domains)
 			.field("domain_aliases", &self.domain_aliases)
+			.field("mx_expected", &self.mx_expected)
 			.field("disabled_domains", &self.disabled_domains)
 			.field("send_only_domains", &self.send_only_domains)
 			.field("receive_only_domains", &self.receive_only_domains)

@@ -2,39 +2,142 @@
 //! DNS about the hostname and each hosted domain and report the drift from
 //! the records the configuration needs.
 //!
+//! The expected records are the ones [`crate::dns::desired`] computes, the set
+//! `epistle dns-records` prints, so what is checked is what is told to
+//! publish. A [`Plan`] is computed first, which reads the keys and the
+//! certificate, and then run against a resolver.
+//!
 //! The command prints each group as it finishes, so it calls the per-group
 //! functions; the route calls [`verify`]. Both build the JSON from the same
-//! [`Group`] values, so the two cannot answer differently.
+//! [`Report`] values, so the two cannot answer differently.
+
+mod concurrent;
+mod judge;
+mod plan;
+
+pub use judge::{check_domain_plan, check_host_plan};
+pub use plan::{DomainPlan, HostPlan, Plan};
 
 use serde_json::{Value, json};
 
 use crate::config::Config;
-use crate::dns::{self, Check, Status};
+use crate::dns::{Check, Outcome, Status};
 use crate::spf::DnsLookup;
 
-/// One name and the checks made for it: the mail hostname, or one domain.
+/// Most values one check lists as found.
+const MOST_FOUND: usize = 256;
+
+/// Most characters of one found value.
+const MOST_FOUND_CHARS: usize = 4096;
+
+/// One checked record, with the value to publish and what the resolver
+/// answered.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Group {
-	/// The hostname or the domain the checks are about.
-	pub name: String,
-	/// The checks, in the order they ran.
-	pub checks: Vec<Check>,
+pub struct Finding {
+	/// The label, the name, the outcome and its description.
+	pub check: Check,
+	/// The record type, such as `MX` or `TXT`; `PTR` for a reverse record.
+	pub record_type: String,
+	/// The value to publish, a TXT value unsplit, as `epistle dns-records`
+	/// prints it. `None` when the configuration names no value.
+	pub expected: Option<String>,
+	/// The values the resolver returned, empty when it answered that there
+	/// are none. `None` when the record was not looked up or its lookup
+	/// failed.
+	pub found: Option<Vec<String>>,
+	/// Whether mail breaks without the record.
+	pub required: bool,
+	/// Whether the operator can publish it in the domain's zone: only the
+	/// provider of the IP sets a PTR.
+	pub publishable: bool,
 }
 
-impl Group {
+impl Finding {
+	fn new(
+		check: Check,
+		record_type: &str,
+		expected: Option<String>,
+		found: Option<Vec<String>>,
+	) -> Self {
+		let required = matches!(
+			check.kind.as_str(),
+			"MX" | "SPF" | "DMARC" | "A" | "AAAA" | "A/AAAA"
+		) || check.kind.starts_with("DKIM ")
+			|| check.kind.starts_with("PTR ");
+		let found = found.map(|values| {
+			values
+				.into_iter()
+				.take(MOST_FOUND)
+				.map(|value| {
+					// The resolver gives the root target of a null MX as empty.
+					if value.is_empty() && record_type == "MX" {
+						".".to_string()
+					} else {
+						value.chars().take(MOST_FOUND_CHARS).collect()
+					}
+				})
+				.collect()
+		});
+		Finding {
+			publishable: record_type != "PTR",
+			record_type: record_type.to_string(),
+			required,
+			check,
+			expected,
+			found,
+		}
+	}
+
+	fn json(&self) -> Value {
+		json!({
+			"kind": self.check.kind, "name": self.check.name,
+			"status": status_name(&self.check.status), "detail": self.check.detail,
+			"type": self.record_type, "expected": self.expected, "found": self.found,
+			"required": self.required, "publishable": self.publishable,
+		})
+	}
+}
+
+/// The checks of the mail hostname or of one domain.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Report {
+	/// The hostname or the domain the checks are about.
+	pub name: String,
+	/// The checks, in the order they are listed.
+	pub checks: Vec<Finding>,
+}
+
+impl Report {
+	/// Whether no expected record is missing. A lookup error is
+	/// inconclusive, not drift.
+	pub fn ok(&self) -> bool {
+		self.checks
+			.iter()
+			.all(|finding| finding.check.status != Status::Missing)
+	}
+
+	/// Whether every required record is right: `Some(false)` when one is
+	/// missing or wrong, `None` when none is but one could not be checked.
+	pub fn ready(&self) -> Option<bool> {
+		let required = || {
+			self.checks
+				.iter()
+				.filter(|finding| finding.required)
+				.map(|finding| &finding.check.status)
+		};
+		if required().any(|status| *status == Status::Missing) {
+			Some(false)
+		} else if required().any(|status| *status == Status::LookupError) {
+			None
+		} else {
+			Some(true)
+		}
+	}
+
 	/// The group as `verify-dns --json` lists it.
 	pub fn json(&self) -> Value {
-		let checks: Vec<Value> = self
-			.checks
-			.iter()
-			.map(|check| {
-				json!({
-					"kind": check.kind, "name": check.name,
-					"status": status_name(&check.status), "detail": check.detail,
-				})
-			})
-			.collect();
-		json!({ "name": self.name, "checks": checks })
+		let checks: Vec<Value> = self.checks.iter().map(Finding::json).collect();
+		json!({ "name": self.name, "ready": self.ready(), "checks": checks })
 	}
 }
 
@@ -48,11 +151,45 @@ pub const fn status_name(status: &Status) -> &'static str {
 	}
 }
 
-/// The result `verify-dns --json` prints: `ok` is false when any expected
-/// record is missing (a lookup error is inconclusive, not drift).
-pub fn report_json(groups: &[Group]) -> Value {
-	let ok = groups.iter().all(|group| dns::all_ok(&group.checks));
-	json!({ "ok": ok, "groups": groups.iter().map(Group::json).collect::<Vec<_>>() })
+/// The result `verify-dns --json` prints: `result` names the outcome, and `ok`
+/// is true only when everything was verified.
+pub fn report_json(reports: &[Report]) -> Value {
+	let outcome = Outcome::of(
+		reports
+			.iter()
+			.flat_map(|report| report.checks.iter().map(|finding| &finding.check)),
+	);
+	result_json(
+		outcome,
+		&reports.iter().map(Report::json).collect::<Vec<_>>(),
+	)
+}
+
+/// The JSON of a check with this outcome: `result` names it, and `ok` is true
+/// only when everything was verified.
+pub fn result_json(outcome: Outcome, groups: &[Value]) -> Value {
+	json!({ "ok": outcome == Outcome::Ok, "result": outcome.name(), "groups": groups })
+}
+
+/// Run a plan: the hostname first, when the plan has it, then each domain.
+pub async fn verify(plan: &Plan, dns: &dyn DnsLookup) -> Vec<Report> {
+	let mut reports = Vec::with_capacity(plan.domains.len() + 1);
+	if let Some(host) = &plan.host {
+		reports.push(check_host_plan(host, dns).await);
+	}
+	for domain in &plan.domains {
+		reports.push(check_domain_plan(domain, dns).await);
+	}
+	reports
+}
+
+/// The `p=` value of a DKIM TXT record, whitespace removed (RFC 6376 section
+/// 3.2 allows it around `=` and inside the value, and long values are split
+/// across strings that some resolvers join with spaces).
+pub(crate) fn public_value(record: &str) -> String {
+	crate::dns::dkim_check::tag(record, "p")
+		.map(|value| value.split_whitespace().collect())
+		.unwrap_or_default()
 }
 
 /// The default DKIM selectors epistle publishes (the Ed25519 selector
@@ -94,68 +231,5 @@ pub fn dkim_selectors_for(
 	dkim_default_selectors(config)
 }
 
-/// The checks of the mail hostname: its addresses and their reverse DNS.
-pub async fn host_group(
-	hostname: &str,
-	public_ipv4: Option<std::net::Ipv4Addr>,
-	public_ipv6: Option<std::net::Ipv6Addr>,
-	dns: &dyn DnsLookup,
-) -> Group {
-	Group {
-		name: hostname.to_string(),
-		checks: dns::check_host(hostname, public_ipv4, public_ipv6, dns).await,
-	}
-}
-
-/// The checks of one domain, whose MX has to name `hostname`.
-///
-/// A per-domain override replaces the default selectors: the operator's
-/// published TXT must match the key the server signs with, so a domain in
-/// `[dkim.domain]` cannot be verified against the default ones. A record of
-/// a group the configuration skips is not published on purpose, so it is not
-/// missing and not drift.
-pub async fn domain_group(
-	config: &Config,
-	hostname: &str,
-	domain: &str,
-	dns: &dyn DnsLookup,
-) -> Result<Group, crate::dkim::rotate::RotateError> {
-	let selectors = dkim_selectors_for(config, domain)?;
-	let checks = dns::check_domain_for_role(
-		domain,
-		hostname,
-		&selectors,
-		config.domain_role(domain),
-		dns,
-	)
-	.await;
-	Ok(Group {
-		name: domain.to_string(),
-		checks: dns::skip::split_checks(checks, &config.skip_set()),
-	})
-}
-
-/// Check the hostname (when `with_host`) and then `domains`, in that order.
-pub async fn verify(
-	config: &Config,
-	domains: &[String],
-	with_host: bool,
-	dns: &dyn DnsLookup,
-) -> Result<Vec<Group>, crate::dkim::rotate::RotateError> {
-	let mut groups = Vec::with_capacity(domains.len() + 1);
-	if with_host {
-		groups.push(
-			host_group(
-				&config.hostname,
-				config.public_ipv4,
-				config.public_ipv6,
-				dns,
-			)
-			.await,
-		);
-	}
-	for domain in domains {
-		groups.push(domain_group(config, &config.hostname, domain, dns).await?);
-	}
-	Ok(groups)
-}
+#[cfg(test)]
+mod tests;

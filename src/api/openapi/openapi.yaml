@@ -248,10 +248,13 @@ paths:
         the system resolver, built for each check, so no answer an earlier check
         cached is reused. It checks the domains in the
         key's reach and, for a key with no domain or account restriction that names no
-        `domain`, the mail host first. Drift is an answer, not an error: `ok`
-        is false when an expected record is missing, and a lookup that failed
-        is `error`, which is inconclusive. A check makes a dozen lookups for
-        each domain, so one request covers at most 20 domains (name one with
+        `domain`, the mail host first. Drift is an answer, not an error:
+        `result` is `drift` when an expected record is missing or wrong,
+        `unknown` when nothing wrong was seen and a check could not be made (it is
+        `error`), and `ok` when everything was verified; `ok` is true only for
+        `ok`. A check makes about a dozen lookups
+        for each domain with the generated records, more when an SPF record
+        has includes of its own, so one request covers at most 20 domains (name one with
         `domain` past that), two checks run at once on a server, a third is
         answered `429` with `Retry-After`, and a check that is not finished in
         45 seconds is answered `504`.
@@ -5072,25 +5075,32 @@ components:
           description: The value in presentation form; a TXT value is unsplit.
     DnsVerification:
       type: object
-      required: [ok, groups]
+      required: [ok, result, groups]
       properties:
         ok:
           type: boolean
-          description: False when an expected record is missing. A lookup that failed does not make it false.
+          description: True only when everything was verified, which is when `result` is `ok`.
+        result:
+          type: string
+          enum: [ok, drift, unknown]
+          description: "`drift`: a record is missing or wrong. `unknown`: nothing wrong was seen and something could not be checked."
         groups:
           type: array
           items:
             type: object
-            required: [name, checks]
+            required: [name, ready, checks]
             properties:
               name:
                 type: string
                 description: The mail hostname or a domain.
+              ready:
+                type: [boolean, "null"]
+                description: True when every required record is right, false when one is missing or wrong, null when none is wrong and at least one could not be checked.
               checks:
                 type: array
                 items:
                   type: object
-                  required: [kind, name, status, detail]
+                  required: [kind, name, status, detail, type, expected, found, required, publishable]
                   properties:
                     kind:
                       type: string
@@ -5104,6 +5114,23 @@ components:
                     detail:
                       type: string
                       description: What was found.
+                    type:
+                      type: string
+                      description: The record type, such as `MX`, `TXT`, `SRV` or `PTR`.
+                    expected:
+                      type: [string, "null"]
+                      description: The value to publish, a TXT value unsplit; null when the configuration names none.
+                    found:
+                      type: [array, "null"]
+                      description: The values the resolver returned, at most 256; empty when it answered that there are none, null when the record was not looked up or its lookup failed.
+                      items:
+                        type: string
+                    required:
+                      type: boolean
+                      description: Whether mail breaks without the record.
+                    publishable:
+                      type: boolean
+                      description: False for a PTR, which only the provider of the IP address sets.
     HealthReport:
       type: object
       description: One entry per area, keyed by the area's name.

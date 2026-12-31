@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use super::report::{Item, Level};
 use crate::config::Config;
 use crate::dkim::Signer;
+use crate::dns::verify::public_value;
 
 /// A key the server signs with and the public key DNS should publish for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,26 +94,13 @@ pub(super) fn signing_keys(config: &Config) -> Result<Vec<PerDomainSigningKey>, 
 	Ok(out)
 }
 
-/// The `p=` value of a DKIM TXT record, whitespace removed (long values are
-/// split across strings and joined by some resolvers with spaces).
-pub(super) fn public_value(record: &str) -> String {
-	record
-		.split(';')
-		.filter_map(|tag| tag.trim().strip_prefix("p="))
-		.next()
-		.map(|value| value.split_whitespace().collect())
-		.unwrap_or_default()
-}
-
 /// Compare what DNS publishes at `<selector>._domainkey.<domain>` with the
 /// key the server signs with. `published` is every TXT string found there; a
 /// name with no DKIM record is the plain DNS check's finding, not this one's.
 pub(super) fn compare(key: &SigningKey, domain: &str, published: &[String]) -> Option<Item> {
-	let record = published.iter().find(|text| {
-		text.trim_start()
-			.to_ascii_uppercase()
-			.starts_with("V=DKIM1")
-	})?;
+	let record = published
+		.iter()
+		.find(|text| crate::dns::is_key_record(text))?;
 	let name = format!("DKIM key {} {domain}", key.selector);
 	if public_value(record) == key.public {
 		return Some(Item::new(
