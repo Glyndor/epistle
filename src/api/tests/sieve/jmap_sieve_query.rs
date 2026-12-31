@@ -141,6 +141,10 @@ async fn what_the_server_cannot_do_is_said_so() {
 			json!({"filter": {"operator": "OR", "conditions": []}}),
 			"unsupportedFilter",
 		),
+		(
+			json!({"filter": {"name": "a".repeat(1025)}}),
+			"invalidArguments",
+		),
 		(json!({"filter": {"blobId": "x"}}), "unsupportedFilter"),
 		(json!({"sort": [{"property": "blobId"}]}), "unsupportedSort"),
 		(

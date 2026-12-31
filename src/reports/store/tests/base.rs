@@ -224,3 +224,33 @@ fn names_past_the_cap_of_the_day_share_one_file() {
 	let own = std::fs::read_to_string(day_dir.join("org0.jsonl")).expect("own");
 	assert_eq!(own.lines().count(), 2);
 }
+
+#[test]
+fn a_line_of_exactly_the_cap_of_one_report_is_stored() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let data_dir = dir.path().canonicalize().expect("canonical");
+	// Two quotes and the newline make up the rest of the line.
+	let report = "x".repeat(super::super::MAX_REPORT_BYTES - 3);
+	append(&data_dir, Kind::Dmarc, "20240101", "org", &report).expect("append");
+	let stored = std::fs::metadata(data_dir.join("reports/dmarc/20240101/org.jsonl"));
+	assert_eq!(
+		stored.expect("stored").len(),
+		super::super::MAX_REPORT_BYTES as u64
+	);
+}
+
+#[test]
+fn an_outbound_tls_line_removes_nothing_from_a_full_store() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let data_dir = dir.path().canonicalize().expect("canonical");
+	let day = data_dir.join("reports/tlsrpt-outbound/20240101");
+	std::fs::create_dir_all(&day).expect("day");
+	let full = std::fs::File::create(day.join("org.jsonl")).expect("create");
+	let past_every_cap = super::super::budget::MAX_STORE_BYTES;
+	full.set_len(past_every_cap).expect("length");
+
+	append_to(&data_dir, OUTBOUND_TLSRPT, "20240101", "example.org", &"x").expect("append");
+
+	let kept = std::fs::metadata(day.join("org.jsonl")).expect("kept");
+	assert_eq!(kept.len(), past_every_cap);
+}

@@ -81,3 +81,33 @@ fn a_repeat_after_256_distinct_criteria_is_not_a_257th_criterion() {
 	};
 	assert_eq!(criteria.len(), 256);
 }
+
+#[test]
+fn repeated_return_options_sort_keys_status_items_and_entries_count_once() {
+	let command = |line: String| parse(&line, DEFAULT_APPEND_LIMIT).expect("parses").command;
+	let many = |word: &str| vec![word; 2000].join(" ");
+
+	let line = format!("a1 SEARCH RETURN ({}) ALL", many("ALL"));
+	let Command::Search { return_opts, .. } = command(line) else {
+		panic!("not a SEARCH");
+	};
+	assert_eq!(return_opts.map(|opts| opts.len()), Some(1));
+
+	let line = format!("a1 SORT ({}) UTF-8 ALL", many("REVERSE DATE"));
+	let Command::Sort { keys, .. } = command(line) else {
+		panic!("not a SORT");
+	};
+	assert_eq!(keys.len(), 1);
+
+	let line = format!("a1 STATUS INBOX ({})", many("UNSEEN"));
+	let Command::Status { items, .. } = command(line) else {
+		panic!("not a STATUS");
+	};
+	assert_eq!(items.len(), 1);
+
+	let line = format!("a1 GETMETADATA INBOX ({})", many("/private/comment"));
+	let Command::GetMetadata { entries, .. } = command(line) else {
+		panic!("not a GETMETADATA");
+	};
+	assert_eq!(entries.len(), 1);
+}

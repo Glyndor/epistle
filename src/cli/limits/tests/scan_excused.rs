@@ -209,10 +209,6 @@ pub(super) const NOT_A_ROW: &[(&str, &str)] = &[
 		"internal: how many conditions one Email/query filter holds",
 	),
 	(
-		"api::jmap::email_query::filter::MAX_FILTER_TEXT_BYTES",
-		"internal: the bytes of one text condition of an Email/query filter",
-	),
-	(
 		"api::jmap::email_query::filter::MAX_TEXT_TERMS_TOTAL",
 		"internal: the text terms one Email/query filter searches for",
 	),

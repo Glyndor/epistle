@@ -33,7 +33,7 @@ mod dispatcher;
 mod download;
 mod email;
 mod email_build;
-mod email_query;
+pub(crate) mod email_query;
 pub mod event_source;
 pub use download::download;
 mod email_submission;

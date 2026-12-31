@@ -198,6 +198,11 @@ pub(in crate::cli::limits) const MORE: &[FixedEntry] = &[
 		Own,
 		"no standard mandate"
 	),
+	own!(
+		"jmap-max-filter-text",
+		crate::api::jmap::email_query::MAX_FILTER_TEXT_BYTES,
+		"octets"
+	),
 	number!(
 		"spf-max-dns-lookups",
 		crate::spf::MAX_DNS_MECHANISMS,

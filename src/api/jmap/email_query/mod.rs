@@ -3,6 +3,8 @@ mod filter;
 mod page;
 mod sort;
 
+pub(crate) use filter::MAX_FILTER_TEXT_BYTES;
+
 use std::collections::HashSet;
 use std::path::Path;
 use std::time::SystemTime;
