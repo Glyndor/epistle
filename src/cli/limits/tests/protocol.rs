@@ -66,6 +66,7 @@ const RFC: &[(&str, Class, Pin)] = &[
 	("jmap-max-objects-in-get", Class::Should, Pin::AtLeast(500)),
 	("jmap-max-objects-in-set", Class::Should, Pin::AtLeast(500)),
 	("spf-max-dns-lookups", Class::Must, Pin::Exactly("10")),
+	("spf-max-mx-names", Class::Must, Pin::Exactly("10")),
 	("spf-max-void-lookups", Class::Should, Pin::Exactly("2")),
 	("tls-minimum-version", Class::Must, Pin::Exactly("1.2")),
 ];

@@ -14,6 +14,9 @@ pub(crate) const MAX_DNS_MECHANISMS: u32 = 10;
 /// evaluation into `permerror`.
 pub(crate) const MAX_VOID_LOOKUPS: u32 = 2;
 
+/// MX names one `mx` mechanism may have (RFC 7208 §4.6.4).
+pub(crate) const MAX_MX_NAMES: usize = 10;
+
 /// SPF evaluation result (RFC 7208 section 2.6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpfOutcome {
@@ -188,8 +191,13 @@ async fn check_host_inner(ctx: &CheckContext<'_>, domain: &str, budget: &mut Bud
 					}
 					Err(DnsFailure::Temporary) => return SpfOutcome::TempError,
 				};
+				// RFC 7208 §4.6.4: more than 10 MX names is a permanent error,
+				// and no address is looked up for any of them.
+				if exchangers.len() > MAX_MX_NAMES {
+					return SpfOutcome::PermError;
+				}
 				let mut matched = false;
-				for exchanger in exchangers.iter().take(10) {
+				for exchanger in &exchangers {
 					match dns.addresses(exchanger).await {
 						Ok(addresses) => {
 							if addresses.is_empty()

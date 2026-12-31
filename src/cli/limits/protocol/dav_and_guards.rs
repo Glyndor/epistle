@@ -217,6 +217,13 @@ pub(in crate::cli::limits) const MORE: &[FixedEntry] = &[
 		Should,
 		"RFC 7208 §4.6.4 (void lookups limited to 2)"
 	),
+	number!(
+		"spf-max-mx-names",
+		crate::spf::MAX_MX_NAMES,
+		"count",
+		Must,
+		"RFC 7208 §4.6.4 (max 10 MX records per mx mechanism)"
+	),
 	own!(
 		"ban-strike-line",
 		crate::smtp::directory::strike_locks::MAX_WAITING,
