@@ -5045,7 +5045,7 @@ components:
             type: string
     AccountView:
       type: object
-      required: [name, display_name, addresses, dynamic]
+      required: [name, display_name, addresses, dynamic, disabled, credentials_changed_at]
       properties:
         id:
           type: string
@@ -5062,6 +5062,13 @@ components:
         dynamic:
           type: boolean
           description: True for an account made through the API (deletable here); false for one declared in the configuration file.
+        disabled:
+          type: boolean
+          description: True while the account is disabled; it cannot sign in.
+        credentials_changed_at:
+          type: [string, "null"]
+          format: date-time
+          description: When the password of an API-managed account was last set, in RFC 3339 UTC. Null for an account whose password has not changed since the upgrade, and for an account declared in the configuration file, in SQL or in LDAP, which the server does not keep.
     CreateAccount:
       type: object
       required: [name, addresses, password]

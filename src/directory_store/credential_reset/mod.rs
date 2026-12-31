@@ -73,6 +73,7 @@ pub(super) fn credentials_changed(account: &mut DynamicAccount) {
 /// A new password was stored for `account`.
 pub(super) fn password_replaced(account: &mut DynamicAccount) {
 	credentials_changed(account);
+	account.password_changed_at = Some(crate::storage::delivery_log::now_epoch());
 	account.reset = account.reset.and_then(|reset| {
 		CredentialReset {
 			password: false,
@@ -131,6 +132,7 @@ pub(super) fn carry(
 	fresh.reset = previous.reset;
 	fresh.rehashed.clone_from(&previous.rehashed);
 	fresh.credential_generation = previous.credential_generation;
+	fresh.password_changed_at = previous.password_changed_at;
 	let disabled = std::mem::replace(&mut fresh.disabled, previous.disabled);
 	set_disabled_flag(fresh, disabled);
 	if let Some(NewPassword { hash, scram }) = new_password {
@@ -185,6 +187,7 @@ impl AccountStore {
 				account.scram = None;
 				account.totp_secret = None;
 				credentials_changed(account);
+				account.password_changed_at = Some(crate::storage::delivery_log::now_epoch());
 				reset.push(account.name.clone());
 			}
 			Ok(())

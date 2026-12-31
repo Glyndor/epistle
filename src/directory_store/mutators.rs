@@ -93,6 +93,9 @@ impl AccountStore {
 			// Last, once nothing can refuse the account: the identifier, its
 			// marker and its registry entry are written under this lock.
 			self.issue_account_id(&mut account)?;
+			account
+				.password_changed_at
+				.get_or_insert_with(crate::storage::delivery_log::now_epoch);
 			state.accounts.push(account);
 			Ok(())
 		})?;

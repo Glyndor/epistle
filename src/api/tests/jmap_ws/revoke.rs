@@ -48,6 +48,7 @@ pub(super) fn ws_state(
 	store
 		.add(crate::directory_store::DynamicAccount {
 			credential_generation: 0,
+			password_changed_at: None,
 			rules: Default::default(),
 			id: None,
 			reset: None,

@@ -19,6 +19,7 @@ fn state_with_carol(dir: &std::path::Path) -> ApiState {
 		.store()
 		.add(crate::directory_store::DynamicAccount {
 			credential_generation: 0,
+			password_changed_at: None,
 			rules: Default::default(),
 			id: None,
 			send: None,
@@ -426,6 +427,7 @@ async fn an_account_replaced_while_the_body_arrives_is_not_written_to() {
 			.store()
 			.add(crate::directory_store::DynamicAccount {
 				credential_generation: 0,
+				password_changed_at: None,
 				rules: Default::default(),
 				id: None,
 				send: None,

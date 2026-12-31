@@ -118,6 +118,10 @@ pub struct DynamicAccount {
 	/// does not stop working: see [`super::Rehashed`]. `None` otherwise.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub rehashed: Option<super::Rehashed>,
+	/// When the password was last set, in seconds since the Unix epoch. `None`
+	/// for a row an earlier release wrote, until its password next changes.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub password_changed_at: Option<u64>,
 	/// Who may write to the account and whom it may write to (`epistle
 	/// account allow-from` and the other list commands). Empty lists, which
 	/// allow everybody, are not written, so an untouched file gains no key and
@@ -181,6 +185,7 @@ impl DynamicAccount {
 			receive: None,
 			reset: None,
 			rehashed: None,
+			password_changed_at: None,
 		})
 	}
 }
