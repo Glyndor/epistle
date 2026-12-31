@@ -75,3 +75,38 @@ fn a_refusal_runs_the_same_hashing_whatever_the_login_holds() {
 		"an account with no app passwords"
 	);
 }
+
+/// How many password hashes one refused attempt for `login` ran, with `password`.
+fn hashes_for_a_refusal_with(login: &str, password: &str) -> usize {
+	use super::bans::decoy_counters::DecoyCounters;
+	let counters = std::sync::Arc::new(DecoyCounters::default());
+	let (directory, _, _) = gate_directory_with_app_passwords();
+	let directory = directory.with_decoy_counters(counters.clone());
+	let outcome = directory.authenticate(login, password, Protocol::Imaps);
+	assert_eq!(outcome, None);
+	counters.hashes()
+}
+
+#[test]
+fn a_refusal_with_a_recovery_shaped_password_runs_the_same_hashing() {
+	// A password that ends in the shape of a recovery code is split before it is
+	// checked; the split must cost the same for every login, or the count says
+	// which logins exist.
+	let password = format!("{}{}", fixtures::wrong_password(), "abcd-efgh-ijkl-mnop");
+	let with_apps = hashes_for_a_refusal_with(OPEN, &password);
+	assert_eq!(
+		hashes_for_a_refusal_with("nobody-here", &password),
+		with_apps,
+		"unknown"
+	);
+	assert_eq!(
+		hashes_for_a_refusal_with(DISABLED, &password),
+		with_apps,
+		"disabled"
+	);
+	assert_eq!(
+		hashes_for_a_refusal_with(TWO_FACTOR, &password),
+		with_apps,
+		"an account with a second factor"
+	);
+}

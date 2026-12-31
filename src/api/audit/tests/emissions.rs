@@ -7,7 +7,7 @@ use axum::http::StatusCode;
 use crate::api::router;
 use crate::api::tests::base::{TOKEN, request, request_with_body, test_state};
 
-use super::base::{audit_events, bootstrap_account, run_with_capture};
+use super::base::{CapturedEvent, audit_events, bootstrap_account, run_with_capture};
 
 /// A display name change writes `account.display_name_changed` with the
 /// account and the client address.
@@ -196,4 +196,59 @@ async fn a_tenant_list_change_by_a_named_key_writes_the_scope_and_the_label() {
 		!format!("{events:?}").contains("bob@example.net"),
 		"the address is written as its pseudonym only"
 	);
+}
+
+/// The `auth.busy` events of a capture. They carry the `epistle::auth` target,
+/// which `audit_events` does not select.
+fn auth_busy_events(events: &[CapturedEvent]) -> Vec<&CapturedEvent> {
+	events
+		.iter()
+		.filter(|event| event.fields.get("event").map(String::as_str) == Some("auth.busy"))
+		.collect()
+}
+
+/// An LDAP refusal names the directory and says whether the bind went out to it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ldap_busy_names_the_directory_and_whether_it_was_reached() {
+	for reached in [true, false] {
+		let events = run_with_capture(async move {
+			crate::api::audit::log_auth_busy(
+				"bob",
+				Some("203.0.113.5".parse().expect("address")),
+				crate::config::Protocol::Imaps,
+				crate::api::Busy::Ldap { reached },
+			);
+		});
+
+		let audit = auth_busy_events(&events);
+		assert_eq!(audit.len(), 1, "{events:?}");
+		let fields = &audit[0].fields;
+		assert_eq!(fields.get("reason").map(String::as_str), Some("ldap"));
+		assert_eq!(
+			fields.get("reached").map(String::as_str),
+			Some(if reached { "true" } else { "false" })
+		);
+	}
+}
+
+/// The second factor is never reached: its refusal says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_factor_busy_never_reached_the_directory() {
+	let events = run_with_capture(async {
+		crate::api::audit::log_auth_busy(
+			"bob",
+			None,
+			crate::config::Protocol::Imaps,
+			crate::api::Busy::SecondFactor,
+		);
+	});
+
+	let audit = auth_busy_events(&events);
+	assert_eq!(audit.len(), 1, "{events:?}");
+	let fields = &audit[0].fields;
+	assert_eq!(
+		fields.get("reason").map(String::as_str),
+		Some("second_factor")
+	);
+	assert_eq!(fields.get("reached").map(String::as_str), Some("false"));
 }
