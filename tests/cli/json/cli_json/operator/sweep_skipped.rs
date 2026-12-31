@@ -1,5 +1,9 @@
 //! The leaves `sweep.rs` does not run, each with what covers it instead.
 
+/// Why the commands that edit the address lists are not run here.
+const ACCOUNT_LISTS: &str = "edits the lists of a dynamic account, which the sweep has none of; src/cli/account/rules/tests/mod.rs";
+const ALIAS_LISTS: &str = "edits the lists of a multi-target alias, which the sweep has none of; src/cli/alias/tests/rules.rs";
+
 /// Leaves not run here, each with the test that covers it or the reason it
 /// cannot run on a bare temporary setup.
 pub(crate) const SKIPPED: &[(&str, &str)] = &[

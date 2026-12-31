@@ -47,10 +47,6 @@ const EXEMPT: &[&str] = &[
 	"autodiscover",
 ];
 
-/// Why the commands that edit the address lists are not run here.
-const ACCOUNT_LISTS: &str = "edits the lists of a dynamic account, which the sweep has none of; src/cli/account/rules/tests/mod.rs";
-const ALIAS_LISTS: &str = "edits the lists of a multi-target alias, which the sweep has none of; src/cli/alias/tests/rules.rs";
-
 const ID: &str = "01a142e5-edcf-7490-9152-8a1a76b72933";
 
 /// The cases, in the order they run on one shared setup (account `bob`
