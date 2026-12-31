@@ -35,7 +35,7 @@ fn create_list_revoke_roundtrip() {
 	let mut out = Vec::new();
 	assert_eq!(
 		create(
-			&config, "alice", "phone", None, None, None, None, false, &mut out
+			&config, "alice", "phone", None, None, None, None, None, false, &mut out
 		),
 		ExitCode::SUCCESS
 	);
@@ -89,6 +89,7 @@ fn create_with_expiry_and_cidr_is_stored() {
 			Some("203.0.113.0/24".to_string()),
 			None,
 			None,
+			None,
 			false,
 			&mut out,
 		),
@@ -113,6 +114,7 @@ fn create_rejects_bad_cidr() {
 			"phone",
 			None,
 			Some("not-a-cidr".to_string()),
+			None,
 			None,
 			None,
 			false,
@@ -140,7 +142,7 @@ fn create_refuses_unknown_account_and_writes_nothing() {
 	let config = config(dir.path());
 	let mut out = Vec::new();
 	let exit = create(
-		&config, "ghost", "phone", None, None, None, None, false, &mut out,
+		&config, "ghost", "phone", None, None, None, None, None, false, &mut out,
 	);
 	assert_eq!(exit, ExitCode::from(2), "unknown account must be refused");
 	// The store has no row, so no orphan credential is left behind:
@@ -168,7 +170,7 @@ fn create_refuses_static_account() {
 	let config: Config = toml::from_str(&toml).expect("config");
 	let mut out = Vec::new();
 	let exit = create(
-		&config, "alice", "phone", None, None, None, None, false, &mut out,
+		&config, "alice", "phone", None, None, None, None, None, false, &mut out,
 	);
 	assert_eq!(
 		exit,
@@ -191,6 +193,7 @@ fn a_class_is_bound_to_the_new_credential_not_to_its_label() {
 		None,
 		None,
 		Some(crate::evidence::MailClass::Transactional),
+		None,
 		false,
 		&mut Vec::new(),
 	);
@@ -217,6 +220,7 @@ fn a_class_follows_an_app_password_rotated_to_its_new_hash() {
 		None,
 		None,
 		Some(crate::evidence::MailClass::Transactional),
+		None,
 		false,
 		&mut Vec::new(),
 	);
@@ -267,6 +271,7 @@ fn a_failed_rotation_leaves_no_class_bound_to_a_hash_that_was_not_stored() {
 		None,
 		None,
 		Some(crate::evidence::MailClass::Transactional),
+		None,
 		false,
 		&mut Vec::new(),
 	);

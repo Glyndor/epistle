@@ -174,6 +174,7 @@ fn app_password_list_json() {
 			"bob",
 			AppPassword {
 				number: 0,
+				rotated_from: 0,
 				label: "phone".to_string(),
 				hash: crate::smtp::auth::tests::base::hash(
 					crate::test_support::fixtures::password(),
@@ -182,6 +183,8 @@ fn app_password_list_json() {
 				ip_cidr: None,
 				save_sent: None,
 				account_id: None,
+				protocols: None,
+				created_at: None,
 			},
 		)
 		.expect("add");
@@ -198,7 +201,10 @@ fn app_password_list_json() {
 	let value: Value = serde_json::from_slice(&out).expect("valid JSON");
 	assert_eq!(
 		value,
-		json!([{ "account": "bob", "label": "phone", "expires_at": 99, "ip_cidr": null, "save_sent": null }])
+		json!([{
+			"account": "bob", "label": "phone", "expires_at": 99, "ip_cidr": null,
+			"save_sent": null, "protocols": null, "created_at": null, "last_used": null,
+		}])
 	);
 }
 

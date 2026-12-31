@@ -35,7 +35,7 @@ forward). Policy refusals exited `2` before they had their own code.
 | `account forward` | `list`, `add`, `remove` | |
 | `account catch-all` | `list`, `add`, `remove` | |
 | `account 2fa` | `show`, `enroll`, `recovery regenerate`, `disable` | |
-| `app-password` | `list`, `create`, `rotate`, `rename`, `revoke` | `app-passwords`, `app-password-create`, `app-password-revoke` |
+| `app-password` | `list`, `create`, `set`, `rotate`, `rename`, `revoke` | `app-passwords`, `app-password-create`, `app-password-revoke` |
 | `api-key` | `list`, `create`, `set`, `revoke`, `rotate` | `api-keys`, `api-key-create`, `api-key-revoke` |
 | `suppression` | `list`, `show`, `add`, `remove`, `tenant list\|remove`, `export`, `import` | `suppression`, `suppression --remove ADDR` |
 | `boot` | the stack would come back after a reboot: fourteen items, below | a restart policy, the network wait, a drop-in, a mount, an image of a disabled service or a service that is down while the boot unit has not failed is not right | linger, the user manager, the boot unit, its file list, Podman's socket, an image of an enabled service, the port floor or a service that is down after the boot unit failed is not right |
@@ -370,6 +370,7 @@ after 5 s. `--config` defaults to `/etc/epistle/mail.toml`.
 | `argon2` | always: it shows the argon2id cost configured in `[auth]` for new password hashes (memory, iterations, parallelism; a running server takes it when it starts); informational | | |
 | `second_factor` | no account has two recovery codes or fewer left | one finding per account low on recovery codes, and one for `second_factor.toml` when it cannot be read; accounts of an external directory are not listed | |
 | `updates` | the newest release is running, the check is off, or no check has been made yet ("unknown" when the only checks so far got no list that could be read or trusted) | a release exists, or no check has succeeded for 14 days ("could not check since ...") | a release that fixes a security problem, more than 7 days old, is not running |
+| `app_passwords` | no app password has gone 180 days without a sign-in ([last use](#app-password-protocols-and-last-use)) | one finding per app password that has; the files, the last use among them, cannot be read | |
 
 The `boot` area reads, without starting or changing anything, what the next
 reboot depends on, as `glyndor-epistle`. Each item is `ok`, `warn` or `fail`
@@ -2353,8 +2354,9 @@ Only `epistle init` turns one into the other: it derives the name from the addre
 | `epistle account 2fa enroll N` | Print the `otpauth://` URI, ask for the first code and only then put the factor in force, in place of any other. Prints ten recovery codes, once. With `--json` the URI goes to stderr. Without a terminal the code is read from stdin. |
 | `epistle account 2fa recovery regenerate N [--yes\|-y]` | Replace the recovery codes and print the new ones, once. Asks first. Of two replacements at once the later one is in force, and the codes the other printed do not work. |
 | `epistle account 2fa disable N [--yes\|-y]` | Remove the TOTP secret; the password alone signs in again. Asks first. |
-| `epistle app-password list [--account N] [--json]` | App passwords (label, expiry as an RFC 3339 UTC instant, IP restriction), never the secret. `--json` keeps the epoch second. |
-| `epistle app-password create N LABEL [--expires-at EPOCH] [--ip-cidr CIDR] [--save-sent on\|off] [--class CLASS]` | Create an IMAP/SMTP app password; prints it once. The label is 1 to 64 characters without control characters. `--class` (`transactional`, `marketing` or `personal`) is the [mail class](evidence.md) granted to mail sent with this credential. `--save-sent` overrides the account-wide setting for this credential (`on` opts the credential in even if the account is off; `off` opts it out even if the account is on). Dynamic accounts only. |
+| `epistle app-password list [--account N] [--json]` | App passwords (label, expiry as an RFC 3339 UTC instant, IP restriction, protocols, when made, last use), never the secret. `--json` keeps the epoch second. |
+| `epistle app-password create N LABEL [--expires-at EPOCH] [--ip-cidr CIDR] [--save-sent on\|off] [--class CLASS] [--protocols LIST]` | Create an IMAP/SMTP app password; prints it once. The label is 1 to 64 characters without control characters. `--class` (`transactional`, `marketing` or `personal`) is the [mail class](evidence.md) granted to mail sent with this credential. `--save-sent` overrides the account-wide setting for this credential (`on` opts the credential in even if the account is off; `off` opts it out even if the account is on). `--protocols` limits [what it opens](#app-password-protocols-and-last-use). Dynamic accounts only. |
+| `epistle app-password set N LABEL --protocols LIST\|all` | Change the protocols it opens; the secret and the other settings stay. |
 | `epistle app-password rotate N LABEL [--yes\|-y] [--dry-run]` | Replace the secret and print the new one once. The label, expiry, address range and `save-sent` setting stay; the old secret stops working in the same write, and the running server picks the change up from the file within a few seconds (`reload` says `loaded`, `no-server` or `timed-out`). Asks first, because every client using the old secret stops working. `--dry-run` checks that the credential exists and prints no secret. |
 | `epistle app-password rename N LABEL NEW_LABEL [--dry-run]` | Give the credential a new label; the secret and the settings stay, so clients keep working. Refuses a label that is taken (exit 2). `previous_label` in the JSON result holds the old one. |
 | `epistle app-password revoke N LABEL [--yes\|-y]` | Revoke it. Asks first. |
@@ -2376,6 +2378,51 @@ instead of dropping them silently. Domain aliases (`domain alias`) are not
 mixed in. With `--json`, each account gains an `aliases` array of
 `{"address", "enabled", "hidden"}` objects (the keys of `alias show --json`);
 without the flag the output, text or JSON, is exactly what it was.
+
+### App password protocols and last use
+
+An app password opens every protocol its account may use, unless it is limited
+with `--protocols`, on `app-password create` or later with `app-password set`.
+The names are those of the account's `allowed_protocols`: `smtp`, `submission`,
+`submissions`, `imap`, `imaps`, `pop3s`, `manage-sieve`, `web-dav` and `api`
+(`managesieve` and `webdav` are read too). `send-only` stands for `smtp`,
+`submission` and `submissions`, and `all` lifts the limit. An unknown name, an
+empty list and `api` beside `send-only` are refused. In the account's list
+`submission` opens ports 25, 587 and 465, while in an app password's list each
+name opens only its own port.
+
+Each SMTP listener judges its sign-ins as its own protocol: port 25 as `smtp`,
+port 587 as `submission` and port 465 as `submissions`, and records them so. So
+an app password limited to `submission` alone does not open port 465, and one
+limited to `submissions` alone does not open port 587: name both for a client
+that uses both ports. An app password whose only
+submitting protocol is `smtp` is accepted with a warning: it sends at once
+through port 25, once TLS is active.
+
+What the credential opens is its own list and the account's together. Naming a
+protocol the account may not use is accepted with a warning, because the
+account's list can change later. `api` is accepted and warned about too: an app
+password never opens the API. A right secret on a protocol the list does not
+hold is answered exactly like a wrong one. A change applies from the next
+sign-in, and to every WebDAV, CalDAV and CardDAV request.
+
+The last sign-in of each app password (time, client address and protocol) is
+kept in `app_password_use.json` under `data_dir`, apart from the credentials.
+It is written after the sign-in, at most once an hour for each credential and
+protocol, so a later sign-in within that hour, from any address, is not shown.
+Only successful sign-ins count. `app-password list` shows it, with the time the
+credential was made (unknown for one made before this was recorded), and the
+`app_passwords` area of `epistle status` lists those unused for 180 days. The
+address is personal data: it appears in these listings only,
+and goes with the credential when it is revoked. Losing the file loses history
+and nothing else. A file that cannot be understood is reported by
+`epistle status`, which then lists nothing as unused; the next sign-in starts
+the history again, and an app password with no use in it counts its 180 days
+from no earlier than that.
+
+A release older than 0.20.0 does not read the protocol list and opens every
+protocol the account may use with a limited app password. `epistle stack
+rollback` names the limited ones before it asks.
 
 ## Mail in and out
 

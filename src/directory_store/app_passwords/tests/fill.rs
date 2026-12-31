@@ -7,6 +7,7 @@ use crate::directory_store::AccountId;
 fn credential(label: &str, account_id: Option<AccountId>) -> AppPassword {
 	AppPassword {
 		number: 0,
+		rotated_from: 0,
 		account_id,
 		..super::base::app_password(label, "a-secret")
 	}

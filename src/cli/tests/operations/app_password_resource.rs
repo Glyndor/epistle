@@ -93,8 +93,10 @@ fn app_password_resource_create_parses() {
 				ip_cidr,
 				save_sent,
 				class,
+				protocols,
 			} => {
 				assert_eq!(class, None);
+				assert_eq!(protocols, None);
 				assert_eq!(account, "bob");
 				assert_eq!(label, "phone");
 				assert!(expires_at.is_none());

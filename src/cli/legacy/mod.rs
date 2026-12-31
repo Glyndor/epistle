@@ -286,6 +286,7 @@ impl Legacy {
 					ip_cidr,
 					save_sent,
 					class: None,
+					protocols: None,
 				}),
 			),
 			Legacy::AppPasswords { config, json } => (

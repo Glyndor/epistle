@@ -38,12 +38,15 @@ fn a_reset_account_is_admitted_by_no_proof_whatever_the_case_of_its_name() {
 fn with_an_app_password(secret: &str) -> Directory {
 	let entry = AppPassword {
 		number: 0,
+		rotated_from: 0,
 		label: "phone".to_string(),
 		hash: crate::smtp::auth::tests::base::hash(secret),
 		expires_at: None,
 		ip_cidr: None,
 		save_sent: None,
 		account_id: None,
+		protocols: None,
+		created_at: None,
 	};
 	gate_directory().with_app_passwords([
 		(OPEN.to_string(), entry.clone()),

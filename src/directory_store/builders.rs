@@ -52,6 +52,7 @@ impl AccountStore {
 			static_accounts,
 			aliases: RwLock::new(Vec::new()),
 			app_passwords,
+			app_use: Arc::new(super::app_passwords::last_use::UseRecorder::new(data_dir)),
 			dynamic: RwLock::new(dynamic.accounts),
 			static_ids,
 			publishes_ids: std::sync::atomic::AtomicBool::new(false),

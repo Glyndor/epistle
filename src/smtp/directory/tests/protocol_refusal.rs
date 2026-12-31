@@ -31,12 +31,15 @@ fn second_app_secret() -> &'static str {
 fn app(label: &str, secret: &str) -> AppPassword {
 	AppPassword {
 		number: 0,
+		rotated_from: 0,
 		label: label.to_string(),
 		hash: crate::smtp::auth::tests::base::hash(secret),
 		expires_at: None,
 		ip_cidr: None,
 		save_sent: None,
 		account_id: None,
+		protocols: None,
+		created_at: None,
 	}
 }
 
@@ -67,6 +70,42 @@ fn directory() -> Directory {
 			}),
 	)
 	.with_allowed_protocols([(API_ONLY.to_string(), vec![Protocol::Api])])
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_right_app_password_off_its_protocols_costs_what_a_wrong_one_does() {
+	let attempt = |secret: &str| {
+		let limited = AppPassword {
+			protocols: Some(vec![Protocol::Submission]),
+			..app("first", fixtures::second_password())
+		};
+		let store = FakeBanStore::new(BanPolicy::default());
+		let counters = Arc::new(DecoyCounters::default());
+		let directory = Directory::new(
+			["example.org".to_string()],
+			[(format!("{OPEN_TWIN}@example.org"), OPEN_TWIN.to_string())],
+		)
+		.with_password_hashes([(
+			OPEN_TWIN.to_string(),
+			crate::smtp::auth::tests::base::hash(fixtures::password()),
+		)])
+		.with_app_passwords([(OPEN_TWIN.to_string(), limited)])
+		.with_ban_store(Arc::new(store.clone()))
+		.with_decoy_counters(counters.clone());
+		let peer = Some("203.0.113.5".parse().expect("address"));
+		let outcome = directory.authenticate_with_ip(OPEN_TWIN, secret, peer, Protocol::Imaps);
+		let cost = (
+			counters.hashes(),
+			store.call_count("is_banned"),
+			store.call_count("record_failure"),
+		);
+		(cost, outcome)
+	};
+	let (wrong, outcome) = attempt(fixtures::wrong_password());
+	assert_eq!(outcome, None);
+	let (refused, outcome) = attempt(fixtures::second_password());
+	assert_eq!(outcome, None);
+	assert_eq!(refused, wrong);
 }
 
 /// What one attempt cost: password hashes, ban-store questions, ban-store writes.

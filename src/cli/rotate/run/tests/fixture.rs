@@ -79,12 +79,15 @@ pub(super) fn server() -> Server {
 			APP.0,
 			AppPassword {
 				number: 0,
+				rotated_from: 0,
 				label: APP.1.to_string(),
 				hash: app_hash.clone(),
 				expires_at: None,
 				ip_cidr: None,
 				save_sent: None,
 				account_id: None,
+				protocols: None,
+				created_at: None,
 			},
 		)
 		.unwrap();

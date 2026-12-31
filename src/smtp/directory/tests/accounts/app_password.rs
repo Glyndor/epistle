@@ -27,12 +27,15 @@ fn app_password(label: &str) -> (AppPassword, String) {
 	let secret = uuid::Uuid::now_v7().simple().to_string();
 	let password = AppPassword {
 		number: 0,
+		rotated_from: 0,
 		label: label.to_string(),
 		hash: crate::smtp::auth::tests::base::hash(&secret),
 		expires_at: None,
 		ip_cidr: None,
 		save_sent: None,
 		account_id: None,
+		protocols: None,
+		created_at: None,
 	};
 	(password, secret)
 }

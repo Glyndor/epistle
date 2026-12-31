@@ -82,6 +82,10 @@ fn as_root(config_path: &Path, to: Option<&str>, yes: bool) -> Result<String, St
 	// The same, for the evidence: a release that cannot read the records on
 	// disk would put in place a chain it declares malformed.
 	refuse_incompatible_evidence(&version, &config.data_dir).map_err(Stop::Failed)?;
+	// Said before the question, so the answer takes it into account.
+	if let Some(warning) = super::app_passwords::restriction_warning(&version, &config.data_dir) {
+		crate::cli::style::warn(warning);
+	}
 	crate::cli::prompt::confirm_destructive(
 		&super::action(&version),
 		&super::question(current, &version),

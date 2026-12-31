@@ -331,6 +331,9 @@ impl Directory {
 		});
 		let verified_account = verified.as_ref().map(|(account, _)| account.as_str());
 		self.record_auth_outcome(login, verified_account, ip, protocol);
+		if let Some((account, Some(label))) = &verified {
+			self.note_app_password_use(account, label, ip, protocol);
+		}
 		// Key the account-side strike on the account the credential check
 		// resolved; fall back to whatever the ban check saw when the
 		// password check rejected a known login (e.g. wrong password, an

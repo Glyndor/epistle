@@ -229,12 +229,15 @@ async fn device_approval_refuses_an_app_password_and_issues_no_token() {
 			"alice",
 			crate::directory_store::AppPassword {
 				number: 0,
+				rotated_from: 0,
 				label: "cli".to_string(),
 				hash,
 				expires_at: None,
 				ip_cidr: None,
 				save_sent: None,
 				account_id: None,
+				protocols: None,
+				created_at: None,
 			},
 		)
 		.expect("app password added");

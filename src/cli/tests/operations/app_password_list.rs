@@ -16,6 +16,7 @@ fn seeded(data_dir: &std::path::Path) -> Config {
 				account,
 				AppPassword {
 					number: 0,
+					rotated_from: 0,
 					label: label.to_string(),
 					hash: crate::smtp::auth::tests::base::hash(
 						crate::test_support::fixtures::password(),
@@ -24,6 +25,8 @@ fn seeded(data_dir: &std::path::Path) -> Config {
 					ip_cidr: None,
 					save_sent: None,
 					account_id: None,
+					protocols: None,
+					created_at: None,
 				},
 			)
 			.expect("add app password");
@@ -53,7 +56,7 @@ fn list_with_account_shows_only_that_account() {
 	);
 	assert_eq!(
 		text,
-		"bob\tphone\texpires=never\tip=any\tsave_sent=default\n"
+		"bob\tphone\texpires=never\tip=any\tsave_sent=default\tprotocols=all\tcreated=unknown\tlast_used=never\n"
 	);
 }
 
@@ -70,7 +73,7 @@ fn list_without_account_shows_every_account() {
 	);
 	assert_eq!(
 		text,
-		"bob\tphone\texpires=never\tip=any\tsave_sent=default\ncarol\tlaptop\texpires=never\tip=any\tsave_sent=default\n"
+		"bob\tphone\texpires=never\tip=any\tsave_sent=default\tprotocols=all\tcreated=unknown\tlast_used=never\ncarol\tlaptop\texpires=never\tip=any\tsave_sent=default\tprotocols=all\tcreated=unknown\tlast_used=never\n"
 	);
 }
 
@@ -83,6 +86,7 @@ fn the_expiry_is_an_rfc3339_instant_and_the_json_keeps_the_epoch() {
 			"bob",
 			AppPassword {
 				number: 0,
+				rotated_from: 0,
 				label: "phone".to_string(),
 				hash: crate::smtp::auth::tests::base::hash(
 					crate::test_support::fixtures::password(),
@@ -91,6 +95,8 @@ fn the_expiry_is_an_rfc3339_instant_and_the_json_keeps_the_epoch() {
 				ip_cidr: None,
 				save_sent: None,
 				account_id: None,
+				protocols: None,
+				created_at: None,
 			},
 		)
 		.expect("add app password");
@@ -109,7 +115,7 @@ fn the_expiry_is_an_rfc3339_instant_and_the_json_keeps_the_epoch() {
 	);
 	assert_eq!(
 		text,
-		"bob\tphone\texpires=2023-11-14T22:13:20Z\tip=any\tsave_sent=default\n"
+		"bob\tphone\texpires=2023-11-14T22:13:20Z\tip=any\tsave_sent=default\tprotocols=all\tcreated=unknown\tlast_used=never\n"
 	);
 
 	let mut out = Vec::new();

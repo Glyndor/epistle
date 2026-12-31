@@ -124,12 +124,15 @@ impl Fixture {
 				ACCOUNT,
 				AppPassword {
 					number: 0,
+					rotated_from: 0,
 					label: APP_LABEL.into(),
 					hash: app_hash,
 					expires_at: None,
 					ip_cidr: None,
 					save_sent: None,
 					account_id: None,
+					protocols: None,
+					created_at: None,
 				},
 			)
 			.expect("add app password");

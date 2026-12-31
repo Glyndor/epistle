@@ -8,6 +8,7 @@
 
 mod antispam_area;
 mod api_keys_area;
+mod app_passwords_area;
 mod argon2_area;
 mod av_area;
 mod boot_area;
@@ -112,6 +113,9 @@ pub enum CheckArea {
 	SecondFactor,
 	/// Whether a newer release exists, from the last update check.
 	Updates,
+	/// App passwords unused for 180 days. Only warns.
+	#[value(name = "app_passwords")]
+	AppPasswords,
 }
 
 impl CheckArea {
@@ -139,6 +143,7 @@ impl CheckArea {
 		CheckArea::Argon2,
 		CheckArea::SecondFactor,
 		CheckArea::Updates,
+		CheckArea::AppPasswords,
 	];
 
 	/// The name used on the command line and as the JSON key.
@@ -166,6 +171,7 @@ impl CheckArea {
 			CheckArea::Argon2 => "argon2",
 			CheckArea::SecondFactor => "second_factor",
 			CheckArea::Updates => "updates",
+			CheckArea::AppPasswords => "app_passwords",
 		}
 	}
 }
@@ -542,6 +548,7 @@ async fn check_area(area: CheckArea, ctx: &Ctx) -> AreaReport {
 		CheckArea::Argon2 => argon2_area::check(ctx).await,
 		CheckArea::SecondFactor => second_factor_area::check(ctx).await,
 		CheckArea::Updates => updates_area::check(ctx).await,
+		CheckArea::AppPasswords => app_passwords_area::check(ctx).await,
 	}
 }
 

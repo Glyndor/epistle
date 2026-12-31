@@ -114,6 +114,7 @@ pub mod display_name;
 mod limits;
 mod mutate_store;
 mod password_rehash;
+mod sign_ins;
 pub use password_rehash::Rehashed;
 mod normalize;
 pub use normalize::account_name;
@@ -151,6 +152,8 @@ pub struct AccountStore {
 	/// memory in sync, so a removal takes effect on the next rebuild
 	/// without a server restart.
 	app_passwords: RwLock<Vec<(String, AppPassword)>>,
+	/// Writes when each app password was last used.
+	app_use: Arc<app_passwords::last_use::UseRecorder>,
 	dynamic: RwLock<Vec<DynamicAccount>>,
 	/// The identifier of each static account, from the registry. Filled when
 	/// the store opens and again by [`AccountStore::assign_account_ids`].
@@ -512,6 +515,7 @@ impl AccountStore {
 			dir = dir.with_ban_store(ban_store);
 		}
 		dir = dir.with_scram_upgrader(self.scram_upgrader.clone());
+		dir = dir.with_app_use(self.app_use.clone());
 		dir = dir.with_password_policy(self.password_policy);
 		dir
 	}

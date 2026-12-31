@@ -167,6 +167,8 @@ pub struct Directory {
 	/// The most app passwords any one account holds. A refusal does the work of
 	/// a primary password plus this many, so it costs the same for every login.
 	max_app_passwords: usize,
+	/// Records when each app password was last used.
+	app_use: Option<std::sync::Arc<crate::directory_store::app_passwords::last_use::UseRecorder>>,
 	/// Optional live LDAP/AD authenticator. Consulted only when the local
 	/// credential path yields no match, so local and SQL accounts never incur an
 	/// LDAP round trip (see [`Directory::authenticate_with_ip`]).
@@ -273,6 +275,7 @@ impl Directory {
 			aliases: HashMap::new(),
 			app_passwords: HashMap::new(),
 			max_app_passwords: 0,
+			app_use: None,
 			account_save_sent: HashMap::new(),
 			ldap: None,
 			masked_by_address: HashMap::new(),

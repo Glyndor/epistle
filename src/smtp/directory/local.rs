@@ -194,7 +194,9 @@ impl Directory {
 		for (index, app) in apps.iter().enumerate() {
 			#[cfg(test)]
 			self.count_password_hash();
-			if app.admits(password, &self.password_policy, ip, now) {
+			// A protocol its list does not hold is passed over like a wrong
+			// secret, so the refusal does the same work and answers the same.
+			if app.admits(password, &self.password_policy, ip, now) && app.opens(protocol) {
 				if !self.admit_login(&account, protocol, super::Proof::Password) {
 					self.burn_refusal(password, 2 + index);
 					return Ok(None);

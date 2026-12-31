@@ -318,12 +318,15 @@ async fn an_app_password_signs_in_while_the_records_cannot_be_read() {
 		"bob".to_string(),
 		crate::directory_store::AppPassword {
 			number: 0,
+			rotated_from: 0,
 			label: "phone".to_string(),
 			hash: hash(app),
 			expires_at: None,
 			ip_cidr: None,
 			save_sent: None,
 			account_id: None,
+			created_at: None,
+			protocols: None,
 		},
 	)]);
 	break_records(&dir.path().join(SECOND_FACTOR_FILE), false);

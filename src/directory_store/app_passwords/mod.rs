@@ -21,12 +21,16 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::config::Protocol;
 use crate::storage::locked::{EditError, edit_and_commit};
 use crate::storage::unparsable::{toml_place, unparsable};
 
 use super::StoreError;
 
 mod backfill;
+pub mod last_use;
+pub mod protocols;
+mod selected;
 
 /// One app password as listed: label, created-at, expiry, IP CIDR and the
 /// `save_sent` override.
@@ -46,6 +50,11 @@ pub struct AppPassword {
 	/// hash, see [`AppPassword::current_number`].
 	#[serde(default, skip_serializing_if = "is_absent_number")]
 	pub number: u64,
+	/// The number it had before its secret was last rotated, by which the
+	/// record of its last use is carried to the new one. Absent (0) for one
+	/// never rotated.
+	#[serde(default, skip_serializing_if = "is_absent_number")]
+	pub rotated_from: u64,
 	/// Expiry as epoch seconds; `None` never expires.
 	#[serde(default)]
 	pub expires_at: Option<u64>,
@@ -73,6 +82,15 @@ pub struct AppPassword {
 		deserialize_with = "crate::directory_store::lenient_id"
 	)]
 	pub account_id: Option<crate::directory_store::AccountId>,
+	/// The protocols the credential opens, among those the account may use.
+	/// `None` is all of them. A release that does not know the field ignores
+	/// it and opens all of them.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub protocols: Option<Vec<Protocol>>,
+	/// Epoch seconds the credential was made at. Absent for one made before
+	/// it was recorded.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub created_at: Option<u64>,
 }
 
 impl AppPassword {
@@ -124,6 +142,14 @@ impl AppPassword {
 			},
 		};
 		hash_ok && time_ok && ip_ok
+	}
+
+	/// Whether the credential's own list holds `protocol`. The account's list
+	/// is asked apart from this.
+	pub fn opens(&self, protocol: Protocol) -> bool {
+		self.protocols
+			.as_ref()
+			.is_none_or(|list| list.contains(&protocol))
 	}
 }
 
@@ -239,6 +265,11 @@ impl AppPasswordStore {
 		{
 			return Err(StoreError::Invalid(crate::cidr::Cidr::refusal(spec)));
 		}
+		if password.protocols.as_ref().is_some_and(Vec::is_empty) {
+			return Err(StoreError::Invalid(
+				"the protocol list is empty".to_string(),
+			));
+		}
 		let account = account.to_ascii_lowercase();
 		self.edit_committed(
 			|state| -> Result<(), StoreError> {
@@ -259,6 +290,18 @@ impl AppPasswordStore {
 
 	/// Remove an account's app password by label. `NotFound` if absent.
 	pub fn remove(&mut self, account: &str, label: &str) -> Result<(), StoreError> {
+		self.remove_and_commit(account, label, |_| {})
+	}
+
+	/// [`Self::remove`] that also hands the post-write entries to `commit`
+	/// while the file's lock is still held, like
+	/// [`Self::add_within_and_commit`].
+	pub(crate) fn remove_and_commit(
+		&mut self,
+		account: &str,
+		label: &str,
+		commit: impl FnOnce(&[(String, AppPassword)]),
+	) -> Result<(), StoreError> {
 		let account = account.to_ascii_lowercase();
 		let label = label.to_string();
 		self.edit_committed(
@@ -274,7 +317,7 @@ impl AppPasswordStore {
 				}
 				Ok(())
 			},
-			|_| {},
+			commit,
 		)
 	}
 
@@ -285,19 +328,6 @@ impl AppPasswordStore {
 		change: impl FnOnce(&mut AppPasswordFile) -> Result<(), StoreError>,
 	) -> Result<(), StoreError> {
 		self.edit_committed(change, |_| {})
-	}
-
-	/// Replace the hash of an account's app password, keeping its label,
-	/// expiry, range and `save_sent`. The old secret stops working in the
-	/// same write. `NotFound` if absent.
-	pub fn rotate(&mut self, account: &str, label: &str, hash: String) -> Result<(), StoreError> {
-		let account = account.to_ascii_lowercase();
-		self.update(|state| {
-			let app = find_mut(state, &account, label)?;
-			app.hash = hash;
-			app.number = 0;
-			Ok(())
-		})
 	}
 
 	/// Replace the hash of an app password with `fresh` when it still holds
@@ -328,29 +358,6 @@ impl AppPasswordStore {
 			},
 			commit,
 		)
-	}
-
-	/// Give an app password a new label, keeping its secret and settings.
-	/// `NotFound` if `label` is absent, `Duplicate` if `new_label` is taken.
-	pub fn rename(
-		&mut self,
-		account: &str,
-		label: &str,
-		new_label: &str,
-	) -> Result<(), StoreError> {
-		let account = account.to_ascii_lowercase();
-		self.update(|state| {
-			if label != new_label
-				&& state
-					.accounts
-					.get(&account)
-					.is_some_and(|entry| entry.passwords.iter().any(|app| app.label == new_label))
-			{
-				return Err(StoreError::Duplicate(new_label.to_string()));
-			}
-			find_mut(state, &account, label)?.label = new_label.to_string();
-			Ok(())
-		})
 	}
 
 	/// Drop every app password for `account` (case-insensitive). Returns
@@ -430,6 +437,11 @@ impl AppPasswordStore {
 				let entries = entries_of(state);
 				self.replace_accounts(&entries);
 				commit(&entries);
+				// After `commit`: the records of a renamed or rotated
+				// credential are carried to it, and those of a removed one go.
+				if let Some(data_dir) = path.parent() {
+					last_use::settle(data_dir, &entries);
+				}
 			},
 		)
 		.map_err(|error| match error {

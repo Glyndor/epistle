@@ -109,12 +109,15 @@ fn two_app_password_handles_lose_no_writes() {
 			"alice",
 			AppPassword {
 				number: 0,
+				rotated_from: 0,
 				label: "phone".to_string(),
 				hash: "$argon2id$cli".to_string(),
 				expires_at: None,
 				ip_cidr: None,
 				save_sent: None,
 				account_id: None,
+				protocols: None,
+				created_at: None,
 			},
 		)
 		.expect("cli add phone");
@@ -130,12 +133,15 @@ fn two_app_password_handles_lose_no_writes() {
 			"alice",
 			AppPassword {
 				number: 0,
+				rotated_from: 0,
 				label: "laptop".to_string(),
 				hash: "$argon2id$server".to_string(),
 				expires_at: None,
 				ip_cidr: None,
 				save_sent: None,
 				account_id: None,
+				protocols: None,
+				created_at: None,
 			},
 		)
 		.expect("server add laptop");

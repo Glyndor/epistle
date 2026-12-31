@@ -104,11 +104,15 @@ impl Directory {
 			.map(crate::directory_store::AppPassword::current_number)
 	}
 
-	/// Whether `account` still holds an app password with `number`.
-	pub fn app_password_live(&self, account: &str, number: u64) -> bool {
+	/// Whether `account` still holds an app password with `number` that opens
+	/// `protocol`.
+	fn app_password_opens(&self, account: &str, number: u64, protocol: Protocol) -> bool {
 		self.app_passwords
 			.get(&account.to_ascii_lowercase())
-			.is_some_and(|apps| apps.iter().any(|app| app.current_number() == number))
+			.is_some_and(|apps| {
+				apps.iter()
+					.any(|app| app.current_number() == number && app.opens(protocol))
+			})
 	}
 
 	/// Whether a session that signed in as `account` may go on: the account is
@@ -124,7 +128,7 @@ impl Directory {
 			&& self.is_protocol_allowed(account, signed_in.protocol)
 			&& signed_in
 				.app
-				.is_none_or(|number| self.app_password_live(account, number))
+				.is_none_or(|number| self.app_password_opens(account, number, signed_in.protocol))
 	}
 
 	/// The credential mark of `account`, `None` when it does not exist. It is
@@ -167,12 +171,17 @@ impl Directory {
 		self
 	}
 
-	/// Whether `account` may authenticate through `protocol`. `None` when
-	/// the account carries no allowlist (every protocol is admitted); a
-	/// stored set decides otherwise.
-	pub fn is_protocol_allowed(&self, account: &str, protocol: crate::config::Protocol) -> bool {
+	/// Whether `account` may authenticate through `protocol`. An account with
+	/// no allowlist is admitted everywhere; a stored set decides otherwise.
+	/// `submission` in that set covers the three SMTP listeners, `smtp` and
+	/// `submissions` only their own.
+	pub fn is_protocol_allowed(&self, account: &str, protocol: Protocol) -> bool {
 		self.allowed_protocols
 			.get(&account.to_ascii_lowercase())
-			.is_none_or(|set| set.contains(&protocol))
+			.is_none_or(|set| {
+				set.contains(&protocol)
+					|| (matches!(protocol, Protocol::Smtp | Protocol::Submissions)
+						&& set.contains(&Protocol::Submission))
+			})
 	}
 }

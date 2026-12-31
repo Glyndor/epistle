@@ -66,3 +66,17 @@ pub(super) fn managesieve(
 	);
 	Ok(Box::pin(server.serve(listener)))
 }
+
+/// The TLS mode of an SMTP listener and the protocol its sign-ins are judged
+/// as.
+pub(super) fn smtp_kind(
+	kind: crate::config::ListenerKind,
+) -> std::io::Result<(crate::smtp::server::TlsMode, crate::config::Protocol)> {
+	use crate::smtp::server::TlsMode;
+	let mode = match kind {
+		crate::config::ListenerKind::Submissions => TlsMode::Implicit,
+		_ => TlsMode::Opportunistic,
+	};
+	let protocol = crate::config::Protocol::try_from(kind).map_err(std::io::Error::other)?;
+	Ok((mode, protocol))
+}

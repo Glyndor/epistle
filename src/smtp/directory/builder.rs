@@ -45,6 +45,15 @@ impl Directory {
 		self
 	}
 
+	/// Record the last use of the app passwords that sign in through `recorder`.
+	pub(crate) fn with_app_use(
+		mut self,
+		recorder: std::sync::Arc<crate::directory_store::app_passwords::last_use::UseRecorder>,
+	) -> Self {
+		self.app_use = Some(recorder);
+		self
+	}
+
 	/// Attach per-account app passwords (account name → list). Account keys are
 	/// lowercased to match the authentication lookup.
 	pub fn with_app_passwords(
