@@ -38,6 +38,10 @@ pub(super) struct PendingTxt {
 pub(super) struct Pending {
 	entries: Mutex<Vec<PendingTxt>>,
 	journal: Option<PathBuf>,
+	/// Why the journal may not be written: the file it holds could not be
+	/// read and could not be moved aside, so a write would replace the
+	/// records it holds. Nothing is recorded until a start can move it.
+	blocked: Option<String>,
 }
 
 impl Pending {
@@ -46,33 +50,55 @@ impl Pending {
 		Pending {
 			entries: Mutex::new(Vec::new()),
 			journal: None,
+			blocked: None,
 		}
 	}
 
 	/// Kept in `path` as well, starting from what an earlier run left there.
-	/// A file that cannot be read is logged and treated as empty: it is
-	/// replaced by the next write. Every entry is a record the start deletes
-	/// at the provider, so the journal is read only from a regular file with
-	/// one name ([`read_unshared`](crate::storage::unshared::read_unshared)):
-	/// a symlink or a hard link the mail container left there before a split
-	/// would let it keep choosing what `certs` deletes.
+	/// A file that cannot be read is moved aside under a name of its own and
+	/// logged with its path, and the start goes on without it: a write would
+	/// otherwise replace the records it holds, which nothing has withdrawn.
+	/// Every entry is a record the start deletes at the provider, so the
+	/// journal is read only from a regular file with one name
+	/// ([`read_unshared`](crate::storage::unshared::read_unshared)): a symlink
+	/// or a hard link the mail container left there before a split would let
+	/// it keep choosing what `certs` deletes.
 	pub(super) fn with_journal(path: PathBuf) -> Self {
-		let entries = match crate::storage::unshared::read_unshared(&path) {
-			Ok(Some(bytes)) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
-				let place = crate::storage::unparsable::json_place(&error);
-				let error = crate::storage::unparsable::unparsable(&path.display().to_string(), place);
-				tracing::warn!(%error, path = %path.display(), "dns-01: the pending challenge journal is unreadable; starting empty");
-				Vec::new()
+		let read = match crate::storage::unshared::read_unshared(&path) {
+			Ok(Some(bytes)) => serde_json::from_slice::<Vec<PendingTxt>>(&bytes).map_err(|e| {
+				let place = crate::storage::unparsable::json_place(&e);
+				crate::storage::unparsable::unparsable(&path.display().to_string(), place)
 			}),
-			Ok(None) => Vec::new(),
-			Err(error) => {
-				tracing::warn!(%error, path = %path.display(), "dns-01: the pending challenge journal cannot be read; starting empty");
-				Vec::new()
-			}
+			Ok(None) => Ok(Vec::new()),
+			Err(error) => Err(error.to_string()),
+		};
+		let (entries, blocked) = match read {
+			Ok(entries) => (entries, None),
+			Err(reason) => match set_aside(&path) {
+				Ok(aside) => {
+					tracing::warn!(
+						%reason,
+						path = %path.display(),
+						aside = %aside.display(),
+						"dns-01: the pending challenge journal cannot be read; it is kept aside and the start goes on without it"
+					);
+					(Vec::new(), None)
+				}
+				Err(error) => {
+					tracing::warn!(
+						%reason,
+						%error,
+						path = %path.display(),
+						"dns-01: the pending challenge journal cannot be read or kept aside; no challenge is published while it stays in place"
+					);
+					(Vec::new(), Some(error.to_string()))
+				}
+			},
 		};
 		Pending {
 			entries: Mutex::new(entries),
 			journal: Some(path),
+			blocked,
 		}
 	}
 
@@ -124,6 +150,9 @@ impl Pending {
 		let Some(path) = &self.journal else {
 			return Ok(());
 		};
+		if let Some(reason) = &self.blocked {
+			return Err(std::io::Error::other(reason.as_str()));
+		}
 		if entries.is_empty() {
 			return match std::fs::remove_file(path) {
 				Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
@@ -136,4 +165,16 @@ impl Pending {
 		let bytes = serde_json::to_vec(entries).map_err(std::io::Error::other)?;
 		crate::storage::write_secret(path, &bytes)
 	}
+}
+
+/// Move a journal that cannot be read to a name of its own, so that no write
+/// replaces it. The name carries the time, so a file kept aside earlier is
+/// not replaced either. Returns the new name.
+fn set_aside(path: &Path) -> std::io::Result<PathBuf> {
+	let stamp = std::time::SystemTime::now()
+		.duration_since(std::time::UNIX_EPOCH)
+		.map_or(0, |elapsed| elapsed.as_nanos());
+	let aside = path.with_file_name(format!("{PENDING_FILE}.unreadable-{stamp}"));
+	std::fs::rename(path, &aside)?;
+	Ok(aside)
 }

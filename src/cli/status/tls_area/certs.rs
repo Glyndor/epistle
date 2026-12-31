@@ -113,11 +113,7 @@ fn stale_pair(data_dir: &Path, renew_before_days: u64, now: u64) -> Option<Strin
 /// The item for the certificates container, with `remaining` seconds left on
 /// the certificate in service.
 pub(super) fn item(upness: &Upness, renewal: Option<&Renewal>, remaining: i64) -> Item {
-	let left = if remaining > 0 {
-		format!("{} left", plural(remaining / DAY))
-	} else {
-		"already expired".to_string()
-	};
+	let left = days_left(remaining);
 	match upness {
 		Upness::Up => match renewal {
 			None => Item::new(
@@ -161,15 +157,37 @@ pub(super) fn item(upness: &Upness, renewal: Option<&Renewal>, remaining: i64) -
 	}
 }
 
+/// The days the certificate in service has left, as the items say it.
+fn days_left(remaining: i64) -> String {
+	if remaining > 0 {
+		format!("{} left", plural(remaining / DAY))
+	} else {
+		"already expired".to_string()
+	}
+}
+
 /// The renewal item of a split stack: the certificates container renews the
 /// certificate, so the item names it and is not `ok` while it does not run.
-pub(super) fn split_renewal(upness: &Upness, remaining: i64) -> Item {
+/// A renewal that failed, or a pair that was not renewed in time, says so
+/// instead of reporting the certificate as renewed.
+pub(super) fn split_renewal(upness: &Upness, renewal: Option<&Renewal>, remaining: i64) -> Item {
 	match upness {
-		Upness::Up => Item::new(
-			"renewal",
-			Level::Ok,
-			"renewed by ACME, in the certificates container",
-		),
+		Upness::Up => match renewal {
+			None => Item::new(
+				"renewal",
+				Level::Ok,
+				"renewed by ACME, in the certificates container",
+			),
+			Some(renewal) => Item::new(
+				"renewal",
+				level(remaining, false),
+				format!(
+					"the certificates container runs, but {}; {}",
+					renewal.why(),
+					days_left(remaining)
+				),
+			),
+		},
 		Upness::Down(text) => Item::new(
 			"renewal",
 			level(remaining, false),
@@ -193,6 +211,20 @@ pub(super) fn split_renewal(upness: &Upness, remaining: i64) -> Item {
 				"the certificates container could not be read ({error}), so nothing renews the \
 				 certificate: mail serves the one it has"
 			),
+		),
+	}
+}
+
+/// The renewal item of a stack that renews in `mail`: ACME renews it, and a
+/// renewal that failed, or a pair that was not renewed in time, says so
+/// instead of reporting the certificate as renewed.
+pub(super) fn whole_renewal(renewal: Option<&Renewal>, remaining: i64) -> Item {
+	match renewal {
+		None => Item::new("renewal", Level::Ok, "renewed by ACME"),
+		Some(renewal) => Item::new(
+			"renewal",
+			level(remaining, false),
+			format!("{}; {}", renewal.why(), days_left(remaining)),
 		),
 	}
 }

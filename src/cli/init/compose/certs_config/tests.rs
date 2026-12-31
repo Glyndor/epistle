@@ -91,6 +91,27 @@ fn the_minimal_configuration_keeps_the_account_it_drops_to_and_the_aliases() {
 	);
 }
 
+/// The connections of `certs` follow the TLS key exchange chosen for `mail`:
+/// the key is copied as written, and a configuration without it stays without
+/// it, which leaves the default in both.
+#[test]
+fn the_tls_key_exchange_setting_is_copied_only_when_it_is_written() {
+	let served = full(Path::new("/var/lib/epistle"));
+	let absent = render(&served, None).expect("render");
+	assert!(
+		!table(&absent).contains_key("tls_hybrid_key_exchange"),
+		"{absent}"
+	);
+	for value in [false, true] {
+		let source = format!("tls_hybrid_key_exchange = {value}\n{served}");
+		let text = render(&source, None).expect("render");
+		let copied = table(&text)
+			.get("tls_hybrid_key_exchange")
+			.and_then(toml::Value::as_bool);
+		assert_eq!(copied, Some(value), "{text}");
+	}
+}
+
 #[test]
 fn a_configuration_without_a_host_name_or_a_data_dir_is_refused() {
 	let error = render("data_dir = '/d'\n", None).expect_err("no hostname");

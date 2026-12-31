@@ -122,6 +122,11 @@ impl ComposeService {
 		} else {
 			add_dns_credentials(answers, &mut volumes, &mut environment, key_envs);
 		}
+		// A certificate another tool keeps elsewhere, without relabelling:
+		// the files stay shared with that tool and whatever else reads them.
+		for (source, target) in external_tls::mounts(config_path, data_dir) {
+			volumes.push(VolumeMount::bind_read_only_unlabelled(&source, &target));
+		}
 		// The host-binary default: bind-mount the system-supplied
 		// `/usr/bin/epistle` read-only into the digest-pinned
 		// distroless base, then override the entrypoint to run
@@ -134,7 +139,7 @@ impl ComposeService {
 		// entrypoint and a release image can also carry the
 		// `serve --config` default.
 		if answers.image.is_none() {
-			volumes.push(VolumeMount::bind_system_binary(
+			volumes.push(VolumeMount::bind_read_only_unlabelled(
 				Path::new(HOST_EPISTLE_PATH),
 				Path::new(HOST_EPISTLE_PATH),
 			));
@@ -414,6 +419,7 @@ fn add_dns_credentials(
 
 mod certs;
 mod clamav;
+mod external_tls;
 mod nofile;
 mod panel;
 pub(super) use certs::ACME_ACCOUNT_SECRET;
@@ -490,15 +496,16 @@ const RESTART_WHEN_UNHEALTHY: Option<&str> = Some("restart");
 enum VolumeMount {
 	Named(String),
 	Bind(BindMount),
-	/// System binary bind mount: same shape as [`Bind`] but
+	/// Unlabelled bind mount: same shape as [`Bind`] but
 	/// carries NO `bind.propagation` or `bind.selinux` option
-	/// at all. Used for the host `/usr/bin/epistle`, which is a
-	/// root-owned system file that must NOT carry the SELinux
+	/// at all. Used for what other programs own and read: the
+	/// host `/usr/bin/epistle` and the directories of an
+	/// external certificate. They must NOT carry the SELinux
 	/// `Z` relabel hint the other bind mounts use: relabelling
-	/// a system file would silently change its on-disk label
-	/// and break out-of-band tooling that reads the file
+	/// them would silently change their on-disk label
+	/// and break out-of-band tooling that reads them
 	/// through the original label.
-	BindSystemBinary(SystemBindMount),
+	BindUnlabelled(UnlabelledBindMount),
 }
 
 #[derive(Debug, Serialize)]
@@ -521,11 +528,11 @@ struct BindOptions {
 	selinux: &'static str,
 }
 
-/// Bind shape for system binaries: long syntax (`type`/`source`/
+/// Bind shape without a relabel: long syntax (`type`/`source`/
 /// `target`/`read_only`) and no relabel hint. podup treats
 /// the missing `bind` block as "no relabel".
 #[derive(Debug, Serialize)]
-struct SystemBindMount {
+struct UnlabelledBindMount {
 	#[serde(rename = "type")]
 	kind: &'static str,
 	source: String,
@@ -544,13 +551,12 @@ impl VolumeMount {
 		})
 	}
 
-	/// Bind shape for a system binary: read-only, no SELinux
-	/// relabel hint. Used for `/usr/bin/epistle` in the default
-	/// compose shape. `read_only: true` is set explicitly so a
+	/// Bind shape for what the stack does not own: read-only, no
+	/// SELinux relabel hint. `read_only: true` is set explicitly so a
 	/// podup-side default that ever flipped to writable would
 	/// not silently widen this mount.
-	fn bind_system_binary(source: &Path, target: &Path) -> Self {
-		Self::BindSystemBinary(SystemBindMount {
+	fn bind_read_only_unlabelled(source: &Path, target: &Path) -> Self {
+		Self::BindUnlabelled(UnlabelledBindMount {
 			kind: "bind",
 			source: source.display().to_string(),
 			target: target.display().to_string(),

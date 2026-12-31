@@ -1,5 +1,6 @@
 //! The password and hashing settings of `[auth]`: what the loader enforces,
-//! and what it puts in force once a configuration is accepted.
+//! and what it puts in force once a configuration is accepted, together with
+//! the other process-wide setting, `tls_hybrid_key_exchange`.
 //!
 //! Every value has a bound on the weak side, written next to the value in
 //! `docs/configuration.md`: the password length floors in
@@ -63,9 +64,10 @@ impl Config {
 
 	/// Put the process-wide settings of an accepted configuration in force:
 	/// password length limits, the operator's forbidden list, the argon2id
-	/// cost and the SCRAM iteration count. They are process-wide because the
-	/// password policy and the hashes are used by every command and listener,
-	/// none of which carries the configuration down to them.
+	/// cost, the SCRAM iteration count and the TLS key exchange. They are
+	/// process-wide because the password policy, the hashes and the TLS
+	/// provider are used by every command and listener, none of which carries
+	/// the configuration down to them.
 	pub(crate) fn install_process_settings(&self) {
 		crate::password::limits::install(self.auth.password_limits());
 		let list = self
@@ -76,6 +78,7 @@ impl Config {
 		crate::password::forbidden::install(list);
 		crate::smtp::auth::cost::install(self.auth.argon2_cost());
 		crate::smtp::scram::iterations::install(self.auth.scram_iteration_count());
+		crate::tls::hybrid::install(self.tls_hybrid_key_exchange);
 	}
 }
 

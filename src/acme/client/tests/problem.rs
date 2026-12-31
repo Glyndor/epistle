@@ -17,19 +17,27 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// The problem document a CA sends when it refuses a request (RFC 8555 §6.7),
 /// indented the way Boulder indents it: two spaces, and the numeric `status`
 /// on its own line.
-fn problem(kind: &str, detail: &str) -> String {
+pub(super) fn problem(kind: &str, detail: &str) -> String {
 	format!("{{\n  \"type\": \"{kind}\",\n  \"detail\": \"{detail}\",\n  \"status\": 400\n}}\n")
 }
 
 /// What the fake CA answers to a POST.
 #[derive(Clone)]
-enum Answer {
+pub(super) enum Answer {
 	/// The resource was created: 201 with a `Location` header.
 	Created(String),
 	/// The CA refused: a non-2xx status and a problem document.
 	Refused(u16, String),
 	/// A 2xx answer that names no resource.
 	WithoutLocation,
+	/// The status, the `Location` when one is given, the nonce when
+	/// `with_nonce` is set, and the body as it is.
+	Raw {
+		status: u16,
+		location: Option<String>,
+		with_nonce: bool,
+		body: Vec<u8>,
+	},
 }
 
 /// The fake CA: what it answers to each POST, and how many order posts it got.
@@ -87,11 +95,36 @@ fn answer(answer: &Answer) -> Response {
 		)
 			.into_response(),
 		Answer::WithoutLocation => (StatusCode::CREATED, [nonce], "{}").into_response(),
+		Answer::Raw {
+			status,
+			location,
+			with_nonce,
+			body,
+		} => {
+			let mut response =
+				(StatusCode::from_u16(*status).expect("status"), body.clone()).into_response();
+			if *with_nonce {
+				response.headers_mut().insert(
+					HeaderName::from_static("replay-nonce"),
+					axum::http::HeaderValue::from_static("nonce-2"),
+				);
+			}
+			if let Some(location) = location {
+				response.headers_mut().insert(
+					axum::http::header::LOCATION,
+					axum::http::HeaderValue::from_str(location).expect("location"),
+				);
+			}
+			response
+		}
 	}
 }
 
 /// Spawn the fake CA and return its base URL and its order-post counter.
-async fn fake_ca(account_answer: Answer, order_answer: Answer) -> (String, Arc<AtomicUsize>) {
+pub(super) async fn fake_ca(
+	account_answer: Answer,
+	order_answer: Answer,
+) -> (String, Arc<AtomicUsize>) {
 	let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
 		.await
 		.expect("bind");
@@ -117,7 +150,7 @@ async fn fake_ca(account_answer: Answer, order_answer: Answer) -> (String, Arc<A
 }
 
 /// A client over the real transport, pointed at the fake CA.
-async fn client(base: &str) -> AcmeClient<HttpTransport> {
+pub(super) async fn client(base: &str) -> AcmeClient<HttpTransport> {
 	let (key, _) = AccountKey::generate().expect("key");
 	let transport = HttpTransport::new().expect("transport");
 	AcmeClient::connect(transport, key, &format!("{base}/directory"))
@@ -267,5 +300,44 @@ async fn an_answer_that_is_not_a_problem_document_is_reported_with_its_bytes() {
 	assert!(
 		message.contains("502 Bad Gateway"),
 		"the bytes must be kept: {message}"
+	);
+}
+
+#[tokio::test]
+async fn a_refusal_without_a_replay_nonce_still_names_its_reason() {
+	// RFC 8555 §6.5 asks for a nonce on a success only, so a CA may leave it
+	// off a refusal. The reason the refusal gives is still the error.
+	let (base, _) = fake_ca(
+		Answer::Created("https://acme.example/acct/1".into()),
+		Answer::Raw {
+			status: 400,
+			location: None,
+			with_nonce: false,
+			body: problem(
+				"urn:ietf:params:acme:error:unauthorized",
+				"No TXT record found at _acme-challenge.mail.example.org",
+			)
+			.into_bytes(),
+		},
+	)
+	.await;
+	let client = client(&base).await;
+	client
+		.register(&["admin@example.org".to_string()])
+		.await
+		.expect("register");
+
+	let error = client
+		.new_order(&["mail.example.org".to_string()])
+		.await
+		.expect_err("a refused order must fail");
+	let message = error.to_string();
+	assert!(
+		message.contains("urn:ietf:params:acme:error:unauthorized"),
+		"the reason must be named: {message}"
+	);
+	assert!(
+		!message.contains("Replay-Nonce"),
+		"the refusal is not reported as a missing nonce: {message}"
 	);
 }

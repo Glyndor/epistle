@@ -4,6 +4,10 @@
 use std::path::Path;
 use std::time::{Duration, UNIX_EPOCH};
 
+use tokio_rustls::rustls::NamedGroup;
+use tokio_rustls::rustls::crypto::{CryptoProvider, ring};
+
+use super::super::key_exchange_item;
 use super::evaluate;
 use crate::cli::status::Ctx;
 use crate::cli::status::dns_fake::FakeDns;
@@ -51,6 +55,54 @@ async fn a_certificate_far_from_expiry_is_ok() {
 	let report = evaluate(&ctx, &FakeDns::default()).await;
 	assert_eq!(report.status, Level::Ok, "{report:?}");
 	assert_eq!(report.detail, "mail.example.org expires in 45 days");
+}
+
+#[tokio::test]
+async fn the_last_item_says_which_key_exchange_the_configuration_asks_for() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let mut ctx = tls_ctx(dir.path(), &["mail.example.org"], 45);
+	// The test binary shares one process default, so what is in force with
+	// the setting on depends on which provider got there first.
+	let in_force = match CryptoProvider::get_default() {
+		Some(provider) if provider.kx_groups[0].name() == NamedGroup::X25519MLKEM768 => {
+			"X25519MLKEM768 offered first; classical groups for peers without it"
+		}
+		_ => "classical only: the TLS provider in force does not offer X25519MLKEM768",
+	};
+	for (hybrid, detail) in [
+		(true, in_force),
+		(
+			false,
+			"classical on listeners and delivery (tls_hybrid_key_exchange = false)",
+		),
+	] {
+		ctx.config.as_mut().expect("config").tls_hybrid_key_exchange = hybrid;
+		let report = evaluate(&ctx, &FakeDns::default()).await;
+		let item = report.items.last().expect("an item");
+		assert_eq!(item.name, "key-exchange");
+		assert_eq!(item.status, Level::Ok);
+		assert_eq!(item.detail, detail);
+		// The item informs: the verdict and the summary stay the expiry's.
+		assert_eq!(report.status, Level::Ok, "{report:?}");
+		assert_eq!(report.detail, "mail.example.org expires in 45 days");
+	}
+}
+
+#[test]
+fn the_key_exchange_item_reads_the_provider_in_force() {
+	let hybrid = crate::tls::hybrid::provider();
+	let classical = ring::default_provider();
+	let offered = key_exchange_item(true, Some(&hybrid));
+	assert!(
+		offered.detail.starts_with("X25519MLKEM768 offered first"),
+		"{}",
+		offered.detail
+	);
+	for provider in [Some(&classical), None] {
+		let item = key_exchange_item(true, provider);
+		assert!(item.detail.starts_with("classical only"), "{}", item.detail);
+		assert_eq!(item.status, Level::Ok);
+	}
 }
 
 #[tokio::test]

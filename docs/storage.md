@@ -30,6 +30,56 @@ owned by the owner of the spool root are touched. If any path cannot be
 checked or fixed, the server refuses to start rather than run on a spool
 other users may read.
 
+## Certificates another tool renews
+
+The files of `[tls]` can belong to any user, as long as the server can read
+them and enter every directory on the way, symlinks included. Grant that with a
+group read or an ACL; there is no need to change the owner. The server runs as
+`glyndor-epistle` (inside the `mail` container it shows as uid 65532). In a
+rootless container only the primary group of that user reaches the files, so an
+ACL is the simpler grant.
+
+certbot keeps `live` and `archive` for root alone and writes each new key as
+`0600`, so the grant has to be repeated after every renewal. Save this as
+`/etc/letsencrypt/renewal-hooks/deploy/epistle`, with your certificate name,
+make it executable and run it once by hand:
+
+```sh
+#!/bin/sh
+set -eu
+name=mail.example.org
+cd /etc/letsencrypt
+setfacl -m u:glyndor-epistle:x live archive
+setfacl -R -m u:glyndor-epistle:rX "live/$name" "archive/$name"
+```
+
+Point `[tls]` at the files under `live`:
+
+```toml
+[tls]
+cert_file = "/etc/letsencrypt/live/mail.example.org/fullchain.pem"
+key_file = "/etc/letsencrypt/live/mail.example.org/privkey.pem"
+```
+
+In a container stack, then run `sudo epistle stack update` (`epistle init` does
+the same): it mounts `live/<name>` and `archive/<name>` in `mail`, read-only.
+Directories of a `[tls]` pair outside the configuration directory and
+`data_dir` are added this way. A mount shows `mail` the whole directory, so
+keep a certificate in a directory of its own. A directory is added only when it
+holds nothing but certificate material: files ending in `.pem`, `.crt`, `.cer`,
+`.der`, `.key`, `.csr`, `.p7b`, `.p12` or `.pfx`, a `README`, and `.json`,
+`.conf` or `.csr.conf` files named after a configured one; no subdirectory and
+no hidden file. Never added: `/etc`, `/home`, `/root`, `/tmp`, `/var`,
+`/var/lib`, `/var/tmp`, `/srv` and `/opt` themselves, a user's home directory
+(`/home/<user>`), and any directory that holds what the stack already mounts.
+`epistle status` names the files left outside. With `[acme]` only `client_ca`
+is added, because the pair in service is the issued one.
+
+The server picks a renewed pair up within a minute, with no restart. While it
+cannot read or use the new files, the previous pair stays in service, the
+reason is written to `<data_dir>/tls-reload.error` and `epistle status` reports
+it. `epistle check tls` loads both files and checks that they belong together.
+
 ## Account identifier
 
 Every account made through the API or the CLI, every account declared in

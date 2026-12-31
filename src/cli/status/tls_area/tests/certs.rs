@@ -402,6 +402,87 @@ async fn a_split_stack_with_the_container_up_renews() {
 	);
 }
 
+/// A split stack whose last renewal failed: the `renewal` item must not
+/// report the certificate as renewed either.
+#[tokio::test]
+async fn a_split_stack_with_a_failed_renewal_does_not_renew() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let mut ctx = tls_ctx(dir.path(), &acme_section());
+	let data_dir = ctx.config.as_ref().expect("config").data_dir.clone();
+	let acme = data_dir.join("acme");
+	std::fs::create_dir_all(&acme).expect("acme dir");
+	std::fs::write(
+		acme.join("renew.error"),
+		"1791504000 the DNS provider refused the challenge\n",
+	)
+	.expect("error");
+	compose_file(&ctx, r#"{"mail": {}, "certs": {}}"#);
+	ctx.podup = podup(dir.path(), RUNNING);
+	let report = evaluate(&ctx, &FakeDns::default()).await;
+	let renewal = report
+		.items
+		.iter()
+		.find(|item| item.name == "renewal")
+		.expect("renewal item");
+	assert_ne!(renewal.status, Level::Ok, "{renewal:?}");
+	assert!(
+		renewal
+			.detail
+			.contains("the DNS provider refused the challenge"),
+		"{}",
+		renewal.detail
+	);
+}
+
+/// The same in a stack that renews in `mail`: the item carries the reason
+/// instead of reporting the certificate as renewed.
+#[tokio::test]
+async fn a_whole_stack_with_a_failed_renewal_does_not_renew() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let ctx = tls_ctx(dir.path(), &acme_section());
+	let data_dir = ctx.config.as_ref().expect("config").data_dir.clone();
+	let acme = data_dir.join("acme");
+	std::fs::create_dir_all(&acme).expect("acme dir");
+	std::fs::write(acme.join("renew.error"), "1791504000 the CA refused\n").expect("error");
+	// No compose file: the stack renews in `mail`.
+	let report = evaluate(&ctx, &FakeDns::default()).await;
+	let renewal = report
+		.items
+		.iter()
+		.find(|item| item.name == "renewal")
+		.expect("renewal item");
+	assert_ne!(renewal.status, Level::Ok, "{renewal:?}");
+	assert!(
+		renewal.detail.contains("the CA refused"),
+		"{}",
+		renewal.detail
+	);
+}
+
+/// A pair older than the window in which it had to be renewed is a renewal
+/// that did not happen, in a stack that renews in `mail` too.
+#[tokio::test]
+async fn a_pair_older_than_the_renewal_window_does_not_renew() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let ctx = tls_ctx(dir.path(), &acme_section());
+	let data_dir = ctx.config.as_ref().expect("config").data_dir.clone();
+	let acme = data_dir.join("acme");
+	std::fs::create_dir_all(&acme).expect("acme dir");
+	write_pair(&acme, 20, NOW - 40 * DAY as u64);
+	let report = evaluate(&ctx, &FakeDns::default()).await;
+	let renewal = report
+		.items
+		.iter()
+		.find(|item| item.name == "renewal")
+		.expect("renewal item");
+	assert_ne!(renewal.status, Level::Ok, "{renewal:?}");
+	assert!(
+		renewal.detail.contains("was not renewed"),
+		"{}",
+		renewal.detail
+	);
+}
+
 /// A container the compose file does not name, but that runs, may still hold
 /// the DNS credential and the account key: it is reported, not ignored.
 #[tokio::test]

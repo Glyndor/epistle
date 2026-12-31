@@ -55,6 +55,7 @@ impl std::fmt::Debug for Config {
 			.field("default_list_unsubscribe", &self.default_list_unsubscribe)
 			.field("bulk_recipients", &self.bulk_recipients)
 			.field("default_list_id", &self.default_list_id)
+			.field("tls_hybrid_key_exchange", &self.tls_hybrid_key_exchange)
 			.field("system_auto_submitted", &self.system_auto_submitted)
 			.field(
 				"system_auto_response_suppress",

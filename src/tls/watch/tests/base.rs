@@ -214,3 +214,30 @@ async fn missing_files_keep_the_old_pair() {
 	assert!(refused(&lab.watcher.poll()), "a missing file is refused");
 	assert!(lab.served().await == first.der, "the old pair stays");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_unreadable_key_is_noted_and_loaded_once_it_can_be_read() {
+	use std::os::unix::fs::PermissionsExt;
+	// SAFETY: geteuid takes no arguments and cannot fail.
+	if unsafe { libc::geteuid() } == 0 {
+		return;
+	}
+	let (first, second) = (pair(), pair());
+	let mut lab = Lab::new(&first);
+	let data = tempfile::tempdir().expect("tempdir");
+	lab.watcher = lab.watcher.with_note(data.path());
+	lab.replace(&second.cert, &second.key);
+	let mode = |mode| {
+		std::fs::set_permissions(&lab.tls.key_file, std::fs::Permissions::from_mode(mode))
+			.expect("chmod");
+	};
+	mode(0o000);
+	assert!(refused(&lab.watcher.poll()), "an unreadable key is refused");
+	let note = std::fs::read_to_string(refusal_note(data.path())).expect("note");
+	assert!(note.contains("privkey.pem"), "{note}");
+	assert!(lab.served().await == first.der, "the old pair stays");
+	mode(0o600);
+	assert!(matches!(lab.watcher.poll(), Polled::Reloaded { .. }));
+	assert!(!refusal_note(data.path()).exists(), "the note is removed");
+}

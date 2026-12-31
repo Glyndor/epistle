@@ -9,6 +9,8 @@
 use std::io::Write;
 
 use epistle::config::Config;
+use tokio_rustls::rustls::NamedGroup;
+use tokio_rustls::rustls::crypto::CryptoProvider;
 
 const BASE: &str = "hostname = \"mail.example.org\"\ndata_dir = \"/var/lib/mail\"\n";
 
@@ -80,6 +82,12 @@ fn floors_are_enforced_at_load_and_an_accepted_file_is_put_in_force() {
 		"forbidden_passwords_file /nonexistent/forbidden.txt: cannot read it",
 	);
 
+	// With the hybrid key exchange switched off, an accepted file installs no
+	// TLS provider.
+	let off = load("tls_hybrid_key_exchange = false\n").expect("accepted");
+	assert!(!off.tls_hybrid_key_exchange);
+	assert!(CryptoProvider::get_default().is_none());
+
 	// An accepted file is put in force.
 	let dir = tempfile::tempdir().expect("tempdir");
 	let list = dir.path().join("forbidden.txt");
@@ -91,6 +99,15 @@ fn floors_are_enforced_at_load_and_an_accepted_file_is_put_in_force() {
 		list.display().to_string()
 	))
 	.expect("accepted");
+
+	// The hybrid is on when the key is absent, and the installed provider
+	// offers it first.
+	assert!(config.tls_hybrid_key_exchange);
+	let provider = CryptoProvider::get_default().expect("an installed provider");
+	assert_eq!(
+		provider.kx_groups.first().map(|group| group.name()),
+		Some(NamedGroup::X25519MLKEM768)
+	);
 
 	let short = ["q7Zk", "4mX"].join("-");
 	assert_eq!(short.len(), 8);
