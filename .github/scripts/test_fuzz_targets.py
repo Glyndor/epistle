@@ -21,6 +21,43 @@ def declared_targets():
         return tomllib.load(manifest)["bin"]
 
 
+# What a change to the SMTP auth or quota modules runs, in the order of ALL.
+TEN_SMTP_TARGETS = [
+    "smtp_command",
+    "smtp_session",
+    "smtp_lines",
+    "smtp_bdat",
+    "smtp_line",
+    "smtp_address",
+    "imap_lines",
+    "pop3_lines",
+    "smtp_data",
+    "sasl_exchange",
+]
+
+
+def run_main(repo):
+    """Run the selector in `repo` as a pull request; return what it wrote to GITHUB_OUTPUT."""
+    with tempfile.NamedTemporaryFile("r", suffix=".out") as output:
+        env = {
+            **os.environ,
+            "EVENT_NAME": "pull_request",
+            "BASE_SHA": "base",
+            "HEAD_SHA": "head",
+            "GITHUB_OUTPUT": output.name,
+        }
+        done = subprocess.run(
+            [sys.executable, os.path.abspath(ft.__file__)],
+            cwd=repo.dir,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert done.returncode == 0, done.stderr
+        return output.read()
+
+
 class SelectTests(unittest.TestCase):
     def test_every_target_in_the_fuzz_crate_is_listed(self):
         declared = sorted(b["name"] for b in declared_targets())
@@ -103,6 +140,24 @@ class SelectTests(unittest.TestCase):
         self.assertNotIn(
             "imap_session", ft.select("pull_request", ["src/smtp/session/mod.rs"])
         )
+
+    def test_the_listener_protocols_run_the_sign_in_line_targets(self):
+        got = ft.select("pull_request", ["src/config/listener/mod.rs"])
+        for target in ("smtp_lines", "imap_lines", "pop3_lines", "config_parse"):
+            self.assertIn(target, got)
+
+    def test_the_account_directory_bans_run_the_line_targets_that_build_it(self):
+        got = ft.select("pull_request", ["src/smtp/directory/bans.rs"])
+        self.assertIn("smtp_lines", got)
+        self.assertIn("imap_lines", got)
+
+    def test_the_smtp_auth_and_quota_run_exactly_their_ten_targets(self):
+        for path in ("src/smtp/auth/mod.rs", "src/smtp/quota.rs"):
+            with self.subTest(path=path):
+                self.assertEqual(ft.select("pull_request", [path]), TEN_SMTP_TARGETS)
+
+    def test_the_imap_mailbox_runs_the_imap_line_target(self):
+        self.assertIn("imap_lines", ft.select("pull_request", ["src/imap/mailbox/mod.rs"]))
 
     def test_the_smtp_modules_of_the_mailbox_sessions_run_their_line_targets(self):
         for path in (
@@ -306,24 +361,7 @@ class VersionBumpTests(unittest.TestCase):
     def plan(self, judge, change=bump_all):
         repo = Repo(change, judge=judge)
         self.addCleanup(repo.close)
-        with tempfile.NamedTemporaryFile("r", suffix=".out") as output:
-            env = {
-                **os.environ,
-                "EVENT_NAME": "pull_request",
-                "BASE_SHA": "base",
-                "HEAD_SHA": "head",
-                "GITHUB_OUTPUT": output.name,
-            }
-            done = subprocess.run(
-                [sys.executable, os.path.abspath(ft.__file__)],
-                cwd=repo.dir,
-                env=env,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(done.returncode, 0, done.stderr)
-            return output.read().split("groups=")[0]
+        return run_main(repo).split("groups=")[0]
 
     def test_a_bump_runs_no_target(self):
         self.assertEqual(self.plan(judge=True), "targets=[]\n")
@@ -343,6 +381,31 @@ class VersionBumpTests(unittest.TestCase):
 
     def test_an_unreadable_base_is_not_a_bump(self):
         self.assertFalse(ft.version_bump("deadbeef" * 5, "HEAD"))
+
+
+class NarrowedRunTests(unittest.TestCase):
+    """A change that narrows the targets writes them, and the jobs that run them."""
+
+    def test_a_smtp_quota_change_writes_its_ten_targets_in_five_jobs(self):
+        def change():
+            os.makedirs("src/smtp", exist_ok=True)
+            with open("src/smtp/quota.rs", "w", encoding="utf-8") as handle:
+                handle.write("// quota\n")
+
+        repo = Repo(change, judge=False)
+        self.addCleanup(repo.close)
+        written = dict(line.split("=", 1) for line in run_main(repo).splitlines())
+        self.assertEqual(json.loads(written["targets"]), TEN_SMTP_TARGETS)
+        self.assertEqual(
+            json.loads(written["groups"]),
+            [
+                {"id": 1, "targets": "smtp_command smtp_address"},
+                {"id": 2, "targets": "smtp_session imap_lines"},
+                {"id": 3, "targets": "smtp_lines pop3_lines"},
+                {"id": 4, "targets": "smtp_bdat smtp_data"},
+                {"id": 5, "targets": "smtp_line sasl_exchange"},
+            ],
+        )
 
 
     def test_every_folder_the_selector_maps_starts_the_workflow(self):

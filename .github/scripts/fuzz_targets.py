@@ -114,6 +114,9 @@ FOLDERS = {
     "src/antispam/attachments/": ["attachment_inspect", "attachment_walk"],
     "src/webdav/": ["webdav_filter_rrule", "webdav_report_body"],
     "src/arc/": ["arc_headers"],
+    # Before "src/config/": the listener's protocol enum is the argument of the
+    # sign-in that the line targets run.
+    "src/config/listener/": ["config_parse", "smtp_lines", "imap_lines", "pop3_lines"],
     "src/config/": ["config_parse"],
     "src/jwt/": ["jwt_decode"],
     "src/queue/client/": ["smtp_reply"],
