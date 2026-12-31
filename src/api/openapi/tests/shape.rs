@@ -287,6 +287,45 @@ fn each_operation_names_the_scope_the_bearer_check_infers() {
 	}
 }
 
+/// Every `enum` array that lists scopes, anywhere in `value`.
+fn scope_enums(value: &Value, out: &mut Vec<BTreeSet<String>>) {
+	match value {
+		Value::Object(map) => {
+			for (key, inner) in map {
+				match inner.as_array() {
+					Some(names) if key == "enum" && names.contains(&json!("manage:read")) => out
+						.push(
+							names
+								.iter()
+								.filter_map(Value::as_str)
+								.map(str::to_string)
+								.collect(),
+						),
+					_ => scope_enums(inner, out),
+				}
+			}
+		}
+		Value::Array(items) => items.iter().for_each(|item| scope_enums(item, out)),
+		_ => {}
+	}
+}
+
+#[test]
+fn every_enum_of_scopes_lists_the_names_the_code_takes() {
+	let expected: BTreeSet<String> = crate::api::Principal::EVERY_SCOPE
+		.iter()
+		.map(|scope| scope.as_str())
+		.chain(["read", "write"])
+		.map(str::to_string)
+		.collect();
+	let mut enums = Vec::new();
+	scope_enums(&doc(), &mut enums);
+	assert!(!enums.is_empty(), "no enum of scopes found");
+	for names in enums {
+		assert_eq!(names, expected);
+	}
+}
+
 #[test]
 fn the_scopes_agree_with_the_route_rules_table() {
 	let doc = doc();

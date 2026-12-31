@@ -4863,7 +4863,7 @@ components:
           type: array
           items:
             type: string
-            enum: [manage:read, manage:write, mail:read, mail:write, send, scim, alias, ban, health, key, read, write]
+            enum: [manage:read, manage:write, mail:read, mail:write, send, scim, alias, ban, health, key, credentials, read, write]
           description: The scopes of `api-key create`. `read` and `write` are still taken and open both the management and the mail scope of their kind (the mail one only for a key bound to an account).
         domains:
           type: array
