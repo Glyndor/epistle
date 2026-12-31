@@ -331,3 +331,83 @@ async fn implicit_tls_runs_through_a_socks_proxy() {
 	assert_eq!(*asked.lock().expect("asked"), [format!("127.0.0.1:{port}")]);
 	assert_submitted(&seen, &password);
 }
+
+#[tokio::test]
+async fn a_refused_auth_over_implicit_tls_holds_the_relay() {
+	let (acceptor, ca) = certificate();
+	trust(vec![ca]);
+	let offers = b"250-relay\r\n250 AUTH PLAIN\r\n";
+	let (port, seen) = relay_refusing(acceptor, offers).await;
+	let password = crate::test_support::fixtures::fresh_secret();
+	let dir = tempfile::tempdir().expect("tempdir");
+	let rule = rule(port, &password, "");
+	let held = crate::queue::destination::Destination::relay(&rule.hold_name());
+	let worker = worker(dir.path(), rule, &message(false));
+
+	let reason = deferred(&worker).await;
+
+	assert_eq!(reason, "relay authentication failed: 535 5.7.8");
+	let holds = crate::queue::backoff::Holds::read(&worker.spool).expect("holds");
+	assert!(holds.recorded(&held).is_some());
+	assert!(
+		!seen
+			.lock()
+			.expect("seen")
+			.iter()
+			.any(|line| line.starts_with("MAIL"))
+	);
+}
+
+/// A handshake that stops is retried, and holds nothing.
+#[tokio::test]
+async fn a_handshake_that_fails_is_retried_without_a_hold() {
+	let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+	let port = listener.local_addr().expect("addr").port();
+	tokio::spawn(async move {
+		while let Ok((stream, _)) = listener.accept().await {
+			drop(stream);
+		}
+	});
+	let password = crate::test_support::fixtures::fresh_secret();
+	let dir = tempfile::tempdir().expect("tempdir");
+	let rule = rule(port, &password, "");
+	let held = crate::queue::destination::Destination::relay(&rule.hold_name());
+	let worker = worker(dir.path(), rule, &message(false));
+
+	let reason = deferred(&worker).await;
+
+	assert!(reason.starts_with("4.7.5 "), "{reason}");
+	let holds = crate::queue::backoff::Holds::read(&worker.spool).expect("holds");
+	assert!(holds.recorded(&held).is_none());
+}
+
+/// A relay inside TLS that answers `EHLO` with `offers` and refuses `AUTH`.
+async fn relay_refusing(acceptor: TlsAcceptor, offers: &'static [u8]) -> (u16, Seen) {
+	let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+	let port = listener.local_addr().expect("addr").port();
+	let seen = Seen::default();
+	let record = Arc::clone(&seen);
+	tokio::spawn(async move {
+		while let Ok((stream, _)) = listener.accept().await {
+			let Ok(tls) = acceptor.accept(stream).await else {
+				continue;
+			};
+			let mut stream = BufReader::new(tls);
+			let mut reply: &[u8] = b"220 relay ready\r\n";
+			let mut line = String::new();
+			while stream.write_all(reply).await.is_ok() && stream.flush().await.is_ok() {
+				line.clear();
+				if stream.read_line(&mut line).await.unwrap_or(0) == 0 {
+					break;
+				}
+				let command = line.trim_end();
+				record.lock().expect("seen").push(command.to_string());
+				reply = match command.starts_with("EHLO") {
+					true => offers,
+					false => b"535 5.7.8 no\r\n",
+				};
+			}
+		}
+	});
+	(port, seen)
+}

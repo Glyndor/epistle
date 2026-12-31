@@ -16,10 +16,14 @@
 //! waits. [`Holds`] reads that from the spool; it holds nothing the spool
 //! does not, and the worker rebuilds it at every scan.
 //!
+//! A relay that refuses `AUTH` is held the same way, under its own name, so
+//! that the queued mail does not try the same credentials once per message.
+//!
 //! A `452 4.5.3` (too many recipients) is different: the remote took some
 //! recipients and asks for the rest in another transaction. Those are not
 //! failures and are retried at once, not held off.
 
+use crate::queue::client::reply_of;
 use crate::queue::reply::{parse_enhanced, provider_cause};
 use crate::queue::warmup::Group;
 use std::collections::HashMap;
@@ -43,6 +47,7 @@ type ReadReply = (u16, Option<(u16, u16)>, String);
 /// The reply code and enhanced status at the head of a stored reason
 /// (`452 4.5.3 ...`), when it has them.
 fn code_of(reason: &str) -> Option<ReadReply> {
+	let reason = reply_of(reason);
 	let code: u16 = reason
 		.get(..3)
 		.filter(|head| head.bytes().all(|b| b.is_ascii_digit()))?
@@ -133,6 +138,18 @@ impl Holds {
 				continue;
 			}
 			let reason = state.last_error.clone().unwrap_or_default();
+			// A relay that refused `AUTH` is held by itself: the fault is
+			// not one of the recipient domain or of the host, which other
+			// rules may share.
+			if let Some(relay) = &state.auth_relay {
+				self.note(
+					Destination::relay(relay),
+					state.next_attempt,
+					state.throttled,
+					&reason,
+				);
+				continue;
+			}
 			self.note(
 				Destination::of_recipient(recipient),
 				state.next_attempt,
@@ -204,6 +221,16 @@ impl Holds {
 		self.destinations
 			.get(destination)
 			.filter(|hold| hold.until > now)
+	}
+
+	/// What the spool says about `destination`, in force or not.
+	pub fn recorded(&self, destination: &Destination) -> Option<&Hold> {
+		self.destinations.get(destination)
+	}
+
+	/// Drop what is known of `destination`: it answers again.
+	pub fn forget(&mut self, destination: &Destination) {
+		self.destinations.remove(destination);
 	}
 
 	/// The slow-down deferrals in a row `destination` has behind it, in

@@ -258,6 +258,8 @@ fn a_delivery_under_way_does_not_lift_a_hold_still_in_force() {
 		capped: None,
 		facts: Default::default(),
 		answered: Vec::new(),
+		auth_relay: None,
+		kept_hold: None,
 	};
 	let entry = |id| worker.spool.load(id).expect("entry");
 

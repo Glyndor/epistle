@@ -3,8 +3,10 @@
 
 use super::Worker;
 use super::conversation::Conversation;
+use super::relay::Probing;
 use crate::dane::rrset::TlsaRrset;
-use crate::queue::client::{self, DeliveryError, Trace};
+use crate::queue::client::{self, DeliveryError, Step, Trace};
+use crate::queue::destination::Destination;
 use crate::queue::local_failure::LocalFailure;
 use crate::queue::resolver::{BoxedStream, Connection, MxSecurity};
 use crate::queue::tls_outcome::{STS_POLICY_INVALID, TlsOutcome};
@@ -28,6 +30,8 @@ pub(super) struct Route<'a> {
 	/// Set once a session has written the whole message (see
 	/// [`Trace::sent`]).
 	pub(super) sent: &'a std::sync::Arc<std::sync::atomic::AtomicBool>,
+	/// The relay the attempt is finding out about, if any.
+	pub(super) probing: &'a Probing,
 }
 
 /// One open connection and how to speak on it.
@@ -43,6 +47,9 @@ pub(super) struct Session {
 	/// The server speaks TLS from the first byte (a relay with
 	/// `tls = "implicit"`).
 	pub(super) implicit_tls: bool,
+	/// The name a smarthost is held under (see
+	/// [`crate::config::Transport::hold_name`]); `None` for an exchanger.
+	pub(super) relay: Option<Destination>,
 }
 
 impl Worker {
@@ -106,6 +113,7 @@ impl Worker {
 			dane: tlsa,
 			endpoints: Some((connection.local_ip, connection.peer_ip)),
 			implicit_tls: false,
+			relay: None,
 		};
 		self.attempt(route, session).await
 	}
@@ -123,10 +131,12 @@ impl Worker {
 			tls_required,
 			dane,
 			endpoints,
+			relay,
 			implicit_tls,
 		} = session;
 		let mut trace = Trace {
 			sent: std::sync::Arc::clone(route.sent),
+			ready: std::sync::Arc::clone(&route.probing.ready),
 			implicit_tls,
 			..Trace::default()
 		};
@@ -191,12 +201,31 @@ impl Worker {
 					capped: None,
 					facts,
 					answered,
+					auth_relay: None,
+					kept_hold: None,
 				},
 				false,
 			),
 			Err(error) => {
-				let next = !trace.transaction && matches!(error, DeliveryError::Transient(_));
-				let conversation = Conversation::all(route.recipients, Some(server_name), error);
+				let before_mail = !trace.transaction;
+				// Before MAIL, a relay has refused this server, not the message.
+				let (error, auth_relay) = match (relay, trace.step) {
+					(Some(relay), Some(step)) => {
+						let refused = step == Step::Auth && client::replied(&error);
+						(step.temporary(error), refused.then_some(relay))
+					}
+					// Outside every step and not yet ready, the message itself
+					// stopped the session: nothing was learnt of the relay.
+					(Some(_), None) if !trace.ready.load(std::sync::atomic::Ordering::SeqCst) => {
+						route.probing.not_the_relays();
+						(error, None)
+					}
+					_ => (error, None),
+				};
+				let next = before_mail && matches!(error, DeliveryError::Transient(_));
+				let mut conversation =
+					Conversation::all(route.recipients, Some(server_name), error);
+				conversation.auth_relay = auth_relay;
 				(conversation, next)
 			}
 		}

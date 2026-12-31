@@ -478,3 +478,24 @@ fn report_id_ignores_recipient_order_and_duplicates_and_follows_the_report() {
 		"other original headers"
 	);
 }
+
+#[test]
+fn the_reply_of_a_relay_is_reported_without_the_step() {
+	let bounce = build(
+		"mail.example.org",
+		"alice@example.org",
+		&["bob@elsewhere.example".to_string()],
+		"relay authentication failed: 535 5.7.8 rejected",
+		original(),
+		UNIX_EPOCH + Duration::from_secs(1_780_662_896),
+		true,
+		true,
+	)
+	.expect("bounce built");
+	let body = String::from_utf8(bounce.data).expect("ascii");
+	assert!(body.contains("Status: 5.7.8"), "{body}");
+	assert!(
+		body.contains("Diagnostic-Code: smtp; 535 5.7.8 rejected"),
+		"{body}"
+	);
+}

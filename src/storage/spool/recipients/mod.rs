@@ -67,6 +67,12 @@ pub struct RecipientState {
 	/// answer sets it back to zero.
 	#[serde(default, skip_serializing_if = "is_zero")]
 	pub throttled: u32,
+	/// The relay that refused `AUTH`, or whose hold the recipient waits for,
+	/// named as [`crate::queue::destination::Destination::relay`] does. With
+	/// `throttled` above zero the refusal was of this recipient's own
+	/// attempt. Any other answer clears it.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub auth_relay: Option<String>,
 	/// `deferred` records the delivery log holds for this recipient, so a
 	/// remote that words each deferral differently cannot add one record
 	/// per retry (see [`crate::queue::limits::MAX_DEFERRALS_LOGGED`]).

@@ -26,6 +26,9 @@ use super::tls_outcome::{
 };
 
 mod conn;
+mod step;
+pub(crate) use step::replied;
+pub use step::{Step, reply_of};
 
 /// The length of the complete reply at the start of `buffer`, for the fuzz
 /// target of the outbound client (see `crate::fuzzing`).
@@ -154,6 +157,13 @@ pub struct Trace {
 	/// was sent). A failure before that is about this exchanger, not the
 	/// message, and the next exchanger may do better (RFC 5321 section 5.1).
 	pub transaction: bool,
+	/// The step before `MAIL FROM` the conversation was at; `None` once the
+	/// session is set up, and while nothing of the server is in play.
+	pub step: Option<Step>,
+	/// Set once the session is ready for the transaction: greeted, inside
+	/// TLS where that applies and past `AUTH` when there is one. Shared so
+	/// the caller can see it when the attempt is cut off.
+	pub ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
 	/// The recipients the remote refused for themselves: each one whose
 	/// `RCPT TO` got a refusal, and the lone recipient the reply to the final
 	/// dot was about, when it was the only one accepted. Only such an answer
@@ -233,6 +243,7 @@ where
 	let tlsa = tlsa.records();
 	let implicit = trace.implicit_tls;
 	let mut conn = if implicit {
+		trace.step = Some(Step::Tls);
 		// Always authenticated: no mode and no sender's wish accepts another
 		// certificate, and a failure never falls back to clear text.
 		let (stream, _) = tls_connect(Box::new(stream), server_name, true)
@@ -244,7 +255,9 @@ where
 	} else {
 		Conn::new(Box::new(stream))
 	};
+	trace.step = Some(Step::Greeting);
 	conn.expect(220, Phase::Greeting).await?;
+	trace.step = None;
 	// The envelope is checked before a single byte is written: the reverse
 	// path and the recipients go into the `MAIL FROM` and `RCPT TO` command
 	// lines, and a CR, an LF or a NUL in one of them would end that line
@@ -253,6 +266,7 @@ where
 	// command rather than a connection that never spoke.
 	check_envelope(reverse_path, recipients)?;
 
+	trace.step = Some(Step::Ehlo);
 	conn.command(&format!("EHLO {ehlo_hostname}"), 250, Phase::Command)
 		.await?;
 	// Inside TLS already there is nothing to upgrade to.
@@ -261,6 +275,7 @@ where
 	if !implicit && !offers_starttls {
 		trace.tls = Some(TlsOutcome::Failure(STARTTLS_NOT_SUPPORTED));
 	}
+	trace.step = Some(Step::StartTls);
 	// DANE presence makes STARTTLS mandatory (RFC 7672 §2.2): never downgrade.
 	if tls_mandatory && !implicit && !offers_starttls {
 		return Err(LocalFailure::TlsRequired.transient(server_name, "no STARTTLS in EHLO"));
@@ -293,20 +308,19 @@ where
 		}
 		trace.tls = Some(TlsOutcome::Success);
 		conn = Conn::new(Box::new(stream));
+		trace.step = Some(Step::Ehlo);
 		conn.command(&format!("EHLO {ehlo_hostname}"), 250, Phase::Command)
 			.await?;
+		trace.step = Some(Step::StartTls);
 		offers_8bitmime = conn.last_reply().to_ascii_uppercase().contains("8BITMIME");
 		tls_active = true;
 	}
 
-	// REQUIRETLS is offered only over an encrypted session (RFC 8689
-	// section 4.2): a server that does not offer it gets no message. With
-	// `reqtls`, TLS is mandatory, so the last EHLO was read inside it.
-	if reqtls && !conn.offers_keyword("REQUIRETLS") {
-		return Err(
-			LocalFailure::RequireTlsUnoffered.transient(server_name, "no REQUIRETLS in EHLO")
-		);
-	}
+	// What the message asks of the server is read here and judged after
+	// `AUTH`, so that the session says whether a relay takes the credentials
+	// whatever the message is. With `reqtls` TLS is mandatory, so the last
+	// reply is the EHLO read inside it.
+	let requiretls_missing = reqtls && !conn.offers_keyword("REQUIRETLS");
 
 	// Relay (submission) AUTH: only over TLS, never in plaintext (fail closed).
 	if let Some((username, password)) = auth {
@@ -315,11 +329,18 @@ where
 				"relay AUTH requested but smarthost offered no STARTTLS".into(),
 			));
 		}
-		use base64::Engine;
-		let token =
-			base64::engine::general_purpose::STANDARD.encode(format!("\0{username}\0{password}"));
-		conn.command(&format!("AUTH PLAIN {token}"), 235, Phase::Command)
-			.await?;
+		trace.step = Some(Step::Auth);
+		step::authenticate(&mut conn, username, password).await?;
+	}
+	trace.step = None;
+	trace.ready.store(true, std::sync::atomic::Ordering::SeqCst);
+
+	// REQUIRETLS is offered only over an encrypted session (RFC 8689
+	// section 4.2): a server that does not offer it gets no message.
+	if requiretls_missing {
+		return Err(
+			LocalFailure::RequireTlsUnoffered.transient(server_name, "no REQUIRETLS in EHLO")
+		);
 	}
 
 	let has_8bit = data.iter().any(|byte| byte & 0x80 != 0);

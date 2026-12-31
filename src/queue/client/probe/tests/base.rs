@@ -273,3 +273,57 @@ async fn implicit_tls_with_an_untrusted_certificate_sends_no_credentials() {
 	let read = task.await.expect("server");
 	assert!(read.unwrap_or_default().is_empty());
 }
+
+/// STARTTLS server whose refusal of AUTH repeats the argument it was sent,
+/// over two lines when `split`.
+async fn echoing_server<S>(acceptor: TlsAcceptor, mut plain: S, split: bool)
+where
+	S: AsyncReadExt + AsyncWriteExt + Unpin + Send + 'static,
+{
+	let _ = plain.write_all(b"220 smarthost ready\r\n").await;
+	read_line(&mut plain).await;
+	let _ = plain.write_all(b"250-smarthost\r\n250 STARTTLS\r\n").await;
+	read_line(&mut plain).await;
+	let _ = plain.write_all(b"220 go\r\n").await;
+	let Ok(mut tls) = acceptor.accept(plain).await else {
+		return;
+	};
+	read_line(&mut tls).await;
+	let _ = tls.write_all(b"250 smarthost\r\n").await;
+	let auth = read_line(&mut tls).await;
+	let sent = auth.split(' ').next_back().unwrap_or_default();
+	let (head, tail) = sent.split_at(if split { sent.len() / 2 } else { sent.len() });
+	let reply = match split {
+		true => format!("535-5.7.8 rejected {head}\r\n535 5.7.8 {tail}\r\n"),
+		false => format!("535 5.7.8 rejected {head}{tail}\r\n"),
+	};
+	let _ = tls.write_all(reply.as_bytes()).await;
+}
+
+#[tokio::test]
+async fn the_auth_argument_a_smarthost_repeats_is_never_quoted() {
+	for split in [false, true] {
+		let (client, server) = tokio::io::duplex(65536);
+		let task = tokio::spawn(echoing_server(acceptor(), server, split));
+		let secret = crate::test_support::fixtures::fresh_secret();
+		let mut steps = Vec::new();
+		let error = probe_with(
+			client,
+			"smarthost",
+			"mail.example.org",
+			true,
+			Some(("mailer", secret.as_str())),
+			false,
+			&mut steps,
+		)
+		.await
+		.unwrap_err();
+		assert_eq!(
+			error,
+			DeliveryError::Permanent(
+				"535 5.7.8 (text left out: it repeats the credentials)".into()
+			)
+		);
+		let _ = task.await;
+	}
+}

@@ -1,6 +1,8 @@
 //! The `queue` check: how many messages wait in the outbound spool, how
-//! old the oldest is and how many are deferred.
+//! old the oldest is, how many are deferred and which relays refuse to
+//! authenticate the server.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use uuid::Uuid;
@@ -8,6 +10,7 @@ use uuid::Uuid;
 use super::Ctx;
 use super::clock::epoch;
 use super::report::{AreaReport, Item, Level};
+use crate::cli::term::sanitize;
 use crate::config::Storage;
 use crate::storage::FsSpool;
 
@@ -56,8 +59,14 @@ fn evaluate(data_dir: &Path, storage: Option<&Storage>, now: i64) -> AreaReport 
 	// counted on its own, it never makes the queue look stuck either.
 	let mut capped = 0usize;
 	let mut waiting = Vec::with_capacity(ids.len());
+	// The relays that refused `AUTH`, each with its reply.
+	let mut refusing = BTreeMap::new();
 	for id in &ids {
-		match spool.load_envelope(*id) {
+		let loaded = spool.load_envelope(*id);
+		if let Ok(envelope) = &loaded {
+			note_refusals(envelope, &mut refusing);
+		}
+		match loaded {
 			Ok(envelope) if envelope.held.is_some() => held += 1,
 			Ok(envelope) if only_capped(&envelope) => capped += 1,
 			Ok(envelope) => {
@@ -94,6 +103,14 @@ fn evaluate(data_dir: &Path, storage: Option<&Storage>, now: i64) -> AreaReport 
 			format!("{unreadable} spool entries could not be read"),
 		));
 	}
+	for (relay, reason) in &refusing {
+		held.push_str(&format!(", {} refuses AUTH", sanitize(relay)));
+		items.push(Item::new(
+			format!("relay {}", sanitize(relay)),
+			Level::Warn,
+			sanitize(reason),
+		));
+	}
 	let summary = match oldest {
 		Some(at) => {
 			let age = (now - at).max(0);
@@ -107,6 +124,19 @@ fn evaluate(data_dir: &Path, storage: Option<&Storage>, now: i64) -> AreaReport 
 		None => format!("{} queued, {deferred} deferred{held}", ids.len()),
 	};
 	AreaReport::from_items(items, summary)
+}
+
+/// Add the relays whose refusal of `AUTH` a recipient of `envelope` is
+/// still waiting on.
+fn note_refusals(envelope: &crate::storage::Envelope, refusing: &mut BTreeMap<String, String>) {
+	for recipient in envelope.pending() {
+		let state = envelope.recipient_state(&recipient);
+		if state.throttled > 0
+			&& let Some(relay) = state.auth_relay
+		{
+			refusing.insert(relay, state.last_error.unwrap_or_default());
+		}
+	}
 }
 
 /// Whether every pending recipient of `envelope` waits for the warm-up cap.

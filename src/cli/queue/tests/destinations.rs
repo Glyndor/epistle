@@ -343,3 +343,43 @@ fn queue_show_escapes_the_last_error() {
 	);
 	assert!(!text.contains('\u{1b}'), "{text:?}");
 }
+
+#[test]
+fn a_relay_that_refused_auth_is_listed_and_released_by_its_name() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let spool = FsSpool::open(dir.path()).expect("spool");
+	for (recipient, deferrals) in [("bob@one.example", 1), ("carol@two.example", 0)] {
+		let id = throttled(
+			&spool,
+			recipient,
+			(NOW + 60, deferrals),
+			"relay authentication failed: 535 5.7.8 no",
+			"smtp.example.net",
+		);
+		spool
+			.update_envelope(id, |envelope| {
+				let mut state = envelope.recipient_state(recipient);
+				state.auth_relay = Some("smtp.example.net:587 account=ann".into());
+				envelope.set_recipient_state(recipient, state);
+			})
+			.expect("relay");
+	}
+
+	let (_, out) = run_args(dir.path(), &["destinations"]);
+	assert!(
+		out.starts_with("relay smtp.example.net:587 account=ann\t"),
+		"{out}"
+	);
+	assert!(out.ends_with("1 destinations on hold\n"), "{out}");
+
+	let (code, _) = run_args(
+		dir.path(),
+		&["release-destination", "smtp.example.net:587 account=ann"],
+	);
+
+	assert_eq!(code, ExitCode::SUCCESS);
+	for recipient in ["bob@one.example", "carol@two.example"] {
+		let state = state_of(&spool, recipient);
+		assert_eq!((state.next_attempt, state.throttled), (NOW, 0));
+	}
+}

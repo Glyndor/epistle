@@ -2,7 +2,9 @@
 //! domain, and the answer it gives for each recipient.
 
 use super::Worker;
-use super::attempt::{Route, Session};
+use super::attempt::Route;
+use super::relay::Probing;
+use crate::queue::backoff::Hold;
 use crate::queue::client::{DeliveryError, RecipientResult};
 use crate::queue::destination::Destination;
 use crate::queue::limits::MAX_EXCHANGERS;
@@ -32,6 +34,13 @@ pub(super) struct Conversation {
 	/// [`crate::queue::client::Trace::answered`]): only a refusal among them
 	/// may put an address on the suppression list.
 	pub(super) answered: Vec<String>,
+	/// The relay that refused `AUTH`, or, with `held_until`, the one whose
+	/// hold the recipients wait for.
+	pub(super) auth_relay: Option<Destination>,
+	/// The hold of `auth_relay` to arm again: the session that tried it ended
+	/// before `AUTH` was answered. It waits the same step once more, from
+	/// now, with its count and its reply.
+	pub(super) kept_hold: Option<Hold>,
 }
 
 impl Conversation {
@@ -92,6 +101,8 @@ impl Conversation {
 			capped: None,
 			facts: Default::default(),
 			answered: Vec::new(),
+			auth_relay: None,
+			kept_hold: None,
 		}
 	}
 }
@@ -112,9 +123,10 @@ impl Worker {
 	) -> Conversation {
 		let limit = self.attempt_limit;
 		let sent = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-		let talk = self.route(entry, domain, recipients, &sent);
+		let probing = Probing::default();
+		let talk = self.route(entry, domain, recipients, &sent, &probing);
 		tokio::pin!(talk);
-		match tokio::time::timeout(limit, &mut talk).await {
+		let mut conversation = match tokio::time::timeout(limit, &mut talk).await {
 			Ok(conversation) => conversation,
 			Err(_) if sent.load(std::sync::atomic::Ordering::SeqCst) => talk.await,
 			Err(_) => Conversation::all(
@@ -125,7 +137,9 @@ impl Worker {
 					limit.as_secs()
 				)),
 			),
-		}
+		};
+		self.settle_probe(&probing, &mut conversation);
+		conversation
 	}
 
 	/// Route and run the conversation for `recipients`, all in `domain`.
@@ -135,6 +149,7 @@ impl Worker {
 		domain: &str,
 		recipients: &[String],
 		sent: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+		probing: &Probing,
 	) -> Conversation {
 		// MTA-STS: an enforce policy constrains MX choice and mandates TLS.
 		// A testing-mode policy is kept for TLS-RPT, which reports on it.
@@ -206,6 +221,7 @@ impl Worker {
 			// verified TLS.
 			require_tls: policy.is_some() || entry.envelope.require_tls,
 			sent,
+			probing,
 		};
 
 		// Route this delivery: a configured transport (relay/fail) or direct.
@@ -222,40 +238,10 @@ impl Worker {
 				DeliveryError::Permanent(format!("transport policy rejects {domain}")),
 			),
 			Some(rule) if rule.kind == crate::config::TransportKind::Relay => {
-				// host/port validated at config load.
-				let host = rule.host.clone().unwrap_or_default();
-				let port = rule.port.unwrap_or(0);
-				let stream = match crate::queue::transport::relay_connect(
-					&host,
-					port,
-					rule.socks_proxy.as_deref(),
-				)
-				.await
-				{
-					Ok(stream) => stream,
-					Err(error) => return Conversation::all(recipients, None, error),
-				};
-				let auth = match (&rule.username, &rule.password) {
-					(Some(user), Some(pass)) => Some((user.clone(), pass.clone())),
-					_ => None,
-				};
-				// `tls = "starttls"` or `"implicit"` (one of them whenever AUTH
-				// is configured) forces TLS, and so does a REQUIRETLS message: a
-				// relay rule never lowers it. DANE does not apply to a configured
-				// smarthost (RFC 7672 is keyed on the recipient's MX), so no
-				// TLSA records here.
-				let tls = rule.tls_mode();
-				let session = Session {
-					stream,
-					server_name: host,
-					auth,
-					tls_required: tls != crate::config::RelayTls::Opportunistic
-						|| entry.envelope.require_tls,
-					dane: crate::dane::rrset::TlsaRrset::Absent,
-					endpoints: None,
-					implicit_tls: tls == crate::config::RelayTls::Implicit,
-				};
-				self.attempt(&route, session).await.0
+				// A REQUIRETLS message keeps its requirement: a relay rule
+				// never lowers it.
+				let tls_required = entry.envelope.require_tls;
+				self.relay(&route, rule, tls_required).await
 			}
 			// Direct (no rule, or kind = direct): MX delivery.
 			_ => self.exchange(&route, policy.as_ref()).await,
@@ -436,9 +422,10 @@ impl Worker {
 	}
 }
 
-/// What follows from a conversation a destination asked to slow down.
+/// What follows from a conversation a destination asked to slow down, or a
+/// relay refused to authenticate.
 pub(super) struct SlowDown {
-	/// The recipient domain.
+	/// The recipient domain, or the relay that refused `AUTH`.
 	pub(super) domain: Destination,
 	/// The exchanger that asked, when the conversation reached one.
 	pub(super) host: Option<String>,
@@ -465,9 +452,36 @@ impl Worker {
 		if conversation.held_until.is_some() {
 			return None;
 		}
-		let (host, reason) = conversation.throttled_by()?;
-		let (first, _) = conversation.results.first()?;
-		let domain = Destination::of_recipient(first);
+		if let (Some(relay), Some(hold)) = (&conversation.auth_relay, &conversation.kept_hold) {
+			// Nothing new was said about the credentials: the same step of
+			// the backoff runs again, with the reply that set it.
+			let behind = hold.deferrals.saturating_sub(1);
+			let wait = crate::queue::backoff::step(&self.backoff_steps, behind);
+			return Some(SlowDown {
+				domain: relay.clone(),
+				host: None,
+				until: now.saturating_add(wait),
+				deferrals: hold.deferrals,
+				reason: hold.reason.clone(),
+			});
+		}
+		let (domain, host, reason) = match &conversation.auth_relay {
+			Some(relay) => {
+				let reason = conversation
+					.results
+					.iter()
+					.find_map(|(_, result)| match result {
+						Err(DeliveryError::Transient(reason)) => Some(reason.as_str()),
+						_ => None,
+					})?;
+				(relay.clone(), None, reason)
+			}
+			None => {
+				let (host, reason) = conversation.throttled_by()?;
+				let (first, _) = conversation.results.first()?;
+				(Destination::of_recipient(first), host, reason)
+			}
+		};
 		let host = host.filter(|host| !host.is_empty()).map(str::to_string);
 		let exchanger = host.as_deref().map(Destination::exchanger);
 		let holds = self.holds();

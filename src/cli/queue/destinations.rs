@@ -1,7 +1,7 @@
 //! `epistle queue destinations` and `epistle queue release-destination`:
-//! the destinations (recipient domains and exchanger hosts) the outbound
-//! queue holds off because they asked it to slow down, why, and lifting
-//! such a hold.
+//! the destinations the outbound queue holds off (recipient domains and
+//! exchanger hosts that asked it to slow down, relays that refused `AUTH`),
+//! why, and lifting such a hold.
 //!
 //! The holds are read from the spool, where the recipients that wait for
 //! them keep their next attempt (see [`crate::queue::backoff`]). A release
@@ -22,7 +22,7 @@ use crate::storage::{FsSpool, RecipientStatus};
 /// One destination by name, or every held destination with `--all`.
 #[derive(Debug, Args)]
 pub struct DestinationTarget {
-	/// The recipient domain or exchanger host to release.
+	/// The recipient domain, exchanger host or relay to release.
 	#[arg(required_unless_present = "all", conflicts_with = "all")]
 	domain: Option<String>,
 	/// Release every destination on hold.
@@ -111,6 +111,10 @@ pub(super) fn summary(spool: &FsSpool, now: u64) -> Option<String> {
 /// The exchangers on hold at `now`, and the time it is.
 type HeldExchangers = (Vec<Destination>, u64);
 
+/// What one name given to a release may stand for: a recipient domain, an
+/// exchanger host or a relay.
+type Wanted = (Destination, Destination, Destination);
+
 /// The destination whose hold `recipient` of `envelope` waits for, when it
 /// is `wanted` (or any, without `wanted`): the one that asked it to slow
 /// down, or, for a recipient whose own domain never did, the exchanger on
@@ -118,12 +122,20 @@ type HeldExchangers = (Vec<Destination>, u64);
 fn released_by(
 	envelope: &crate::storage::Envelope,
 	recipient: &str,
-	wanted: Option<&(Destination, Destination)>,
+	wanted: Option<&Wanted>,
 	(exchangers, now): &HeldExchangers,
 ) -> Option<Destination> {
 	let state = envelope.recipient_state(recipient);
 	if state.status != RecipientStatus::Pending {
 		return None;
+	}
+	if let Some(relay) = state.auth_relay.as_deref().map(Destination::relay)
+		&& (state.throttled > 0 || state.next_attempt > *now)
+	{
+		return match wanted {
+			Some((_, _, wanted)) if *wanted != relay => None,
+			_ => Some(relay),
+		};
 	}
 	if state.throttled == 0 {
 		let host = state
@@ -132,7 +144,7 @@ fn released_by(
 			.map(Destination::exchanger)
 			.filter(|host| state.next_attempt > *now && exchangers.contains(host))?;
 		return match wanted {
-			Some((_, wanted)) if *wanted != host => None,
+			Some((_, wanted, _)) if *wanted != host => None,
 			_ => Some(host),
 		};
 	}
@@ -140,8 +152,8 @@ fn released_by(
 	let host = state.remote.as_deref().map(Destination::exchanger);
 	match wanted {
 		None => Some(domain),
-		Some((wanted, _)) if *wanted == domain => Some(domain),
-		Some((_, wanted)) if host.as_ref() == Some(wanted) => host,
+		Some((wanted, _, _)) if *wanted == domain => Some(domain),
+		Some((_, wanted, _)) if host.as_ref() == Some(wanted) => host,
 		Some(_) => None,
 	}
 }
@@ -156,12 +168,15 @@ pub(super) fn release(
 	json: bool,
 	out: &mut impl Write,
 ) -> ExitCode {
-	// A name given on the command line may be a domain or an exchanger:
-	// the holds of both kinds under that name are released.
-	let wanted = target
-		.domain
-		.as_deref()
-		.map(|name| (Destination::domain(name), Destination::exchanger(name)));
+	// A name given on the command line may be a domain, an exchanger or a
+	// relay: the holds of every kind under that name are released.
+	let wanted = target.domain.as_deref().map(|name| {
+		(
+			Destination::domain(name),
+			Destination::exchanger(name),
+			Destination::relay(name),
+		)
+	});
 	let ids = match spool.list() {
 		Ok(ids) => ids,
 		Err(error) => return super::fail(format_args!("reading the spool: {error}")),
@@ -208,14 +223,14 @@ pub(super) fn release(
 		}
 	}
 	match wanted {
-		Some((wanted, _)) if released.is_empty() => crate::cli::exit::refused(format_args!(
+		Some((wanted, _, _)) if released.is_empty() => crate::cli::exit::refused(format_args!(
 			"no destination on hold: {}",
 			sanitize(wanted.as_str())
 		)),
 		wanted => {
 			let mut report = crate::cli::json_out::Report::new(out, json);
 			match &wanted {
-				Some((wanted, _)) => {
+				Some((wanted, _, _)) => {
 					report.line(format_args!("released {}", sanitize(wanted.as_str())))
 				}
 				None => report.line(format_args!("released {} destinations", released.len())),

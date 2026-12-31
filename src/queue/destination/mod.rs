@@ -1,7 +1,7 @@
 //! The one way to name a destination of the outbound queue.
 //!
-//! A recipient domain and an exchanger host are destinations of two kinds,
-//! kept apart even when their names are equal (a domain `mx.example.net`
+//! A recipient domain, an exchanger host and a relay are destinations of
+//! three kinds, kept apart even when their names are equal (a domain `mx.example.net`
 //! and the exchanger `mx.example.net` of another domain hold separately).
 //! Within a kind, a hold, a fair share or a listing must never see the same
 //! one under two spellings (`Example.COM.` and `example.com`, a Unicode
@@ -19,19 +19,22 @@ pub enum Kind {
 	Domain,
 	/// A mail exchanger host that answered for a domain.
 	Exchanger,
+	/// A relay of a `[[transport]]` rule that refused `AUTH`.
+	Relay,
 }
 
 impl Kind {
-	/// `domain` or `exchanger`.
+	/// `domain`, `exchanger` or `relay`.
 	pub fn label(self) -> &'static str {
 		match self {
 			Kind::Domain => "domain",
 			Kind::Exchanger => "exchanger",
+			Kind::Relay => "relay",
 		}
 	}
 }
 
-/// A recipient domain or an exchanger host, normalised.
+/// A recipient domain, an exchanger host or a relay, normalised.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Destination {
 	kind: Kind,
@@ -42,14 +45,28 @@ impl Destination {
 	/// The destination of `kind` named `name`: IDNA to ASCII (when `name`
 	/// is not a valid name, such as an address literal, it is kept as
 	/// written), in lower case, without surrounding blanks or the trailing
-	/// dot.
+	/// dot. The name of a relay is not a host name alone (see
+	/// [`crate::config::Transport::hold_name`]): only its `host:port` is put
+	/// in lower case, and what follows stays as written, as an account name
+	/// is case sensitive.
 	fn new(kind: Kind, name: &str) -> Self {
-		let trimmed = name.trim().trim_end_matches('.');
-		let ascii = idna::domain_to_ascii(trimmed).unwrap_or_else(|_| trimmed.to_string());
-		Destination {
-			kind,
-			name: ascii.to_ascii_lowercase(),
-		}
+		let name = name.trim();
+		let trimmed = name.trim_end_matches('.');
+		let name = match kind {
+			Kind::Relay => {
+				let end = name.find(' ').unwrap_or(name.len());
+				let (server, matched) = name.split_at(end);
+				let server = match server.rsplit_once(':') {
+					Some((host, port)) => format!("{}:{port}", host.trim_end_matches('.')),
+					None => server.trim_end_matches('.').to_string(),
+				};
+				format!("{}{matched}", server.to_ascii_lowercase())
+			}
+			Kind::Domain | Kind::Exchanger => idna::domain_to_ascii(trimmed)
+				.unwrap_or_else(|_| trimmed.to_string())
+				.to_ascii_lowercase(),
+		};
+		Destination { kind, name }
 	}
 
 	/// The recipient domain `name`.
@@ -60,6 +77,11 @@ impl Destination {
 	/// The exchanger host `host`.
 	pub fn exchanger(host: &str) -> Self {
 		Self::new(Kind::Exchanger, host)
+	}
+
+	/// The relay held under `name`.
+	pub fn relay(name: &str) -> Self {
+		Self::new(Kind::Relay, name)
 	}
 
 	/// The destination of a recipient address: its domain.
