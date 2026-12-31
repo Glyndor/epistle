@@ -6,9 +6,9 @@
 //! daily JSON-lines file under `<data_dir>/deliverylog/`. Records are
 //! metadata only: no subject and no body, never the message bytes. Operators
 //! and integrators read it back through `epistle delivery list` and
-//! `GET /api/v1/deliveries`; both readers stream the files in order and
-//! stop at the caller's `--limit`, so a busy server never loads the whole
-//! log into memory.
+//! `GET /api/v1/deliveries`; both take the newest records first and read
+//! the files a piece at a time (see [`DeliveryLog::page`]), so a busy
+//! server never loads the whole log into memory.
 //!
 //! Files are written append-only with one `write` per record and created
 //! `0600` from the start, the same way `crate::storage::write_secret`
@@ -277,18 +277,11 @@ impl DeliveryLog {
 	/// yesterday, etc.) up to `limit`. Each record is filtered through
 	/// `filter`: a return value of `false` drops the record. Streaming
 	/// reads one line at a time from each file, so the whole log never
-	/// has to fit in memory. A `None` `limit` reads every record (the
-	/// caller is then expected to bound the request, the way the
-	/// `/api/v1/deliveries` route does).
+	/// has to fit in memory. A `None` `limit` reads every record.
 	///
-	/// The scan order (newest day first) is the order an operator wants
-	/// when investigating "what just happened to my message", and is the
-	/// order the API and CLI both expose. Reading a file is a flat
-	/// in-order scan; the iterator does not sort across days, so the
-	/// returned list is "newest day, then that day's records in order,
-	/// then the next day". A caller that needs a strict per-record
-	/// `time` order can sort the result itself; the on-disk encoding
-	/// already has the timestamp.
+	/// The list is "newest day, then that day's records in the order they
+	/// were written, then the next day". A reader that wants the newest
+	/// record first uses [`DeliveryLog::page`].
 	pub fn list<F>(&self, limit: Option<usize>, filter: F) -> std::io::Result<Vec<DeliveryRecord>>
 	where
 		F: FnMut(&DeliveryRecord) -> bool,
@@ -406,9 +399,11 @@ impl DeliveryLog {
 
 mod fill;
 mod lines;
+mod page;
 mod read;
 mod stamp;
 use lines::{Line, MAX_LINE_BYTES, day_in_window, read_capped_line};
+pub use page::{LogPage, LogPosition, ReadBound};
 use read::Stored;
 
 mod day;

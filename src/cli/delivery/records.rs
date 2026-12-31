@@ -95,8 +95,8 @@ fn csv_line(record: &DeliveryRecord) -> String {
 	.join(",")
 }
 
-/// `delivery export`: the records that pass the filters as CSV, newest day
-/// first like `delivery list`, or with `--json` as one array.
+/// `delivery export`: the records that pass the filters as CSV, newest first
+/// like `delivery list`, or with `--json` as one array.
 pub(super) fn export(
 	log: &DeliveryLog,
 	args: &ExportArgs,
@@ -111,7 +111,7 @@ pub(super) fn export(
 		Ok(selection) => selection,
 		Err(code) => return code,
 	};
-	let records = match log.list_between(Some(args.limit), selection.window(), |record| {
+	let records = match log.newest(args.limit, selection.window(), |record| {
 		selection.matches(record)
 	}) {
 		Ok(records) => records,

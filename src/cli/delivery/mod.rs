@@ -59,14 +59,14 @@ impl DeliveryConfig {
 pub enum DeliveryCli {
 	/// List delivery records (the default when no action is given).
 	///
-	/// One line per record, newest day first: the time as RFC 3339 UTC, the
+	/// One line per record, newest first: the time as RFC 3339 UTC, the
 	/// outcome, the message id, the sender and the recipient.
 	List(ListArgs),
 	/// Show every record of one message.
 	Show(ShowArgs),
 	/// Write the records that pass the filters as CSV.
 	///
-	/// One line per record, newest day first: the time as RFC 3339 UTC, the
+	/// One line per record, newest first: the time as RFC 3339 UTC, the
 	/// outcome, the message id, the account, the sender, the recipient, the
 	/// remote host and its reply, and the attempt. A field that a spreadsheet
 	/// would read as a formula is written with a leading apostrophe.
@@ -188,7 +188,7 @@ fn list(log: &DeliveryLog, args: &ListArgs, now: u64, out: &mut impl Write) -> E
 		Ok(selection) => selection,
 		Err(code) => return code,
 	};
-	let records = match log.list_between(Some(args.limit), selection.window(), |record| {
+	let records = match log.newest(args.limit, selection.window(), |record| {
 		selection.matches(record)
 	}) {
 		Ok(records) => records,

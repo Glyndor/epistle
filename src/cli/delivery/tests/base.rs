@@ -203,7 +203,10 @@ fn limit_caps_the_number_of_printed_records() {
 	write_records(dir.path(), &records);
 	let (_code, text) = invoke(dir.path(), &["list", "--limit", "2"]);
 	assert!(text.contains("2 records"), "text was: {text}");
-	assert!(!text.contains("r3@"));
+	let newest = text.find("r4@").expect("the newest record");
+	let next = text.find("r3@").expect("the one before it");
+	assert!(newest < next, "newest first: {text}");
+	assert!(!text.contains("r2@"), "text was: {text}");
 }
 
 #[test]

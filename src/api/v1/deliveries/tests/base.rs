@@ -7,7 +7,7 @@ use crate::api::state::ApiState;
 use crate::api::tests::base::{TOKEN, request, test_state};
 use crate::storage::{DEFAULT_DELIVERY_LOG_DAYS, DeliveryLog, DeliveryOutcome, DeliveryRecord};
 
-fn record(
+pub(super) fn record(
 	time: u64,
 	account: Option<&str>,
 	recipient: &str,
@@ -28,7 +28,7 @@ fn record(
 	}
 }
 
-fn write_records(dir: &std::path::Path, records: &[DeliveryRecord]) {
+pub(super) fn write_records(dir: &std::path::Path, records: &[DeliveryRecord]) {
 	let log = DeliveryLog::open(dir, DEFAULT_DELIVERY_LOG_DAYS);
 	for record in records {
 		log.append(record).expect("append");
@@ -38,7 +38,7 @@ fn write_records(dir: &std::path::Path, records: &[DeliveryRecord]) {
 /// An `ApiState` that knows the delivery-log retention; otherwise the
 /// 404 path on a disabled log would mask every test. Use this when no
 /// API key is involved.
-fn state_with_log(dir: &std::path::Path) -> ApiState {
+pub(super) fn state_with_log(dir: &std::path::Path) -> ApiState {
 	test_state(dir, 0).with_delivery_log_days(DEFAULT_DELIVERY_LOG_DAYS)
 }
 
