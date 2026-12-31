@@ -5,6 +5,48 @@
 
 use super::Config;
 
+/// `url` as `Debug` and error texts show it. The userinfo, the query and the
+/// fragment of a URL can carry a credential, so each is replaced by `***`; the
+/// rest is what tells an operator which endpoint it is.
+///
+/// The authority runs from `//` to the first `/`, `?` or `#`, and the userinfo
+/// is what precedes the last `@` inside it. An `@` after the authority hides
+/// everything but the scheme, the host included: a password with an unencoded
+/// `/`, `?` or `#` ends the authority early, so what reads as the host may then
+/// be part of the userinfo. A value that does not start with `scheme://`, or
+/// that holds a space or a control character, is hidden whole.
+pub(crate) fn shown_url(url: &str) -> String {
+	const HIDDEN: &str = "***";
+	if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+		return HIDDEN.to_string();
+	}
+	let Some((scheme, rest)) = url.split_once("://").filter(|(scheme, _)| {
+		scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+			&& scheme
+				.chars()
+				.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+	}) else {
+		return HIDDEN.to_string();
+	};
+	let (authority, tail) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+	if tail.contains('@') {
+		return format!("{scheme}://{HIDDEN}");
+	}
+	let (userinfo, host) = match authority.rsplit_once('@') {
+		Some((_, host)) => ("***@", host),
+		None => ("", authority),
+	};
+	let (tail, fragment) = match tail.split_once('#') {
+		Some((tail, _)) => (tail, "#***"),
+		None => (tail, ""),
+	};
+	let (path, query) = match tail.split_once('?') {
+		Some((path, _)) => (path, "?***"),
+		None => (tail, ""),
+	};
+	format!("{scheme}://{userinfo}{host}{path}{query}{fragment}")
+}
+
 impl std::fmt::Debug for Config {
 	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
 		f.debug_struct("Config")

@@ -28,6 +28,7 @@ mod calendar;
 mod clip;
 mod database;
 mod debug;
+pub(crate) use debug::shown_url;
 mod defaults;
 mod deliverability;
 mod dkim;

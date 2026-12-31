@@ -64,7 +64,8 @@ fn header(response: &reqwest::Response, name: &str) -> Option<String> {
 /// whoever stands in its place) aimed the next request somewhere else.
 fn refuse_redirect(status: u16, url: &str) -> AcmeError {
 	AcmeError::Transport(format!(
-		"the ACME endpoint {url} answered {status}: redirects are not followed"
+		"the ACME endpoint {} answered {status}: redirects are not followed",
+		crate::config::shown_url(url)
 	))
 }
 

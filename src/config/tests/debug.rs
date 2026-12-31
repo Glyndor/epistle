@@ -130,3 +130,37 @@ srs_secret = "{sentinel}"
 	.expect("config parses");
 	assert_redacted("Config", "srs_secret", &sentinel, &format!("{config:?}"));
 }
+
+#[test]
+fn a_url_is_shown_without_its_userinfo_whatever_the_password_holds() {
+	use crate::config::debug::shown_url;
+	let sentinel = sentinel();
+	for (url, shown) in [
+		("https://u:{}@host/path", "https://***@host/path"),
+		("https://u:pa/{}@host/path", "https://***"),
+		("https://u:pa#{}@host/path", "https://***"),
+		("https://u:{}/q@host", "https://***"),
+		("https://u:pa?{}@host", "https://***"),
+		("https://u:{}?x@host/path", "https://***"),
+		("https://host/path?token=a@{}", "https://***"),
+		("https://host/path?token={}", "https://host/path?***"),
+		("u:pa/{}@127.0.0.1:1080", "***"),
+		("u:pa://{}@127.0.0.1:1080", "***"),
+		("https://host/path#a@{}", "https://***"),
+		("https://host/path#{}", "https://host/path#***"),
+		("https://u:a@{}@host/dir", "https://***@host/dir"),
+		("HTTPS://u:{}@host/dir", "HTTPS://***@host/dir"),
+		("https://host?token={}", "https://host?***"),
+		("https://u:{}@host:8443/dir", "https://***@host:8443/dir"),
+		(
+			"https://u:{}@[2001:db8::1]:443/dir",
+			"https://***@[2001:db8::1]:443/dir",
+		),
+		("not a url {}", "***"),
+		("https://ca.example.org/dir", "https://ca.example.org/dir"),
+	] {
+		// Compared, never printed: see `assert_redacted`.
+		let rendered = shown_url(&url.replace("{}", &sentinel));
+		assert!(rendered == shown, "the form {url} is not shown as {shown}");
+	}
+}

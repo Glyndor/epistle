@@ -82,7 +82,7 @@ pub(super) fn validate_challenge(
 }
 
 /// Automatic-TLS (ACME) settings. Present enables auto issuance/renewal.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Acme {
 	/// The CA's ACME directory URL (e.g. Let's Encrypt).
@@ -98,6 +98,21 @@ pub struct Acme {
 	/// The challenge used to validate every domain. Defaults to HTTP-01.
 	#[serde(default)]
 	pub challenge: AcmeChallenge,
+}
+
+impl std::fmt::Debug for Acme {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.debug_struct("Acme")
+			.field(
+				"directory_url",
+				&super::debug::shown_url(&self.directory_url),
+			)
+			.field("contacts", &self.contacts)
+			.field("domains", &self.domains)
+			.field("renew_before_days", &self.renew_before_days)
+			.field("challenge", &self.challenge)
+			.finish()
+	}
 }
 
 #[cfg(test)]
