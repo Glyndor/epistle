@@ -12,6 +12,7 @@
 //! the operator keeps it for a week.
 
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -36,7 +37,7 @@ pub(super) const RECOVERY: (&str, &str) = (".service-recovery.", ".bak");
 const RECOVERY_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
 
 /// Where a staged copy goes next to the file it protects.
-pub(super) fn staged_path(next_to: &Path) -> PathBuf {
+pub(crate) fn staged_path(next_to: &Path) -> PathBuf {
 	next_to.join(format!(
 		"{}{}{}",
 		STAGING.0,
@@ -86,6 +87,31 @@ fn between(name: &str, (prefix, suffix): (&str, &str)) -> Option<uuid::Uuid> {
 /// week. Only the names our writers build are taken, so an operator's file
 /// that shares the prefix and the suffix stays.
 pub(crate) fn sweep_orphans(dir: &Path) -> Vec<PathBuf> {
+	sweep(dir, |_, _| true)
+}
+
+/// Remove the staged copies a dead command left beside the secret file at
+/// `file`, which can be in any directory, and name the ones that went. Only a
+/// regular file under a staged name, an hour old, owned by this user or by the
+/// owner of `file`, whom a staged copy is given to before it takes its place.
+pub(crate) fn sweep_beside(file: &Path) -> Vec<PathBuf> {
+	let (Some(dir), Ok(target)) = (file.parent(), fs::metadata(file)) else {
+		return Vec::new();
+	};
+	// SAFETY: geteuid takes no argument and cannot fail.
+	let us = unsafe { libc::geteuid() };
+	sweep(dir, |recovery, copy| {
+		!recovery && ours(copy.uid(), us, target.uid())
+	})
+}
+
+/// Whether a staged copy owned by `owner` is one of this command's.
+fn ours(owner: u32, us: u32, of_the_file: u32) -> bool {
+	owner == us || owner == of_the_file
+}
+
+/// The sweep of `dir`; `take` says which of the copies found may go.
+fn sweep(dir: &Path, take: impl Fn(bool, &fs::Metadata) -> bool) -> Vec<PathBuf> {
 	let Ok(entries) = fs::read_dir(dir) else {
 		return Vec::new();
 	};
@@ -100,7 +126,7 @@ pub(crate) fn sweep_orphans(dir: &Path) -> Vec<PathBuf> {
 		let Ok(metadata) = entry.metadata() else {
 			continue;
 		};
-		if !metadata.is_file() {
+		if !metadata.is_file() || !take(recovery, &metadata) {
 			continue;
 		}
 		let age = if recovery { RECOVERY_AGE } else { ORPHAN_AGE };

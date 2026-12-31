@@ -16,7 +16,7 @@ use toml_edit::Value as TomlValue;
 
 use crate::cli::resource;
 use crate::cli::stack::StackAction;
-use crate::config::Config;
+use crate::config::{Config, sealed};
 
 #[cfg(test)]
 mod tests;
@@ -99,8 +99,36 @@ fn fresh() -> Result<String, resource::ResourceError> {
 	})
 }
 
+/// Write the new `secret` of `domain`, keeping `old` as `previous_secret`.
+/// Both are sealed when the configuration keeps secrets sealed or `old` was; a
+/// `${VAR}` reference stays as it is.
+pub(in crate::cli) fn write_domain_secret(
+	document: &mut crate::cli::config_edit::ConfigDocument,
+	config: &Config,
+	domain: &str,
+	secret: &str,
+	old: Option<TomlValue>,
+) -> Result<(), String> {
+	let old_text = old.as_ref().and_then(TomlValue::as_str).map(str::to_owned);
+	let was_sealed = old_text.as_deref().is_some_and(sealed::is_sealed);
+	let setting = format!("the secret of srs_domain {domain}");
+	let secret = sealed::seal_new(config, &setting, secret, was_sealed)?;
+	let previous = match old_text {
+		Some(raw) if !raw.contains("${") => {
+			let written = sealed::seal_for_write(config, &raw, was_sealed)?;
+			if written == raw {
+				old
+			} else {
+				Some(TomlValue::from(written))
+			}
+		}
+		_ => old,
+	};
+	set_domain_secret(document, domain, secret, previous)
+}
+
 /// Write `secret` as the secret of `domain`, keeping `previous` if given.
-pub(in crate::cli) fn set_domain_secret(
+fn set_domain_secret(
 	document: &mut crate::cli::config_edit::ConfigDocument,
 	domain: &str,
 	secret: String,
@@ -148,7 +176,7 @@ fn execute_with(
 					.iter()
 					.filter(|d| config.srs_domain(d).is_none())
 				{
-					set_domain_secret(document, domain, fresh()?, None)
+					write_domain_secret(document, config, domain, &fresh()?, None)
 						.map_err(resource::ResourceError::Failure)?;
 				}
 				Ok(())
@@ -175,7 +203,7 @@ fn execute_with(
 							"cannot read the secret of domain {domain} from the file"
 						))
 					})?;
-				set_domain_secret(document, &domain, fresh()?, Some(old))
+				write_domain_secret(document, config, &domain, &fresh()?, Some(old))
 					.map_err(resource::ResourceError::Failure)
 			});
 			(change, "rotate", shown)

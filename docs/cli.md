@@ -142,6 +142,7 @@ an escape sequence or spinner frame were ever written there, so they are pinned 
 | `epistle restore` | Replay a backup tar.gz (read from stdin) over `data_dir` and, when a database is configured, into the database. Reads the archive from stdin; a configured database that cannot be loaded is a hard error. |
 | `epistle export --account N` | An mbox stream (`From MAILER-DAEMON@localhost` separators). |
 | `epistle storage-keygen` | A single base64 32-byte at-rest key. |
+| `epistle secret seal` | The sealed form of the secret read from stdin. |
 | `epistle oauth-keygen --out F` | Write a PKCS#8 ES256 private key plus the matching public point to `F` (mode 0600, an existing file is refused). The private key is never printed. |
 
 ## Prompts and `--yes`
@@ -627,6 +628,40 @@ restarting. Domain overrides are supported for quota and submission-rate. A chan
 otherwise a status message asks for a server restart. Restart failures leave
 the saved limit in place and return the stack's exit code. Unchanged values
 leave the file untouched and do not restart the service.
+
+## Sealed credentials (`epistle secret`)
+
+```
+epistle secret seal < secret.txt
+epistle secret seal --all [--dry-run] [--json]
+epistle secret unseal [--dry-run] [--json]
+```
+
+`seal` reads one secret from stdin and prints its sealed form, `enc:v1:...`, to
+be written where the plain value would be, in `mail.toml` or in a secret file.
+It needs a `[storage]` key.
+
+`seal --all` rewrites every inline credential and every secret file under the
+directory of the configuration file, each atomically and with its mode kept, and
+seals again what a key in `retired_key_files` sealed. It lists what it leaves:
+`${VARIABLE}` references, plain files outside that directory (a sealed one is
+sealed again wherever it is when its key is retired), the database password
+file, and the DNS credential while the certificates container runs. A file that
+one of these also names, directly or through a link, is left for every setting
+that names it, and so is a plain secret file with more than one hard link, or one sealed under
+a retired key. When a secret is, or may be, still sealed under a retired key at
+the end of the run, a `warning` line (`retired_key_needed` with `--json`) names
+it: keep the key.
+
+A secret setting that names the configuration file or a storage key file, under
+any path or link, stops `seal --all` and `unseal` before they write anything. A
+run cut short is finished by running it again.
+
+`unseal` writes every sealed value and file in the clear again, wherever the file
+is. It writes nothing when a sealed secret file gives its group or others any
+permission: restrict that file to `0600` first. Both take `--dry-run`, which
+lists and writes nothing. See
+[Sealed credentials](security.md#sealed-credentials).
 
 ## Smarthost relay (`epistle relay`)
 

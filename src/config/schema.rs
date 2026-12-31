@@ -534,6 +534,10 @@ pub struct Config {
 	/// fails instead. Filled when the file is loaded, never read from it.
 	#[serde(skip)]
 	pub validation_error: Option<String>,
+	/// Which secret settings are sealed and which are readable. Filled when
+	/// the file is loaded, never read from it.
+	#[serde(skip)]
+	pub(crate) sealing: super::sealed::Report,
 	/// External-clock probe: three independent NTP/NTS sources and the
 	/// offsets `epistle status` and `epistle check clock` report. Absent
 	/// uses the design defaults (Cloudflare NTS, Netnod NTS, Google NTP,

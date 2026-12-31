@@ -75,6 +75,8 @@ fn warnings(config: &Config) -> Vec<String> {
 	warnings.extend(crate::cli::oauth::advice::advice(config));
 	// A value the file sets below a MUST of an RFC, raised when it loaded.
 	warnings.extend(config.adjusted.iter().cloned());
+	// Credentials readable in a file although a storage key could seal them.
+	warnings.extend(crate::cli::secret::notices(config));
 	// `senders.deny` and `senders.deny_recipients` of an account scope are
 	// retired in favour of the account's own lists; they still apply.
 	warnings.extend(config.retired_list_warnings());

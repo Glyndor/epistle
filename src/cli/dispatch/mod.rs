@@ -203,6 +203,7 @@ impl Cli {
 				json,
 			} => dkim_keygen(&out, rsa, bits, json),
 			Command::StorageKeygen { json } => storage_keygen(json),
+			command @ Command::Secret { .. } => crate::cli::secret::dispatch(command),
 			Command::OauthKeygen { out, json } => oauth_keygen(&out, json),
 			Command::TokenHash { json } => token_hash(json),
 			Command::AppPassword {

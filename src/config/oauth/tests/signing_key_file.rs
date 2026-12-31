@@ -116,3 +116,54 @@ fn a_key_file_that_is_not_a_regular_file_is_refused_not_waited_on() {
 	.unwrap_err();
 	assert!(error.to_string().contains("regular file"), "{error}");
 }
+
+#[test]
+fn a_sealed_key_file_reads_as_the_key_it_holds() {
+	let dir = tempfile::tempdir().unwrap();
+	let key = dir.path().join("server.key");
+	std::fs::write(&key, crate::storage::generate_key_base64().unwrap()).unwrap();
+	set_mode(&key, 0o600);
+	let storage = crate::config::Storage {
+		encrypt_at_rest: true,
+		encryption_key_file: Some(key.clone()),
+		..crate::config::Storage::default()
+	};
+	let crypto = crate::storage::MessageCrypto::from_config(Some(&storage)).unwrap();
+	let path = dir.path().join("oauth_signing.key");
+	let sealed = crate::config::sealed::seal(&crypto, "BASE64PRIV").unwrap();
+	std::fs::write(&path, format!("{sealed}\n")).unwrap();
+	set_mode(&path, 0o600);
+	// Loading a configuration with this key is what lets its files open.
+	let config = dir.path().join("mail.toml");
+	std::fs::write(
+		&config,
+		format!(
+			"hostname = \"mail.example.org\"\ndata_dir = {:?}\n[storage]\nencryption_key_file = {key:?}\n",
+			dir.path().join("data")
+		),
+	)
+	.unwrap();
+	set_mode(&config, 0o600);
+	crate::config::Config::load(&config).unwrap();
+	let oauth = oauth(&format!(
+		"signing_key_file = {:?}\n",
+		path.display().to_string()
+	));
+	assert_eq!(
+		oauth.signing_key_material().unwrap().as_deref(),
+		Some("BASE64PRIV")
+	);
+}
+
+#[test]
+fn a_key_file_over_the_limit_is_not_read() {
+	let dir = tempfile::tempdir().unwrap();
+	let path = dir.path().join("oauth_signing.key");
+	std::fs::write(&path, "a".repeat(70_000)).unwrap();
+	set_mode(&path, 0o600);
+	let oauth = oauth(&format!(
+		"signing_key_file = {:?}\n",
+		path.display().to_string()
+	));
+	assert!(oauth.signing_key_material().is_err());
+}

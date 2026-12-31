@@ -74,12 +74,17 @@ pub(super) fn plan(path: &Path, config: &Config) -> Result<(Vec<Step>, Vec<Strin
 /// The secret in the file now, exactly as written.
 fn current(path: &Path, step: &Step) -> Result<Option<String>, String> {
 	let document = ConfigDocument::open(path)?;
-	Ok(match step.kind {
+	let written = match step.kind {
 		Kind::WebhookSecret => document.table_string(&["webhook"], "secret"),
 		_ => document
 			.element_field("srs_domain", "name", &step.item, "secret")
 			.and_then(|value| value.as_str().map(str::to_string)),
-	})
+	};
+	// A sealed secret is compared by what it holds: two seals of one secret
+	// differ.
+	written
+		.map(|raw| crate::config::sealed::reveal(&describe(step), raw))
+		.transpose()
 }
 
 /// Make the new secret and keep it before the file changes.
@@ -111,21 +116,27 @@ pub(super) fn apply(path: &Path, step: &Step, secrets: &Secrets) -> Result<(), S
 		)
 	})?;
 	let mut document = ConfigDocument::open(path)?;
+	let config = document.config()?;
 	match step.kind {
-		Kind::WebhookSecret => document.set_table_fields(
-			&["webhook"],
-			&[("secret", Some(Value::from(secret.to_string())))],
-		)?,
+		Kind::WebhookSecret => {
+			let was_sealed = document
+				.table_string(&["webhook"], "secret")
+				.is_some_and(|old| crate::config::sealed::is_sealed(&old));
+			let secret =
+				crate::config::sealed::seal_new(&config, "webhook.secret", secret, was_sealed)?;
+			document.set_table_fields(&["webhook"], &[("secret", Some(Value::from(secret)))])?
+		}
 		_ => {
 			let old = document
 				.element_field("srs_domain", "name", &step.item, "secret")
 				.ok_or_else(|| {
 					format!("cannot read the SRS secret of {} from the file", step.item)
 				})?;
-			crate::cli::srs::set_domain_secret(
+			crate::cli::srs::write_domain_secret(
 				&mut document,
+				&config,
 				&step.item,
-				secret.to_string(),
+				secret,
 				Some(old),
 			)?;
 		}

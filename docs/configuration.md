@@ -38,6 +38,22 @@ text after the `${VAR}` values are substituted, and with its message, in which
 each value is replaced by its `${VAR}` reference, also where the parser shows it
 escaped. The source line is not shown.
 
+A secret setting, or the content of a secret file, may also be
+`enc:v1:<base64>`: the secret sealed under the `[storage]` key, as
+`epistle secret seal` prints it. It applies to `srs_secret`,
+`[[srs_domain]] secret` and `previous_secret`, `[[transport]] password`,
+`[dns] token`, `access_key`, `secret_key`, `consumer_key`, `token_file` and
+`credentials_file`, `[webhook] secret` and `[tenant.webhook] secret`,
+`[ldap] bind_password`, `[oauth] signing_key` and `signing_key_file`,
+`[database] url` and `password_file`, and
+`[storage.blobs] secret_access_key_file`. A sealed value that cannot be opened
+stops the start with the name of the setting. The `enc:v1:` prefix is reserved
+in these settings and files: a text that begins with it and does not open is
+never used as the secret, and a secret that really begins with it is sealed with
+`epistle secret seal` like any other. A secret file is a regular file of at most
+64 KiB. See
+[Sealed credentials](security.md#sealed-credentials).
+
 ## Top-level keys
 
 | Key | Type | Default | Meaning |
@@ -2180,7 +2196,7 @@ guide's "Data at rest".
 | `encryption_key_env` | Name of an env var holding the base64 32-byte key. |
 | `encryption_key_file` | Path to a file holding the base64 32-byte key (ideally outside `data_dir`); takes precedence over `encryption_key_env`. |
 | `tenant_keys` | Seal each account's new mail and JMAP blobs with the key of its `[[tenant]]` when every address of the account is in that one tenant and the tenant has an `encryption_key_file` (default `false`). Needs `encrypt_at_rest = true` and filesystem blobs. Rejected with `backend = "s3"` until a backend-aware migration exists. Mail already stored keeps its key until `epistle storage tenant-keys migrate`. See the security guide's "Keys per tenant". |
-| `retired_key_files` | Previous server keys, each a `0600` file, kept only to read what they sealed while `epistle storage tenant-keys migrate` moves it under the current key. Nothing is written with them, and one equal to the current key is refused. |
+| `retired_key_files` | Previous server keys, each a `0600` file, kept only to read what they sealed while `epistle storage tenant-keys migrate` moves it under the current key. Nothing is written with them, and one equal to the current key is refused. Before removing one, run `epistle secret seal --all` and keep the key while it warns that a secret is still sealed under it. |
 | `deleted_retention_days` | Days to keep expunged messages in `<account>/.archive/` before the hourly sweeper removes them (default `0`). Setting this to a positive value moves expunged messages into the archive instead of deleting them; restore with `epistle archive restore` or `POST /api/v1/accounts/{name}/archive/{id}/restore`. Archived messages count toward the account's quota, so under retention a POP3 `DELE` or a JMAP `Email/set` destroy frees its quota only when the purge removes the archived copy; a POP3 `DELE` keeps the mail for the window, as an IMAP EXPUNGE does. The removals that archive under retention are an IMAP `EXPUNGE`, `UID EXPUNGE` and `CLOSE`, the `[storage.cleanup]` rules, a POP3 `DELE` (committed at `QUIT`), a JMAP `Email/set` destroy, an IMAP `DELETE` of a folder, and a JMAP `Mailbox/set` destroy with `onDestroyRemoveEmails`. A folder's messages are archived in steps of 500, and the folder goes once it is empty. When a message cannot be archived it stays where it is and the client is told the removal failed (IMAP `NO`, JMAP `notDestroyed`, POP3 `-ERR`); after a POP3 `-ERR` at `QUIT` the connection closes, and the messages not removed stay for the next session. A JMAP `Mailbox/set` destroy whose folder cannot be archived answers `serverFail` (a folder that does not exist keeps `notFound`). A second removal finishes the work. An account's removal takes its archive too. A message that a MOVE, a JMAP move or a REPLACE (RFC 8508) takes away is not archived, even when a REPLACE brings other bytes: the copy in the target, or the replacement, holds the mail. A version before this one archived the source of a MOVE and of a REPLACE, and left `<id>.modseq` files in `new/` after an expunge. Those archived copies stay in `.archive/` and count toward the quota until the purge, and `epistle archive restore` returns a second copy of mail still in its target; the stray `.modseq` files are not removed. The purge runs only on a clock the server's time reference believes. |
 | `delivery_log_days` | Days to keep one line of per-recipient delivery state under `<data_dir>/deliverylog/YYYY-MM-DD.jsonl` (default `30`; `0` turns the log off). The log is metadata only; the hourly sweep removes files older than this window. Records cover delivered, deferred (one per recipient per message for each distinct reply, at most eight: a retry deferred for the same reason as the one before adds no record), failed, suppressed and canceled outcomes, each with the number of the attempt it came from, never the subject or body, and never a message body. Read with `epistle delivery list` or `GET /api/v1/deliveries`. |
 | _DMARC / TLS-RPT report retention_ | The constant `reports::RETENTION_DAYS` (90 days) controls how long ingested reports live under `data_dir/reports/{dmarc,tlsrpt}/YYYYMMDD/` before the hourly sweeper removes them. The retention ceiling is hard-coded: `epistle reports --days N` cannot read past it. The same sweep covers `data_dir/reports/tlsrpt-outbound/`, the TLS sessions of our own deliveries kept for the TLS-RPT reports we send (see `[queue] tlsrpt_reports`); a day there is normally deleted once its reports went out. |

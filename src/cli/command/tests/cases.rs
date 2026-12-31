@@ -30,6 +30,8 @@ pub(in crate::cli) const CASES: &[(&[&str], bool)] = &[
 	(&["config-check"], true),
 	(&["dkim-keygen", "--out", "/tmp/dkim.pem"], false),
 	(&["storage-keygen"], false),
+	(&["secret", "seal"], true),
+	(&["secret", "unseal"], true),
 	(&["oauth-keygen", "--out", "/tmp/oauth.toml"], false),
 	(&["export", "--account", "alice"], true),
 	(&["import", "--account", "alice"], true),

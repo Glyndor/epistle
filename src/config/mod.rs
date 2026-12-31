@@ -56,6 +56,7 @@ mod queue;
 mod read;
 mod scanner;
 mod schema;
+pub(crate) mod sealed;
 mod smtp;
 mod srs;
 mod storage;

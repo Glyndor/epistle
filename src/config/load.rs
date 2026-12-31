@@ -77,9 +77,11 @@ impl Config {
 		Self::parse_text(&text, path)
 	}
 
-	/// [`load`](Self::load) for `epistle status` alone: it reports on an
-	/// installation, so a file the validation refuses is still read and the
-	/// reason is kept in [`Config::validation_error`] for the `config` area.
+	/// [`load`](Self::load) for `epistle status` and `epistle secret seal`
+	/// alone. The first reports on an installation, so a file the validation
+	/// refuses is still read and the reason is kept in
+	/// [`Config::validation_error`] for the `config` area. The second needs
+	/// only the storage key, and prints the value that mends such a file.
 	/// Every command that acts on the data (`backup`, `restore`, `stack
 	/// rollback`, `serve`) uses `load` and refuses such a file, because the
 	/// rules it breaks can be the ones that keep a dump off an unprotected

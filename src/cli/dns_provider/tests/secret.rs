@@ -317,3 +317,72 @@ fn the_token_migration_waits_for_the_common_lock_and_reads_the_latest_config() {
 
 #[allow(unused_imports)]
 use super::super::secret;
+
+#[test]
+fn a_stored_token_is_sealed_from_the_first_write_when_encryption_is_on() {
+	for before in [None, Some(TOKEN)] {
+		let dir = tempfile::tempdir().unwrap();
+		let key = dir.path().join("server.key");
+		std::fs::write(&key, crate::storage::generate_key_base64().unwrap()).unwrap();
+		std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+		let config = dir.path().join("mail.toml");
+		// The secrets directory goes beside `data_dir`, so this one is inside `dir`.
+		let data = dir.path().join("data");
+		std::fs::create_dir(&data).unwrap();
+		std::fs::write(
+			&config,
+			format!(
+				"hostname = \"mail.example.org\"\ndata_dir = {:?}\n[storage]\n\
+				 encrypt_at_rest = true\nencryption_key_file = {key:?}\n[dns]\n\
+				 provider = 'desec'\nzone = 'example.org'\ntoken = '{TOKEN}'\n",
+				data
+			),
+		)
+		.unwrap();
+		std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o600)).unwrap();
+		let destination = dir.path().join("secrets/dns_provider_token");
+		if let Some(clear) = before {
+			std::fs::create_dir(destination.parent().unwrap()).unwrap();
+			std::fs::set_permissions(
+				destination.parent().unwrap(),
+				std::fs::Permissions::from_mode(0o700),
+			)
+			.unwrap();
+			std::fs::write(&destination, clear).unwrap();
+			std::fs::set_permissions(&destination, std::fs::Permissions::from_mode(0o600)).unwrap();
+		}
+		let crate::cli::Command::Dns { action, .. } = crate::cli::Cli::try_parse_from([
+			"epistle",
+			"dns",
+			"provider",
+			"set",
+			"desec",
+			"--zone",
+			"example.org",
+			"--store-token",
+		])
+		.unwrap()
+		.command
+		else {
+			unreachable!()
+		};
+
+		let _ = execute_with(
+			&config,
+			action,
+			false,
+			false,
+			&mut Vec::new(),
+			&mut Vec::new(),
+			|_, _| panic!("there is no compose file to act on"),
+		)
+		.unwrap();
+
+		let held = std::fs::read_to_string(&destination).unwrap();
+		assert!(held.starts_with("enc:v1:"), "{held}");
+		assert_eq!(
+			crate::config::sealed::reveal("the token", held).unwrap(),
+			TOKEN
+		);
+	}
+}

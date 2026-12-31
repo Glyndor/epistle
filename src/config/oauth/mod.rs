@@ -189,7 +189,10 @@ impl Oauth {
 				),
 			)
 		})?;
-		Ok(Some(text.trim().to_string()))
+		let setting = format!("[oauth] signing_key_file {}", path.display());
+		crate::config::sealed::reveal(&setting, text.trim().to_string())
+			.map(Some)
+			.map_err(std::io::Error::other)
 	}
 }
 
@@ -197,11 +200,10 @@ impl Oauth {
 /// it is a regular file that group and others cannot reach. The mode is the
 /// one of the descriptor that is read, not of a path that may change.
 fn read_private_file(path: &std::path::Path) -> std::io::Result<String> {
-	use std::io::Read;
 	use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 	let mut options = std::fs::OpenOptions::new();
 	options.read(true).custom_flags(libc::O_NONBLOCK);
-	let mut file = crate::privdrop::identity::open_with(&options, path)?;
+	let file = crate::privdrop::identity::open_with(&options, path)?;
 	let metadata = file.metadata()?;
 	if !metadata.is_file() {
 		return Err(std::io::Error::other("it is not a regular file"));
@@ -212,9 +214,7 @@ fn read_private_file(path: &std::path::Path) -> std::io::Result<String> {
 			"it is group/world-accessible (mode {mode:#o}); restrict it to 0600"
 		)));
 	}
-	let mut text = String::new();
-	file.read_to_string(&mut text)?;
-	Ok(text)
+	crate::config::sealed::read_capped(file)
 }
 
 impl std::fmt::Debug for Oauth {

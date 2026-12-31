@@ -1,6 +1,7 @@
 //! Which commands read the configuration strictly. A file the validation
-//! refuses is read by `epistle status` alone, to report on it; every command
-//! that acts on the data or serves mail refuses it. The wiring is fixed here
+//! refuses is read by `epistle status`, to report on it, and by
+//! `epistle secret seal` of one value, to mend it; every command that acts on
+//! the data or serves mail refuses it. The wiring is fixed here
 //! by the text of the call sites, because the commands that need root, a
 //! database or a terminal cannot be driven from a unit test.
 
@@ -25,10 +26,10 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
 	}
 }
 
-/// The lenient load is called from `status` and from the tests of the
-/// loader, and from nowhere else.
+/// The lenient load is called from `status`, from the arm of `secret` that
+/// seals one value and from the tests of the loader, and from nowhere else.
 #[test]
-fn only_status_reads_the_configuration_leniently() {
+fn only_status_and_the_seal_of_one_value_read_the_configuration_leniently() {
 	let mut files = Vec::new();
 	rust_files(&root(), &mut files);
 	let mut users: Vec<String> = files
@@ -43,13 +44,22 @@ fn only_status_reads_the_configuration_leniently() {
 			!name.starts_with("config/")
 				&& !name.starts_with("cli/status/")
 				&& name != "cli/tests/load_wiring.rs"
+				&& name != "cli/secret/mod.rs"
 		})
 		.collect();
 	users.sort();
 	assert!(
 		users.is_empty(),
-		"lenient load used outside status: {users:?}"
+		"lenient load used outside status and the seal of one value: {users:?}"
 	);
+	let secret = source("cli/secret/mod.rs");
+	assert_eq!(secret.matches("load_lenient(").count(), 1);
+	let seals_one = secret
+		.split("SecretCli::Seal { all: false } =>")
+		.nth(1)
+		.and_then(|rest| rest.split("SecretCli::Seal { all: true } =>").next())
+		.expect("the arm that seals one value");
+	assert!(seals_one.contains("Config::load_lenient("), "{seals_one}");
 }
 
 #[test]

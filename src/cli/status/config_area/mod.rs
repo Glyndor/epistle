@@ -99,6 +99,11 @@ pub(super) async fn check(ctx: &Ctx) -> AreaReport {
 		summary.push_str(line);
 		items.push(Item::new("adjusted value", Level::Warn, line.clone()));
 	}
+	for line in crate::cli::secret::notices(config) {
+		summary.push_str("; ");
+		summary.push_str(&line);
+		items.push(Item::new("plaintext secret", Level::Warn, line));
+	}
 	if let Some(line) = orphans::check(ctx, config, &mut items).await {
 		summary.push_str("; ");
 		summary.push_str(&line);

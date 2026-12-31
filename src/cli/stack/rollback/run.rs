@@ -112,6 +112,22 @@ fn as_root(config_path: &Path, to: Option<&str>, yes: bool) -> Result<String, St
 			)));
 		}
 	}
+	// An older binary may read a sealed value as the secret itself, so every
+	// one is written in the clear while this binary still can.
+	if !config.sealing.sealed.is_empty() {
+		let unsealed = crate::cli::rootless::account_command(&user, &exe)
+			.arg("secret")
+			.arg("--config")
+			.arg(config_path)
+			.arg("unseal")
+			.status();
+		if !unsealed.is_ok_and(|status| status.success()) {
+			return Err(Stop::Failed(format!(
+				"the sealed secrets could not be written in the clear (see above); nothing was \
+				 rolled back and {INSTALLED} was not changed"
+			)));
+		}
+	}
 	let database = crate::cli::rootless::account_command(&user, &exe)
 		.arg("stack")
 		.arg("--config")

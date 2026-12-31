@@ -386,8 +386,25 @@ impl Dns {
 
 /// Load and parse a Google service-account JSON file.
 fn load_gcloud_account(path: &std::path::Path) -> Option<ServiceAccount> {
-	let bytes = crate::privdrop::identity::read(path).ok()?;
-	serde_json::from_slice(&bytes).ok()
+	let mut options = std::fs::OpenOptions::new();
+	options.read(true);
+	#[cfg(unix)]
+	{
+		use std::os::unix::fs::OpenOptionsExt;
+		options.custom_flags(libc::O_NONBLOCK);
+	}
+	let file = crate::privdrop::identity::open_with(&options, path).ok()?;
+	if !file.metadata().ok()?.is_file() {
+		return None;
+	}
+	let text = super::sealed::read_capped(file).ok()?;
+	let text = if super::sealed::is_sealed(text.trim()) {
+		let setting = format!("the file {}", path.display());
+		super::sealed::reveal(&setting, text.trim().to_string()).ok()?
+	} else {
+		text
+	};
+	serde_json::from_str(&text).ok()
 }
 
 impl std::fmt::Debug for Dns {

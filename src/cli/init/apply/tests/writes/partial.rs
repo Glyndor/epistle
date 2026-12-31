@@ -43,3 +43,93 @@ fn apply_partial_failure_renders_what_was_written() {
 		outcome.report.steps
 	);
 }
+
+#[cfg(unix)]
+#[test]
+fn secrets_left_in_the_clear_are_part_of_the_report() {
+	use std::os::unix::fs::PermissionsExt;
+	// Encryption at rest is on and its key is in a variable this process does
+	// not have, so nothing can be sealed.
+	let dir = tempfile::tempdir().expect("tempdir");
+	let config_path = dir.path().join("mail.toml");
+	let data_dir = dir.path().join("data");
+	std::fs::write(
+		&config_path,
+		format!(
+			"hostname = \"mail.example.org\"\ndata_dir = {data_dir:?}\n\
+			 domains = [\"example.org\"]\n[storage]\nencrypt_at_rest = true\n\
+			 encryption_key_env = \"EPISTLE_TEST_UNSET_STORAGE_KEY\"\n"
+		),
+	)
+	.expect("config");
+	std::fs::set_permissions(&config_path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+	let mut answers = answers_minimal();
+	answers.data_dir = data_dir;
+	answers.config_path = config_path;
+
+	let outcome = apply(&answers);
+
+	assert!(
+		outcome.report.steps.iter().any(|step| matches!(
+			step,
+			ReportStep::Skipped { name, .. } if name == "sealing the new secrets"
+		)),
+		"{:?} {:?}",
+		outcome.report.steps,
+		outcome.error
+	);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_new_token_written_over_a_plain_one_is_sealed() {
+	use std::os::unix::fs::PermissionsExt;
+	// Encryption at rest is on, with its key in a file, and the configuration
+	// holds the old DNS token in the clear. A run with a new token must seal
+	// the new one.
+	let dir = tempfile::tempdir().expect("tempdir");
+	let config_path = dir.path().join("mail.toml");
+	let data_dir = dir.path().join("data");
+	let key_path = dir.path().join("server.key");
+	std::fs::write(
+		&key_path,
+		crate::storage::generate_key_base64().expect("csprng"),
+	)
+	.expect("key");
+	std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+	std::fs::write(
+		&config_path,
+		format!(
+			"hostname = \"mail.example.org\"\ndata_dir = {data_dir:?}\n\
+			 domains = [\"example.org\"]\n\
+			 [storage]\nencrypt_at_rest = true\nencryption_key_file = {key_path:?}\n\
+			 [dns]\nprovider = \"cloudflare\"\nzone = \"example.org\"\n\
+			 token = \"old-token-value\"\n"
+		),
+	)
+	.expect("config");
+	std::fs::set_permissions(&config_path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+	let mut answers = answers_minimal();
+	answers.mode = crate::cli::init::answers::Mode::Automatic;
+	answers.dns = Some(crate::cli::init::answers::DnsAnswers {
+		provider: "cloudflare".to_string(),
+		zone: "example.org".to_string(),
+		token: Some("new-token-value".to_string()),
+		token_file: None,
+		token_env: None,
+	});
+	answers.data_dir = data_dir;
+	answers.config_path = config_path.clone();
+
+	let outcome = apply(&answers);
+
+	assert!(outcome.error.is_none(), "apply failed: {:?}", outcome.error);
+	let text = std::fs::read_to_string(&config_path).expect("read config");
+	assert!(
+		!text.contains("new-token-value"),
+		"the new token is in the clear: {text}"
+	);
+	let value: toml::Value = toml::from_str(&text).expect("parse");
+	let token = value["dns"]["token"].as_str().expect("token");
+	assert!(crate::config::sealed::is_sealed(token), "{text}");
+}

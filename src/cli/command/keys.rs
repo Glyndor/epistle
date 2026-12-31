@@ -32,6 +32,27 @@ macro_rules! keys_commands {
 				#[arg(long)]
 				json: bool,
 			},
+			/// Seal the credentials of the configuration with the storage key.
+			///
+			/// Passwords, tokens and signing secrets written in the configuration,
+			/// or in a file it names, may be kept sealed under the `[storage]`
+			/// key: a copy of the configuration or of a backup then gives nothing
+			/// away without the key. `secret unseal` writes them in the clear
+			/// again.
+			Secret {
+				/// Configuration file; accepted before or after the action.
+				#[arg(long, value_name = "FILE", global = true, default_value = DEFAULT_CONFIG)]
+				config: PathBuf,
+				/// List what would change without writing anything.
+				#[arg(long, global = true)]
+				dry_run: bool,
+				/// Print the result as one JSON object on stdout.
+				#[arg(long, global = true)]
+				json: bool,
+				/// Secret action.
+				#[command(subcommand)]
+				action: crate::cli::secret::SecretCli,
+			},
 			/// Generate the ES256 key pair for the built-in OAuth server.
 			///
 			/// Generate an ES256 key pair for the built-in OAuth authorization server

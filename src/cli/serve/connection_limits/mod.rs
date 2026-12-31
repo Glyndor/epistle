@@ -96,10 +96,12 @@ pub(super) fn log_retry_schedule_warnings(config: &Config) {
 	}
 }
 
-/// Values the file set below a MUST of an RFC and load raised: the lines
+/// Values the file set below a MUST of an RFC and load raised, and credentials
+/// readable in a file although a storage key could seal them: the lines
 /// `config-check` and `status` print too.
 pub(super) fn log_adjusted_values(config: &Config) {
-	for line in &config.adjusted {
+	let plaintext = crate::cli::secret::notices(config);
+	for line in config.adjusted.iter().chain(&plaintext) {
 		tracing::warn!("{line}");
 	}
 }

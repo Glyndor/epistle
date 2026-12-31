@@ -97,6 +97,7 @@ pub(super) fn guard(command: &Command) -> Result<Option<FileLock>, String> {
 		| Command::Updates { .. }
 		| Command::Alert { .. }
 		| Command::Relay { .. }
+		| Command::Secret { .. }
 		| Command::Service { .. }
 		| Command::Status { .. }
 		| Command::Check { .. }
