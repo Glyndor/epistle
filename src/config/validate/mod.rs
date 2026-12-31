@@ -70,6 +70,7 @@ impl Config {
 		self.dns.validate()?;
 		self.dns_publish.validate(&self.domains)?;
 		self.own_ip_blocklist.validate(&self.dnsbl_zones)?;
+		self.dnsbl_health.validate()?;
 		self.validate_dns_senders()?;
 		self.validate_accounts()?;
 		self.validate_srs()?;

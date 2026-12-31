@@ -74,6 +74,7 @@ struct Rig {
 	state: State,
 	metrics: Metrics,
 	dir: tempfile::TempDir,
+	paused: Paused,
 }
 
 impl Rig {
@@ -85,6 +86,7 @@ impl Rig {
 			state: State::default(),
 			metrics: Metrics::new(),
 			dir: tempfile::tempdir().expect("tempdir"),
+			paused: Paused::default(),
 		}
 	}
 	async fn round(&mut self) {
@@ -95,6 +97,7 @@ impl Rig {
 			&mut self.state,
 			&self.metrics,
 			self.dir.path(),
+			&self.paused,
 		)
 		.await;
 	}
@@ -165,4 +168,154 @@ async fn a_relisting_after_a_delisting_is_counted_again() {
 	rig.dns.list(NAME, true);
 	rig.round().await;
 	assert_eq!(count(&rig.metrics), 2);
+}
+
+#[tokio::test]
+async fn a_paused_zone_is_not_queried_and_leaves_the_address_unknown() {
+	let mut rig = Rig::new();
+	rig.dns.list(NAME, true);
+	rig.paused.replace(std::collections::HashSet::from([(
+		Test::Ip,
+		"bl.example".to_string(),
+	)]));
+	rig.round().await;
+	let saved = own::load(rig.dir.path()).expect("load").expect("saved");
+	assert_eq!(saved.checks[0].status, Status::Unknown);
+	assert_eq!(count(&rig.metrics), 0);
+}
+
+#[test]
+fn a_round_waits_for_its_save_without_holding_the_async_worker() {
+	let runtime = tokio::runtime::Builder::new_current_thread()
+		.enable_time()
+		.max_blocking_threads(1)
+		.build()
+		.expect("runtime");
+	runtime.block_on(async {
+		// The only blocking thread is taken, so the save cannot run yet.
+		let (release, held) = std::sync::mpsc::channel::<()>();
+		let busy = tokio::task::spawn_blocking(move || held.recv());
+		let mut rig = Rig::new();
+		{
+			let mut round = std::pin::pin!(rig.round());
+			let first =
+				std::future::poll_fn(|cx| std::task::Poll::Ready(round.as_mut().poll(cx))).await;
+			assert!(first.is_pending(), "the save ran on the async worker");
+			release.send(()).expect("release");
+			round.await;
+		}
+		busy.await.expect("join").expect("released");
+		assert!(own::load(rig.dir.path()).expect("load").is_some());
+	});
+}
+
+/// Lists `NAME`, records every query and pauses `bl.example` while the query
+/// for `pause_on` is being answered.
+struct Pausing {
+	pause_on: &'static str,
+	paused: Paused,
+	asked: Mutex<Vec<String>>,
+}
+
+impl Pausing {
+	fn new(pause_on: &'static str, paused: &Paused) -> Self {
+		Pausing {
+			pause_on,
+			paused: paused.clone(),
+			asked: Mutex::new(Vec::new()),
+		}
+	}
+	fn asked_of_the_paused_zone(&self) -> usize {
+		self.asked
+			.lock()
+			.expect("lock")
+			.iter()
+			.filter(|name| name.ends_with(".bl.example"))
+			.count()
+	}
+}
+
+fn pause(paused: &Paused) {
+	paused.replace(std::collections::HashSet::from([(
+		Test::Ip,
+		"bl.example".to_string(),
+	)]));
+}
+
+impl DnsLookup for Pausing {
+	fn txt(&self, _name: &str) -> Fut<'_, Vec<String>> {
+		Box::pin(async { Ok(Vec::new()) })
+	}
+	fn addresses(&self, name: &str) -> Fut<'_, Vec<IpAddr>> {
+		self.asked.lock().expect("lock").push(name.to_string());
+		if name == self.pause_on {
+			pause(&self.paused);
+		}
+		let listed = name == NAME;
+		Box::pin(async move {
+			Ok(if listed {
+				vec!["127.0.0.2".parse().expect("ip")]
+			} else {
+				Vec::new()
+			})
+		})
+	}
+	fn mx(&self, _name: &str) -> Fut<'_, Vec<String>> {
+		Box::pin(async { Ok(Vec::new()) })
+	}
+}
+
+#[tokio::test]
+async fn a_listing_answered_after_its_zone_is_paused_is_discarded() {
+	let mut rig = Rig::new();
+	let dns = Pausing::new(NAME, &rig.paused);
+	round(
+		&rig.addresses,
+		&rig.zones,
+		&dns,
+		&mut rig.state,
+		&rig.metrics,
+		rig.dir.path(),
+		&rig.paused,
+	)
+	.await;
+	assert_eq!(rig.state.checks[0].status, Status::Unknown);
+	assert_eq!(count(&rig.metrics), 0);
+	assert!(rig.metrics.own_ip_listings().is_empty());
+	assert_eq!(dns.asked_of_the_paused_zone(), 1);
+}
+
+#[tokio::test]
+async fn a_zone_paused_between_two_addresses_is_not_queried_for_the_second() {
+	let mut rig = Rig::new();
+	rig.addresses = vec![
+		"93.184.216.35".parse().expect("ip"),
+		"2001:db8::1".parse().expect("ip"),
+	];
+	rig.zones.push("other.example".into());
+	// The first address has its answer from `bl.example` when the pause comes.
+	let dns = Pausing::new("35.216.184.93.other.example", &rig.paused);
+	round(
+		&rig.addresses,
+		&rig.zones,
+		&dns,
+		&mut rig.state,
+		&rig.metrics,
+		rig.dir.path(),
+		&rig.paused,
+	)
+	.await;
+	let status = |index: usize| rig.state.check(rig.addresses[index]).expect("check").status;
+	assert_eq!(status(0), Status::NotListed);
+	assert_eq!(status(1), Status::Unknown);
+	assert_eq!(dns.asked_of_the_paused_zone(), 1);
+}
+
+#[tokio::test]
+async fn one_paused_zone_beside_a_clean_one_leaves_the_address_unknown() {
+	let mut rig = Rig::new();
+	rig.zones.push("other.example".into());
+	pause(&rig.paused);
+	rig.round().await;
+	assert_eq!(rig.state.checks[0].status, Status::Unknown);
 }

@@ -14,6 +14,8 @@ pub(super) struct Inputs<'a> {
 	pub sink: &'a Arc<dyn crate::smtp::sink::MessageSink>,
 	pub spf_dns: &'a Arc<dyn crate::spf::DnsLookup>,
 	pub metrics: &'a Arc<crate::metrics::Metrics>,
+	/// The blocklist zones the health probe has paused.
+	pub paused: crate::dnsbl::health::Paused,
 	pub webhook: &'a Option<Arc<crate::webhook::Webhook>>,
 	/// The DKIM rotations, made before the drop.
 	pub rotations: Vec<tasks::Rotation>,
@@ -33,6 +35,7 @@ pub(super) fn spawn(inputs: Inputs<'_>) -> std::io::Result<()> {
 		spf_dns,
 		metrics,
 		webhook,
+		paused,
 		rotations,
 		evidence,
 		reputation_pool,
@@ -58,7 +61,7 @@ pub(super) fn spawn(inputs: Inputs<'_>) -> std::io::Result<()> {
 		)?),
 	);
 	if role != ServeRole::Certs {
-		tasks::spawn_own_ip_blocklist(config, Arc::clone(metrics));
+		tasks::spawn_own_ip_blocklist(config, Arc::clone(metrics), paused);
 	}
 	tasks::spawn_storage_maintenance(config, evidence.service.time(), crypto.clone());
 	tasks::spawn_ban_sweep(reputation_pool.clone(), known_network_window_secs);

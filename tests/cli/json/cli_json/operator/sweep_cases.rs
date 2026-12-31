@@ -165,6 +165,7 @@ pub(crate) const CASES: &[(&str, &[&str], Expect)] = &[
 	("service disable", &["webdav"], Done),
 	("antispam show", &[], Done),
 	("antispam set", &["greylist-delay", "5m"], Done),
+	("antispam dnsbl test", &[], Done),
 	("antispam add", &["dnsbl-zones", "zen.spamhaus.org"], Done),
 	(
 		"antispam remove",

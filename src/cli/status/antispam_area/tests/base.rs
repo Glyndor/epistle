@@ -141,3 +141,42 @@ clamd_socket = "/run/clamav/clamd.sock"
 		"absent clamd_socket must not produce an item: {report_plain:?}"
 	);
 }
+
+/// A paused list is a warning that names it by its public label: the leading
+/// labels of a zone can hold a key.
+#[tokio::test]
+async fn antispam_status_warns_of_a_paused_list_without_its_key() {
+	use crate::dnsbl::health::{self, State, Test, Verdict, Zone};
+
+	const KEYED: &str = "secretkey.zen.dq.spamhaus.net";
+	let dir = tempfile::tempdir().expect("tempdir");
+	let now = std::time::SystemTime::now()
+		.duration_since(std::time::UNIX_EPOCH)
+		.expect("clock")
+		.as_secs();
+	let state = State {
+		resolver_suspected: false,
+		zones: vec![Zone {
+			zone: KEYED.into(),
+			test: Test::Ip,
+			state: Verdict::ListsEverything,
+			failures: 3,
+			recoveries: 0,
+			paused: true,
+			checked_at: now,
+		}],
+	};
+	health::save(dir.path(), &state).expect("save");
+	let mut file = NamedTempFile::new().expect("config file");
+	writeln!(file, "hostname = \"mail.example.org\"").unwrap();
+	writeln!(file, "data_dir = {:?}", dir.path()).unwrap();
+	writeln!(file, "dnsbl_zones = [\"{KEYED}\"]").unwrap();
+	let report = antispam_area::check(&ctx_for(file.path())).await;
+	assert_eq!(report.status, Level::Warn);
+	assert!(
+		report.detail.contains("DNS blocklist paused: spamhaus.net"),
+		"{report:?}"
+	);
+	let text = serde_json::to_string(&report).expect("json");
+	assert!(!text.contains("secretkey"), "{text}");
+}

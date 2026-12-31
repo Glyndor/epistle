@@ -1389,7 +1389,9 @@ Each request is a JSON object whose `event` field names the event:
 `outbound_virus` (the antivirus refused a message one of your accounts sent;
 it carries `account` and `signature`), `own_ip_blocklisted` (one of the
 server's own public addresses is in a DNS blocklist; it carries `address`,
-`zone` and, when known, `delist_url`), and `test`. When `secret` is
+`zone` and, when known, `delist_url`), `dnsbl_zone_paused` and
+`dnsbl_zone_resumed` (a DNS blocklist stopped or started being queried, see
+[`[dnsbl_health]`](#dnsbl_health)), and `test`. When `secret` is
 set, `X-Webhook-Signature: sha256=<hex>` carries the HMAC-SHA256 of the body.
 
 The events for each recipient of outbound mail (`delivered`, `delayed`,
@@ -1451,7 +1453,7 @@ secret = "…"                       # signs only acme's events
   other, signed with that webhook's secret. It is never also posted to the
   default.
 - A domain of no tenant, a tenant without a `[tenant.webhook]`, and the events
-  that belong to the server (`metric_alert`, `dkim_rotation_failed`, `own_ip_blocklisted`, the warm-up
+  that belong to the server (`metric_alert`, `dkim_rotation_failed`, `own_ip_blocklisted`, `dnsbl_zone_paused`, `dnsbl_zone_resumed`, the warm-up
   events, `test`, forwarded mail and bounces, whose sender is the null address or
   the server's) use the `[webhook]`. An alert with `webhook = true` posts to it,
   not to a tenant's.
@@ -1613,7 +1615,7 @@ email = ["ops@example.org"]
 cooldown_secs = 900
 ```
 
-The counter names accepted by `metric` (the ones `Metrics::snapshot` exposes) are: `abuse_dropped`, `accepted`, `accept_failed`, `auth_hash_gate_rejected`, `auth_login_failed`, `auth_login_succeeded`, `bayes_learning_failed`, `bayes_learning_refused`, `bayes_learning_unreadable`, `bayes_training_dropped`, `bounced`, `clock_drift_exceeded`, `connections`, `database_unavailable`, `deferred`, `dmarc_report_rows_failing`, `dmarc_reports_ingested`, `fbl_complaints`, `forwarded`, `mta_sts_connections_dropped`, `outbound_policy_rejected`, `outbound_virus`, `own_ip_blocklisted`, `quarantined`, `rejected_dmarc`, `rejected_dnsbl`, `rejected_header_fields`, `rejected_loop`, `rejected_rate_limit`, `rejected_reputation`, `rejected_scanner`, `rejected_spf`, `relayed`, `reports_dropped`, `scanner_clamd_failed`, `scanner_clamd_skipped`, `send_limited_new_recipients`, `sieve_inspection_truncated`, `sieve_rejected`, `subjectpass_challenged`, `subjectpass_passed`, `tlsrpt_failed_sessions`, `tlsrpt_reports_ingested`, `vacation_sent`, `warmup_backoff`, `warmup_held`, `webhook_failed`, `webhook_sent`.
+The counter names accepted by `metric` (the ones `Metrics::snapshot` exposes) are: `abuse_dropped`, `accepted`, `accept_failed`, `auth_hash_gate_rejected`, `auth_login_failed`, `auth_login_succeeded`, `bayes_learning_failed`, `bayes_learning_refused`, `bayes_learning_unreadable`, `bayes_training_dropped`, `bounced`, `clock_drift_exceeded`, `connections`, `database_unavailable`, `deferred`, `dmarc_report_rows_failing`, `dmarc_reports_ingested`, `fbl_complaints`, `forwarded`, `mta_sts_connections_dropped`, `outbound_policy_rejected`, `outbound_virus`, `own_ip_blocklisted`, `dnsbl_zone_paused`, `quarantined`, `rejected_dmarc`, `rejected_dnsbl`, `rejected_header_fields`, `rejected_loop`, `rejected_rate_limit`, `rejected_reputation`, `rejected_scanner`, `rejected_spf`, `relayed`, `reports_dropped`, `scanner_clamd_failed`, `scanner_clamd_skipped`, `send_limited_new_recipients`, `sieve_inspection_truncated`, `sieve_rejected`, `subjectpass_challenged`, `subjectpass_passed`, `tlsrpt_failed_sessions`, `tlsrpt_reports_ingested`, `vacation_sent`, `warmup_backoff`, `warmup_held`, `webhook_failed`, `webhook_sent`.
 
 ### `[reports]`
 Spam complaints from the providers' feedback loops. Yahoo, Microsoft and
@@ -1943,6 +1945,47 @@ A zone can carry a secret in its name (Spamhaus DQS is queried as
 and the refusal text of an inbound message name the list by its last two
 labels (`spamhaus.net`), or `a DNS blocklist` when the zone has no such
 suffix. The full zone stays in the server log.
+
+### `[dnsbl_health]`
+A periodic test of every configured DNS blocklist (`dnsbl_zones`,
+`dnsbl_domain_zones`, `dnsbl_url_zones` and the zones of `[own_ip_blocklist]`),
+so a list that was shut down does not refuse all mail or silently screen
+nothing. It is on by default, pausing included, and it runs at start and every
+`period_secs`, with the test entries of RFC 5782 section 5: an address list
+must list `127.0.0.2` and not `127.0.0.1`; a domain or URL list must list the
+name `test` and not `invalid`. Each zone the probe pauses adds one to `mail_dnsbl_zone_paused_total`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `true` | `false` turns the probe off, and no zone is paused. |
+| `pause` | `true` | `false` only reports: every zone stays queried. |
+| `period_secs` | `3600` | Seconds between probes, at least `300`; a smaller value is refused on load. |
+| `skip_zones` | `[]` | Zones left out of the probe, for a list that does not publish the test entries (`epistle antispam dnsbl test` shows it). At most 64. |
+
+| State | Meaning | Pauses |
+|---|---|---|
+| `ok` | both entries answer as they must | |
+| `lists_everything` | the entry no list may publish is listed | at once |
+| `not_listing` | the entry every list publishes is not listed | after 3 probes in a row |
+| `refused` | the list answers with its error range (`127.255.255.0/24`) | after 3 probes in a row |
+| `unreachable` | a timeout or a failed lookup | never |
+
+A paused zone is not queried by the screens, so it refuses nothing and teaches
+the classifier nothing, and it comes back after 2 good probes in a row. The
+check of the server's own address skips it too and reports the address as
+`UNKNOWN`. When every probed zone is `not_listing`, `refused` or `unreachable`
+in the same round, the resolver is the likely cause and no zone is paused for
+that round, and the count of failed probes in a row starts again. This holds for a single probed zone too, so the only configured list
+is paused only when it lists everything.
+
+The state is kept in `<data_dir>/dnsbl-health.json`, so a restart keeps a
+paused zone paused. `epistle status` shows a zone that fails in the `antispam`
+area (`epistle check antispam --json` and `GET /api/v1/health/antispam` carry
+the same), each pause is counted in `dnsbl_zone_paused`, which `[[alerts]]`
+can watch, and the webhook gets `dnsbl_zone_paused` (`zone`, `list` which is
+`ip` or `name`, `state`) and `dnsbl_zone_resumed` (`zone`, `list`). As with
+`[own_ip_blocklist]`, all of these name a list by its public label; the full
+zone is only in the server log.
 
 ### `[clock_external]`
 

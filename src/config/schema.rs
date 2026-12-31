@@ -8,9 +8,9 @@ use serde::Deserialize;
 use super::defaults::{default_bulk_recipients, default_masked_addresses_max, default_yes};
 use super::{
 	Account, Acme, Alert, Alias, Antispam, AntispamScope, Api, Arc, Attachments, Auth, Bans, Boot,
-	Caps, Database, Deliverability, Dkim, DnsProviders, DnsPublish, Ldap, LimitScope, Listener,
-	Llm, LogFormat, MtaSts, Oauth, Otel, OwnIpBlocklist, Privileges, Queue, Smtp, SrsDomain,
-	Storage, SubjectPass, Tenant, Tls, Transport, Webhook,
+	Caps, Database, Deliverability, Dkim, DnsProviders, DnsPublish, DnsblHealth, Ldap, LimitScope,
+	Listener, Llm, LogFormat, MtaSts, Oauth, Otel, OwnIpBlocklist, Privileges, Queue, Smtp,
+	SrsDomain, Storage, SubjectPass, Tenant, Tls, Transport, Webhook,
 };
 
 /// Top-level server configuration.
@@ -74,6 +74,9 @@ pub struct Config {
 	/// Periodic DNS blocklist checks of the server's own public addresses.
 	#[serde(default)]
 	pub own_ip_blocklist: OwnIpBlocklist,
+	/// Periodic test of the DNS blocklists, which pauses one that fails.
+	#[serde(default)]
+	pub dnsbl_health: DnsblHealth,
 	/// What a refusal tells a sender that has not authenticated, the
 	/// networks that skip the sender screens and the full-mailbox answer.
 	#[serde(default)]

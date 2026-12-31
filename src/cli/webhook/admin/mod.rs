@@ -58,7 +58,7 @@ pub enum WebhookCli {
 
 /// The events a webhook carries, by the name they have in the payload.
 const EVENTS: &str = "message_received, delivery_failed, metric_alert, dkim_rotation_failed, \
-	outbound_virus and the warm-up reports";
+	outbound_virus, dnsbl_zone_paused, dnsbl_zone_resumed and the warm-up reports";
 
 /// The alerts that post to the webhook, as `alert "name"`.
 fn alert_users(config: &Config) -> Vec<String> {

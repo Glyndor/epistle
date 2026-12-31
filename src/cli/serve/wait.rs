@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use tokio::task::JoinHandle;
 
+use super::tasks::RunningChecks;
 use crate::acme::renew::Renewal;
 use crate::shutdown::Drain;
 
@@ -20,11 +21,13 @@ pub(super) const DRAIN_DEADLINE: Duration =
 pub(super) const ACME_STOP_DEADLINE: Duration = DRAIN_DEADLINE;
 
 /// Wait for the listeners; on SIGTERM or SIGINT drain and return `Ok`.
-/// Either way the ACME renewal loop, when there is one, is stopped first.
+/// Either way the ACME renewal loop and the blocklist checks, when running,
+/// are stopped first.
 pub(super) async fn until_stopped(
 	tasks: Vec<JoinHandle<std::io::Result<()>>>,
 	drain: &Drain,
 	renewal: Option<Renewal>,
+	checks: Option<RunningChecks>,
 ) -> std::io::Result<()> {
 	let signal = async {
 		let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
@@ -34,7 +37,7 @@ pub(super) async fn until_stopped(
 			_ = tokio::signal::ctrl_c() => "SIGINT",
 		}
 	};
-	until(tasks, drain, renewal, signal).await
+	until(tasks, drain, renewal, checks, signal).await
 }
 
 /// [`until_stopped`] with the stop signal as a future that resolves to the
@@ -43,6 +46,7 @@ pub(super) async fn until(
 	tasks: Vec<JoinHandle<std::io::Result<()>>>,
 	drain: &Drain,
 	renewal: Option<Renewal>,
+	checks: Option<RunningChecks>,
 	signal: impl Future<Output = &'static str>,
 ) -> std::io::Result<()> {
 	let listeners = async {
@@ -54,13 +58,17 @@ pub(super) async fn until(
 	};
 	tokio::select! {
 		result = listeners => {
-			stop_renewal(renewal).await;
+			tokio::join!(stop_renewal(renewal), stop_checks(checks));
 			result
 		}
 		name = signal => {
 			tracing::info!(signal = name, "stopping: no new connections, letting open ones finish");
 			drain.begin();
-			let (left, ()) = tokio::join!(drain.finished(DRAIN_DEADLINE), stop_renewal(renewal));
+			let (left, (), ()) = tokio::join!(
+				drain.finished(DRAIN_DEADLINE),
+				stop_renewal(renewal),
+				stop_checks(checks)
+			);
 			if left == 0 {
 				tracing::info!("every connection finished, shutting down");
 			} else {
@@ -75,5 +83,12 @@ pub(super) async fn until(
 async fn stop_renewal(renewal: Option<Renewal>) {
 	if let Some(renewal) = renewal {
 		renewal.stop(ACME_STOP_DEADLINE).await;
+	}
+}
+
+/// Stop the blocklist checks, if any, saving their newest state.
+async fn stop_checks(checks: Option<RunningChecks>) {
+	if let Some(checks) = checks {
+		checks.stop().await;
 	}
 }

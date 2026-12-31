@@ -146,6 +146,23 @@ pub enum WebhookEvent {
 		#[serde(default, skip_serializing_if = "Option::is_none")]
 		delist_url: Option<String>,
 	},
+	/// A DNS blocklist failed its probes and is no longer queried.
+	DnsblZonePaused {
+		/// The public name of the list, never the zone as configured.
+		zone: String,
+		/// What the list holds: `ip` or `name`.
+		list: String,
+		/// What the probe found: `lists_everything`, `not_listing` or
+		/// `refused`.
+		state: String,
+	},
+	/// A paused DNS blocklist passed its probes again and is queried.
+	DnsblZoneResumed {
+		/// The public name of the list, never the zone as configured.
+		zone: String,
+		/// What the list holds: `ip` or `name`.
+		list: String,
+	},
 	/// A DKIM key rotation was withdrawn because the new selector never
 	/// showed its key in DNS; the previous key keeps signing.
 	DkimRotationFailed {

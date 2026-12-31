@@ -115,3 +115,32 @@ fn the_service_identity_is_taken_before_any_thread_and_no_child_starts_before_th
 	let child = SERVE.find("check_drift(").expect("the clock is checked");
 	assert!(child > drop_at, "timedatectl would run as root");
 }
+
+#[test]
+fn the_dnsbl_probe_is_prepared_before_the_drop_and_started_after_it() {
+	let drop_at = SERVE
+		.find("drop_privileges(")
+		.expect("serve drops the privileges");
+	let new_at = SERVE
+		.find("tasks::DnsblChecks::new(")
+		.expect("serve prepares the blocklist checks");
+	assert!(
+		new_at < drop_at,
+		"the blocklist checks are prepared after drop_privileges"
+	);
+	let start_at = SERVE
+		.find("dnsbl.start()")
+		.expect("serve starts the blocklist checks");
+	assert!(
+		start_at > drop_at,
+		"the blocklist probe is spawned before drop_privileges"
+	);
+	let own_ip_spawns = [SERVE, TASKS, BACKGROUND]
+		.iter()
+		.map(|source| source.matches("spawn_own_ip_blocklist(").count())
+		.sum::<usize>();
+	assert_eq!(
+		own_ip_spawns, 1,
+		"the own IP check is spawned from one place only"
+	);
+}

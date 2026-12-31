@@ -33,6 +33,7 @@ mod deliverability;
 mod dkim;
 mod dns;
 mod dns_publish;
+mod dnsbl_health;
 mod domain_role;
 mod env;
 mod error;
@@ -98,6 +99,7 @@ pub(crate) use dns::{SUPPORTED_PROVIDERS, is_supported_provider};
 pub use dns_publish::{
 	DEFAULT_INTERVAL_SECS as DNS_PUBLISH_DEFAULT_INTERVAL_SECS, DnsPublish, ExtraTxt,
 };
+pub use dnsbl_health::DnsblHealth;
 pub use error::ConfigError;
 pub use forwarding::{ForwardPolicy, Forwarding};
 pub use ldap::Ldap;
