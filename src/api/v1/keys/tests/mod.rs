@@ -1,5 +1,7 @@
 mod access;
 mod attacks;
+mod credentials;
+mod credentials_refusals;
 mod fixture;
 mod races;
 mod reach;

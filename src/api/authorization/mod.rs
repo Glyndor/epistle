@@ -118,6 +118,7 @@ impl Principal {
 		Scope::Ban,
 		Scope::Health,
 		Scope::Key,
+		Scope::Credentials,
 	];
 
 	/// An OAuth token always has explicit scopes and exactly one account.
@@ -368,7 +369,9 @@ impl Principal {
 	/// Whether the credential holds `scope`.
 	pub fn admits_scope(&self, scope: Scope) -> bool {
 		match &self.scopes {
-			None => true,
+			// The configured token is the operator; a key that names no scope
+			// does not hold the ones that came after it.
+			None => self.configured || scope.held_unnamed(),
 			Some(scopes) => scopes.contains(&scope),
 		}
 	}
@@ -457,6 +460,7 @@ impl Principal {
 	}
 }
 
+mod credentials;
 mod recheck;
 pub(in crate::api) mod suspension;
 

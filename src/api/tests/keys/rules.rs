@@ -36,7 +36,7 @@ pub(super) enum Domain {
 pub(super) struct Rule {
 	/// The full path pattern as the router registers it.
 	pub(super) pattern: &'static str,
-	/// The key scope the route needs: `read`, `write`, `send`, `scim`, `alias` or `none`.
+	/// The key scope the route needs: `read`, `write`, `send`, `scim`, `alias`, `credentials` or `none`.
 	pub(super) scope: &'static str,
 	pub(super) domain: Domain,
 	/// The test that proves the rule. `-` only for `Open` routes.
@@ -267,7 +267,7 @@ pub(super) const RULES: &[Rule] = &[
 	),
 	rule(
 		"/api/v1/accounts/{name}/password",
-		"manage:write",
+		"manage:write/credentials",
 		Domain::AccountParam,
 		"a_scoped_key_cannot_reset_another_tenants_password",
 	),
@@ -279,7 +279,7 @@ pub(super) const RULES: &[Rule] = &[
 	),
 	rule(
 		"/api/v1/accounts/{name}/totp",
-		"manage:write",
+		"manage:write/credentials",
 		Domain::AccountParam,
 		"two_factor_and_display_name_of_another_tenants_account_are_out_of_reach",
 	),

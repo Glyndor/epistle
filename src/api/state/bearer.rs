@@ -58,6 +58,11 @@ pub(in crate::api) fn acceptable_scopes_for(method: &axum::http::Method, path: &
 	if path == "/api/v1/keys" || path.starts_with("/api/v1/keys/") {
 		return vec![Scope::Key];
 	}
+	// Changing an account's credentials is one part of `manage:write`, and
+	// all the `credentials` scope does.
+	if is_credential_change(method, path) {
+		return vec![Scope::ManageWrite, Scope::Credentials];
+	}
 	if path.starts_with("/api/v1/") && super::super::account_bound::path_is_account_scoped(path) {
 		return if reading {
 			vec![Scope::MailRead, Scope::ManageRead]
@@ -88,6 +93,23 @@ pub(in crate::api) fn acceptable_scopes_for(method: &axum::http::Method, path: &
 		}
 		_ => vec![Scope::ManageWrite],
 	}
+}
+
+/// Whether the request replaces an account's password or turns its second
+/// factor off: what the `credentials` scope opens.
+fn is_credential_change(method: &axum::http::Method, path: &str) -> bool {
+	let Some((name, action)) = path
+		.strip_prefix("/api/v1/accounts/")
+		.and_then(|rest| rest.split_once('/'))
+	else {
+		return false;
+	};
+	!name.is_empty()
+		&& match action {
+			"password" => method == axum::http::Method::PUT,
+			"totp" => method == axum::http::Method::DELETE,
+			_ => false,
+		}
 }
 
 /// What a client turned away because too many credential checks are already

@@ -6,10 +6,25 @@
 //! in the names 0.14.0 reads, never empty, and `grants`, in the names 0.15.0
 //! reads, which 0.14.0 ignores. [`ApiKey::reach`] is the one reading of both.
 
-use super::{ApiKey, ApiKeyFile, ApiKeyStore, Scope, UnknownScopeError};
+use super::{ApiKey, ApiKeyFile, ApiKeyStore, Scope};
+
+/// Error returned when the [`std::str::FromStr`] impl for [`Scope`] is
+/// handed a value that is not one of the canonical names. Carries the
+/// offending value so a caller can format a context-aware message; nobody
+/// needs to construct one outside of this module.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownScopeError(pub(super) String);
+
+impl std::fmt::Display for UnknownScopeError {
+	fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		write!(formatter, "unknown scope \"{}\"", self.0)
+	}
+}
+
+impl std::error::Error for UnknownScopeError {}
 
 /// Every scope, in the order a set is written.
-pub(crate) const ALL: [Scope; 10] = [
+pub(crate) const ALL: [Scope; 11] = [
 	Scope::ManageRead,
 	Scope::ManageWrite,
 	Scope::MailRead,
@@ -20,6 +35,7 @@ pub(crate) const ALL: [Scope; 10] = [
 	Scope::Ban,
 	Scope::Health,
 	Scope::Key,
+	Scope::Credentials,
 ];
 
 /// What a name of 0.14.0 reaches in 0.15.0: `read` and `write` keep both
@@ -59,7 +75,7 @@ impl Scope {
 			Scope::Send => Some("send"),
 			Scope::Scim => Some("scim"),
 			Scope::Alias => Some("alias"),
-			Scope::Ban | Scope::Health | Scope::Key => None,
+			Scope::Ban | Scope::Health | Scope::Key | Scope::Credentials => None,
 		}
 	}
 }
@@ -76,8 +92,9 @@ pub fn legacy_cover(grants: &[Scope]) -> Vec<&'static str> {
 }
 
 impl ApiKey {
-	/// The scopes the key holds. `None` is every scope: no `grants` and no
-	/// `scopes`, the legacy key. `grants` win when present; otherwise `scopes`
+	/// The scopes the key holds. `None` is the legacy key, with no `grants` and
+	/// no `scopes`: every scope except the ones [`Scope::held_unnamed`] leaves
+	/// out. `grants` win when present; otherwise `scopes`
 	/// are expanded. A name this build cannot read is a scope the key does not
 	/// hold, so the whole key holds nothing: the only fail-closed reading.
 	pub fn reach(&self) -> Option<Vec<Scope>> {
@@ -170,7 +187,7 @@ pub(crate) fn validate_loaded(key: &ApiKey) -> std::io::Result<()> {
 	for grant in &key.grants {
 		if grant.parse::<Scope>().is_err() {
 			return invalid(format!(
-				"unknown API key grant \"{grant}\" in api_keys.toml (expected manage:read, manage:write, mail:read, mail:write, send, scim, alias, ban, health or key)"
+				"unknown API key grant \"{grant}\" in api_keys.toml (expected manage:read, manage:write, mail:read, mail:write, send, scim, alias, ban, health, key or credentials)"
 			));
 		}
 	}
@@ -196,11 +213,11 @@ impl std::fmt::Display for ScopeInputError {
 	fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
 		match self {
 			Self::Empty => formatter.write_str(
-				"API key must declare at least one scope (manage:read, manage:write, mail:read, mail:write, send, scim, alias, ban, health or key)",
+				"API key must declare at least one scope (manage:read, manage:write, mail:read, mail:write, send, scim, alias, ban, health, key or credentials)",
 			),
 			Self::Unknown(name) => write!(
 				formatter,
-				"unknown API key scope \"{name}\" (expected manage:read, manage:write, mail:read, mail:write, send, scim, alias, ban, health or key)"
+				"unknown API key scope \"{name}\" (expected manage:read, manage:write, mail:read, mail:write, send, scim, alias, ban, health, key or credentials)"
 			),
 		}
 	}

@@ -603,6 +603,8 @@ Scopes are independent: holding one does not grant another.
 - `manage:write`: the mutating routes of the management API.
 - `send`: JMAP `EmailSubmission/set` and `POST /api/v1/send`.
 - `scim`: `/scim/v2`.
+- `credentials`: replace the password and turn off the second factor of an
+  account that is not an administrator; `manage:write` does these too.
 
 A management scope never opens JMAP and a mail scope never opens the management
 API (the delivery log and the suppression list take either). A key that only

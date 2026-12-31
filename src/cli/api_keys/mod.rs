@@ -352,10 +352,11 @@ pub enum ApiKeyCli {
 		ip_cidr: Option<String>,
 		/// Permissions granted, repeated to grant more than one: `manage:read`,
 		/// `manage:write`, `mail:read`, `mail:write`, `send`, `scim`, `alias`,
-		/// `ban`, `health`. `read` and `write` are still taken, with a warning,
-		/// and open both management and mail. A key bound to an account refuses
-		/// `manage:read`, `manage:write`, `scim`, `alias`, `ban` and `health`;
-		/// `ban` and `health` cannot be confined with `--domain`.
+		/// `ban`, `health`, `key`, `credentials`. `read` and `write` are still
+		/// taken, with a warning, and open both management and mail. A key bound
+		/// to an account refuses `manage:read`, `manage:write`, `scim`, `alias`,
+		/// `ban`, `health`, `key` and `credentials`; `ban` and `health` cannot be
+		/// confined with `--domain`.
 		#[arg(
 			long = "scope",
 			value_name = "SCOPE",
@@ -399,7 +400,8 @@ pub enum ApiKeyCli {
 		auto_submitted: Option<bool>,
 		/// Replace the key's scopes with these (repeat for more): `manage:read`,
 		/// `manage:write`, `mail:read`, `mail:write`, `send`, `scim`, `alias`,
-		/// `ban`, `health`. How to split a key that holds `read` or `write`.
+		/// `ban`, `health`, `key`, `credentials`. How to split a key that holds
+		/// `read` or `write`.
 		#[arg(long = "scope", value_name = "SCOPE", value_parser = parse_scope)]
 		scopes: Vec<String>,
 	},

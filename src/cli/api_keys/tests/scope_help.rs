@@ -3,7 +3,7 @@
 use crate::api::api_keys::Scope;
 use clap::CommandFactory;
 
-const NAMES: [&str; 9] = [
+const NAMES: [&str; 11] = [
 	"manage:read",
 	"manage:write",
 	"mail:read",
@@ -13,6 +13,8 @@ const NAMES: [&str; 9] = [
 	"alias",
 	"ban",
 	"health",
+	"key",
+	"credentials",
 ];
 
 /// What `--help` says under `--scope` for the command at `path`.
