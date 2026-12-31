@@ -3,6 +3,7 @@ pub use super::*;
 pub(super) mod admission;
 pub(super) mod base;
 pub(super) mod counted;
+pub(super) mod edges;
 pub(super) mod limits;
 pub(super) mod once;
 pub(crate) mod receiver;

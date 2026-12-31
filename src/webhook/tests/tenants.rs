@@ -6,7 +6,7 @@ use super::*;
 use crate::test_support::fixtures::fresh_secret;
 use crate::webhook::admission::MAX_FIRST_ATTEMPTS_PER_ENDPOINT;
 
-fn received_for(account: &str) -> WebhookEvent {
+pub(super) fn received_for(account: &str) -> WebhookEvent {
 	WebhookEvent::MessageReceived {
 		account: account.into(),
 		from: "origin@elsewhere.example".into(),
@@ -25,7 +25,7 @@ fn delivered(recipient: &str) -> WebhookEvent {
 	}
 }
 
-fn signature_of(received: &Received, index: usize) -> (String, Option<String>) {
+pub(super) fn signature_of(received: &Received, index: usize) -> (String, Option<String>) {
 	received.lock().expect("lock")[index].clone()
 }
 

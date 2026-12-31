@@ -274,3 +274,78 @@ fn a_tenant_entry_may_not_raise_the_servers_webhook_cap() {
 		);
 	}
 }
+
+#[test]
+fn every_entry_of_the_array_is_validated_as_the_first_one() {
+	let hooks = format!(
+		"[[tenant.webhook]]\nurl = \"https://alpha.example/hook\"\nsecret = \"{}\"\n\
+		 [[tenant.webhook]]\nurl = \"http://alpha.example/hook\"\nsecret = \"{}\"\n",
+		fresh_secret(),
+		fresh_secret()
+	);
+	let message = refusal(&tenant("alpha", "a.example", &hooks));
+	assert!(message.contains("[tenant.webhook]"), "{message}");
+	assert!(message.contains("alpha"), "{message}");
+	assert!(message.contains("must be https"), "{message}");
+}
+
+#[test]
+fn unlimited_max_webhooks_lets_a_tenant_declare_six() {
+	let config = load(&format!(
+		"[limits]\nmax_webhooks = \"unlimited\"\n{}",
+		tenant("alpha", "a.example", &several(6))
+	))
+	.expect("unlimited loads six webhooks");
+	assert_eq!(
+		config.tenants[0]
+			.webhook
+			.as_ref()
+			.map(|hooks| hooks.0.len()),
+		Some(6)
+	);
+}
+
+#[test]
+fn max_webhooks_zero_refuses_the_one_webhook_of_a_tenant() {
+	let message = refusal(&format!(
+		"[limits]\nmax_webhooks = 0\n{}",
+		tenant("alpha", "a.example", &several(1))
+	));
+	assert!(message.contains("max_webhooks allows 0"), "{message}");
+}
+
+#[test]
+fn an_unlimited_server_cap_still_lets_a_tenant_scope_hold_it_to_two() {
+	let unlimited = "[limits]\nmax_webhooks = \"unlimited\"\n";
+	let scope = "[[limit_scope]]\ntenant = \"alpha\"\nmax_webhooks = 2\n";
+	let message = refusal(&format!(
+		"{unlimited}{}{scope}",
+		tenant("alpha", "a.example", &several(3))
+	));
+	assert!(message.contains("max_webhooks allows 2"), "{message}");
+	load(&format!(
+		"{unlimited}{}{scope}",
+		tenant("alpha", "a.example", &several(2))
+	))
+	.expect("two webhooks are within the scope");
+}
+
+#[test]
+fn an_account_scope_may_not_set_max_webhooks() {
+	let message = refusal("[[limit_scope]]\naccount = \"alice\"\nmax_webhooks = 1\n");
+	assert!(message.contains("sets max_webhooks"), "{message}");
+	assert!(message.contains("declared by a tenant"), "{message}");
+}
+
+#[test]
+fn an_unnamed_tenant_with_six_webhooks_is_capped_at_five_and_labelled() {
+	let message = refusal(&format!(
+		"[[tenant]]\ndomains = [\"a.example\"]\n{}",
+		several(6)
+	));
+	assert!(
+		message
+			.contains("tenant \"<unnamed tenant>\" declares 6 webhooks and max_webhooks allows 5"),
+		"{message}"
+	);
+}
