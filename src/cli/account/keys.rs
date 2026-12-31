@@ -78,11 +78,13 @@ pub(super) fn run(
 		KeysSubcommand::Add { file, .. } => add(&store, &name, &file, json, out),
 		KeysSubcommand::List { json: leaf, .. } => list(&store, &name, leaf || json, out),
 		KeysSubcommand::Remove { fingerprint, .. } => {
+			let id = store.account_id(&name);
 			match store.remove_public_key(&name, &fingerprint) {
 				Ok(key) => {
-					crate::api::log_privilege_change_by_command(
-						crate::api::AuditEvent::PublicKeyRemoved,
+					crate::api::audit::log_privilege_change_by_command(
+						crate::api::audit::AuditEvent::PublicKeyRemoved,
 						&name,
+						id,
 					);
 					report(out, json, "remove", &name, &key)
 				}
@@ -128,11 +130,13 @@ fn add(
 		));
 		return exit::for_io_error(&error);
 	}
+	let id = store.account_id(name);
 	match store.add_public_key(name, &input) {
 		Ok(key) => {
-			crate::api::log_privilege_change_by_command(
-				crate::api::AuditEvent::PublicKeyAdded,
+			crate::api::audit::log_privilege_change_by_command(
+				crate::api::audit::AuditEvent::PublicKeyAdded,
 				name,
+				id,
 			);
 			report(out, json, "add", name, &key)
 		}

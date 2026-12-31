@@ -31,7 +31,7 @@ info:
     client asks for; inside they are `mail:read`, `mail:write` and `send`). These
     tokens never authenticate `/api/v1` or SCIM.
     A key carries scopes (`manage:read`, `manage:write`, `mail:read`, `mail:write`,
-    `send`, `scim`, `alias`, `ban`, `health`, `key`, `credentials`). A key made before 0.15.0 with `read` or `write` holds
+    `send`, `scim`, `alias`, `ban`, `health`, `key`, `credentials`, `audit:read`). A key made before 0.15.0 with `read` or `write` holds
     both halves of it, management and mail, until it is changed; a request the
     scopes do not cover is answered `403 forbidden` and does not count as a
     failed authentication; an unknown token is `401 unauthenticated`.
@@ -95,6 +95,8 @@ tags:
     description: The built-in authorization server; present only with an `[oauth]` signing key.
   - name: Discovery
     description: Mail client autodiscovery, on the autoconfig listeners.
+  - name: Audit
+    description: The audit log `[audit] keep_days` keeps, through the same code as `epistle audit list`.
   - name: Operations
     description: ACME HTTP-01 and Prometheus metrics, on their own listeners.
 security:
@@ -120,6 +122,117 @@ paths:
                   status:
                     type: string
                     enum: [ok]
+  /api/v1/audit:
+    get:
+      operationId: listAuditEvents
+      tags: [Audit]
+      summary: The audit log, newest first
+      description: |-
+        The events `[audit] keep_days` keeps, newest first, as
+        `epistle audit list` reads them. With `keep_days` at `0` nothing is
+        kept and the answer is an empty list with `kept` false. One answer reads
+        at most 8 MiB of the log: when it stops before the end it carries
+        `next_cursor`, also when nothing matched yet. A line that is not a JSON
+        object is left out and counted in `skipped`. A period that runs
+        backwards, is longer than 3650 days, or names a day that does not exist
+        is `400`. A key confined to some domains sees the events whose account
+        or domain it reaches. For an account that exists, only the reach over
+        the account counts. An event with neither is for a key that is not
+        confined, and so are the earlier events of an account that no longer
+        exists, those that carry a `domain` too. The line of its removal carries
+        in `domain` the domains of the addresses the account had (a list when
+        there are several), and a confined key sees it when it reaches all of
+        them. Scope `audit:read`, which no other scope includes and no key made
+        without scopes holds.
+      x-epistle-scope: [audit:read]
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          description: Most events returned. Cut to the range 1 to 500; `0` is refused.
+          schema:
+            type: integer
+            default: 50
+        - name: cursor
+          in: query
+          required: false
+          description: The `next_cursor` of the answer before.
+          schema:
+            type: string
+        - name: event
+          in: query
+          required: false
+          description: The event name, exact, such as `key.created`.
+          schema:
+            type: string
+        - name: key
+          in: query
+          required: false
+          description: The label of the API key that made the change, exact; `configured-token` for the static token.
+          schema:
+            type: string
+        - name: account
+          in: query
+          required: false
+          description: An account name, or the `acct-` pseudonym the log writes for it.
+          schema:
+            type: string
+        - name: domain
+          in: query
+          required: false
+          description: A domain, case-insensitive. Only events that name a domain match.
+          schema:
+            type: string
+        - name: from
+          in: query
+          required: false
+          description: First UTC day, `YYYY-MM-DD`, inclusive.
+          schema:
+            type: string
+        - name: to
+          in: query
+          required: false
+          description: Last UTC day, `YYYY-MM-DD`, inclusive. Today by default.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: One page of events.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [events, skipped, kept]
+                properties:
+                  events:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/AuditEvent"
+                  skipped:
+                    type: integer
+                    description: Lines read that are not a JSON object.
+                  kept:
+                    type: boolean
+                    description: Whether the server keeps an audit log.
+                  next_cursor:
+                    type: string
+                    description: Pass as `cursor` to go on. Absent at the end.
+        "400":
+          $ref: "#/components/responses/InvalidInput"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/AuditForbidden"
+        "429":
+          $ref: "#/components/responses/AuthRateLimited"
+        "500":
+          $ref: "#/components/responses/Internal"
+        "503":
+          description: "`unavailable`: the account store is busy; try again."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
   /api/v1/openapi.json:
     get:
       operationId: getOpenApi
@@ -4616,6 +4729,14 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/ApiError"
+    AuditForbidden:
+      description: |-
+        `forbidden`: the key does not hold the `audit:read` scope, or is bound
+        to one account.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ApiError"
     AuthRateLimited:
       description: |-
         `rate_limited`: this client address already made 20 requests with
@@ -4931,6 +5052,30 @@ components:
         alias:
           type: string
           description: ASCII DNS name of the alias; the target is the path domain.
+    AuditEvent:
+      type: object
+      description: |-
+        One stored event: the fields of its `epistle::api::audit` log line.
+        Which fields come with it depends on the event; a value too long for
+        the line ends in `[cut]`.
+      required: [time, event]
+      properties:
+        time:
+          type: integer
+          description: When it happened, in Unix seconds.
+        event:
+          type: string
+        account:
+          type: string
+          description: The account, as the pseudonym the logs use.
+        domain:
+          type: string
+        key:
+          type: string
+          description: The label of the API key that made the change.
+        client_ip:
+          type: string
+      additionalProperties: true
     ApiError:
       type: object
       required: [error]
@@ -5287,7 +5432,7 @@ components:
           type: array
           items:
             type: string
-            enum: [manage:read, manage:write, mail:read, mail:write, send, scim, alias, ban, health, key, credentials, read, write]
+            enum: [manage:read, manage:write, mail:read, mail:write, send, scim, alias, ban, health, key, credentials, audit:read, read, write]
           description: The scopes of `api-key create`. `read` and `write` are still taken and open both the management and the mail scope of their kind (the mail one only for a key bound to an account).
         domains:
           type: array

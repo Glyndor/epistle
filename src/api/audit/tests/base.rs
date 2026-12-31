@@ -493,3 +493,27 @@ async fn audit_log_records_client_ip_when_connect_info_is_present() {
 		"bearer leaked through the audit channel: {blob}"
 	);
 }
+
+/// A removal is stored once, on the line with its counts, however it was
+/// asked for.
+#[test]
+fn a_removal_is_stored_as_one_line() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let _log = crate::storage::audit_log::scoped(Some(crate::storage::audit_log::AuditLog::new(
+		dir.path(),
+	)));
+	let removed = crate::api::audit::AuditEvent::AccountRemoved;
+	crate::api::audit::log_privilege_change_by_command(removed, "alice", None);
+	crate::api::audit::log_privilege_change(
+		crate::api::audit::AuditEvent::AccountRemoved,
+		"alice",
+		None,
+	);
+	crate::api::audit::log_account_removal("alice", None, &Default::default(), &[]);
+	let written: String = std::fs::read_dir(dir.path().join("audit"))
+		.expect("folder")
+		.map(|file| std::fs::read_to_string(file.expect("entry").path()).expect("read"))
+		.collect();
+	assert_eq!(written.lines().count(), 1, "{written}");
+	assert!(written.contains("mailbox_files"), "{written}");
+}

@@ -76,6 +76,7 @@ pub(crate) fn two_factor_disable_with(
 	if let Err(code) = confirm(&question) {
 		return code;
 	}
+	let id = store.account_id(name);
 	// Asked before the secret goes.
 	let records_stay = store.factor_secret_unreadable(name);
 	match store.set_totp_if(name, None, |current| holder.is(current)) {
@@ -83,6 +84,7 @@ pub(crate) fn two_factor_disable_with(
 			crate::api::audit::log_privilege_change_by_command(
 				crate::api::audit::AuditEvent::TotpDisabled,
 				name,
+				id,
 			);
 
 			let mut report = crate::cli::json_out::Report::new(out, json);

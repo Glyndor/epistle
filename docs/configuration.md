@@ -1768,6 +1768,32 @@ cooldown_secs = 900
 
 The counter names accepted by `metric` (the ones `Metrics::snapshot` exposes) are: `abuse_dropped`, `accepted`, `accept_failed`, `auth_hash_gate_rejected`, `auth_login_failed`, `auth_login_succeeded`, `bayes_learning_failed`, `bayes_learning_refused`, `bayes_learning_unreadable`, `bayes_training_dropped`, `bounced`, `clock_drift_exceeded`, `connections`, `database_unavailable`, `deferred`, `dmarc_report_rows_failing`, `dmarc_reports_ingested`, `fbl_complaints`, `forwarded`, `mta_sts_connections_dropped`, `outbound_policy_rejected`, `outbound_virus`, `own_ip_blocklisted`, `dnsbl_zone_paused`, `quarantined`, `rejected_dmarc`, `rejected_dnsbl`, `rejected_header_fields`, `rejected_loop`, `rejected_rate_limit`, `rejected_reputation`, `rejected_scanner`, `rejected_spf`, `relayed`, `reports_dropped`, `scanner_clamd_failed`, `scanner_clamd_skipped`, `send_limited_new_recipients`, `sieve_inspection_truncated`, `sieve_rejected`, `subjectpass_challenged`, `subjectpass_passed`, `tlsrpt_failed_sessions`, `tlsrpt_reports_ingested`, `vacation_sent`, `warmup_backoff`, `warmup_held`, `webhook_failed`, `webhook_sent`.
 
+### `[audit]`
+
+Keeping the audit events on disk. Server scope only.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `keep_days` | `0` | Days of events to keep under `<data_dir>/audit/`, up to 3650. `0` keeps nothing: the events are only log lines, and files left from an earlier setting are removed. |
+
+```toml
+[audit]
+keep_days = 365
+```
+
+Each event of the `epistle::api::audit` log target is one line of JSON in
+`<data_dir>/audit/<YYYY-MM-DD>.jsonl`, the UTC day. The folder is `0700` and
+each file `0600`; a line is appended in one write, synced, and is at most 4 KiB
+(a longer value is cut and ends in `[cut]`). A line that cannot be written is
+warned about at most once a minute and does not fail the change. The hourly
+sweep removes whole days past `keep_days`. A backup includes the folder, and
+removing an account leaves its events. The running server
+stores the changes made through the API, and an `epistle` command that changes
+an account or an app password writes its line to the same files. Read the log with
+[`GET /api/v1/audit`](api.md#audit-log) or `epistle audit list`. A change of
+`keep_days` takes effect at the next restart. Releases without this section
+refuse a configuration that has it, so remove it before going back to one.
+
 ### `[reports]`
 Spam complaints from the providers' feedback loops. Yahoo, Microsoft and
 Mail.ru send what their users mark as spam back to the sender as ARF reports

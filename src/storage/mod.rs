@@ -7,6 +7,7 @@
 //! default install must work with zero external services.
 
 pub(crate) mod access_list;
+pub(crate) mod audit_log;
 pub(crate) mod blob_backend;
 pub(crate) mod blob_usage;
 pub mod correspondents;

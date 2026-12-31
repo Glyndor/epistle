@@ -56,6 +56,9 @@ pub enum Scope {
 	/// password and turn off its second factor, and nothing else.
 	/// `manage:write` does these too.
 	Credentials,
+	/// Reading the audit log, `GET /api/v1/audit`. The log says who changed
+	/// what, so neither `read`, `manage:read` nor any other scope includes it.
+	AuditRead,
 }
 
 impl std::str::FromStr for Scope {
@@ -63,8 +66,8 @@ impl std::str::FromStr for Scope {
 
 	/// Parse the canonical form (`manage:read`, `manage:write`, `mail:read`,
 	/// `mail:write`, `send`, `scim`, `alias`, `ban`, `health`, `key`,
-	/// `credentials`). Unknown values are rejected, and so are the names
-	/// 0.14.0 used (`read`, `write`): those are expanded by
+	/// `credentials`, `audit:read`). Unknown values are rejected, and so are
+	/// the names 0.14.0 used (`read`, `write`): those are expanded by
 	/// `grants::expand_legacy` where a file or an option may still carry
 	/// them.
 	fn from_str(value: &str) -> Result<Self, Self::Err> {
@@ -80,6 +83,7 @@ impl std::str::FromStr for Scope {
 			"health" => Ok(Scope::Health),
 			"key" => Ok(Scope::Key),
 			"credentials" => Ok(Scope::Credentials),
+			"audit:read" => Ok(Scope::AuditRead),
 			_ => Err(UnknownScopeError(value.to_string())),
 		}
 	}
@@ -87,10 +91,11 @@ impl std::str::FromStr for Scope {
 
 impl Scope {
 	/// Whether a key that names no scopes holds this one. Changing an
-	/// account's credentials under a scope of its own came after those keys
-	/// were made, so an upgrade does not give it to any of them.
+	/// account's credentials under a scope of its own, and reading the audit
+	/// log, came after those keys were made, so an upgrade gives neither scope
+	/// to any of them.
 	pub const fn held_unnamed(self) -> bool {
-		!matches!(self, Scope::Credentials)
+		!matches!(self, Scope::Credentials | Scope::AuditRead)
 	}
 
 	/// Canonical serialised form, used in the `grants` of `api_keys.toml`.
@@ -107,6 +112,7 @@ impl Scope {
 			Scope::Health => "health",
 			Scope::Key => "key",
 			Scope::Credentials => "credentials",
+			Scope::AuditRead => "audit:read",
 		}
 	}
 }

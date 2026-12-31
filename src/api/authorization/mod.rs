@@ -119,6 +119,7 @@ impl Principal {
 		Scope::Health,
 		Scope::Key,
 		Scope::Credentials,
+		Scope::AuditRead,
 	];
 
 	/// An OAuth token always has explicit scopes and exactly one account.

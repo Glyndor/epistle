@@ -5,6 +5,7 @@ mod account_totp;
 mod accounts;
 mod aliases;
 mod archive;
+mod audit;
 mod auth;
 mod bans;
 mod deliveries;
@@ -45,6 +46,7 @@ pub fn router(max_message_size: usize) -> Router<ApiState> {
 	Router::new()
 		.route("/status", get(status::get))
 		.route("/openapi.json", get(crate::api::openapi::get))
+		.route("/audit", get(audit::list))
 		.route("/auth/verify", post(auth::verify))
 		.route(
 			"/keys",

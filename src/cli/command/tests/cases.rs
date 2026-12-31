@@ -143,6 +143,7 @@ pub(in crate::cli) const CASES: &[(&[&str], bool)] = &[
 	),
 	(&["learning", "status", "--json"], true),
 	(&["learning", "disable", "alice", "--dry-run"], true),
+	(&["audit", "list", "--json"], true),
 	(&["ban", "list", "--json"], true),
 	(&["ban", "add", "203.0.113.0/24", "--for", "24h"], true),
 	(&["ban", "remove", "203.0.113.9"], true),

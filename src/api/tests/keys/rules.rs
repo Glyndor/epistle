@@ -468,6 +468,12 @@ pub(super) const RULES: &[Rule] = &[
 		Domain::Credentials,
 		"pkce_authorize_rejects_bad_credentials",
 	),
+	rule(
+		"/api/v1/audit",
+		"audit:read",
+		Domain::Filtered,
+		"each_kind_of_key_sees_the_audit_events_it_reaches",
+	),
 ];
 
 pub(super) fn routes_in(source: &str, prefix: &str) -> BTreeSet<String> {

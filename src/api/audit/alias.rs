@@ -3,6 +3,10 @@
 
 use std::net::IpAddr;
 
+use serde_json::json;
+
+use crate::storage::audit_log::keep;
+
 /// Stable event identifiers on the API audit target.
 #[derive(Debug, Clone, Copy)]
 pub enum AliasEvent {
@@ -33,7 +37,18 @@ pub fn log_alias_change(
 ) {
 	let ip = client_ip.map_or_else(|| "unknown".to_string(), |ip| ip.to_string());
 	let domain = alias.rsplit_once('@').map_or("", |(_, domain)| domain);
+	let alias = crate::log_id::account(alias);
+	let key = key.unwrap_or("configured-token");
 	tracing::info!(target: "epistle::api::audit", event = event.as_str(),
-		alias = %crate::log_id::account(alias), domain = %domain,
-		key = key.unwrap_or("configured-token"), client_ip = %ip, "alias change");
+		alias = %alias, domain = %domain,
+		key = key, client_ip = %ip, "alias change");
+	keep(
+		event.as_str(),
+		&[
+			("alias", json!(alias)),
+			("domain", json!(domain)),
+			("key", json!(key)),
+			("client_ip", json!(ip)),
+		],
+	);
 }

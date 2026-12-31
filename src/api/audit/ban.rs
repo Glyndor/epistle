@@ -3,6 +3,10 @@
 
 use std::net::IpAddr;
 
+use serde_json::json;
+
+use crate::storage::audit_log::keep;
+
 /// Stable event identifiers on the API audit target.
 #[derive(Debug, Clone, Copy)]
 pub enum BanEvent {
@@ -52,7 +56,17 @@ pub fn log_ban_change(
 	client_ip: Option<IpAddr>,
 ) {
 	let ip = client_ip.map_or_else(|| "unknown".to_string(), |ip| ip.to_string());
+	let subject = shown(subject);
+	let key = key.unwrap_or("configured-token");
 	tracing::info!(target: "epistle::api::audit", event = event.as_str(),
-		subject = %shown(subject), key = key.unwrap_or("configured-token"),
+		subject = %subject, key = key,
 		client_ip = %ip, "ban change");
+	keep(
+		event.as_str(),
+		&[
+			("subject", json!(subject)),
+			("key", json!(key)),
+			("client_ip", json!(ip)),
+		],
+	);
 }

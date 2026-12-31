@@ -79,7 +79,15 @@ fn what_is_refused_to_everyone() {
 
 #[test]
 fn administrative_scopes_are_not_for_an_account_or_for_a_domain() {
-	for scope in ["scim", "alias", "ban", "health", "key", "credentials"] {
+	for scope in [
+		"scim",
+		"alias",
+		"ban",
+		"health",
+		"key",
+		"credentials",
+		"audit:read",
+	] {
 		let mut bound = request(&["read", scope]);
 		bound.account = Some("ann".to_string());
 		assert!(

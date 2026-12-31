@@ -173,8 +173,9 @@ pub(super) fn run(
 	}
 }
 
-/// The first address of `account`, or `None` when no such account exists.
-fn first_address(store: &AccountStore, account: &str) -> Option<String> {
+/// The first address of `account`, static or dynamic, or `None` when no such
+/// account exists.
+pub(in crate::cli) fn first_address(store: &AccountStore, account: &str) -> Option<String> {
 	store
 		.account_views()
 		.into_iter()

@@ -3,6 +3,13 @@
 use crate::config::Config;
 use std::sync::Arc;
 
+/// Open the logs of the data directory: the log identifiers and the audit log.
+pub(super) fn open_logs(config: &Config) -> std::io::Result<()> {
+	crate::log_id::init(&config.data_dir)?;
+	crate::storage::audit_log::install(&config.data_dir, config.audit.keep_days);
+	Ok(())
+}
+
 /// What the data directory needs before anything reads it: the key the decoy
 /// salts come from, and the removal of the staging files a crash left. The
 /// returned thread removes the other temporary files; the start does not wait

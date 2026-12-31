@@ -156,7 +156,7 @@ pub enum Legacy {
 		ip_cidr: Option<String>,
 		/// Permissions granted to this key (repeat to grant more than one:
 		/// `manage:read`, `manage:write`, `mail:read`, `mail:write`, `send`,
-		/// `scim`, `alias`, `ban`, `health`, `key`, `credentials`; `read` and
+		/// `scim`, `alias`, `ban`, `health`, `key`, `credentials`, `audit:read`; `read` and
 		/// `write` are still taken, with a warning). Required at least once: an unscoped key is
 		/// admin-equivalent, which is exactly what the scopes field exists to
 		/// prevent.

@@ -56,7 +56,7 @@ fn a_static_account_is_refused_by_policy() {
 fn rules_the_server_enforces_are_refused_by_policy() {
 	let env = env("masked_addresses_max = 1\n");
 	add_account(&env, "bob");
-	let cases: [(Vec<&str>, &str); 3] = [
+	let cases: [(Vec<&str>, &str); 4] = [
 		(
 			vec![
 				"account",
@@ -81,7 +81,21 @@ fn rules_the_server_enforces_are_refused_by_policy() {
 				"--account",
 				"bob",
 			],
-			"error: account-bound API keys cannot hold the scim, alias, ban, health, key or credentials scope (all are administrative)\n",
+			"error: account-bound API keys cannot hold the scim, alias, ban, health, key, credentials or audit:read scope (all are administrative)\n",
+		),
+		(
+			vec![
+				"api-key",
+				"--config",
+				&env.config,
+				"create",
+				"k",
+				"--scope",
+				"audit:read",
+				"--account",
+				"bob",
+			],
+			"error: account-bound API keys cannot hold the scim, alias, ban, health, key, credentials or audit:read scope (all are administrative)\n",
 		),
 		(
 			vec![

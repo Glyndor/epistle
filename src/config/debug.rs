@@ -170,6 +170,7 @@ impl std::fmt::Debug for Config {
 			.field("privileges", &self.privileges)
 			.field("storage", &self.storage)
 			.field("queue", &self.queue)
+			.field("audit", &self.audit)
 			.field("auth", &self.auth)
 			.field("alerts", &self.alerts)
 			.field("updates", &self.updates)

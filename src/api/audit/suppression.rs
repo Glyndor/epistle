@@ -3,6 +3,10 @@
 
 use std::net::IpAddr;
 
+use serde_json::json;
+
+use crate::storage::audit_log::keep;
+
 /// Stable event identifiers on the API audit target.
 #[derive(Debug, Clone, Copy)]
 pub enum SuppressionEvent {
@@ -32,7 +36,18 @@ pub fn log_suppression_change(
 	client_ip: Option<IpAddr>,
 ) {
 	let ip = client_ip.map_or_else(|| "unknown".to_string(), |ip| ip.to_string());
+	let address = crate::log_id::account(address);
+	let key = key.unwrap_or("configured-token");
 	tracing::info!(target: "epistle::api::audit", event = event.as_str(),
-		address = %crate::log_id::account(address), list = list,
-		key = key.unwrap_or("configured-token"), client_ip = %ip, "suppression change");
+		address = %address, list = list,
+		key = key, client_ip = %ip, "suppression change");
+	keep(
+		event.as_str(),
+		&[
+			("address", json!(address)),
+			("list", json!(list)),
+			("key", json!(key)),
+			("client_ip", json!(ip)),
+		],
+	);
 }

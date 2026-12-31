@@ -464,6 +464,10 @@ pub struct Config {
 	/// which senders are believed. Absent leaves the receiver off.
 	#[serde(default)]
 	pub reports: super::Reports,
+	/// Whether the audit events are kept on disk, and for how many days.
+	/// Absent keeps nothing.
+	#[serde(default)]
+	pub audit: super::Audit,
 	/// Authentication toggles. Absent keeps the historical default of
 	/// `scram = true`. Present with `scram = false` hides the mechanism on
 	/// the wire, refuses an explicit `AUTHENTICATE`/`AUTH` against it,

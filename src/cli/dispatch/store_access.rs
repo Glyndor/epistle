@@ -19,6 +19,7 @@ pub(super) fn guard(command: &Command) -> Result<Option<FileLock>, String> {
 		| Command::Alias { config, .. }
 		| Command::Suppression { config, .. }
 		| Command::Masked { config, .. }
+		| Command::Audit { config, .. }
 		| Command::Queue { config, .. }
 		| Command::Warmup { config, .. }
 		| Command::Deliverability { config, .. }

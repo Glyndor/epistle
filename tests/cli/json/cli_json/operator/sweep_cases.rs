@@ -144,6 +144,7 @@ pub(crate) const CASES: &[(&str, &[&str], Expect)] = &[
 	("storage tenant-keys migrate", &["--dry-run"], Refused(1)),
 	("webhook show", &[], Done),
 	("webhook set", &["https://hooks.example.net/in"], Done),
+	("audit list", &[], Done),
 	("alert list", &[], Done),
 	("alert add", &["spool", "--metric", "accepted", "--op", ">", "--threshold", "100", "--window", "5m", "--webhook"], Done),
 	("webhook disable", &["--yes"], Done),

@@ -49,6 +49,7 @@ fn config_path(command: &Command) -> Option<&Path> {
 		| Command::Limits { config, .. }
 		| Command::Status { config, .. }
 		| Command::Check { config, .. }
+		| Command::Audit { config, .. }
 		| Command::Relay { config, .. }
 		| Command::Secret { config, .. }
 		| Command::Dns { config, .. }

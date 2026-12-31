@@ -121,13 +121,22 @@ const SERVER_SCOPES: [&str; 2] = ["ban", "health"];
 /// server or accounts from outside, and the management scopes open routes that
 /// have no "own account". `credentials` changes the sign-in credentials of
 /// accounts from outside, so a key bound to an account never holds it.
+/// `audit:read` reads the audit log of the server, so it is refused too.
 /// `api-key create`, `api-key set` and `POST /api/v1/keys` ask this one
 /// question.
 pub fn bound_refusal(scopes: &[String]) -> Option<&'static str> {
 	let names = |wanted: &[&str]| scopes.iter().any(|name| wanted.contains(&name.as_str()));
-	if names(&["scim", "alias", "ban", "health", "key", "credentials"]) {
+	if names(&[
+		"scim",
+		"alias",
+		"ban",
+		"health",
+		"key",
+		"credentials",
+		"audit:read",
+	]) {
 		Some(
-			"account-bound API keys cannot hold the scim, alias, ban, health, key or credentials scope (all are administrative)",
+			"account-bound API keys cannot hold the scim, alias, ban, health, key, credentials or audit:read scope (all are administrative)",
 		)
 	} else if names(&["manage:read", "manage:write"]) {
 		Some(
@@ -152,7 +161,7 @@ pub fn check(
 	}
 	if request.scopes.is_empty() {
 		return Err(Refusal::Invalid(
-			"--scope is required (repeat to grant more than one: manage:read, manage:write, mail:read, mail:write, send, scim, alias, ban, health, key, credentials)"
+			"--scope is required (repeat to grant more than one: manage:read, manage:write, mail:read, mail:write, send, scim, alias, ban, health, key, credentials, audit:read)"
 				.to_string(),
 		));
 	}

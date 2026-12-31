@@ -63,6 +63,10 @@ pub(in crate::api) fn acceptable_scopes_for(method: &axum::http::Method, path: &
 	if is_credential_change(method, path) {
 		return vec![Scope::ManageWrite, Scope::Credentials];
 	}
+	// The audit log says who changed what: only `audit:read` opens it.
+	if path == "/api/v1/audit" {
+		return vec![Scope::AuditRead];
+	}
 	if path.starts_with("/api/v1/") && super::super::account_bound::path_is_account_scoped(path) {
 		return if reading {
 			vec![Scope::MailRead, Scope::ManageRead]

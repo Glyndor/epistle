@@ -377,4 +377,18 @@ impl ApiState {
 		}
 		self
 	}
+
+	/// `[audit] keep_days`, `0` when no audit log is kept.
+	pub fn audit_keep_days(&self) -> u32 {
+		self.inner.audit_keep_days
+	}
+
+	/// Set the days of audit log the server keeps. Must be set before the
+	/// state is shared.
+	pub fn with_audit_keep_days(mut self, days: u32) -> Self {
+		if let Some(inner) = std::sync::Arc::get_mut(&mut self.inner) {
+			inner.audit_keep_days = days;
+		}
+		self
+	}
 }

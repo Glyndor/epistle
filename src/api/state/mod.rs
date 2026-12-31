@@ -189,6 +189,9 @@ struct Inner {
 	reputation: Option<(sqlx::PgPool, u32)>,
 	/// What the health routes run and how many runs may overlap.
 	health: health::HealthRuns,
+	/// `[audit] keep_days`: `0` (the default) keeps no audit log, and the
+	/// audit route answers that none is kept.
+	audit_keep_days: u32,
 }
 
 mod limiter;

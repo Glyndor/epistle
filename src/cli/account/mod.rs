@@ -158,6 +158,9 @@ pub(super) fn run(
 				Ok(store) => store,
 				Err(code) => return code,
 			};
+			if let Err(code) = crate::cli::trail::install_from(config_path) {
+				return code;
+			}
 			password_with_store(&store, &name, super::prompt::stdin(), out, json)
 		}
 		Subcommand::SetName { name, display_name } => match prepare(config_path, &name) {

@@ -15,8 +15,8 @@ mod store;
 mod tests;
 
 pub(crate) use ledger::Undo;
-pub(crate) use ledger::lock_bounded;
 pub use ledger::{FILE_NAME, FactorLedger};
+pub(crate) use ledger::{LOCK_WAIT, lock_bounded};
 pub(super) use pending::Dropped;
 pub(crate) use recovery::{LOW_RECOVERY_CODES, WRITTEN, issue, split_recovery_code};
 pub(crate) use store::NewCodes;

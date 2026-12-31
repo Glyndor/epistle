@@ -108,8 +108,18 @@ pub(crate) fn set_name_with_store(
 	json: bool,
 ) -> ExitCode {
 	let mut report = Report::new(out, json);
-	match store.set_display_name(name, raw) {
+	// The identifier the write finds under its lock is the one the line names.
+	let mut id = None;
+	match store.set_display_name_if(name, raw, |account| {
+		id = account.id;
+		true
+	}) {
 		Ok(stored) => {
+			crate::api::audit::log_privilege_change_by_command(
+				crate::api::audit::AuditEvent::DisplayNameChanged,
+				name,
+				id,
+			);
 			match &stored {
 				Some(stored) => {
 					report.line(format_args!("display name of {name} set to \"{stored}\""))
@@ -207,8 +217,17 @@ pub(crate) fn password_with_store(
 	} else {
 		None
 	};
-	match store.set_password_hash(name, hash, scram) {
+	let mut id = None;
+	match store.set_password_hash_if(name, hash, scram, |account| {
+		id = account.id;
+		true
+	}) {
 		Ok(()) => {
+			crate::api::audit::log_privilege_change_by_command(
+				crate::api::audit::AuditEvent::PasswordReset,
+				name,
+				id,
+			);
 			let mut report = Report::new(out, json);
 			report.line("password updated");
 			let reload = wait_after_write(store);
@@ -336,8 +355,17 @@ pub(crate) fn protocols_with_store(
 	out: &mut dyn Write,
 	json: bool,
 ) -> ExitCode {
-	match store.set_allowed_protocols(name, allowed.clone()) {
+	let mut id = None;
+	match store.set_allowed_protocols_if(name, allowed.clone(), |account| {
+		id = account.id;
+		true
+	}) {
 		Ok(_) => {
+			crate::api::audit::log_privilege_change_by_command(
+				crate::api::audit::AuditEvent::ServicesChanged,
+				name,
+				id,
+			);
 			let mut report = Report::new(out, json);
 			report.line(protocols_changed(allowed.as_ref()));
 			let names = crate::cli::account::json::protocols(allowed.as_ref());

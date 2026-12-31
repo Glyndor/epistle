@@ -387,6 +387,10 @@ name = "cli_addresses"
 path = "tests/cli/cli_addresses.rs"
 
 [[test]]
+name = "cli_audit"
+path = "tests/cli/cli_audit.rs"
+
+[[test]]
 name = "cli_display_name"
 path = "tests/cli/cli_display_name.rs"
 

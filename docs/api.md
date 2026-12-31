@@ -198,12 +198,12 @@ without a restart.
 
 | Flag | Effect |
 |---|---|
-| `--scope manage:read\|manage:write\|mail:read\|mail:write\|send\|scim\|alias\|ban\|health\|key\|credentials` | Required, repeatable. Scopes are independent: `manage:write` does not include `manage:read`, and a management scope never opens JMAP or the other way round. `read` and `write`, the names before 0.15.0, are still taken and open both the management and the mail scope of their kind, with a warning |
+| `--scope manage:read\|manage:write\|mail:read\|mail:write\|send\|scim\|alias\|ban\|health\|key\|credentials\|audit:read` | Required, repeatable. Scopes are independent: `manage:write` does not include `manage:read`, and a management scope never opens JMAP or the other way round. `read` and `write`, the names before 0.15.0, are still taken and open both the management and the mail scope of their kind, with a warning |
 | `--expires-at WHEN` | Unix seconds, a date (`2027-01-31`, midnight UTC), an RFC 3339 instant (`2027-01-31T12:00:00+02:00`) or a duration from now (`90d`). A date or instant already in the past is refused, and a bare number is read as an epoch only between 2001-09-09 and 9999-12-31, so `2027`, `20270131` and a count of milliseconds are refused. After the expiry the key is refused with `401`, like an unknown one |
 | `--expires-in DURATION` | A number and a unit from now: `s`, `m`, `h`, `d` or `w`, for example `90d`. `m` is minutes, not months: count months in days. Not combined with `--expires-at` |
 | `--ip-cidr CIDR` | One network the client must come from. A request from elsewhere is `401` |
 | `--domain NAME` | Confine the key to a domain (repeat for more). Without it the key reaches every domain |
-| `--account NAME` | Bind the key to one account. It then reaches only JMAP, `POST /api/v1/send`, `GET /api/v1/deliveries` and that account's suppression list, acting as that account, and cannot hold `manage:read`, `manage:write`, `scim`, `alias`, `ban`, `health`, `key`, `credentials` or `--domain` (`read` and `write` mean `mail:read` and `mail:write` for it) |
+| `--account NAME` | Bind the key to one account. It then reaches only JMAP, `POST /api/v1/send`, `GET /api/v1/deliveries` and that account's suppression list, acting as that account, and cannot hold `manage:read`, `manage:write`, `scim`, `alias`, `ban`, `health`, `key`, `credentials`, `audit:read` or `--domain` (`read` and `write` mean `mail:read` and `mail:write` for it) |
 | `--class CLASS` | The mail class `POST /api/v1/send` gives mail sent with the key when the request names none (see [Class and evidence](#class-and-evidence)) |
 | `--auto-submitted` | Add `Auto-Submitted: auto-generated` to mail sent with this key through `POST /api/v1/send` when the request omits the header. Off by default. A value in the request always wins. Other send paths and server-generated mail, including bounces, are not changed |
 
@@ -277,7 +277,7 @@ each key that
 
 - has no expiry,
 - expires within 14 days, or has already expired,
-- holds every scope (a legacy key made before scopes existed),
+- holds every scope but `credentials` and `audit:read` (a legacy key made before scopes existed),
 - holds `read` or `write`, which open both management and mail (it is told to
   split the key, and the release from which `stack update` refuses a stack that
   still has one),
@@ -301,16 +301,17 @@ What each scope reaches:
 | `mail:write` | `/jmap/upload`, the JMAP methods that change data (`Mailbox/set`, `Email/set`, `Email/copy`, `PushSubscription/set`, `VacationResponse/set`, `SieveScript/set`), and, for a key bound to one account, its own suppression list; every other key changes the suppression lists with `manage:write` |
 | `send` | `POST /api/v1/send` and JMAP `EmailSubmission/set` |
 | `scim` | Everything under `/scim/v2` |
-| `alias` | Everything under `/api/v1/aliases`, reads included. `manage:read`, `manage:write` and the old `read` and `write` do not open it, and the key made before scopes existed (it holds every scope) does |
+| `alias` | Everything under `/api/v1/aliases`, reads included. `manage:read`, `manage:write` and the old `read` and `write` do not open it, and the key made before scopes existed (it holds every scope but `credentials` and `audit:read`) does |
 | `health` | `GET /api/v1/health` and `/api/v1/health/{area}`. No management or mail scope opens them. See [Health](#health) |
 | `ban` | Everything under `/api/v1/bans`, reads included. No management or mail scope opens it. See [Bans](#bans) |
 | `key` | Everything under `/api/v1/keys`, reads included. No management or mail scope opens it, and a key bound to an account never holds it. See [API keys](#api-keys) |
 | `credentials` | `PUT /api/v1/accounts/{name}/password` and `DELETE /api/v1/accounts/{name}/totp`, and nothing else; never for an account named in `[api] admins`. `manage:write` reaches both too. A key bound to an account never holds it |
+| `audit:read` | `GET /api/v1/audit`, and nothing else. No other scope includes it, neither does the key made before scopes existed, and a key bound to an account never holds it. A release without the scope refuses the whole key store while any key holds it, so revoke such a key before going back to one. See [Audit log](#audit-log) |
 
 A key made before 0.15.0 keeps what it reached: `read` holds `manage:read` and
 `mail:read`, `write` holds `manage:write` and `mail:write`, and a key with no
-scopes holds every scope except `credentials`, which only a key that names it
-holds; such a key changes credentials through `manage:write`, so it loses no
+scopes holds every scope except `credentials` and `audit:read`, which only a
+key that names them holds; such a key changes credentials through `manage:write`, so it loses no
 route, but it cannot make a `credentials` key. A release that does not know
 `credentials` refuses to load an `api_keys.toml` that names it: revoke such keys
 before going back to it. OAuth access tokens keep asking for and carrying
@@ -940,6 +941,7 @@ curl -s -X DELETE -H "Authorization: Bearer $KEY" "$API/api/v1/accounts/ana?queu
 
 | Route | What it does |
 |---|---|
+| `GET /api/v1/audit` | The audit log, newest first, filtered and paged with a cursor; scope `audit:read`. See [Audit log](#audit-log) |
 | `GET /api/v1/status` | `version`, `domains`, `accounts` and `queue_size` (left out for a confined key) |
 | `GET /api/v1/dns/records` | The records the hosted domains need, as `epistle dns-records --json` prints them; `read`. See [DNS](#dns) |
 | `GET /api/v1/dns/verify` | A check of the live DNS against them, as `epistle verify-dns --json` prints it; `read`. See [DNS](#dns) |
@@ -1457,6 +1459,62 @@ parts.
 one of `bodyStructure`, `bodyValues`, `textBody`, `htmlBody`, `attachments`,
 `hasAttachment` or `preview`. A request that names none of them gets the email
 without those properties, and the message is not split for it.
+
+### Audit log
+
+The audit events are log lines with the target `epistle::api::audit`. With
+[`[audit] keep_days`](configuration.md#audit) above `0` each is also stored, and
+`GET /api/v1/audit` (scope `audit:read`) and
+[`epistle audit list`](cli.md#audit-log-epistle-audit) read them, newest first.
+A change made with an `epistle` command to an account or an app password is
+stored too; authentication attempts are not:
+
+```bash
+curl -s -H "Authorization: Bearer $KEY" "$API/api/v1/audit?event=key.created&from=2026-03-01"
+```
+
+```json
+{"events": [{"time": 1772323200, "event": "key.created", "subject": "ci", "scopes": "manage:read", "key": "configured-token", "client_ip": "192.0.2.10"}], "skipped": 0, "kept": true}
+```
+
+- Filters: `event` and `key` (the label of the API key that made the change,
+  or `configured-token`) match exactly; `account` takes a name or the `acct-`
+  pseudonym the log writes; `domain` ignores case; `from` and `to` are UTC days
+  as `YYYY-MM-DD`, both inclusive, `to` being today by default. A period that
+  runs backwards, is longer than 3650 days or names a day that does not exist
+  is `400`.
+- `limit` is 50 by default and 500 at most. One answer reads at most 8 MiB of
+  the log; when it stops before the end it carries `next_cursor`, also when
+  nothing matched yet. Pass it as `cursor` with the same filters. Events that
+  arrive meanwhile do not move the walk.
+- `skipped` counts the lines read that are not a JSON object. `kept` is `false`,
+  with an empty list, when the server keeps no log.
+- A key confined to some domains sees the events whose account or domain it
+  reaches. For an account that exists, only the reach over the account counts.
+  An event with neither (keys, bans, limits, queue purges, suppression changes)
+  is for a key that is not confined, and so are the earlier events of an account
+  that no longer exists, those that carry a `domain` too. The line of its removal
+  carries in `domain` the domains of the addresses the account had (a list when
+  there are several), and a confined key sees it when it reaches all of them.
+  A configured account with no identifier is not listed to a confined key.
+  Accounts that exist only in SQL or LDAP have no identifier in
+  `accounts.toml`, so their lines are not listed to a confined key either.
+- A stored event takes at most 4 KiB. A longer value is cut and ends in
+  `[cut]`; a list of domains that does not fit keeps those that do, then
+  `[cut]`, and a confined key does not see that line.
+- The name of an account that is gone no longer leads to its identifier:
+  `account=<name>` then finds only the lines written under the pseudonym of the
+  name, such as the one of its removal through the API, and `account=acct-...`
+  those under the pseudonym given.
+- An `accounts.toml` that cannot be parsed is `500`; the reason is in the server
+  log and not in the answer.
+- A key bound to an account sees nothing of the audit log: the route answers
+  `403`.
+- An event holds what its log line holds: an account is its pseudonym, and no
+  event carries a secret or the content of mail. Not every event names the key
+  that made it (account creation and password, domain changes), so the `key`
+  filter does not find those. Authentication attempts are not stored, nor is
+  `auth.busy`.
 
 ## Webhooks
 

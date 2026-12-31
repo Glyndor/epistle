@@ -45,8 +45,15 @@ pub(in crate::cli) fn revoke(
 		Ok(entry) => entry,
 		Err(code) => return code,
 	};
+	let _ = crate::cli::trail::open(config);
+	let id = crate::cli::trail::identifier(config, account);
 	match store.remove_read(account, &seen) {
 		Ok(()) => {
+			crate::api::audit::log_privilege_change_by_command(
+				crate::api::audit::AuditEvent::AppPasswordRevoked,
+				account,
+				id,
+			);
 			let mut report = crate::cli::json_out::Report::new(out, json);
 			report.line(format_args!(
 				"revoked app password \"{label}\" for {account}"

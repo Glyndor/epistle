@@ -118,6 +118,8 @@ pub(super) fn apply(config: &Config, intent: &Intent) -> Result<(), String> {
 		crate::cli::generate_secret().ok_or("the system gave no random bytes for a secret")?;
 	let placeholder = crate::smtp::auth::hash_password(&secret)
 		.map_err(|error| format!("cannot hash the placeholder: {error}"))?;
+	crate::cli::trail::open(config)
+		.map_err(|error| format!("cannot open the log pseudonym key: {error}"))?;
 	open(config)?
 		.reset_credentials(targets, &placeholder)
 		.map(drop)
