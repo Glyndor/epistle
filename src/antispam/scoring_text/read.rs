@@ -161,7 +161,7 @@ impl Reading for Current {
 				if !skipping && run.len() + c.len_utf8() > MAX_RUN {
 					skipping = !make_room(window, &mut run, accented || !accented_only);
 				}
-				skipping &= !is_unspaced(c) || is_mark(c);
+				skipping = skipping && (!is_unspaced(c) || is_mark(c));
 				if !skipping {
 					run.push(c);
 				}

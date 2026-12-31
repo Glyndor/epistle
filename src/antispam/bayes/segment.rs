@@ -25,86 +25,76 @@ pub(crate) const MIN_TOKEN_LEN: usize = 2;
 /// Longest token, in bytes.
 pub(crate) const MAX_TOKEN_LEN: usize = 30;
 
-/// Han ideographs, radicals and the iteration marks of the CJK blocks.
-const HAN: &[(u32, u32)] = &[
-	(0x2E80, 0x2FDF),
-	(0x3005, 0x3005),
-	(0x3007, 0x3007),
-	(0x3021, 0x3029),
-	(0x3038, 0x303B),
-	(0x3400, 0x4DBF),
-	(0x4E00, 0x9FFF),
-	(0xF900, 0xFAFF),
-	(0x20000, 0x3134F),
-];
-
-/// Hiragana, Katakana and the halfwidth Katakana.
-const KANA: &[(u32, u32)] = &[
-	(0x3041, 0x309F),
-	(0x30A0, 0x30FF),
-	(0x31F0, 0x31FF),
-	(0xFF66, 0xFF9D),
-];
-
-/// Thai, Lao, Khmer and Myanmar.
-const SOUTH_EAST_ASIAN: &[(u32, u32)] = &[
-	(0x0E01, 0x0E5B),
-	(0x0E81, 0x0EDF),
-	(0x1780, 0x17FF),
-	(0x1000, 0x109F),
-];
-
-/// Combining marks: the general blocks, and the marks of the scripts above.
-const MARKS: &[(u32, u32)] = &[
-	(0x0300, 0x036F),
-	(0x1AB0, 0x1AFF),
-	(0x1DC0, 0x1DFF),
-	(0x20D0, 0x20FF),
-	(0xFE20, 0xFE2F),
-	(0x0E31, 0x0E31),
-	(0x0E34, 0x0E3A),
-	(0x0E47, 0x0E4E),
-	(0x0EB1, 0x0EB1),
-	(0x0EB4, 0x0EBC),
-	(0x0EC8, 0x0ECD),
-	(0x17B4, 0x17D3),
-	(0x17DD, 0x17DD),
-	(0x102B, 0x103E),
-	(0x1056, 0x1059),
-	(0x105E, 0x1060),
-	(0x1062, 0x1064),
-	(0x1067, 0x106D),
-	(0x1071, 0x1074),
-	(0x1082, 0x108D),
-	(0x108F, 0x108F),
-	(0x109A, 0x109D),
-	(0x3099, 0x309A),
-];
-
-fn in_ranges(c: char, ranges: &[(u32, u32)]) -> bool {
-	let code = u32::from(c);
-	ranges
-		.iter()
-		.any(|&(low, high)| (low..=high).contains(&code))
-}
-
 /// Whether `c` belongs inside a word: a letter, a digit or a combining mark.
 pub(crate) fn is_word(c: char) -> bool {
 	c.is_alphanumeric() || is_mark(c)
 }
 
-/// Whether `c` is a combining mark, which stays with the character before it.
+/// Whether `c` is a combining mark, which stays with the character before it:
+/// one of the general blocks, or a mark of the scripts without spaces.
+///
+/// This and the two tests below run for every character of a message, so each
+/// is a `match`, which costs a few comparisons even in an unoptimised build.
 pub(crate) fn is_mark(c: char) -> bool {
-	in_ranges(c, MARKS)
+	matches!(
+		c,
+		'\u{0300}'..='\u{036f}'
+			| '\u{1ab0}'..='\u{1aff}'
+			| '\u{1dc0}'..='\u{1dff}'
+			| '\u{20d0}'..='\u{20ff}'
+			| '\u{fe20}'..='\u{fe2f}'
+			| '\u{0e31}'
+			| '\u{0e34}'..='\u{0e3a}'
+			| '\u{0e47}'..='\u{0e4e}'
+			| '\u{0eb1}'
+			| '\u{0eb4}'..='\u{0ebc}'
+			| '\u{0ec8}'..='\u{0ecd}'
+			| '\u{17b4}'..='\u{17d3}'
+			| '\u{17dd}'
+			| '\u{102b}'..='\u{103e}'
+			| '\u{1056}'..='\u{1059}'
+			| '\u{105e}'..='\u{1060}'
+			| '\u{1062}'..='\u{1064}'
+			| '\u{1067}'..='\u{106d}'
+			| '\u{1071}'..='\u{1074}'
+			| '\u{1082}'..='\u{108d}'
+			| '\u{108f}'
+			| '\u{109a}'..='\u{109d}'
+			| '\u{3099}'..='\u{309a}'
+	)
 }
 
+/// Han ideographs, radicals and the iteration marks of the CJK blocks.
 fn is_han(c: char) -> bool {
-	in_ranges(c, HAN)
+	matches!(
+		c,
+		'\u{2e80}'..='\u{2fdf}'
+			| '\u{3005}'
+			| '\u{3007}'
+			| '\u{3021}'..='\u{3029}'
+			| '\u{3038}'..='\u{303b}'
+			| '\u{3400}'..='\u{4dbf}'
+			| '\u{4e00}'..='\u{9fff}'
+			| '\u{f900}'..='\u{faff}'
+			| '\u{20000}'..='\u{3134f}'
+	)
 }
 
-/// Whether `c` belongs to a script that puts no spaces between words.
+/// Whether `c` belongs to a script that puts no spaces between words: Han,
+/// Hiragana, Katakana and the halfwidth Katakana, Thai, Lao, Khmer, Myanmar.
 pub(crate) fn is_unspaced(c: char) -> bool {
-	is_han(c) || in_ranges(c, KANA) || in_ranges(c, SOUTH_EAST_ASIAN)
+	is_han(c)
+		|| matches!(
+			c,
+			'\u{3041}'..='\u{309f}'
+				| '\u{30a0}'..='\u{30ff}'
+				| '\u{31f0}'..='\u{31ff}'
+				| '\u{ff66}'..='\u{ff9d}'
+				| '\u{0e01}'..='\u{0e5b}'
+				| '\u{0e81}'..='\u{0edf}'
+				| '\u{1780}'..='\u{17ff}'
+				| '\u{1000}'..='\u{109f}'
+		)
 }
 
 /// How a run of word characters is cut into tokens.
