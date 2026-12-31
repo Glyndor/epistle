@@ -108,6 +108,11 @@ impl Config {
 				.then(|| self.tenant_caps_of(name))
 				.flatten();
 			self.check_caps(&label, &scope.caps, wider)?;
+			// An account's tenant is not known at load (the directory holds the
+			// account's domains), so an account is checked against the server only.
+			// The runtime holds the strictest value of every scope in reach.
+			let above: Vec<&Caps> = wider.into_iter().chain([&self.limits]).collect();
+			crate::webdav::alarms::check_email_alarms(&label, &scope.caps, &above)?;
 		}
 		Ok(())
 	}

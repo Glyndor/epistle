@@ -15,6 +15,7 @@
 
 use std::collections::HashMap;
 
+mod calendar_settings;
 mod error;
 mod gate;
 mod reach;

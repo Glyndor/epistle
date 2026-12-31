@@ -10,6 +10,33 @@ use crate::shutdown::Drain;
 use crate::storage::MessageCrypto;
 use crate::storage::undo::Releaser;
 
+/// Start the alarm emails, once the privileges are dropped. Nothing starts
+/// unless some scope turns `calendar_email_alarms` on.
+pub(super) fn start_alarms(
+	config: &Config,
+	account_store: &Arc<crate::directory_store::AccountStore>,
+	sink: &Arc<dyn crate::smtp::sink::MessageSink>,
+	drain: &Arc<crate::shutdown::Drain>,
+) {
+	if !crate::webdav::alarms::any_enabled(config) {
+		return;
+	}
+	let (on, owner) = (account_store.handle(), Arc::clone(account_store));
+	let ids = Arc::clone(account_store);
+	let sink = Arc::clone(sink);
+	drop(crate::webdav::alarms::scheduler::spawn(
+		config.data_dir.clone(),
+		Arc::clone(drain),
+		Arc::new(move |account: &str| crate::webdav::alarms::enabled_for(&on.current(), account)),
+		Arc::new(move |account: &str| ids.account_id(account)),
+		Arc::new(move |account: &str| crate::webdav::alarms::owner_of(&owner, account)),
+		Arc::new(move |message| {
+			crate::util::blocking::may_block(|| sink.deliver(message))
+				.map_err(|error| format!("{error:?}"))
+		}),
+	));
+}
+
 pub(super) struct Inputs<'a> {
 	pub config: &'a Config,
 	pub role: ServeRole,

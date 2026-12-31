@@ -493,8 +493,8 @@ async fn serve(
 		Arc::clone(&evidence.service),
 		&tenant_ids,
 	)?;
-	let handles: Vec<tokio::task::JoinHandle<std::io::Result<()>>> =
-		tasks.into_iter().map(tokio::spawn).collect();
+	background::start_alarms(&config, &account_store, &sink, &drain);
+	let handles: Vec<_> = tasks.into_iter().map(tokio::spawn).collect();
 	let stopped = wait::until_stopped(handles, &drain, acme_renewal, dnsbl).await;
 	if stopped.is_ok() {
 		evidence::record_stop(&evidence);
