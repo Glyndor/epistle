@@ -57,7 +57,9 @@ pub(super) fn spawn_queue_worker(
 	evidence: Arc<crate::evidence::service::EvidenceService>,
 	tenant_ids: &crate::tenant_ids::TenantIds,
 ) -> std::io::Result<()> {
-	let connector = Arc::new(crate::queue::MxConnector::from_system()?);
+	let connector =
+		crate::queue::MxConnector::from_system()?.with_address_family(config.queue.address_family);
+	let connector = Arc::new(connector);
 	let mta_sts = Arc::new(crate::mtasts::PolicyStore::new(Box::new(
 		crate::mtasts::SystemFetcher::new().map_err(|error| {
 			std::io::Error::other(format!("cannot build MTA-STS fetcher: {error:?}"))
@@ -88,6 +90,7 @@ pub(super) fn spawn_queue_worker(
 	.with_suppression_rules(suppression_rules)
 	.with_transports(config.transport.clone())
 	.with_outbound_tls(config.queue.outbound_tls)
+	.with_address_family(config.queue.address_family)
 	.with_concurrency(
 		config.queue.concurrency,
 		config.queue.per_domain_concurrency,

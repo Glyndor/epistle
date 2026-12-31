@@ -2,7 +2,7 @@
 
 use super::*;
 
-const ALL: [LocalFailure; 10] = [
+const ALL: [LocalFailure; 11] = [
 	LocalFailure::TlsRequired,
 	LocalFailure::TlsaMismatch,
 	LocalFailure::TlsaLookup,
@@ -13,6 +13,7 @@ const ALL: [LocalFailure; 10] = [
 	LocalFailure::MxLookup,
 	LocalFailure::RequireTlsUnverified,
 	LocalFailure::RequireTlsUnoffered,
+	LocalFailure::FamilyExcluded,
 ];
 
 #[test]
@@ -43,6 +44,7 @@ fn encryption_required_has_its_own_code_and_the_rest_of_tls_is_a_crypto_failure(
 	}
 	assert_eq!(LocalFailure::Unreachable.status(), (4, 1));
 	assert_eq!(LocalFailure::MxLookup.status(), (4, 3));
+	assert_eq!(LocalFailure::FamilyExcluded.status(), (4, 4));
 }
 
 /// REQUIRETLS that cannot be honoured is refused with its own code, `X.7.30`,

@@ -2,32 +2,65 @@
 //! optionally through a SOCKS5 proxy. Route selection lives in
 //! [`crate::config::transport`]; this module only does the connecting.
 
+use std::net::SocketAddr;
+
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 use super::client::DeliveryError;
-use super::resolver::BoxedStream;
+use super::local_failure::LocalFailure;
+use super::resolver::{BoxedStream, arrange, connect_any};
 use super::timeouts::{Phase, within};
+use crate::config::AddressFamily;
 
 /// Connect to a smarthost `host:port`, directly or via a SOCKS5 proxy
-/// (`proxy_host:proxy_port`). Connection failures are transient (retry later).
+/// (`proxy_host:proxy_port`), over the families `family` allows; through a
+/// proxy the address of the smarthost is the proxy's to choose. Connection
+/// failures are transient (retry later).
 pub async fn relay_connect(
 	host: &str,
 	port: u16,
 	socks_proxy: Option<&str>,
+	family: AddressFamily,
 ) -> Result<BoxedStream, DeliveryError> {
 	let stream = match socks_proxy {
 		Some(proxy) => socks5_connect(proxy, host, port).await?,
-		None => {
-			within(Phase::Connect, async {
-				TcpStream::connect((host, port))
-					.await
-					.map_err(|error| DeliveryError::Transient(format!("relay connect: {error}")))
-			})
-			.await?
-		}
+		None => within(Phase::Connect, direct_connect(host, port, family)).await?,
 	};
 	Ok(Box::new(stream))
+}
+
+/// Connect to `host:port` without a proxy.
+async fn direct_connect(
+	host: &str,
+	port: u16,
+	family: AddressFamily,
+) -> Result<TcpStream, DeliveryError> {
+	let addresses = tokio::net::lookup_host((host, port))
+		.await
+		.map_err(|error| transient(format!("relay connect: {error}")))?
+		.collect();
+	connect_relay(host, family, addresses, TcpStream::connect).await
+}
+
+/// Open a connection to one of the `addresses` of the relay `host`, chosen
+/// and bounded as those of an exchanger are.
+async fn connect_relay<S, F, Fut>(
+	host: &str,
+	family: AddressFamily,
+	addresses: Vec<SocketAddr>,
+	open: F,
+) -> Result<S, DeliveryError>
+where
+	F: FnMut(SocketAddr) -> Fut,
+	Fut: Future<Output = std::io::Result<S>>,
+{
+	// The only refusal of `arrange` is that no address is of an allowed family.
+	let addresses = arrange(family, addresses)
+		.map_err(|error| LocalFailure::FamilyExcluded.transient(host, &error.to_string()))?;
+	connect_any(&addresses, open)
+		.await
+		.map_err(|error| transient(format!("relay connect: {error}")))
 }
 
 /// Open a TCP connection to `target_host:target_port` through a SOCKS5 proxy

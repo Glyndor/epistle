@@ -40,6 +40,9 @@ pub(crate) enum LocalFailure {
 	/// REQUIRETLS is requested and the server does not offer it after
 	/// STARTTLS: `X.7.30` (RFC 8689 section 4.2).
 	RequireTlsUnoffered,
+	/// `[queue] address_family` allows none of the addresses of the mail
+	/// server: `X.4.4`.
+	FamilyExcluded,
 }
 
 impl LocalFailure {
@@ -55,6 +58,7 @@ impl LocalFailure {
 			LocalFailure::RequireTlsUnverified | LocalFailure::RequireTlsUnoffered => (7, 30),
 			LocalFailure::Unreachable => (4, 1),
 			LocalFailure::MxLookup => (4, 3),
+			LocalFailure::FamilyExcluded => (4, 4),
 		}
 	}
 
@@ -88,6 +92,9 @@ impl LocalFailure {
 			LocalFailure::RequireTlsUnoffered => {
 				format!("REQUIRETLS is required but {host} does not offer it")
 			}
+			LocalFailure::FamilyExcluded => format!(
+				"[queue] address_family allows none of the addresses of the mail server {host}"
+			),
 		}
 	}
 

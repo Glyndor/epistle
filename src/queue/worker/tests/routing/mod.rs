@@ -1,5 +1,6 @@
 pub use super::*;
 
+pub(super) mod address_family;
 pub(super) mod implicit_tls;
 pub(super) mod local_reasons;
 pub(super) mod next_mx;

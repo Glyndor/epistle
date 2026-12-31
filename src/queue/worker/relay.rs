@@ -143,7 +143,8 @@ impl Worker {
 		let host = rule.host.clone().unwrap_or_default();
 		let port = rule.port.unwrap_or(0);
 		let proxy = rule.socks_proxy.as_deref();
-		let connected = crate::queue::transport::relay_connect(&host, port, proxy).await;
+		let connected =
+			crate::queue::transport::relay_connect(&host, port, proxy, self.address_family).await;
 		let stream = match connected {
 			Ok(stream) => stream,
 			// Nothing was said about the message: it is retried.

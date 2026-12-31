@@ -203,6 +203,7 @@ impl Worker {
 					answered,
 					auth_relay: None,
 					kept_hold: None,
+					addresses: Vec::new(),
 				},
 				false,
 			),

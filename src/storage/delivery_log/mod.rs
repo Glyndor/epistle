@@ -190,6 +190,17 @@ impl DeliveryLog {
 		record: &DeliveryRecord,
 		account_id: Option<crate::directory_store::AccountId>,
 	) -> std::io::Result<()> {
+		self.append_reached(record, account_id, &[])
+	}
+
+	/// [`DeliveryLog::append_stamped`] writing next to the record the
+	/// `addresses` the delivery tried.
+	pub(crate) fn append_reached(
+		&self,
+		record: &DeliveryRecord,
+		account_id: Option<crate::directory_store::AccountId>,
+		addresses: &[AddressAttempt],
+	) -> std::io::Result<()> {
 		if !self.is_enabled() {
 			return Ok(());
 		}
@@ -214,7 +225,7 @@ impl DeliveryLog {
 		let mut file = options.open(&path)?;
 		// The record and its newline go out in one write: `O_APPEND` makes a
 		// single write atomic against another writer of the same file, not two.
-		let mut line = stamp::json(record, account_id).map_err(std::io::Error::other)?;
+		let mut line = stamp::json(record, account_id, addresses).map_err(std::io::Error::other)?;
 		line.push(b'\n');
 		file.write_all(&line)?;
 		file.sync_all()?;
@@ -405,6 +416,7 @@ mod stamp;
 use lines::{Line, MAX_LINE_BYTES, day_in_window, read_capped_line};
 pub use page::{LogPage, LogPosition, ReadBound};
 use read::Stored;
+pub(crate) use stamp::AddressAttempt;
 
 mod day;
 pub use day::{MAX_LINE, day_name};

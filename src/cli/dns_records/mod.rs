@@ -30,6 +30,9 @@ pub fn run(config: &Config, json: bool, out: &mut impl std::io::Write) -> ExitCo
 	for warning in &desired.warnings {
 		super::style::warn(format_args!("{warning}"));
 	}
+	for warning in config.address_family_warnings() {
+		super::style::warn(format_args!("{warning}"));
+	}
 	for group in &desired.skipped {
 		super::style::warn(format_args!(
 			"the configuration skips the {} group: {} records are not published",
