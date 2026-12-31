@@ -9,16 +9,16 @@
 //! here: neither is in the index, so both are answered by the same lookup with
 //! the same bytes, and no request reads the disk for the address it names.
 //! The index is made again when it is older than [`MAX_AGE`]. A request that
-//! finds such an index waits [`STALE_WAIT`] for the refresh, then is answered
+//! finds such an index waits `STALE_WAIT` for the refresh, then is answered
 //! from the index made before while it is younger than [`MAX_MISSED_AGE`]; a
-//! request with no usable index waits [`REFRESH_WAIT`] and fails if the refresh
+//! request with no usable index waits `REFRESH_WAIT` and fails if the refresh
 //! has not published by then. The age of an index counts from the end of its
 //! scan, so a key withdrawn while a scan runs can be served for up to
 //! `MAX_MISSED_AGE` plus the time of that scan (60 s plus the scan in
 //! production). Past that bound the answer is an error. A scan that does not end within
-//! [`SCAN_LIMIT`] is abandoned and its mark cleared; a scan blocked on a file
+//! `SCAN_LIMIT` is abandoned and its mark cleared; a scan blocked on a file
 //! system that does not answer keeps its thread, so at most
-//! [`MAX_BLOCKED_SCANS`] such scans run at once, and no new scan starts beyond
+//! `MAX_BLOCKED_SCANS` such scans run at once, and no new scan starts beyond
 //! that.
 
 use std::collections::HashMap;
@@ -39,7 +39,9 @@ use crate::directory_store::DirectoryHandle;
 use crate::directory_store::public_keys::{self, KeyKind};
 use crate::editable::LiveConfig;
 
-/// The longest an added or removed key takes to show.
+/// The age at which the index is made again, so the longest an added key takes
+/// to show. A removed key is served until the index that holds it is replaced or
+/// is older than [`MAX_MISSED_AGE`], which is up to 60 s plus the time of a scan.
 pub const MAX_AGE: Duration = Duration::from_secs(30);
 
 /// The alphabet of z-base-32.
