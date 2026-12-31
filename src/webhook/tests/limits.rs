@@ -89,12 +89,15 @@ async fn tenant_alias_drops_when_domain_endpoint_has_no_retry_permits() {
 		})
 		.collect();
 	webhook
-		.notify(&WebhookEvent::MessageReceived {
-			account: "x@alias-a.example".into(),
-			from: String::new(),
-			subject: None,
-			message_id: None,
-		})
+		.notify_received(
+			&WebhookEvent::MessageReceived {
+				account: "x@alias-a.example".into(),
+				from: String::new(),
+				subject: None,
+				message_id: None,
+			},
+			[0; 32],
+		)
 		.await;
 	settle(|| metrics.render().contains("mail_webhook_failed_total 1\n")).await;
 	assert_eq!(seen.lock().expect("seen lock").len(), 1, "one attempt only");

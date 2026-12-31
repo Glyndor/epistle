@@ -74,7 +74,10 @@ async fn a_tenant_domain_posts_once_to_its_own_receiver_signed_with_its_secret()
 		subject: None,
 		message_id: None,
 	};
-	webhook.notify_once_for(Some("a.example"), &event).await;
+	webhook
+		.admit_as(Some("a.example"), Uuid::from_u128(1), &event)
+		.send(false)
+		.await;
 	let received = alpha.lock().expect("lock").clone();
 	assert_eq!(received.len(), 1, "alpha got one POST");
 	let (body, signature) = &received[0];

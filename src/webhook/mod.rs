@@ -10,11 +10,15 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+mod admission;
+mod admitted;
 pub(crate) mod destination;
 mod endpoint;
+mod id;
 mod route;
+mod waiting;
 
-use endpoint::{Attempt, Endpoint};
+use endpoint::Endpoint;
 pub use route::{account_owner, from_config, single_domain};
 
 /// A delivery event worth notifying about. Serializes to the POST body.
@@ -178,8 +182,8 @@ pub enum WebhookEvent {
 	},
 }
 
-/// What is posted: the event with the `event_id` that its retries keep, the
-/// first field of the JSON.
+/// What is posted: the event with the `event_id` that its retries keep (see
+/// `id.rs`), the first field of the JSON.
 #[derive(Serialize)]
 struct Notification<'a> {
 	event_id: Uuid,
@@ -294,9 +298,11 @@ impl Webhook {
 		self
 	}
 
-	/// Deliver `event`, to the endpoint of the domain it names, if it names
-	/// one (`MessageReceived`), else to the server-wide one. Fails open:
-	/// transport/serialization errors are logged, never propagated.
+	/// Deliver `event` to the server-wide endpoint. Fails open:
+	/// transport/serialization errors are logged, never propagated. A
+	/// `MessageReceived` is not posted here: it is counted as failed, and
+	/// `Webhook::notify_received` posts it, naming it by the bytes of the
+	/// message.
 	pub async fn notify(&self, event: &WebhookEvent) {
 		self.notify_for(event.hosted_domain().as_deref(), event)
 			.await;
@@ -312,10 +318,34 @@ impl Webhook {
 	/// attempt may cure (a failure to connect, 408, 429 or 5xx) is retried
 	/// in a task of its own, so the caller never waits for the retries.
 	/// That task ends with the runtime: a process that exits drops the
-	/// retries still pending. A caller that exits when the call returns
+	/// retries still pending, each logged with its id and counted as
+	/// failed. A caller that exits when the call returns
 	/// uses `Webhook::notify_once_for` instead.
 	pub async fn notify_for(&self, domain: Option<&str>, event: &WebhookEvent) {
-		self.deliver(domain, event, true).await;
+		if matches!(event, WebhookEvent::MessageReceived { .. }) {
+			// Its id comes from the bytes of the message, which the event does
+			// not carry: an id made here would differ at every call.
+			tracing::error!(
+				"webhook event not posted: a received message needs Webhook::notify_received"
+			);
+			self.count_failed(1);
+			return;
+		}
+		self.deliver(domain, id::of(event), event, true).await;
+	}
+
+	/// [`Webhook::notify`] for an accepted message whose bytes hash to
+	/// `digest`: the `event_id` is derived from them, so the event of the
+	/// same message to the same account keeps its id.
+	pub(crate) async fn notify_received(&self, event: &WebhookEvent, digest: [u8; 32]) {
+		let event_id = match event {
+			WebhookEvent::MessageReceived { account, from, .. } => {
+				id::received(account, from, &digest)
+			}
+			other => id::of(other),
+		};
+		self.deliver(event.hosted_domain().as_deref(), event_id, event, true)
+			.await;
 	}
 
 	/// [`Webhook::notify_for`] for a caller whose runtime ends when the call
@@ -324,85 +354,22 @@ impl Webhook {
 	/// would have been retried is logged at warn and counted when this
 	/// returns.
 	pub(crate) async fn notify_once_for(&self, domain: Option<&str>, event: &WebhookEvent) {
-		self.deliver(domain, event, false).await;
+		self.deliver(domain, id::of(event), event, false).await;
 	}
 
 	/// The attempt behind [`Webhook::notify_for`] and
 	/// [`Webhook::notify_once_for`]. With `retry_later` unset, a failure that
 	/// a later attempt may cure is not retried.
-	async fn deliver(&self, domain: Option<&str>, event: &WebhookEvent, retry_later: bool) {
-		let Some(endpoint) = self.endpoint_for(domain) else {
-			return;
-		};
-		let notification = Notification {
-			event_id: Uuid::now_v7(),
-			event,
-		};
-		let body = match serde_json::to_vec(&notification) {
-			Ok(body) => body,
-			Err(error) => {
-				tracing::warn!(%error, "webhook payload serialization failed");
-				return;
-			}
-		};
-		match endpoint.post_once(body.clone()).await {
-			Attempt::Sent => record(self.metrics.as_deref(), true),
-			Attempt::Final(reason) => {
-				tracing::warn!(%reason, attempts = 1, "webhook delivery given up");
-				record(self.metrics.as_deref(), false);
-			}
-			Attempt::Transient(reason) if retry_later => {
-				tracing::debug!(%reason, attempts = 1, "webhook attempt failed, retrying");
-				self.retry_later(Arc::clone(endpoint), body, reason);
-			}
-			Attempt::Transient(reason) => {
-				tracing::warn!(%reason, attempts = 1, "webhook delivery failed, not retried by this command");
-				record(self.metrics.as_deref(), false);
-			}
-		}
-	}
-
-	/// Retry `body` against `endpoint` in a task of its own, if the endpoint
-	/// has a free slot. The slot is taken here, before the task exists, and
-	/// held by the task until it ends. A full bound drops the event: one
-	/// warning and one failure, and the other endpoints are not touched.
-	fn retry_later(&self, endpoint: Arc<Endpoint>, body: Vec<u8>, reason: String) {
-		let Ok(permit) = Arc::clone(&endpoint.permits).try_acquire_owned() else {
-			tracing::warn!(attempts = 1, %reason, "webhook event dropped: this endpoint has too many retries pending");
-			record(self.metrics.as_deref(), false);
-			return;
-		};
-		let metrics = self.metrics.clone();
-		tokio::spawn(async move {
-			// The permit belongs to this task: a panic unwinds the task and
-			// releases it like a normal end, and a runtime that shuts down
-			// drops the task with the waits it holds.
-			let _permit = permit;
-			let mut attempts = 1u32;
-			let mut reason = reason;
-			for delay in endpoint.delays {
-				tokio::time::sleep(delay).await;
-				attempts += 1;
-				match endpoint.post_once(body.clone()).await {
-					Attempt::Sent => {
-						tracing::debug!(attempts, "webhook delivered on a retry");
-						record(metrics.as_deref(), true);
-						return;
-					}
-					Attempt::Final(reason) => {
-						tracing::warn!(%reason, attempts, "webhook delivery given up");
-						record(metrics.as_deref(), false);
-						return;
-					}
-					Attempt::Transient(next) => {
-						tracing::debug!(reason = %next, attempts, "webhook attempt failed, retrying");
-						reason = next;
-					}
-				}
-			}
-			tracing::warn!(%reason, attempts, "webhook delivery given up");
-			record(metrics.as_deref(), false);
-		});
+	async fn deliver(
+		&self,
+		domain: Option<&str>,
+		event_id: Uuid,
+		event: &WebhookEvent,
+		retry_later: bool,
+	) {
+		self.admit_as(domain, event_id, event)
+			.send(retry_later)
+			.await;
 	}
 
 	/// Test hook: shorten the waits before the server-wide endpoint's retries.
@@ -422,11 +389,11 @@ impl Webhook {
 		}
 	}
 
-	/// The one endpoint an event of `domain` goes to, if any.
-	fn endpoint_for(&self, domain: Option<&str>) -> Option<&Arc<Endpoint>> {
+	/// The endpoints an event of `domain` goes to: one, or none.
+	fn endpoints_for(&self, domain: Option<&str>) -> Vec<Arc<Endpoint>> {
 		match domain.and_then(|domain| self.tenants.get(&domain.to_ascii_lowercase())) {
-			Some(tenant) => tenant.as_ref(),
-			None => self.default.as_ref(),
+			Some(tenant) => tenant.iter().cloned().collect(),
+			None => self.default.iter().cloned().collect(),
 		}
 	}
 

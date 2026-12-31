@@ -16,7 +16,8 @@ use crate::storage::{DeliveryLog, DeliveryOutcome, DeliveryRecord, Envelope, FsS
 use crate::webhook::{Webhook, WebhookEvent};
 
 /// How [`remove_bounded`] posts the events of a removal: at most `in_flight`
-/// at a time, and it waits for all of them for at most `deadline`.
+/// at a time, and it waits for all of them for at most `deadline`. A server
+/// that does not wait gives each turn `deadline` to find its place.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Bounds {
 	/// The most events in flight at once.
@@ -86,7 +87,8 @@ pub(crate) fn remove_bounded(
 /// [`remove`] for a caller that may be refused: `allowed` is asked about the
 /// entry as it is under the spool's lock, and an error from it leaves the
 /// entry as it was and records nothing. The events are spawned on the
-/// current runtime, which must be running.
+/// current runtime; without one, as in a command, they are posted before
+/// this returns, within the bounds of [`remove`].
 pub fn remove_if(
 	spool: &FsSpool,
 	evidence_root: &Path,
@@ -163,49 +165,66 @@ fn remove_collected(
 	Ok((envelope, postings))
 }
 
-/// Post the events from one task on the current runtime, at most as many at a
-/// time as the command does, with the retries of the server's webhook. The
-/// caller does not wait. Without a runtime the events are counted as failed
-/// and logged, and so are those a runtime that ends leaves unposted.
+/// Post the events from one task on the current runtime, with the retries of
+/// the server's webhook. The caller does not wait. Without a runtime each is
+/// posted once, and waited for.
 fn spawn_postings(webhook: &Arc<Webhook>, postings: Vec<Posting>) {
 	let Ok(handle) = tokio::runtime::Handle::try_current() else {
-		tracing::warn!(
-			unsent = postings.len(),
-			"no runtime to post the webhook events"
-		);
-		webhook.count_failed(postings.len());
+		post_and_wait(webhook, postings, COMMAND);
 		return;
-	};
-	if postings.is_empty() {
-		return;
-	}
-	let finished = Arc::new(AtomicUsize::new(0));
-	// Made before the task: one dropped before it ever ran counts them too.
-	let unsent = Unsent {
-		webhook: Arc::clone(webhook),
-		total: postings.len(),
-		finished: Arc::clone(&finished),
 	};
 	let webhook = Arc::clone(webhook);
-	handle.spawn(async move {
-		let _unsent = unsent;
-		post_bounded(webhook, postings, finished, COMMAND.in_flight, true).await;
-	});
+	handle.spawn(post_in_turns(webhook, postings, COMMAND));
 }
 
-/// Counts as failed, when dropped, the events no attempt ended for.
-struct Unsent {
+/// Post the events at most `bounds.in_flight` at a time, each taking its place
+/// when its turn comes, so the events of a large removal leave places for the
+/// others. A turn that finds no place within `bounds.deadline` ends the
+/// posting; the events left then, or as the server stops, are counted as
+/// failed.
+pub(crate) fn post_in_turns(
 	webhook: Arc<Webhook>,
-	total: usize,
-	finished: Arc<AtomicUsize>,
+	postings: Vec<Posting>,
+	bounds: Bounds,
+) -> impl Future<Output = ()> + Send {
+	// Made before the future: a task dropped before its first poll counts too.
+	let mut unposted = Unposted {
+		webhook: Arc::clone(&webhook),
+		left: postings.len(),
+	};
+	async move {
+		let mut posts = JoinSet::new();
+		for (domain, event) in postings {
+			if posts.len() >= bounds.in_flight {
+				posts.join_next().await;
+			}
+			let turn = webhook.admit_in_turn(domain.as_deref(), &event);
+			let Ok(admitted) = tokio::time::timeout(bounds.deadline, turn).await else {
+				break;
+			};
+			unposted.left -= 1;
+			posts.spawn(admitted.send(true));
+		}
+		drop(unposted);
+		while posts.join_next().await.is_some() {}
+	}
 }
 
-impl Drop for Unsent {
+/// The events of a removal that have not had their turn. Dropped with any
+/// left, they are logged once and counted as failed.
+struct Unposted {
+	webhook: Arc<Webhook>,
+	left: usize,
+}
+
+impl Drop for Unposted {
 	fn drop(&mut self) {
-		let unsent = self.total - self.finished.load(Ordering::SeqCst);
-		if unsent > 0 {
-			tracing::warn!(unsent, total = self.total, "webhook events not posted");
-			self.webhook.count_failed(unsent);
+		if self.left > 0 {
+			tracing::warn!(
+				left = self.left,
+				"webhook events not posted before the deadline or the stop, counted as failed"
+			);
+			self.webhook.count_failed(self.left);
 		}
 	}
 }
@@ -214,16 +233,18 @@ impl Drop for Unsent {
 /// a time, and wait for them for at most `bounds.deadline`. The wait runs on a
 /// runtime of its own in a thread of its own, so it does not depend on the
 /// runtime of the caller, which may end when this returns. Events not
-/// finished by then are logged at warn and counted as failed.
+/// finished by then are logged at warn; those that never started are counted
+/// as failed here, and those that started are counted by their hold when the
+/// runtime drops it.
 fn post_and_wait(webhook: &Arc<Webhook>, postings: Vec<Posting>, bounds: Bounds) {
 	if postings.is_empty() {
 		return;
 	}
 	let total = postings.len();
-	let finished = Arc::new(AtomicUsize::new(0));
-	let unfinished = std::thread::scope(|scope| {
+	let started = Arc::new(AtomicUsize::new(0));
+	let unstarted = std::thread::scope(|scope| {
 		let webhook = Arc::clone(webhook);
-		let finished = Arc::clone(&finished);
+		let counter = Arc::clone(&started);
 		scope
 			.spawn(move || {
 				let runtime = match tokio::runtime::Builder::new_current_thread()
@@ -236,41 +257,34 @@ fn post_and_wait(webhook: &Arc<Webhook>, postings: Vec<Posting>, bounds: Bounds)
 						return total;
 					}
 				};
-				let posting = post_bounded(
-					webhook,
-					postings,
-					Arc::clone(&finished),
-					bounds.in_flight,
-					false,
-				);
+				let posting =
+					post_bounded(webhook, postings, Arc::clone(&counter), bounds.in_flight);
 				let _ = runtime
 					.block_on(async { tokio::time::timeout(bounds.deadline, posting).await });
-				total - finished.load(Ordering::SeqCst)
+				total - counter.load(Ordering::SeqCst)
 			})
 			.join()
-			.unwrap_or(total)
+			.unwrap_or_else(|_| total - started.load(Ordering::SeqCst))
 	});
-	if unfinished > 0 {
+	if unstarted > 0 {
 		tracing::warn!(
-			unfinished,
+			unstarted,
 			total,
-			"webhook events not posted within the deadline, counted as failed"
+			"webhook events not started within the deadline, counted as failed"
 		);
-		webhook.count_failed(unfinished);
+		webhook.count_failed(unstarted);
 	}
 }
 
-/// The bounded posting of [`post_and_wait`] and [`spawn_postings`]: a set of
-/// at most `in_flight` tasks, each one attempt, followed by the retries of the
-/// webhook when `retry` is set. `finished` counts the events whose attempt
-/// ended, and it is raised in the same step that counts the attempt, so an
-/// event is never counted twice.
+/// The bounded posting of [`post_and_wait`]: a set of at most `in_flight`
+/// tasks, each one attempt. `started` counts the events whose attempt began,
+/// and it is raised by the first poll of the event, so an event is counted by
+/// its hold or by the caller, never by both.
 async fn post_bounded(
 	webhook: Arc<Webhook>,
 	postings: Vec<Posting>,
-	finished: Arc<AtomicUsize>,
+	started: Arc<AtomicUsize>,
 	in_flight: usize,
-	retry: bool,
 ) {
 	let mut queue = postings.into_iter();
 	let mut set = JoinSet::new();
@@ -280,14 +294,12 @@ async fn post_bounded(
 				break;
 			};
 			let webhook = Arc::clone(&webhook);
-			let finished = Arc::clone(&finished);
+			let started = Arc::clone(&started);
 			set.spawn(async move {
-				if retry {
-					webhook.notify_for(domain.as_deref(), &event).await;
-				} else {
-					webhook.notify_once_for(domain.as_deref(), &event).await;
-				}
-				finished.fetch_add(1, Ordering::SeqCst);
+				// Raised by the first poll: from here the event has its hold, which
+				// counts it when dropped, so the caller must not count it again.
+				started.fetch_add(1, Ordering::SeqCst);
+				webhook.notify_once_for(domain.as_deref(), &event).await;
 			});
 		}
 		if set.join_next().await.is_none() {

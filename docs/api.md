@@ -1490,8 +1490,17 @@ the event and then failed to answer, so the same body may be delivered more
 than once. Every attempt posts the same bytes, so the `event_id` is the same on
 each of them and a retry carries no marker of its own. A receiver records each
 `event_id` together with its own change, and ignores an event whose
-`event_id` it has seen. Two events, even two for the same mail and recipient,
-have two different `event_id`s.
+`event_id` it has seen.
+
+The `event_id` belongs to the event, not to the attempt. For an event about
+something the server keeps, it is derived from that thing, so the same event
+found again, after a restart for instance, has the id it had: `delivered`,
+`delayed`, `delivery_failed`, `suppressed` and `canceled` from the queue entry
+and the recipient; `message_received` from the message as accepted, before the
+per-account headers, its sender and the recipient, so two deliveries of identical bytes are one event; the
+`warmup.*` events from the group and the day. Such an id is a version 8 UUID
+over SHA-256. The other events, with nothing stored behind them, have a random
+id. Two different events have two different `event_id`s.
 
 An endpoint that refuses private destinations, the default, opens a new
 connection for every attempt, so each delivery also pays for a TCP and TLS
@@ -1514,7 +1523,14 @@ signature has no timestamp, and the body is the same bytes each time.
 At most 64 events per endpoint wait for a retry at once. An event that finds
 none of those 64 slots free is dropped after its first attempt, logged and
 counted as a failure. The waiting retries are held in memory: a restart or a
-shutdown drops them, and they are not sent again.
+shutdown drops them, and they are not sent again. On an orderly stop, each
+event still waiting is logged with its `event_id` and counted as a failure.
+
+First attempts are bounded too: at most 128 per endpoint and 512 in the whole
+process run at once. An event that finds no place is dropped, logged and
+counted as a failure. The `canceled` events of a removal made by the server are
+the exception: they are posted 8 at a time and each waits for its place. A wait
+of 60 seconds ends the posting, and the events left are counted as failures.
 
 Events are posted concurrently, so their order is not the order of the mail.
 Treat webhooks as a hint and the delivery log as the record: if you need every

@@ -60,7 +60,9 @@ async fn three() -> Three {
 #[tokio::test]
 async fn an_event_of_one_tenant_reaches_only_that_tenant_signed_with_its_secret() {
 	let t = three().await;
-	t.webhook.notify(&received_for("alice@a.example")).await;
+	t.webhook
+		.notify_received(&received_for("alice@a.example"), [0; 32])
+		.await;
 	settle(|| !bodies(&t.alpha).is_empty()).await;
 	quiet().await;
 	assert_eq!(bodies(&t.alpha).len(), 1, "alpha got its event");
@@ -86,8 +88,12 @@ async fn an_event_of_one_tenant_reaches_only_that_tenant_signed_with_its_secret(
 #[tokio::test]
 async fn the_other_tenant_gets_its_own_events_and_not_the_first_ones() {
 	let t = three().await;
-	t.webhook.notify(&received_for("alice@a.example")).await;
-	t.webhook.notify(&received_for("bob@b.example")).await;
+	t.webhook
+		.notify_received(&received_for("alice@a.example"), [0; 32])
+		.await;
+	t.webhook
+		.notify_received(&received_for("bob@b.example"), [0; 32])
+		.await;
 	settle(|| !bodies(&t.alpha).is_empty() && !bodies(&t.beta).is_empty()).await;
 	quiet().await;
 	let (alpha, beta) = (bodies(&t.alpha), bodies(&t.beta));
@@ -128,7 +134,7 @@ async fn delivery_events_follow_the_domain_the_poster_names() {
 async fn a_domain_alias_of_a_tenant_domain_belongs_to_that_tenant() {
 	let t = three().await;
 	t.webhook
-		.notify(&received_for("alice@alias-a.example"))
+		.notify_received(&received_for("alice@alias-a.example"), [0; 32])
 		.await;
 	settle(|| !bodies(&t.alpha).is_empty()).await;
 	quiet().await;
@@ -139,7 +145,9 @@ async fn a_domain_alias_of_a_tenant_domain_belongs_to_that_tenant() {
 #[tokio::test]
 async fn domains_outside_every_tenant_and_the_servers_own_events_use_the_default() {
 	let t = three().await;
-	t.webhook.notify(&received_for("carol@c.example")).await;
+	t.webhook
+		.notify_received(&received_for("carol@c.example"), [0; 32])
+		.await;
 	t.webhook
 		.notify(&WebhookEvent::Test {
 			message: TEST_MESSAGE.into(),
@@ -169,7 +177,9 @@ async fn a_tenant_without_a_webhook_stays_on_the_default() {
 		Some((&beta_url, &fresh_secret())),
 	);
 	let webhook = from_config(&config).expect("a poster");
-	webhook.notify(&received_for("alice@a.example")).await;
+	webhook
+		.notify_received(&received_for("alice@a.example"), [0; 32])
+		.await;
 	settle(|| !bodies(&default).is_empty()).await;
 	quiet().await;
 	assert_eq!(bodies(&default).len(), 1, "alpha has no webhook of its own");
@@ -187,8 +197,12 @@ async fn a_tenant_whose_webhook_is_off_posts_nowhere_not_to_the_default() {
 	);
 	config.tenants[0].webhook.as_mut().expect("alpha").enabled = false;
 	let webhook = from_config(&config).expect("a poster");
-	webhook.notify(&received_for("alice@a.example")).await;
-	webhook.notify(&received_for("bob@b.example")).await;
+	webhook
+		.notify_received(&received_for("alice@a.example"), [0; 32])
+		.await;
+	webhook
+		.notify_received(&received_for("bob@b.example"), [0; 32])
+		.await;
 	settle(|| !bodies(&beta).is_empty()).await;
 	quiet().await;
 	assert!(
@@ -211,13 +225,17 @@ async fn a_failing_tenant_endpoint_does_not_spill_its_event_to_anyone() {
 	let metrics = Arc::new(crate::metrics::Metrics::new());
 	let webhook = super::retry::fast_retries(from_config(&config).expect("a poster"))
 		.with_metrics(metrics.clone());
-	webhook.notify(&received_for("alice@a.example")).await;
+	webhook
+		.notify_received(&received_for("alice@a.example"), [0; 32])
+		.await;
 	settle(|| metrics.render().contains("mail_webhook_failed_total 1\n")).await;
 	quiet().await;
 	assert!(bodies(&default).is_empty() && bodies(&beta).is_empty());
 	assert!(metrics.render().contains("mail_webhook_failed_total 1\n"));
 	// The failure left no state behind: beta delivers, once, as usual.
-	webhook.notify(&received_for("bob@b.example")).await;
+	webhook
+		.notify_received(&received_for("bob@b.example"), [0; 32])
+		.await;
 	settle(|| !bodies(&beta).is_empty()).await;
 	assert_eq!(bodies(&beta).len(), 1);
 	assert!(metrics.render().contains("mail_webhook_sent_total 1\n"));
@@ -228,9 +246,13 @@ async fn tenants_alone_are_enough_to_have_a_poster() {
 	let (alpha_url, alpha) = signed_receiver().await;
 	let config = tenant_config(None, Some((&alpha_url, &fresh_secret())), None);
 	let webhook = from_config(&config).expect("a poster from the tenant alone");
-	webhook.notify(&received_for("alice@a.example")).await;
+	webhook
+		.notify_received(&received_for("alice@a.example"), [0; 32])
+		.await;
 	// No server-wide webhook: the other domains' events have nowhere to go.
-	webhook.notify(&received_for("carol@c.example")).await;
+	webhook
+		.notify_received(&received_for("carol@c.example"), [0; 32])
+		.await;
 	settle(|| !bodies(&alpha).is_empty()).await;
 	quiet().await;
 	assert_eq!(bodies(&alpha).len(), 1);
@@ -290,7 +312,9 @@ async fn a_tenant_endpoint_that_redirects_is_not_followed() {
 	let webhook = from_config(&config)
 		.expect("a poster")
 		.with_metrics(metrics.clone());
-	webhook.notify(&received_for("alice@a.example")).await;
+	webhook
+		.notify_received(&received_for("alice@a.example"), [0; 32])
+		.await;
 	assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
 	assert!(metrics.render().contains("mail_webhook_failed_total 1\n"));
 }
@@ -324,7 +348,9 @@ async fn a_tenant_url_naming_a_private_address_is_refused_like_the_servers() {
 		let (default_url, default) = signed_receiver().await;
 		let config = alpha_to(url, false, Some(&default_url));
 		let webhook = from_config(&config).expect("the default still posts");
-		webhook.notify(&received_for("alice@a.example")).await;
+		webhook
+			.notify_received(&received_for("alice@a.example"), [0; 32])
+			.await;
 		quiet().await;
 		assert!(
 			bodies(&default).is_empty(),
@@ -364,9 +390,9 @@ async fn one_tenant_allowing_private_destinations_does_not_allow_them_for_the_ot
 	))
 	.expect("parses");
 	let webhook = from_config(&config).expect("alpha's poster");
-	assert!(webhook.endpoint_for(Some("a.example")).is_some());
+	assert_eq!(webhook.endpoints_for(Some("a.example")).len(), 1);
 	assert!(
-		webhook.endpoint_for(Some("c.example")).is_none(),
+		webhook.endpoints_for(Some("c.example")).is_empty(),
 		"the server-wide webhook posted to a private address it was not allowed"
 	);
 }
