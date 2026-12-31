@@ -62,6 +62,15 @@ pub struct Attachments {
 	/// Declared MIME types (`application/pdf`, or `image/*` for a family)
 	/// that are a finding. Empty by default.
 	pub block_mime_types: Vec<String>,
+	/// Declared MIME types an attachment may have: when the list has an
+	/// entry, an attachment of any other type is a finding. It withdraws no
+	/// block. Empty by default, which restricts nothing.
+	pub allow_mime_types: Vec<String>,
+	/// Extensions an attachment may have: when the list has an entry, an
+	/// attachment whose names do not all end in one of them is a finding. It
+	/// withdraws no block; `allow_extensions` is what takes an extension off
+	/// the dangerous list. Empty by default, which restricts nothing.
+	pub allow_only_extensions: Vec<String>,
 }
 
 /// `value` as the extension lists store it: no leading dot, lower case.
@@ -103,6 +112,7 @@ impl Config {
 		for (key, list) in [
 			("block_extensions", &section.block_extensions),
 			("allow_extensions", &section.allow_extensions),
+			("allow_only_extensions", &section.allow_only_extensions),
 		] {
 			if list.len() > MAX_EXTENSIONS {
 				return Err(ConfigError::Invalid(format!(
@@ -140,19 +150,20 @@ impl Config {
 				"[attachments] max_attachment_bytes must be > 0".into(),
 			));
 		}
-		if section.block_mime_types.len() > MAX_EXTENSIONS {
-			return Err(ConfigError::Invalid(format!(
-				"[attachments] block_mime_types has more than {MAX_EXTENSIONS} entries"
-			)));
-		}
-		if let Some(bad) = section
-			.block_mime_types
-			.iter()
-			.find(|value| !valid_mime_pattern(value))
-		{
-			return Err(ConfigError::Invalid(format!(
-				"[attachments] block_mime_types: {bad:?} is not a type/subtype or type/*"
-			)));
+		for (key, list) in [
+			("block_mime_types", &section.block_mime_types),
+			("allow_mime_types", &section.allow_mime_types),
+		] {
+			if list.len() > MAX_EXTENSIONS {
+				return Err(ConfigError::Invalid(format!(
+					"[attachments] {key} has more than {MAX_EXTENSIONS} entries"
+				)));
+			}
+			if let Some(bad) = list.iter().find(|value| !valid_mime_pattern(value)) {
+				return Err(ConfigError::Invalid(format!(
+					"[attachments] {key}: {bad:?} is not a type/subtype or type/*"
+				)));
+			}
 		}
 		Ok(())
 	}

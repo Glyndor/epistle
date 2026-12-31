@@ -25,6 +25,8 @@ fn report(reasons: &[Reason]) -> Report {
 			real_type: RealType::Unknown,
 			reasons: reasons.to_vec(),
 			size: 0,
+			attachment: true,
+			protocol: false,
 		}],
 		..Report::default()
 	}

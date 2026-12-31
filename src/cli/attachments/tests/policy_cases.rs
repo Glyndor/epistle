@@ -104,6 +104,23 @@ fn show_json_is_one_object_with_lists_as_arrays() {
 }
 
 #[test]
+fn show_adds_the_allow_lists_when_they_have_entries() {
+	let (_dir, path) = fixture(
+		"[attachments]\nallow_only_extensions = [\".PDF\"]\nallow_mime_types = [\"image/*\"]\n",
+	);
+	let (result, out, _) = run(&path, PolicyCli::Show { json: false }, false);
+	assert_eq!(result, Ok(ExitCode::SUCCESS));
+	assert!(
+		out.ends_with("allow-only-extensions\tpdf\nallow-mime-types\timage/*\n"),
+		"{out}"
+	);
+	let (_, out, _) = run(&path, PolicyCli::Show { json: true }, false);
+	let value: serde_json::Value = serde_json::from_str(&out).expect("one JSON value");
+	assert_eq!(value["allow-only-extensions"], serde_json::json!(["pdf"]));
+	assert_eq!(value["allow-mime-types"], serde_json::json!(["image/*"]));
+}
+
+#[test]
 fn set_writes_the_key_and_asks_for_a_restart() {
 	let (_dir, path) = fixture("");
 	let (result, out, status) = run(&path, set(PolicyKey::Mode, &["Reject"]), false);

@@ -115,3 +115,28 @@ fn script_hosts_shortcuts_and_installers_cannot_be_allowed() {
 		);
 	}
 }
+
+#[test]
+fn bad_allow_lists_are_refused() {
+	let many = |entry: &str| vec![format!("\"{entry}\""); 257].join(",");
+	for (extra, expected) in [
+		(
+			"allow_mime_types = [\"application\"]".to_string(),
+			"is not a type/subtype or type/*",
+		),
+		(
+			format!("allow_mime_types = [{}]", many("image/png")),
+			"allow_mime_types has more than 256",
+		),
+		(
+			format!("allow_only_extensions = [{}]", many("pdf")),
+			"more than 256",
+		),
+	] {
+		let error = parse(&format!("[attachments]\n{extra}"))
+			.err()
+			.map(|error| error.to_string())
+			.expect("must be refused");
+		assert!(error.contains(expected), "{expected}: {error}");
+	}
+}

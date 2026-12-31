@@ -1325,8 +1325,9 @@ epistle attachments check suspicious.eml --strict
 
 `policy show` prints one `key<TAB>value` line per key in effect: `mode`,
 `macros`, `encrypted-archives`, `block-extensions`, `allow-extensions`, and
-the built-in `always-dangerous` list no allowance can cover. `--json` prints
-the same as one object, the lists as arrays.
+the built-in `always-dangerous` list no allowance can cover.
+`allow-only-extensions` and `allow-mime-types` follow when those lists have an
+entry. `--json` prints the same as one object, the lists as arrays.
 
 `policy set <key> <value>` writes one key into `[attachments]`; for the two
 extension lists the values replace the list and are stored without the dot

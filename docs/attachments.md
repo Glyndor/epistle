@@ -38,6 +38,7 @@ Every finding is a stable reason code. Only codes reach the
 | `scan-limit` | A cap was hit (depth, parts, header size, decoded bytes, archive entries or time) and the rest was not inspected. |
 | `attachment-too-large` | An attachment is larger than `max_attachment_bytes`, after decoding. |
 | `blocked-mime-type` | An attachment is declared as a type in `block_mime_types`. |
+| `type-not-allowed` | An attachment is not on an allow list in force: `allow_mime_types` or `allow_only_extensions`. |
 
 Names are read the way clients and extractors read them: RFC 2231 and RFC
 2047 decoding, Unicode NFKC folding with full-width dots and slashes, the
@@ -103,6 +104,39 @@ local account can forge it.
 
 Re-running `epistle init` on an existing configuration never adds these
 keys, so an upgrade only adds a header until the operator decides.
+
+## Letting only some types pass
+
+`allow_mime_types` (`type/subtype` or `type/*`) and `allow_only_extensions`
+turn the policy around: when a list has an entry, an attachment that is not on
+it is the finding `type-not-allowed`, which follows `mode`. Both are set in
+`[attachments]`; an attachment has to be on each list that has an entry. An
+empty list restricts nothing.
+
+- They only add a finding. A blocked extension or type, a disguise or any other
+  finding stays, whatever is listed.
+- `allow_extensions` is not one of them. It takes an extension off the
+  dangerous list and restricts nothing: `allow_extensions = ["pdf"]` lets a
+  `.docx` pass as before, and only `allow_only_extensions = ["pdf"]` holds it.
+- Every declared type of a part must match, and every reading of every name
+  must end in a listed extension. A part with no name has no extension.
+- Under `allow_mime_types`, a part that declares a format recognized by its
+  content (an office document, a PDF, an image, an archive, ...) has to hold
+  it: an RTF file sent as a `.docx` is held. Types with no signature, such as
+  `text/plain` or `text/csv`, are judged by their declaration.
+- What counts as an attachment includes inline images and calendar files that
+  have a name: list their types (`image/*`, ...) where they should pass. The
+  text and HTML body of the message is not judged.
+- No allow list judges the protocol parts, so bounces and signed mail pass:
+  the delivery status, disposition notification, feedback report and returned
+  headers directly inside a `multipart/report` (nameless or `.txt`), and the
+  S/MIME or PGP signature directly inside a `multipart/signed` (nameless,
+  `.p7s`, `.asc` or `.sig`). Such a part whose content is a recognised binary
+  format is judged like any other. The files of a returned message are judged,
+  and so are encrypted and opaque-signed containers. The block rules read every
+  one of these parts.
+- The entries of a zip are not held to the lists; the block rules still read
+  them.
 
 ## What `allow_extensions` can and cannot do
 
