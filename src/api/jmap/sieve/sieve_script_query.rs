@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 
 use super::super::super::Principal;
 use super::super::super::state::ApiState;
+use super::super::email_query::MAX_FILTER_TEXT_BYTES;
 use super::sieve_blob;
 use super::sieve_script::{method_error, state_string, store_failure};
 use crate::managesieve::store::ScriptInfo;
@@ -66,7 +67,9 @@ fn parse_filter(args: &Value, call_id: &str) -> Result<Filter, Value> {
 	};
 	for (key, value) in object {
 		match (key.as_str(), value) {
-			("name", Value::String(text)) => filter.name = Some(text.to_lowercase()),
+			("name", Value::String(text)) if text.len() <= MAX_FILTER_TEXT_BYTES => {
+				filter.name = Some(text.to_lowercase());
+			}
 			("isActive", Value::Bool(active)) => filter.active = Some(*active),
 			("name" | "isActive", _) => return Err(method_error("invalidArguments", call_id)),
 			_ => return Err(method_error("unsupportedFilter", call_id)),

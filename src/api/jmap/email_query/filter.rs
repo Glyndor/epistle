@@ -3,7 +3,7 @@ use super::content::{Content, TextQuery};
 
 const MAX_FILTER_DEPTH: usize = 8;
 const MAX_FILTER_NODES: usize = 64;
-const MAX_FILTER_TEXT_BYTES: usize = 1_024;
+pub(crate) const MAX_FILTER_TEXT_BYTES: usize = 1_024;
 const MAX_TEXT_TERMS_TOTAL: usize = 32;
 const MAX_KEYWORD_BYTES: usize = 64;
 const MAX_MAILBOX_BYTES: usize = 255;

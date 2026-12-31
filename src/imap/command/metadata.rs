@@ -64,10 +64,14 @@ pub(super) fn parse_set(tag: &str, args: &str) -> Result<Command, ParseError> {
 /// Parse a whitespace/`-aware list of entry astrings.
 fn parse_entry_list(text: &str, bad: &impl Fn() -> ParseError) -> Result<Vec<String>, ParseError> {
 	let mut entries = Vec::new();
+	let mut seen = std::collections::HashSet::new();
 	let mut rest = text.trim();
 	while !rest.is_empty() {
 		let (entry, tail) = parse_astring(rest).ok_or_else(bad)?;
-		entries.push(entry);
+		// An entry named again is the same value.
+		if seen.insert(entry.clone()) {
+			entries.push(entry);
+		}
 		rest = tail.trim_start();
 	}
 	Ok(entries)

@@ -10,6 +10,8 @@ use crate::api::new_recipients::CapRefusal;
 use crate::smtp::directory::sender_field::{SenderRefusal, owned_sender_addresses};
 use crate::smtp::trace::ensure_submission_headers;
 
+mod recipients;
+
 /// `EmailSubmission/set` (RFC 8621 §7.5): queue stored emails for delivery.
 pub(super) fn email_submission_set(
 	state: &ApiState,
@@ -119,33 +121,7 @@ fn submit_email(
 			})
 			.unwrap_or_default(),
 	};
-	let recipients: Vec<String> = match envelope
-		.and_then(|e| e.get("rcptTo"))
-		.and_then(Value::as_array)
-	{
-		Some(list) => list
-			.iter()
-			.filter_map(|r| r.get("email").and_then(Value::as_str))
-			.map(str::to_string)
-			.collect(),
-		// RFC 8621 section 7.5: without an envelope, the deduplicated set
-		// of addresses in To, Cc and Bcc. Nothing else: Resent-* fields
-		// left on a stored message name who received an earlier copy,
-		// and sending to them would mail people the author never listed.
-		None => {
-			let mut recipients: Vec<String> = Vec::new();
-			for address in ["to", "cc", "bcc"]
-				.into_iter()
-				.filter_map(|name| objects::header_value(&headers, name))
-				.flat_map(|value| objects::header_emails(&value))
-			{
-				if !recipients.iter().any(|seen| same_address(seen, &address)) {
-					recipients.push(address);
-				}
-			}
-			recipients
-		}
-	};
+	let recipients = recipients::named(envelope, &headers, state.max_recipients())?;
 	// The envelope is made of lowercase addresses whatever case the client or
 	// the stored headers spelled; the headers themselves are never rewritten.
 	let mail_from = crate::util::address::normalize(&mail_from);
@@ -155,22 +131,6 @@ fn submit_email(
 		.collect();
 	if recipients.is_empty() {
 		return Err("noRecipients".into());
-	}
-	// Bound the recipient list to the same ceiling the SMTP and REST
-	// paths enforce. RFC 9422 (the SPEC the EHLO LIMITS RCPTMAX line
-	// points at) gives the per-message recipient count; JMAP callers
-	// must hit the same wall so no protocol can carry a 101-recipient
-	// message while the others refuse the 101st.
-	let max_recipients = state.max_recipients();
-	if recipients.len() > max_recipients {
-		return Err(Refusal {
-			kind: "tooManyRecipients",
-			description: Some(format!(
-				"too many recipients ({} > {})",
-				recipients.len(),
-				max_recipients,
-			)),
-		});
 	}
 	// Send-as guard: the envelope mailFrom must belong to the account on whose
 	// behalf the bearer authenticated, matching what SMTP enforces at
@@ -461,18 +421,6 @@ fn check_reach(
 		Ok(senders)
 	} else {
 		Err("forbiddenFrom".into())
-	}
-}
-
-/// Whether `a` and `b` name the same mailbox: the domain compared without
-/// case, the local part exactly (RFC 5321 section 2.4 leaves its case to
-/// the receiving host, so folding it could drop a distinct recipient).
-fn same_address(a: &str, b: &str) -> bool {
-	match (a.rsplit_once('@'), b.rsplit_once('@')) {
-		(Some((local_a, domain_a)), Some((local_b, domain_b))) => {
-			local_a == local_b && domain_a.eq_ignore_ascii_case(domain_b)
-		}
-		_ => a == b,
 	}
 }
 

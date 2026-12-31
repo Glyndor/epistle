@@ -50,7 +50,7 @@ pub(super) fn parse_status(tag: &str, args: &str) -> Result<Command, ParseError>
 pub(super) fn parse_status_items(inner: &str) -> Option<Vec<StatusItem>> {
 	let mut items = Vec::new();
 	for word in inner.split_whitespace() {
-		items.push(match word.to_ascii_uppercase().as_str() {
+		let item = match word.to_ascii_uppercase().as_str() {
 			"MESSAGES" => StatusItem::Messages,
 			"RECENT" => StatusItem::Recent,
 			"UIDNEXT" => StatusItem::Uidnext,
@@ -62,7 +62,11 @@ pub(super) fn parse_status_items(inner: &str) -> Option<Vec<StatusItem>> {
 			"HIGHESTMODSEQ" => StatusItem::HighestModseq,
 			"APPENDLIMIT" => StatusItem::AppendLimit,
 			_ => return None,
-		});
+		};
+		// An item asked for again is the same count.
+		if !items.contains(&item) {
+			items.push(item);
+		}
 	}
 	(!items.is_empty()).then_some(items)
 }

@@ -198,6 +198,7 @@ the log.
 | `jmap-websockets-per-caller` | 4 | count | own | no standard mandate |
 | `jmap-websocket-idle-timeout` | 300 | seconds | own | no standard mandate |
 | `jmap-push-subscriptions-per-caller` | 16 | count | own | no standard mandate |
+| `jmap-max-filter-text` | 1024 | octets | own | no standard mandate |
 | `spf-max-dns-lookups` | 10 | count | must | RFC 7208 §4.6.4 (max 10 DNS-querying terms) |
 | `spf-max-void-lookups` | 2 | count | should | RFC 7208 §4.6.4 (void lookups limited to 2) |
 | `ban-strike-line` | 256 | count | own | no standard mandate |

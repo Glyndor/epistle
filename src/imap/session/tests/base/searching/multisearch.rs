@@ -184,3 +184,31 @@ fn searchres_dollar_without_save_is_rejected() {
 	let response = text(&session.command_line("a3 FETCH $ FLAGS"));
 	assert!(response.contains("a3 NO"), "{response}");
 }
+
+#[test]
+fn multisearch_answers_a_mailbox_named_again_once() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	deliver(dir.path(), b"Subject: a\r\n\r\none\r\n");
+	deliver_to(dir.path(), "Archive", b"Subject: c\r\n\r\nthree\r\n");
+	let mut session = logged_in(dir.path());
+
+	let again = "\"INBOX\" \"Archive\" ".repeat(100);
+	let line = format!(
+		"m1 ESEARCH IN (mailboxes ({}) inboxes subtree (\"INBOX\" \"INBOX\")) RETURN (COUNT) ALL",
+		again.trim_end()
+	);
+	let response = text(&session.command_line(&line));
+	assert_eq!(response.matches("* ESEARCH").count(), 2, "{response}");
+}
+
+#[test]
+fn multisearch_answers_the_inbox_once_however_it_is_spelled() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	deliver(dir.path(), b"Subject: a\r\n\r\none\r\n");
+	let mut session = logged_in(dir.path());
+
+	let response = text(
+		&session.command_line("m1 ESEARCH IN (mailboxes (\"INBOX\" \"inbox\")) RETURN (COUNT) ALL"),
+	);
+	assert_eq!(response.matches("* ESEARCH").count(), 1, "{response}");
+}

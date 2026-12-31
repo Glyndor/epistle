@@ -107,7 +107,19 @@ impl Session {
 			Some(mailboxes) => mailboxes,
 			None => return Output::text(format!("{tag} BAD no mailbox selected\r\n")),
 		};
-		mailboxes.dedup();
+		// Each mailbox is searched once (RFC 7377 §2.2). INBOX is one mailbox
+		// in any case, as is a first level equal to it (RFC 9051 §5.1).
+		for name in &mut mailboxes {
+			if name.eq_ignore_ascii_case("INBOX") {
+				*name = "INBOX".to_string();
+			} else if let std::borrow::Cow::Owned(canonical) =
+				crate::util::mailbox_path::canonical(name)
+			{
+				*name = canonical;
+			}
+		}
+		let mut seen = std::collections::HashSet::new();
+		mailboxes.retain(|name| seen.insert(name.clone()));
 
 		let mut body = String::new();
 		for name in &mailboxes {
@@ -131,7 +143,10 @@ impl Session {
 	/// mailbox (a protocol error).
 	fn resolve_scopes(&self, sources: &[SearchScope], account: &str) -> Option<Vec<String>> {
 		let mut names = Vec::new();
-		for source in sources {
+		for (i, source) in sources.iter().enumerate() {
+			if sources[..i].contains(source) {
+				continue;
+			}
 			match source {
 				SearchScope::Selected => match &self.state {
 					State::Selected { mailbox, .. } => names.push(mailbox.clone()),
@@ -188,16 +203,16 @@ fn subtree(
 ) -> Vec<String> {
 	let all = mailbox::list(data_dir, account);
 	let mut out = Vec::new();
-	for root in roots {
-		let prefix = format!("{root}/");
-		for name in &all {
-			if name == root {
-				out.push(name.clone());
-			} else if let Some(rest) = name.strip_prefix(&prefix)
-				&& (!one_level || !rest.contains('/'))
-			{
-				out.push(name.clone());
-			}
+	for name in all {
+		let under = |root: &String| {
+			name == *root
+				|| name
+					.strip_prefix(root.as_str())
+					.and_then(|rest| rest.strip_prefix('/'))
+					.is_some_and(|rest| !one_level || !rest.contains('/'))
+		};
+		if roots.iter().any(under) {
+			out.push(name);
 		}
 	}
 	out

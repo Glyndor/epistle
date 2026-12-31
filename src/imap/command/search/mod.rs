@@ -149,7 +149,10 @@ fn parse_sort_keys(text: &str) -> Option<Vec<(bool, SortKey)>> {
 			"TO" => SortKey::To,
 			_ => return None,
 		};
-		keys.push((reverse, key));
+		// The first use of a key decides the order; a repeat cannot change it.
+		if !keys.iter().any(|(_, seen)| *seen == key) {
+			keys.push((reverse, key));
+		}
 		reverse = false;
 	}
 	// A trailing REVERSE with no key is malformed.
@@ -229,14 +232,18 @@ pub(super) fn parse_search(tag: &str, args: &str, uid: bool) -> Result<Command, 
 fn parse_return_opts(text: &str) -> Option<Vec<ReturnOpt>> {
 	let mut opts = Vec::new();
 	for token in text.split_whitespace() {
-		opts.push(match token.to_ascii_uppercase().as_str() {
+		let opt = match token.to_ascii_uppercase().as_str() {
 			"MIN" => ReturnOpt::Min,
 			"MAX" => ReturnOpt::Max,
 			"COUNT" => ReturnOpt::Count,
 			"ALL" => ReturnOpt::All,
 			"SAVE" => ReturnOpt::Save,
 			_ => return None,
-		});
+		};
+		// Each result is named once in a response (RFC 9051 §7.3.4).
+		if !opts.contains(&opt) {
+			opts.push(opt);
+		}
 	}
 	if opts.is_empty() {
 		opts.push(ReturnOpt::All);
