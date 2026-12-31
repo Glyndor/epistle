@@ -11,8 +11,10 @@ use axum::http::{Request, StatusCode, header};
 use tower::ServiceExt;
 
 use super::base::{Shared, StoredObject, id, mock};
+use crate::api::jmap::blob_path;
 use crate::api::{ApiState, router};
 use crate::storage::blob_usage::{accounts_with_ledger, correct, known_bytes, record};
+use crate::storage::lock::FileLock;
 use crate::storage::{BlobAccount, BlobBackend, FsBackend, FsSpool};
 use crate::test_support::fixtures;
 
@@ -393,6 +395,48 @@ async fn an_upload_the_client_leaves_is_stored_and_counted_whole() {
 
 	until(|| held(&bucket).1 == 3 && known_bytes(dir.path(), &alice()) > 0).await;
 	assert_eq!(known_bytes(dir.path(), &alice()), held(&bucket).0);
+}
+
+/// The ledger lock is busy when the upload settles: the blob is stored and its
+/// intent keeps it counted against the quota until a listing counts it once.
+#[tokio::test]
+async fn a_settlement_the_ledger_cannot_record_keeps_the_blob_counted_once() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let (app, backend, bucket) = server(dir.path()).await;
+	let gate = Arc::new(tokio::sync::Semaphore::new(0));
+	bucket.lock().unwrap().put_gate = Some(Arc::clone(&gate));
+	let idle = Arc::strong_count(&backend);
+	let lock_path = blob_path::account_dir(dir.path(), &alice())
+		.expect("account dir")
+		.join(".remote-usage.lock");
+
+	let request = tokio::spawn({
+		let app = app.clone();
+		async move { upload(&app).await }
+	});
+	until(|| bucket.lock().unwrap().puts_waiting > 0).await;
+	// The intent was recorded before the write, so the lock is free until now.
+	let lock = FileLock::try_acquire(&lock_path)
+		.expect("lock file")
+		.expect("the lock is free");
+	gate.add_permits(16);
+	// The write task holds the backend until its settlement has failed.
+	until(|| Arc::strong_count(&backend) == idle).await;
+
+	assert_eq!(request.await.expect("request"), StatusCode::OK);
+	// Payload and both sidecars: one blob, charged with the bytes it occupies.
+	let (stored, objects) = held(&bucket);
+	assert_eq!(objects, 3);
+	assert_eq!(known_bytes(dir.path(), &alice()), stored);
+	drop(lock);
+	assert_eq!(upload(&app).await, StatusCode::INSUFFICIENT_STORAGE);
+
+	correct(backend.as_ref(), dir.path(), &alice(), None)
+		.await
+		.expect("listing");
+	assert_eq!(known_bytes(dir.path(), &alice()), stored);
+	assert_eq!(held(&bucket), (stored, objects));
+	assert_eq!(upload(&app).await, StatusCode::INSUFFICIENT_STORAGE);
 }
 
 /// Create one draft of alice's over JMAP, and give the answer of the call.

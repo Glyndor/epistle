@@ -283,14 +283,28 @@ pub async fn upload(
 	if let Err(refused) = recheck(&state, &auth, &principal, &named) {
 		return *refused;
 	}
-	// With a remote backend the blob is charged to the ledger once its write
-	// ends, and a listing that runs meanwhile leaves it out.
+	// With a remote backend the blob is recorded in the ledger before its
+	// write starts, so that a write whose end is not recorded stays counted.
+	// When that record fails nothing is written.
 	let remote = backend.keeps_remotely();
-	let charge = remote.then(|| {
+	let charge = if remote {
 		let bytes = stored.len() + content_type.len() + partition.as_str().len();
 		let limited = super::remote_usage::is_limited(&state, &account, &account_addresses);
-		Charge::new(state.data_dir(), &partition, blob_id, bytes as u64, limited)
-	});
+		let charge = Charge::new(state.data_dir(), &partition, blob_id, bytes as u64, limited);
+		match charge.intend().await {
+			Ok(charge) => Some(charge),
+			Err(error) => {
+				tracing::warn!(%error, "cannot record a blob in the usage ledger");
+				return jmap_error(
+					StatusCode::INTERNAL_SERVER_ERROR,
+					"serverFail",
+					"cannot store blob",
+				);
+			}
+		}
+	} else {
+		None
+	};
 	let write = write_blob(
 		std::sync::Arc::clone(backend),
 		partition,
@@ -355,10 +369,15 @@ async fn write_blob<H: Send + 'static>(
 			.await
 			.is_ok();
 	if let Some(charge) = charge {
-		if !written && (refused || removed(&backend, &partition, id).await) {
-			charge.discard();
+		// A failed update leaves the intent in the ledger: the blob stays
+		// counted until a listing settles it.
+		let outcome = if !written && (refused || removed(&backend, &partition, id).await) {
+			charge.discard().await
 		} else {
-			charge.settle().await;
+			charge.settle().await
+		};
+		if let Err(error) = outcome {
+			tracing::warn!(%error, "cannot update the usage ledger; the next listing settles the blob");
 		}
 	}
 	drop(held);
@@ -372,7 +391,7 @@ async fn removed(
 	id: uuid::Uuid,
 ) -> bool {
 	let mut gone = true;
-	for suffix in ["", ".type", ".owner"] {
+	for suffix in crate::api::jmap::blob_path::SUFFIXES {
 		gone &= backend.delete(partition, id, suffix).await.is_ok();
 	}
 	gone

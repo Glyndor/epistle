@@ -310,13 +310,16 @@ fn a_claim_leaves_the_partition_of_another_account_alone() {
 	let owner = BlobAccount::new_with_id("alice", Some(earlier)).expect("alice");
 	let other = BlobAccount::new_with_id("alice", Some(later)).expect("alice");
 	claim_partition(dir.path(), &owner).expect("claim");
+	let payload = account_path(dir.path(), &owner, id("aaaa"), "").expect("path");
+	std::fs::create_dir_all(payload.parent().expect("parent")).expect("dirs");
+	std::fs::write(&payload, b"mine").expect("payload");
 	let marker = partition_dir(dir.path(), &owner).join(PARTITION_ID);
 	assert_eq!(
 		std::fs::read_to_string(&marker).expect("marker"),
 		format!("{earlier}\n")
 	);
 	// The account that took the name does not take the partition over.
-	claim_partition(dir.path(), &other).expect("claim");
+	assert!(!claim_partition(dir.path(), &other).expect("claim"));
 	assert_eq!(
 		std::fs::read_to_string(&marker).expect("marker"),
 		format!("{earlier}\n"),
@@ -353,4 +356,22 @@ fn an_account_without_an_identifier_claims_no_partition() {
 		!dir.path().join("blobs/accounts/alice/account.id").exists(),
 		"no marker was written"
 	);
+}
+
+/// The marker is replaced only while it still records the identifier the
+/// caller retired.
+#[test]
+fn a_marker_that_changed_since_it_was_judged_is_not_replaced() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let retired = AccountId::new();
+	let written = AccountId::new();
+	let present = AccountId::new();
+	let first = BlobAccount::new_with_id("alice", Some(written)).expect("alice");
+	let other = BlobAccount::new_with_id("alice", Some(present)).expect("alice");
+	claim_partition(dir.path(), &first).expect("claim");
+
+	assert!(!replace_marker(dir.path(), &other, retired).expect("replace"));
+	assert_eq!(partition_id(dir.path(), &other), Some(written));
+	assert!(replace_marker(dir.path(), &other, written).expect("replace"));
+	assert_eq!(partition_id(dir.path(), &other), Some(present));
 }

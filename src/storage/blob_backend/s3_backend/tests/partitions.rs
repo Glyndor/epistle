@@ -219,3 +219,123 @@ async fn the_usage_of_an_account_leaves_out_a_partition_of_another_one() {
 	let own = backend.account_blobs(&owner).await.expect("listing");
 	assert_eq!(own.len(), 1);
 }
+
+/// An account that holds no identifier is refused a malformed marker too.
+#[tokio::test]
+async fn a_malformed_marker_is_an_error_for_an_account_without_identifier() {
+	let (backend, _state) = mock().await;
+	let alice = crate::storage::BlobAccount::new("alice").expect("alice");
+	plant_marker(&backend, &alice, b"not an identifier".to_vec()).await;
+
+	let recorded = S3Backend::partition_id(&backend.inner, &alice).await;
+	assert!(recorded.is_err(), "{recorded:?}");
+	let read = backend.get(&alice, id("001eabab"), "").await;
+	assert!(read.is_err(), "{read:?}");
+}
+
+#[tokio::test]
+async fn a_read_and_a_removal_under_a_foreign_marker_list_nothing() {
+	let (backend, state) = mock().await;
+	let alice =
+		crate::storage::BlobAccount::new_with_id("alice", Some(AccountId::new())).expect("alice");
+	plant_marker(
+		&backend,
+		&alice,
+		format!("{}\n", AccountId::new()).into_bytes(),
+	)
+	.await;
+	let blob_id = id("0050abab");
+
+	assert_eq!(backend.get(&alice, blob_id, "").await.expect("get"), None);
+	backend.delete(&alice, blob_id, "").await.expect("delete");
+
+	assert_eq!(state.lock().unwrap().listings, 0);
+}
+
+/// An upload over the marker of another account is refused whether or not the
+/// partition holds anything, and nothing is listed to decide it.
+#[tokio::test]
+async fn an_upload_over_a_foreign_marker_is_refused_empty_partition_or_not() {
+	for held in [false, true] {
+		let (backend, state) = mock().await;
+		let alice = crate::storage::BlobAccount::new_with_id("alice", Some(AccountId::new()))
+			.expect("alice");
+		let recorded = format!("{}\n", AccountId::new()).into_bytes();
+		plant_marker(&backend, &alice, recorded.clone()).await;
+		if held {
+			let key = format!("accounts/alice/{}", id("0051abab"));
+			S3Backend::put_key(backend.inner.clone(), key, b"theirs".to_vec())
+				.await
+				.expect("the object is planted");
+		}
+		let before = state.lock().unwrap().objects.len();
+
+		let put = backend.put(&alice, id("0054abab"), "", b"new").await;
+
+		assert!(put.is_err(), "held {held}: {put:?}");
+		let state = state.lock().unwrap();
+		assert_eq!(state.objects.len(), before, "held {held}");
+		assert_eq!(
+			state.objects[&S3Backend::marker_key(&alice)].bytes,
+			recorded
+		);
+		assert_eq!(state.listings, 0, "held {held}");
+	}
+}
+
+/// The marker is replaced only while it still records the identifier the
+/// caller retired.
+#[tokio::test]
+async fn a_marker_that_changed_since_it_was_judged_is_not_replaced() {
+	let (backend, _state) = mock().await;
+	let written = AccountId::new();
+	let present = AccountId::new();
+	let alice = crate::storage::BlobAccount::new_with_id("alice", Some(present)).expect("alice");
+	plant_marker(&backend, &alice, format!("{written}\n").into_bytes()).await;
+
+	let replaced = S3Backend::replace_marker(&backend.inner, &alice, AccountId::new()).await;
+	assert!(!replaced.expect("replace"));
+	let standing = S3Backend::partition_id(&backend.inner, &alice).await;
+	assert_eq!(standing.expect("marker"), Some(written));
+
+	let replaced = S3Backend::replace_marker(&backend.inner, &alice, written).await;
+	assert!(replaced.expect("replace"));
+	let standing = S3Backend::partition_id(&backend.inner, &alice).await;
+	assert_eq!(standing.expect("marker"), Some(present));
+}
+
+/// Every request of one operation is answered in less than the budget, and
+/// all of them together in more: the operation ends at the budget.
+#[tokio::test]
+async fn an_operation_of_several_slow_requests_ends_within_one_budget() {
+	let pause = std::time::Duration::from_millis(400);
+	let app = axum::Router::new().fallback(move || async move {
+		tokio::time::sleep(pause).await;
+		axum::http::StatusCode::NOT_FOUND
+	});
+	let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+	let addr = listener.local_addr().unwrap();
+	tokio::spawn(async move {
+		let _ = axum::serve(listener, app).await;
+	});
+	let backend = S3Backend::with_limits(
+		format!("http://{addr}"),
+		"mail".to_string(),
+		"us-east-1".to_string(),
+		"key".to_string(),
+		"secret".to_string(),
+		super::limits::Limits {
+			total: std::time::Duration::from_secs(1),
+			..super::limits::Limits::DEFAULT
+		},
+	);
+	let alice =
+		crate::storage::BlobAccount::new_with_id("alice", Some(AccountId::new())).expect("alice");
+
+	let read = backend.get(&alice, id("0055abab"), "").await;
+
+	assert!(
+		matches!(&read, Err(BlobError::Remote(message)) if message.contains("in time")),
+		"{read:?}"
+	);
+}

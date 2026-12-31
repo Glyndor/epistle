@@ -3,10 +3,13 @@
 //! The quota counts local blobs off the disk. A remote store cannot be walked
 //! on each upload, so each account has a ledger in its local blob partition,
 //! `blobs/accounts/<account>/remote-usage.json`: the bytes and the number of
-//! blobs it holds. A stored blob is added to it, and the listing of the
-//! account's prefix sets it again (see [`refresh`]). A blob still being
-//! written is left out of what a listing sets, since it is added when its
-//! write ends. With the local backend no ledger exists.
+//! blobs it holds. A blob is recorded in the ledger before its write starts
+//! (an intent), and settled when the write ends. An intent stays counted
+//! until it is settled, or a listing that began after its write ended shows
+//! that the store does not hold it. The listing of the account's prefix sets
+//! the ledger again (see [`refresh`]), keeping every blob charged or settled
+//! after the listing began at its greater size. With the local backend no
+//! ledger exists.
 //!
 //! Every change happens under an exclusive lock on a sibling file, so the
 //! server and the `verify` command do not lose each other's writes, and the
@@ -28,6 +31,7 @@ use crate::storage::lock::FileLock;
 use crate::storage::{BlobAccount, RemoteBlob};
 
 mod refresh;
+mod uploads;
 
 pub(crate) use refresh::{FIRST_LISTING_WAIT, correct, listed_within};
 
@@ -58,8 +62,12 @@ struct Ledger {
 	/// Listings begun, and the newest of them that has set the ledger.
 	started: u64,
 	applied: u64,
-	/// Blobs added while a listing was under way, which it may not show.
+	/// Blobs settled while a listing was under way, which it may not show.
 	pending: BTreeMap<Uuid, u64>,
+	/// Blobs whose write is recorded and not settled yet, with their bytes.
+	/// They stay counted until a listing shows them or shows they are gone.
+	#[serde(default)]
+	intents: BTreeMap<Uuid, u64>,
 }
 
 impl Ledger {
@@ -72,7 +80,9 @@ impl Ledger {
 /// what was added meanwhile.
 pub(crate) struct Listing {
 	generation: u64,
-	seen: BTreeSet<Uuid>,
+	/// The intents whose write had ended when the listing began. A blob of
+	/// them that the listing does not show is not in the store.
+	ended: BTreeSet<Uuid>,
 }
 
 /// The blobs being written now, by the partition they go to.
@@ -88,6 +98,14 @@ fn in_flight() -> MutexGuard<'static, HashMap<PathBuf, HashSet<Uuid>>> {
 
 fn partition_key(data_dir: &Path, account: &BlobAccount) -> PathBuf {
 	data_dir.join(account.as_str())
+}
+
+/// The blobs of `account` whose write is under way in this process.
+fn writing(data_dir: &Path, account: &BlobAccount) -> HashSet<Uuid> {
+	in_flight()
+		.get(&partition_key(data_dir, account))
+		.cloned()
+		.unwrap_or_default()
 }
 
 /// The write of blob `id` into `partition` is over, stored or not.
@@ -132,11 +150,11 @@ fn ledger_lock(path: &Path) -> std::io::Result<FileLock> {
 }
 
 /// Change the ledger of `account` under its lock, starting from an empty one
-/// when there is none to trust.
+/// when there is none to trust. A change that fails writes nothing.
 fn update<T>(
 	data_dir: &Path,
 	account: &BlobAccount,
-	change: impl FnOnce(&mut Ledger) -> T,
+	change: impl FnOnce(&mut Ledger) -> std::io::Result<T>,
 ) -> std::io::Result<T> {
 	let dir = blob_path::account_dir(data_dir, account)?;
 	crate::storage::create_private_dir(&blob_path::private_root(data_dir)?, &dir)?;
@@ -146,9 +164,26 @@ fn update<T>(
 		id: account.id().map(|id| id.to_string()),
 		..Ledger::default()
 	});
-	let out = change(&mut ledger);
+	let out = change(&mut ledger)?;
 	crate::storage::write_secret(&dir.join(LEDGER), &serde_json::to_vec(&ledger)?)?;
 	Ok(out)
+}
+
+/// The intents of `ledger` whose write is under way, in this process or in
+/// another one. Called under the ledger lock, so no intent is added meanwhile.
+fn busy_intents(
+	data_dir: &Path,
+	account: &BlobAccount,
+	ledger: &Ledger,
+) -> std::io::Result<HashSet<Uuid>> {
+	let dir = blob_path::account_dir(data_dir, account)?;
+	let mut busy = writing(data_dir, account);
+	for id in ledger.intents.keys() {
+		if !busy.contains(id) && uploads::held_elsewhere(&dir, *id)? {
+			busy.insert(*id);
+		}
+	}
+	Ok(busy)
 }
 
 /// The bytes the ledger of `account` holds, `0` without one.
@@ -161,9 +196,9 @@ pub(crate) fn is_listed(data_dir: &Path, account: &BlobAccount) -> bool {
 	read(data_dir, account).is_some_and(|ledger| ledger.listed)
 }
 
-/// Add a blob of `bytes` to the ledger of `account`. Its write, when one was
-/// under way, ends under the same lock, so that a listing counts the blob
-/// once.
+/// Add a blob of `bytes` to the ledger of `account`, unless its intent is
+/// already recorded: the intent counted it. A blob added while a listing runs
+/// is kept for that listing.
 pub(crate) fn record(
 	data_dir: &Path,
 	account: &BlobAccount,
@@ -171,12 +206,41 @@ pub(crate) fn record(
 	bytes: u64,
 ) -> std::io::Result<()> {
 	update(data_dir, account, |ledger| {
-		ledger.bytes = ledger.bytes.saturating_add(bytes);
-		ledger.blobs = ledger.blobs.saturating_add(1);
+		if ledger.intents.remove(&id).is_none() {
+			ledger.bytes = ledger.bytes.saturating_add(bytes);
+			ledger.blobs = ledger.blobs.saturating_add(1);
+		}
 		if ledger.started > ledger.applied {
 			ledger.pending.insert(id, bytes);
 		}
-		finished(&partition_key(data_dir, account), id);
+		Ok(())
+	})
+}
+
+/// Record the intent of blob `id` of `bytes` before its write starts.
+fn intend_blob(
+	data_dir: &Path,
+	account: &BlobAccount,
+	id: Uuid,
+	bytes: u64,
+) -> std::io::Result<()> {
+	update(data_dir, account, |ledger| {
+		if ledger.intents.insert(id, bytes).is_none() {
+			ledger.bytes = ledger.bytes.saturating_add(bytes);
+			ledger.blobs = ledger.blobs.saturating_add(1);
+		}
+		Ok(())
+	})
+}
+
+/// Take the intent of blob `id` back: its write did not store it.
+fn unintend_blob(data_dir: &Path, account: &BlobAccount, id: Uuid) -> std::io::Result<()> {
+	update(data_dir, account, |ledger| {
+		if let Some(bytes) = ledger.intents.remove(&id) {
+			ledger.bytes = ledger.bytes.saturating_sub(bytes);
+			ledger.blobs = ledger.blobs.saturating_sub(1);
+		}
+		Ok(())
 	})
 }
 
@@ -184,16 +248,32 @@ pub(crate) fn record(
 pub(crate) fn begin(data_dir: &Path, account: &BlobAccount) -> std::io::Result<Listing> {
 	update(data_dir, account, |ledger| {
 		ledger.started = ledger.started.saturating_add(1);
-		Listing {
-			generation: ledger.started,
-			seen: ledger.pending.keys().copied().collect(),
+		if let Ok(dir) = blob_path::account_dir(data_dir, account) {
+			uploads::sweep(&dir);
 		}
+		let busy = busy_intents(data_dir, account, ledger)?;
+		Ok(Listing {
+			generation: ledger.started,
+			ended: ledger
+				.intents
+				.keys()
+				.filter(|id| !busy.contains(id))
+				.copied()
+				.collect(),
+		})
 	})
 }
 
-/// Set the ledger of `account` from the answer of `listing`. A blob added
-/// after the listing began and not shown by it stays counted. A blob still
-/// being written is not taken from the listing: [`record`] adds it. An answer
+/// Keep the larger size of blob `id` in `counted`.
+fn raise(counted: &mut BTreeMap<Uuid, u64>, id: Uuid, bytes: u64) {
+	let size = counted.entry(id).or_insert(0);
+	*size = (*size).max(bytes);
+}
+
+/// Set the ledger of `account` from the answer of `listing`. Every blob is
+/// counted once, at the greater of the size the listing shows and the size it
+/// was charged or settled with after the listing began. A blob whose write is
+/// still under way is counted by its intent, not by the listing. An answer
 /// older than the one the ledger holds changes nothing.
 pub(crate) fn apply(
 	data_dir: &Path,
@@ -203,45 +283,58 @@ pub(crate) fn apply(
 ) -> std::io::Result<()> {
 	update(data_dir, account, |ledger| {
 		if listing.generation <= ledger.applied {
-			return;
+			return Ok(());
 		}
-		let writing = in_flight()
-			.get(&partition_key(data_dir, account))
-			.cloned()
-			.unwrap_or_default();
-		let shown: HashSet<Uuid> = blobs.iter().map(|blob| blob.id).collect();
-		ledger
-			.pending
-			.retain(|id, _| !listing.seen.contains(id) && !shown.contains(id));
-		let stored = blobs.iter().filter(|blob| !writing.contains(&blob.id));
-		ledger.bytes = stored
-			.clone()
-			.map(|blob| blob.bytes)
-			.chain(ledger.pending.values().copied())
-			.fold(0, u64::saturating_add);
-		ledger.blobs = (stored.count() + ledger.pending.len()) as u64;
+		let busy = busy_intents(data_dir, account, ledger)?;
+		let shown: BTreeSet<Uuid> = blobs.iter().map(|blob| blob.id).collect();
+		let mut counted = BTreeMap::new();
+		for blob in blobs.iter().filter(|blob| !busy.contains(&blob.id)) {
+			raise(&mut counted, blob.id, blob.bytes);
+		}
+		for (id, bytes) in std::mem::take(&mut ledger.intents) {
+			if busy.contains(&id) {
+				raise(&mut counted, id, bytes);
+				ledger.intents.insert(id, bytes);
+			} else if shown.contains(&id) {
+				// The store holds it, and the listing above counts it.
+			} else if listing.ended.contains(&id) {
+				// Its write ended before the listing began and the store
+				// does not hold it: it is not counted.
+			} else {
+				raise(&mut counted, id, bytes);
+				ledger.intents.insert(id, bytes);
+			}
+		}
+		for (id, bytes) in &ledger.pending {
+			raise(&mut counted, *id, *bytes);
+		}
+		ledger.bytes = counted.values().copied().fold(0, u64::saturating_add);
+		ledger.blobs = counted.len() as u64;
 		ledger.listed = true;
 		ledger.applied = listing.generation;
 		if ledger.started <= ledger.applied {
 			ledger.started = ledger.applied;
 			ledger.pending.clear();
 		}
+		Ok(())
 	})
 }
 
-/// A blob being written to a remote store. While it lives, a listing leaves
-/// the blob out. Dropping it adds the blob to the ledger, so that a write
-/// whose outcome is not known stays counted; [`Charge::discard`] is for a
-/// blob that is not in the store.
+/// A blob being written to a remote store. Its intent is recorded before the
+/// write, so that a write whose outcome is not known stays counted. Settling
+/// it keeps the blob counted and discarding it takes the intent back.
 pub(crate) struct Charge {
 	data_dir: PathBuf,
 	account: BlobAccount,
 	id: Uuid,
 	bytes: u64,
 	/// Whether the account has a storage limit. Without one the blob is only
-	/// added to a ledger that already exists.
+	/// recorded in a ledger that already exists.
 	limited: bool,
-	kept: bool,
+	/// Whether an intent was recorded for the blob.
+	intended: bool,
+	/// The sibling lock of the write, held while the intent stands.
+	lock: Option<FileLock>,
 }
 
 impl Charge {
@@ -262,36 +355,84 @@ impl Charge {
 			id,
 			bytes,
 			limited,
-			kept: true,
+			intended: false,
+			lock: None,
 		}
 	}
 
-	/// The blob was not stored: nothing is added.
-	pub(crate) fn discard(mut self) {
-		self.kept = false;
+	/// Record the intent before the write starts, holding the sibling lock of
+	/// the write from then on. An error means nothing was recorded, and the
+	/// write must not start.
+	pub(crate) async fn intend(mut self) -> std::io::Result<Self> {
+		tokio::task::spawn_blocking(move || {
+			let wanted = self.limited
+				|| ledger_path(&self.data_dir, &self.account).is_ok_and(|path| path.exists());
+			if wanted {
+				let dir = blob_path::account_dir(&self.data_dir, &self.account)?;
+				crate::storage::create_private_dir(
+					&blob_path::private_root(&self.data_dir)?,
+					&dir,
+				)?;
+				let lock = FileLock::acquire_within(
+					&uploads::path(&dir, self.id),
+					crate::storage::lock::BOUNDED_WAIT,
+				)?;
+				intend_blob(&self.data_dir, &self.account, self.id, self.bytes)?;
+				self.lock = Some(lock);
+				self.intended = true;
+			}
+			Ok(self)
+		})
+		.await
+		.map_err(std::io::Error::other)?
 	}
 
-	/// Drop the charge away from the async workers: adding to the ledger
-	/// takes a file lock and writes to disk.
-	pub(crate) async fn settle(self) {
-		if let Err(error) = tokio::task::spawn_blocking(move || drop(self)).await {
-			tracing::warn!(%error, "cannot add a blob to the usage ledger");
+	/// Unlink the upload lock while this charge holds it, then let it go.
+	fn end_upload(&mut self) {
+		let Some(lock) = self.lock.take() else {
+			return;
+		};
+		match blob_path::account_dir(&self.data_dir, &self.account) {
+			Ok(dir) => uploads::unlink(lock, &dir, self.id),
+			Err(_) => drop(lock),
 		}
+	}
+
+	/// The blob was stored and its write ended. An error leaves the intent in
+	/// the ledger, so the blob stays counted until a listing settles it.
+	pub(crate) async fn settle(mut self) -> std::io::Result<()> {
+		tokio::task::spawn_blocking(move || {
+			let changed = if self.intended {
+				record(&self.data_dir, &self.account, self.id, self.bytes)
+			} else {
+				Ok(())
+			};
+			self.end_upload();
+			changed
+		})
+		.await
+		.map_err(std::io::Error::other)?
+	}
+
+	/// The blob was not stored. An error leaves the intent in the ledger, so
+	/// the blob stays counted until a listing settles it.
+	pub(crate) async fn discard(mut self) -> std::io::Result<()> {
+		tokio::task::spawn_blocking(move || {
+			let changed = if self.intended {
+				unintend_blob(&self.data_dir, &self.account, self.id)
+			} else {
+				Ok(())
+			};
+			self.end_upload();
+			changed
+		})
+		.await
+		.map_err(std::io::Error::other)?
 	}
 }
 
 impl Drop for Charge {
 	fn drop(&mut self) {
-		let wanted = self.kept
-			&& (self.limited
-				|| ledger_path(&self.data_dir, &self.account).is_ok_and(|path| path.exists()));
-		if wanted && let Err(error) = record(&self.data_dir, &self.account, self.id, self.bytes) {
-			tracing::warn!(
-				account = %crate::log_id::account(self.account.as_str()),
-				%error,
-				"cannot add a blob to the usage ledger; the next listing counts it"
-			);
-		}
 		finished(&partition_key(&self.data_dir, &self.account), self.id);
 	}
 }

@@ -5,6 +5,17 @@ use super::limits::read_capped;
 use super::wire::{ListEntry, current_epoch, parse_list, urlencode};
 use super::{BlobError, Inner, S3Backend, sigv4};
 
+/// Where a walk of the bucket ends.
+#[derive(Clone, Copy, PartialEq)]
+enum Until {
+	/// At the last page.
+	End,
+	/// With the first page that holds a key asked for.
+	Found,
+	/// After one page of one key.
+	Probe,
+}
+
 impl S3Backend {
 	/// The keys of the bucket for which `keep` says yes, as the store lists
 	/// them (decoded), in unspecified order. `ListObjectsV2` paginates: the
@@ -14,7 +25,7 @@ impl S3Backend {
 		inner: &Inner,
 		keep: impl Fn(&str) -> bool,
 	) -> Result<Vec<String>, BlobError> {
-		let entries = Self::walk(inner, None, keep, false).await?;
+		let entries = Self::walk(inner, None, keep, Until::End).await?;
 		Ok(entries.into_iter().map(|entry| entry.key).collect())
 	}
 
@@ -25,22 +36,36 @@ impl S3Backend {
 		inner: &Inner,
 		prefix: &str,
 	) -> Result<Vec<ListEntry>, BlobError> {
-		Self::walk(inner, Some(prefix), |key| key.starts_with(prefix), false).await
+		let under = |key: &str| key.starts_with(prefix);
+		Self::walk(inner, Some(prefix), under, Until::End).await
+	}
+
+	/// Whether `keep` says yes to a key under `prefix`. No page is asked for
+	/// after the first one that holds such a key.
+	pub(super) async fn any_key(
+		inner: &Inner,
+		prefix: &str,
+		keep: impl Fn(&str) -> bool,
+	) -> Result<bool, BlobError> {
+		let found = Self::walk(inner, Some(prefix), keep, Until::Found).await?;
+		Ok(!found.is_empty())
 	}
 
 	/// Ask the bucket for one key: whether it can be listed at all, without
 	/// walking it. An error is the answer `list_keys` would have given.
 	pub(super) async fn probe(inner: &Inner) -> Result<(), BlobError> {
-		Self::walk(inner, None, |_| false, true).await.map(|_| ())
+		Self::walk(inner, None, |_| false, Until::Probe)
+			.await
+			.map(|_| ())
 	}
 
-	/// The walk behind `list_keys`, `list_prefix` and `probe`. A probe asks
-	/// for a page of one key and stops after it.
+	/// The walk behind `list_keys`, `list_prefix`, `any_key` and `probe`. A
+	/// probe asks for a page of one key and stops after it.
 	async fn walk(
 		inner: &Inner,
 		prefix: Option<&str>,
 		keep: impl Fn(&str) -> bool,
-		probe: bool,
+		until: Until,
 	) -> Result<Vec<ListEntry>, BlobError> {
 		let mut next_continuation: Option<String> = None;
 		let mut out = Vec::new();
@@ -60,7 +85,7 @@ impl S3Backend {
 				query.push(format!("continuation-token={}", urlencode(token)));
 			}
 			query.push("list-type=2".to_string());
-			if probe {
+			if until == Until::Probe {
 				query.push("max-keys=1".to_string());
 			}
 			if let Some(prefix) = prefix {
@@ -116,7 +141,7 @@ impl S3Backend {
 			}
 			let body_bytes = read_capped(response, inner.limits.listing).await?;
 			let body = parse_list(&body_bytes)?;
-			if probe {
+			if until == Until::Probe {
 				break;
 			}
 			for entry in body.contents {
@@ -130,6 +155,9 @@ impl S3Backend {
 					)));
 				}
 				out.push(entry);
+			}
+			if until == Until::Found && !out.is_empty() {
+				break;
 			}
 			match body.next_continuation_token {
 				// A token the peer hands back unchanged is a page that

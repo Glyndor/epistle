@@ -71,5 +71,11 @@ pub(super) async fn list_objects(
 	if truncated && let Some(last) = keys.last() {
 		answer["NextContinuationToken"] = serde_json::json!(last);
 	}
+	if s.fail_after_listing {
+		s.fail_listing = true;
+	}
+	for gone in std::mem::take(&mut s.gone_after_listing) {
+		s.objects.remove(&gone);
+	}
 	(StatusCode::OK, axum::Json(answer))
 }

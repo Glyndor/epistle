@@ -708,6 +708,13 @@ beside the payload. The shared pool older versions wrote (`blobs/ab/cd/<id>`
 and the flat `blobs/<id>`) is still read, and the `.owner` sidecar ties each
 of those blobs to its account.
 
+A partition records the identifier of the account it belongs to, and an account
+that takes the name later does not read it and cannot upload into it. An account
+removal takes that record away. When a removal and an upload ran at once, or a
+removal was cut short, the record can stay over an empty partition: the server
+corrects it as it starts, once no account holds the identifier it names, so such
+an account can upload again after the next start.
+
 The shard comes from the end of the id rather than the start because blob ids
 are UUIDv7, whose first 48 bits are a timestamp — every blob written in the
 same era shares its leading characters, so sharding on them would file almost

@@ -170,10 +170,13 @@ impl AccountStore {
 				.write()
 				.expect("store lock")
 				.set(source, ids),
-			Err(error) => tracing::error!(
-				%error,
-				"the identifiers of the accounts of an external directory cannot be recorded; accounts that were not known keep none until the next load, and the file must be repaired or removed"
-			),
+			Err(error) => {
+				self.note_ids_incomplete();
+				tracing::error!(
+					%error,
+					"the identifiers of the accounts of an external directory cannot be recorded; accounts that were not known keep none until the next load, and the file must be repaired or removed"
+				);
+			}
 		}
 		self.publish_ids(&self.dynamic.read().expect("store lock"));
 	}
@@ -217,6 +220,7 @@ impl AccountStore {
 		let mut looked = Registry::load(&path)?;
 		let first = apply(&mut looked, source, names, &now);
 		if let Some((known, listed)) = first.held_back {
+			self.note_ids_incomplete();
 			tracing::warn!(
 				source = ?source,
 				known,

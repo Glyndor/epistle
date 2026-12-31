@@ -447,7 +447,7 @@ async fn serve(
 	// Runs `timedatectl`: a child started before the drop would be root's.
 	crate::clock::check_drift(&metrics);
 	// Every pass that writes under the data directory starts from here on.
-	fill_ids::run(&config, &account_store, &crypto).await;
+	let _fill = fill_ids::run(&config, &account_store, &crypto).await;
 	let watcher = FileWatcher::new(config.data_dir.clone(), Arc::clone(&account_store))
 		.with_api_keys(Arc::clone(&api_keys_set)
 			as Arc<dyn crate::directory_store::file_watcher::ApiKeyReloader>)

@@ -51,6 +51,8 @@ pub(super) struct MockState {
 	pub(super) listings: usize,
 	/// Every listing answers 500.
 	pub(super) fail_listing: bool,
+	/// Every listing after the next one that is answered answers 500.
+	pub(super) fail_after_listing: bool,
 	/// No listing is ever answered.
 	pub(super) hang_listing: bool,
 	/// When `true`, `GET /<bucket>/<key>` returns 403 Forbidden rather than
@@ -61,10 +63,21 @@ pub(super) struct MockState {
 	pub(super) fail_put: bool,
 	/// Every `DELETE` answers 500 and removes nothing.
 	pub(super) fail_delete: bool,
+	/// The `DELETE` of this key answers 500 and removes nothing.
+	pub(super) fail_delete_of: Option<String>,
 	/// When set, the `PUT` of an object of a blob waits for a permit.
 	pub(super) put_gate: Option<Arc<tokio::sync::Semaphore>>,
 	/// The `PUT`s that have come to the gate.
 	pub(super) puts_waiting: usize,
+	/// Keys that go when the `PUT` of an `.owner-id` lands, as under a purge
+	/// that runs beside it.
+	pub(super) gone_with_owner_id: Vec<String>,
+	/// Keys that go once a listing that shows them is answered.
+	pub(super) gone_after_listing: Vec<String>,
+	/// Keys that go when the `PUT` of a partition marker lands.
+	pub(super) gone_with_marker: Vec<String>,
+	/// The object requests answered so far, in order: method and stored key.
+	pub(super) calls: Vec<(String, String)>,
 }
 
 pub(super) type Shared = Arc<Mutex<MockState>>;
@@ -78,6 +91,7 @@ async fn get_object(
 	let stored = stored_key(&headers, &bucket, &key);
 	s.last_headers = headers;
 	s.last_method = "GET".to_string();
+	s.calls.push(("GET".to_string(), stored.clone()));
 	if s.forbid_bucket {
 		return (StatusCode::FORBIDDEN, axum::body::Bytes::new());
 	}
@@ -96,7 +110,8 @@ async fn delete_object(
 	let stored = stored_key(&headers, &bucket, &key);
 	s.last_headers = headers;
 	s.last_method = "DELETE".to_string();
-	if s.fail_delete {
+	s.calls.push(("DELETE".to_string(), stored.clone()));
+	if s.fail_delete || s.fail_delete_of.as_ref() == Some(&stored) {
 		return StatusCode::INTERNAL_SERVER_ERROR;
 	}
 	match s.objects.remove(&stored) {
@@ -384,13 +399,23 @@ async fn shared_keys_from_before_the_partitions_are_still_read_and_deleted() {
 				bytes: b"older".to_vec(),
 			},
 		);
+		s.objects.insert(
+			format!("{blob_id}.owner"),
+			StoredObject {
+				bytes: b"alice".to_vec(),
+			},
+		);
 	})
 	.await;
 	let read = backend.get(&alice(), blob_id, "").await.expect("get");
 	assert_eq!(read, Some(b"older".to_vec()));
 	backend.delete(&alice(), blob_id, "").await.expect("delete");
 	assert!(
-		state.lock().unwrap().objects.is_empty(),
+		!state
+			.lock()
+			.unwrap()
+			.objects
+			.contains_key(&blob_id.to_string()),
 		"shared key removed"
 	);
 }

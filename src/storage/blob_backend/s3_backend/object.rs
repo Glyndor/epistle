@@ -1,8 +1,9 @@
-//! Object-level verbs: one signed request per key for get, put and delete.
+//! Object-level verbs: one signed request per key for get, head, put and
+//! delete.
 
 use std::sync::Arc;
 
-use super::limits::read_capped;
+use super::limits::{read_capped, read_prefix};
 use super::{BlobError, BoxFuture, Inner, S3Backend};
 
 impl S3Backend {
@@ -33,7 +34,34 @@ impl S3Backend {
 			if !status.is_success() {
 				return Err(BlobError::Remote(format!("HTTP {status}")));
 			}
-			Ok(Some(read_capped(response, inner.limits.object).await?))
+			// A record is read no further than it is compared.
+			let body = match super::super::record_cap(&key) {
+				Some(cap) => read_prefix(response, cap + 1).await?,
+				None => read_capped(response, inner.limits.object).await?,
+			};
+			Ok(Some(body))
+		})
+	}
+
+	/// `HeadObject` for one key: whether it is there.
+	pub(super) fn has_key(inner: Arc<Inner>, key: String) -> BoxFuture<'static, bool> {
+		Box::pin(async move {
+			let url = Self::object_url(&inner, &key);
+			let hdr = Self::signed_object_headers(&inner, "HEAD", &key, &[]);
+			let response = inner
+				.client
+				.head(&url)
+				.header("x-amz-date", &hdr.amz_date)
+				.header(reqwest::header::AUTHORIZATION, &hdr.authorization)
+				.header("x-amz-content-sha256", &hdr.payload_hash)
+				.header(reqwest::header::HOST, &hdr.host)
+				.send()
+				.await
+				.map_err(|error| BlobError::Remote(error.to_string()))?;
+			if response.status() == reqwest::StatusCode::NOT_FOUND {
+				return Ok(false);
+			}
+			Self::check(response).map(|()| true)
 		})
 	}
 
