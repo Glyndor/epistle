@@ -79,7 +79,7 @@ fn what_is_refused_to_everyone() {
 
 #[test]
 fn administrative_scopes_are_not_for_an_account_or_for_a_domain() {
-	for scope in ["scim", "alias", "ban", "health", "key"] {
+	for scope in ["scim", "alias", "ban", "health", "key", "credentials"] {
 		let mut bound = request(&["read", scope]);
 		bound.account = Some("ann".to_string());
 		assert!(
@@ -103,7 +103,15 @@ fn administrative_scopes_are_not_for_an_account_or_for_a_domain() {
 #[test]
 fn the_operator_may_make_any_key_the_rules_allow() {
 	let mut all = request(&[
-		"read", "write", "send", "scim", "alias", "ban", "health", "key",
+		"read",
+		"write",
+		"send",
+		"scim",
+		"alias",
+		"ban",
+		"health",
+		"key",
+		"credentials",
 	]);
 	all.expires_at = None;
 	assert!(check(&all, None, &Server).is_ok());

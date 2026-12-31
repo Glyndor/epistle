@@ -124,8 +124,12 @@ fn broad_reach(key: &ApiKey, cidr_decides: bool) -> Option<&'static str> {
 		return Some("holds every scope (legacy key); recreate it with explicit --scope");
 	}
 	let acts = key.reach().is_some_and(|held| {
-		held.iter()
-			.any(|scope| matches!(scope, Scope::ManageWrite | Scope::MailWrite | Scope::Send))
+		held.iter().any(|scope| {
+			matches!(
+				scope,
+				Scope::ManageWrite | Scope::MailWrite | Scope::Send | Scope::Credentials
+			)
+		})
 	});
 	(acts
 		&& key.domains.is_empty()

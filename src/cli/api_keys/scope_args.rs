@@ -12,14 +12,14 @@ const LEGACY_WIDE: [&str; 2] = ["read", "write"];
 
 /// Validate a `--scope` argument. Called by the CLI dispatch before the value
 /// reaches `ApiKeyStore::add` (the store repeats the check; this gives the
-/// user a clean error before any I/O happens). The seven names are taken, and
-/// `read` and `write` still are, with a warning.
+/// user a clean error before any I/O happens). Every name of [`Scope`] is
+/// taken, and `read` and `write` still are, with a warning.
 pub(in crate::cli) fn parse_scope(value: &str) -> Result<String, String> {
 	if value.parse::<Scope>().is_ok() || LEGACY_WIDE.contains(&value) {
 		return Ok(value.to_string());
 	}
 	Err(format!(
-		"unknown scope \"{value}\" (expected manage:read, manage:write, mail:read, mail:write, send, scim, alias, ban, health or key)"
+		"unknown scope \"{value}\" (expected manage:read, manage:write, mail:read, mail:write, send, scim, alias, ban, health, key or credentials)"
 	))
 }
 

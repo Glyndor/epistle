@@ -82,7 +82,15 @@ impl Reach {
 			(Some(_), None) => {
 				return Err("the key asked for holds every scope".to_string());
 			}
-			(None, _) => {}
+			(None, wanted) => {
+				let mut named = wanted.iter().flatten();
+				if let Some(scope) = named.find(|scope| !scope.held_unnamed()) {
+					return Err(format!(
+						"the key does not hold the {} scope",
+						scope.as_str()
+					));
+				}
+			}
 		}
 		if let Some(own) = &self.domains {
 			match &other.domains {

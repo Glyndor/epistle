@@ -198,12 +198,12 @@ without a restart.
 
 | Flag | Effect |
 |---|---|
-| `--scope manage:read\|manage:write\|mail:read\|mail:write\|send\|scim\|alias\|ban\|health\|key` | Required, repeatable. Scopes are independent: `manage:write` does not include `manage:read`, and a management scope never opens JMAP or the other way round. `read` and `write`, the names before 0.15.0, are still taken and open both the management and the mail scope of their kind, with a warning |
+| `--scope manage:read\|manage:write\|mail:read\|mail:write\|send\|scim\|alias\|ban\|health\|key\|credentials` | Required, repeatable. Scopes are independent: `manage:write` does not include `manage:read`, and a management scope never opens JMAP or the other way round. `read` and `write`, the names before 0.15.0, are still taken and open both the management and the mail scope of their kind, with a warning |
 | `--expires-at WHEN` | Unix seconds, a date (`2027-01-31`, midnight UTC), an RFC 3339 instant (`2027-01-31T12:00:00+02:00`) or a duration from now (`90d`). A date or instant already in the past is refused, and a bare number is read as an epoch only between 2001-09-09 and 9999-12-31, so `2027`, `20270131` and a count of milliseconds are refused. After the expiry the key is refused with `401`, like an unknown one |
 | `--expires-in DURATION` | A number and a unit from now: `s`, `m`, `h`, `d` or `w`, for example `90d`. `m` is minutes, not months: count months in days. Not combined with `--expires-at` |
 | `--ip-cidr CIDR` | One network the client must come from. A request from elsewhere is `401` |
 | `--domain NAME` | Confine the key to a domain (repeat for more). Without it the key reaches every domain |
-| `--account NAME` | Bind the key to one account. It then reaches only JMAP, `POST /api/v1/send`, `GET /api/v1/deliveries` and that account's suppression list, acting as that account, and cannot hold `manage:read`, `manage:write`, `scim`, `alias`, `ban`, `health`, `key` or `--domain` (`read` and `write` mean `mail:read` and `mail:write` for it) |
+| `--account NAME` | Bind the key to one account. It then reaches only JMAP, `POST /api/v1/send`, `GET /api/v1/deliveries` and that account's suppression list, acting as that account, and cannot hold `manage:read`, `manage:write`, `scim`, `alias`, `ban`, `health`, `key`, `credentials` or `--domain` (`read` and `write` mean `mail:read` and `mail:write` for it) |
 | `--class CLASS` | The mail class `POST /api/v1/send` gives mail sent with the key when the request names none (see [Class and evidence](#class-and-evidence)) |
 | `--auto-submitted` | Add `Auto-Submitted: auto-generated` to mail sent with this key through `POST /api/v1/send` when the request omits the header. Off by default. A value in the request always wins. Other send paths and server-generated mail, including bounces, are not changed |
 
@@ -305,10 +305,15 @@ What each scope reaches:
 | `health` | `GET /api/v1/health` and `/api/v1/health/{area}`. No management or mail scope opens them. See [Health](#health) |
 | `ban` | Everything under `/api/v1/bans`, reads included. No management or mail scope opens it. See [Bans](#bans) |
 | `key` | Everything under `/api/v1/keys`, reads included. No management or mail scope opens it, and a key bound to an account never holds it. See [API keys](#api-keys) |
+| `credentials` | `PUT /api/v1/accounts/{name}/password` and `DELETE /api/v1/accounts/{name}/totp`, and nothing else; never for an account named in `[api] admins`. `manage:write` reaches both too. A key bound to an account never holds it |
 
 A key made before 0.15.0 keeps what it reached: `read` holds `manage:read` and
 `mail:read`, `write` holds `manage:write` and `mail:write`, and a key with no
-scopes holds every scope. OAuth access tokens keep asking for and carrying
+scopes holds every scope except `credentials`, which only a key that names it
+holds; such a key changes credentials through `manage:write`, so it loses no
+route, but it cannot make a `credentials` key. A release that does not know
+`credentials` refuses to load an `api_keys.toml` that names it: revoke such keys
+before going back to it. OAuth access tokens keep asking for and carrying
 `read`, `write` and `send`; they mean `mail:read`, `mail:write` and `send`, and
 reach JMAP only. To split a key that holds `read` or `write`, run
 `epistle api-key set LABEL --scope manage:read --scope manage:write` (or the two

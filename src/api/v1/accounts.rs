@@ -278,7 +278,7 @@ pub async fn set_password(
 ) -> Result<Json<PasswordChanged>, ApiError> {
 	let principal = Principal::for_token(&state, &auth);
 	require_in_scope(&state, &principal, &name)?;
-	require_admin_write(&state, &principal, &name)?;
+	principal.require_credential_change(&state, &name)?;
 	// Refused before the derivations, for a key confined to domains and an
 	// account the operator suspended.
 	if !principal.admits_suspended(state.store().is_disabled(&name)) {
@@ -302,13 +302,7 @@ pub async fn set_password(
 	state
 		.store()
 		.set_password_hash_if(&name, hash, scram, |account| {
-			Principal::still_reaches_account(
-				&state,
-				&auth,
-				Scope::ManageWrite,
-				&account.name,
-				&account.addresses,
-			) && admits_admin_write(&state, &Principal::for_token(&state, &auth), &account.name)
+			Principal::still_changes_credentials(&state, &auth, &account.name, &account.addresses)
 				&& Principal::for_token(&state, &auth).admits_suspended(account.disabled)
 		})
 		.map_err(store_error)?;
@@ -375,7 +369,7 @@ pub async fn disable_totp(
 ) -> Result<Json<PasswordChanged>, ApiError> {
 	let principal = Principal::for_token(&state, &auth);
 	require_in_scope(&state, &principal, &name)?;
-	require_admin_write(&state, &principal, &name)?;
+	principal.require_credential_change(&state, &name)?;
 	// Refused before a secret is made or removed, for a key confined to
 	// domains and an account the operator suspended.
 	if !principal.admits_suspended(state.store().is_disabled(&name)) {
@@ -384,11 +378,8 @@ pub async fn disable_totp(
 	state
 		.store()
 		.set_totp_if(&name, None, |account| {
-			let now = Principal::for_token(&state, &auth);
-			now.admits_scope(Scope::ManageWrite)
-				&& now.admits_account(&account.name, &account.addresses)
-				&& admits_admin_write(&state, &now, &account.name)
-				&& now.admits_suspended(account.disabled)
+			Principal::still_changes_credentials(&state, &auth, &account.name, &account.addresses)
+				&& Principal::for_token(&state, &auth).admits_suspended(account.disabled)
 		})
 		.map_err(store_error)?;
 	audit::log_privilege_change(AuditEvent::TotpDisabled, &name, client_ip.0);

@@ -31,7 +31,7 @@ info:
     client asks for; inside they are `mail:read`, `mail:write` and `send`). These
     tokens never authenticate `/api/v1` or SCIM.
     A key carries scopes (`manage:read`, `manage:write`, `mail:read`, `mail:write`,
-    `send`, `scim`, `alias`, `ban`, `health`, `key`). A key made before 0.15.0 with `read` or `write` holds
+    `send`, `scim`, `alias`, `ban`, `health`, `key`, `credentials`). A key made before 0.15.0 with `read` or `write` holds
     both halves of it, management and mail, until it is changed; a request the
     scopes do not cover is answered `403 forbidden` and does not count as a
     failed authentication; an unknown token is `401 unauthenticated`.
@@ -1578,7 +1578,7 @@ paths:
         The same password policy as account creation. The SCRAM verifier is
         replaced too (or dropped when `[auth] scram = false`). Sessions and
         access tokens obtained with the former password end.
-      x-epistle-scope: [manage:write]
+      x-epistle-scope: [manage:write, credentials]
       parameters:
         - $ref: "#/components/parameters/AccountName"
       requestBody:
@@ -1947,7 +1947,7 @@ paths:
       operationId: disableTotp
       tags: [Accounts]
       summary: Turn off two-factor authentication for an account
-      x-epistle-scope: [manage:write]
+      x-epistle-scope: [manage:write, credentials]
       parameters:
         - $ref: "#/components/parameters/AccountName"
       responses:
@@ -5032,7 +5032,7 @@ components:
           type: array
           items:
             type: string
-            enum: [manage:read, manage:write, mail:read, mail:write, send, scim, alias, ban, health, key, read, write]
+            enum: [manage:read, manage:write, mail:read, mail:write, send, scim, alias, ban, health, key, credentials, read, write]
           description: The scopes of `api-key create`. `read` and `write` are still taken and open both the management and the mail scope of their kind (the mail one only for a key bound to an account).
         domains:
           type: array
