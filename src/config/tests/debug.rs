@@ -132,6 +132,28 @@ srs_secret = "{sentinel}"
 }
 
 #[test]
+fn config_acme_directory_url_userinfo_is_redacted() {
+	let sentinel = sentinel();
+	let config: Config = toml::from_str(&format!(
+		r#"
+hostname = "mail.example.org"
+data_dir = "/var/lib/mail"
+
+[acme]
+directory_url = "https://user:{sentinel}@ca.example.org/dir"
+domains = ["mail.example.org"]
+"#
+	))
+	.expect("config with acme parses");
+	assert_redacted(
+		"Config",
+		"acme.directory_url",
+		&sentinel,
+		&format!("{config:?}"),
+	);
+}
+
+#[test]
 fn a_url_is_shown_without_its_userinfo_whatever_the_password_holds() {
 	use crate::config::debug::shown_url;
 	let sentinel = sentinel();
@@ -158,6 +180,28 @@ fn a_url_is_shown_without_its_userinfo_whatever_the_password_holds() {
 		),
 		("not a url {}", "***"),
 		("https://ca.example.org/dir", "https://ca.example.org/dir"),
+		("https://ca.example.org/dir\n[INFO] order 1", "***"),
+		("https://ca.example.org/dir x", "***"),
+		("https://ca.example.org/dir\u{00a0}x", "***"),
+		(
+			"https://ca.example.org/dir?token={}#frag",
+			"https://ca.example.org/dir?***#***",
+		),
+		(
+			"https://ca.example.org/dir#frag?token={}",
+			"https://ca.example.org/dir#***",
+		),
+		("1https://ca.example.org/dir", "***"),
+		(
+			"https://@ca.example.org/dir",
+			"https://***@ca.example.org/dir",
+		),
+		(
+			"https://user@ca.example.org/dir",
+			"https://***@ca.example.org/dir",
+		),
+		("https://ca.example.org/dir@x", "https://***"),
+		("", "***"),
 	] {
 		// Compared, never printed: see `assert_redacted`.
 		let rendered = shown_url(&url.replace("{}", &sentinel));

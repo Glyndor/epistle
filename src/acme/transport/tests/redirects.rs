@@ -153,3 +153,20 @@ async fn a_post_that_is_redirected_fails_and_the_destination_receives_nothing() 
 		"the destination must not receive the signed request"
 	);
 }
+
+#[test]
+fn a_redirect_error_names_the_url_without_its_credentials() {
+	let AcmeError::Transport(message) =
+		refuse_redirect(302, "https://user:secret@ca.example.org/dir")
+	else {
+		panic!("a redirect is a transport error");
+	};
+	assert!(
+		message.contains("https://***@ca.example.org/dir"),
+		"the URL is shown with its userinfo hidden: {message}"
+	);
+	assert!(
+		!message.contains("secret"),
+		"the credentials are shown: {message}"
+	);
+}

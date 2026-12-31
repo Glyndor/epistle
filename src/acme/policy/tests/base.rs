@@ -262,6 +262,20 @@ fn a_url_with_credentials_is_refused() {
 }
 
 #[test]
+fn a_url_that_does_not_parse_is_refused_without_its_credentials() {
+	// A space in the host keeps the value from parsing, so the refusal takes
+	// the path for text that is not a URL, which must not repeat it either.
+	let error = https_policy()
+		.check("https://user:secret@ho st/x")
+		.expect_err("a value that is not a URL must be refused");
+	let message = refusal(error);
+	assert!(
+		!message.contains("secret"),
+		"the credentials must not be repeated: {message}"
+	);
+}
+
+#[test]
 fn a_directory_url_that_is_not_a_url_is_refused() {
 	let error = Policy::for_directory("not a url").expect_err("a broken directory URL must fail");
 	assert!(

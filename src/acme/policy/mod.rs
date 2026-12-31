@@ -132,10 +132,12 @@ impl Policy {
 				Ok(raw.to_string())
 			}
 			Err(_) => {
-				let url = self
-					.base
-					.join(raw)
-					.map_err(|error| refuse(raw, format!("it is not a URL: {error}")))?;
+				let url = self.base.join(raw).map_err(|error| {
+					refuse(
+						crate::config::shown_url(raw),
+						format!("it is not a URL: {error}"),
+					)
+				})?;
 				self.check_url(&url)?;
 				Ok(url.to_string())
 			}
