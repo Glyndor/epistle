@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 /// The router sources, and the path each mounts under. A router in any other
 /// production file fails `no_other_file_registers_a_route`.
-const ROUTERS: [(&str, &str, &str); 7] = [
+const ROUTERS: [(&str, &str, &str); 8] = [
 	("src/api/mod.rs", include_str!("../../mod.rs"), ""),
 	(
 		"src/api/v1/mod.rs",
@@ -24,6 +24,7 @@ const ROUTERS: [(&str, &str, &str); 7] = [
 		include_str!("../../oauth/mod.rs"),
 		"",
 	),
+	("src/wkd/mod.rs", include_str!("../../../wkd/mod.rs"), ""),
 	(
 		"src/autodiscovery/mod.rs",
 		include_str!("../../../autodiscovery/mod.rs"),

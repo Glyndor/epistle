@@ -126,3 +126,16 @@ pub fn log_address_change(
 		address = %crate::log_id::account(address), domain = %domain,
 		key = key.unwrap_or("configured-token"), client_ip = %ip, "account change");
 }
+
+/// The line of [`super::log_privilege_change`] for a change made on the
+/// command line, which has no peer address.
+pub fn log_privilege_change_by_command(event: super::AuditEvent, account: &str) {
+	let account = crate::log_id::account(account);
+	tracing::info!(
+		target: "epistle::api::audit",
+		event = event.as_str(),
+		account = %account,
+		source = "cli",
+		"privilege change"
+	);
+}

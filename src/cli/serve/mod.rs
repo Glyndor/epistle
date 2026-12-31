@@ -279,7 +279,7 @@ async fn serve(
 					}
 				};
 				let listener = tasks::bind(listener_config, &ipv4_any_ports).await?;
-				let router = crate::autodiscovery::router_live(&live);
+				let router = crate::wkd::served_on(&live, tls.is_some(), directory.clone());
 				let serve =
 					crate::autodiscovery::serve(listener, router, tls, max_conn, http_limits);
 				tasks.push(Box::pin(serve));

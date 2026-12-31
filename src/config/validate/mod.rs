@@ -91,6 +91,7 @@ impl Config {
 		self.validate_antispam_llm()?;
 		self.validate_scanner()?;
 		self.validate_alerts()?;
+		self.validate_wkd()?;
 		self.validate_tenants()?;
 		self.validate_antispam_scopes()?;
 		self.validate_forwarding()?;

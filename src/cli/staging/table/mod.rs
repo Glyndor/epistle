@@ -123,6 +123,14 @@ pub(crate) const STAGED: &[Staged] = &[
 		},
 	},
 	Staged {
+		command: &["account", "keys", "add"],
+		arg: "file",
+		kind: Kind::ReadFile {
+			limit: FILE_LIMIT,
+			secret: false,
+		},
+	},
+	Staged {
 		command: &["attachments", "check"],
 		arg: "file",
 		kind: Kind::ReadFile {

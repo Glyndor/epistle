@@ -63,6 +63,7 @@ mod undo_send;
 mod validate;
 mod validate_limits;
 mod webhook;
+mod wkd;
 
 pub(crate) use alias::usable_list_id;
 pub(crate) use validate::validate_addresses::{
@@ -122,6 +123,7 @@ pub use tls::Tls;
 pub use transport::{Transport, TransportKind, select as select_transport};
 pub use undo_send::{DEFAULT_MAX_SECS, HARD_MAX_SECS, UndoScope, UndoSend};
 pub use webhook::Webhook;
+pub use wkd::Wkd;
 
 #[cfg(test)]
 mod tests;

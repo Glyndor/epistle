@@ -4158,6 +4158,115 @@ paths:
           description: No usable `email`. Empty body.
         "404":
           description: The domain is not hosted here. Empty body.
+  /.well-known/openpgpkey/hu/{hash}:
+    servers:
+      - url: "https://example.org"
+        description: The `autoconfigs` (HTTPS) listener.
+    get:
+      operationId: wkdKeyDirect
+      tags: [Discovery]
+      summary: Web Key Directory key, direct form
+      security: []
+      x-epistle-scope: []
+      parameters:
+        - name: hash
+          in: path
+          required: true
+          description: The z-base-32 of the SHA-1 of the local part, its ASCII letters in lower case.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The binary OpenPGP certificates of the address, one after the other.
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "404":
+          description: No key for that address, or `[wkd]` does not serve the domain. Empty body.
+        "500":
+          description: The keys cannot be read. Empty body.
+  /.well-known/openpgpkey/policy:
+    servers:
+      - url: "https://example.org"
+        description: The `autoconfigs` (HTTPS) listener.
+    get:
+      operationId: wkdPolicyDirect
+      tags: [Discovery]
+      summary: Web Key Directory policy, direct form
+      security: []
+      x-epistle-scope: []
+      responses:
+        "200":
+          description: The policy file, which is empty.
+          content:
+            text/plain:
+              schema:
+                type: string
+        "404":
+          description: "`[wkd]` does not serve the domain. Empty body."
+  /.well-known/openpgpkey/{domain}/hu/{hash}:
+    servers:
+      - url: "https://openpgpkey.example.org"
+        description: The `autoconfigs` (HTTPS) listener.
+    get:
+      operationId: wkdKeyAdvanced
+      tags: [Discovery]
+      summary: Web Key Directory key, advanced form
+      security: []
+      x-epistle-scope: []
+      parameters:
+        - name: domain
+          in: path
+          required: true
+          description: The domain of the addresses.
+          schema:
+            type: string
+        - name: hash
+          in: path
+          required: true
+          description: The z-base-32 of the SHA-1 of the local part, its ASCII letters in lower case.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The binary OpenPGP certificates of the address, one after the other.
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "404":
+          description: No key for that address, or `[wkd]` does not serve the domain. Empty body.
+        "500":
+          description: The keys cannot be read. Empty body.
+  /.well-known/openpgpkey/{domain}/policy:
+    servers:
+      - url: "https://openpgpkey.example.org"
+        description: The `autoconfigs` (HTTPS) listener.
+    get:
+      operationId: wkdPolicyAdvanced
+      tags: [Discovery]
+      summary: Web Key Directory policy, advanced form
+      security: []
+      x-epistle-scope: []
+      parameters:
+        - name: domain
+          in: path
+          required: true
+          description: The domain of the addresses.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The policy file, which is empty.
+          content:
+            text/plain:
+              schema:
+                type: string
+        "404":
+          description: "`[wkd]` does not serve the domain. Empty body."
   /.well-known/acme-challenge/{token}:
     servers:
       - url: "http://mail.example.org"

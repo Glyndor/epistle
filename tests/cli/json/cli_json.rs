@@ -61,6 +61,8 @@ mod init;
 
 #[path = "cli_json/operator/sweep.rs"]
 mod sweep;
+#[path = "cli_json/operator/sweep_cases.rs"]
+mod sweep_cases;
 
 #[path = "cli_json/operator/sweep_skipped.rs"]
 mod sweep_skipped;

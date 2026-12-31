@@ -2251,6 +2251,16 @@ server within seconds, no restart. A static account (`[[accounts]]` in
 
 Addresses, domains and account names are stored in lowercase whatever you type: `account add Alice` creates `alice`, with a note on stderr to use the lowercase form from now on.
 
+### Public keys
+
+| Command | What it does |
+|---|---|
+| `epistle account keys add NAME FILE` | Add an OpenPGP or S/MIME public key. A private key is refused. Exits 2 when the file is not taken and 3 when the account holds as many keys as it may. |
+| `epistle account keys list NAME [--json]` | Kind, fingerprint and addresses of each key. |
+| `epistle account keys remove NAME FINGERPRINT` | Remove a key. |
+
+What is taken and how keys are found: [`[wkd]`](configuration.md#wkd).
+
 ### Account names and addresses are two rules
 
 An account name and a mail address are checked by different rules, and they stay different.
