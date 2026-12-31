@@ -239,17 +239,21 @@ impl Worker {
 					(Some(user), Some(pass)) => Some((user.clone(), pass.clone())),
 					_ => None,
 				};
-				// starttls (required whenever AUTH is configured) forces TLS, and
-				// so does a REQUIRETLS message: a relay rule never lowers it.
-				// DANE does not apply to a configured smarthost (RFC 7672 is
-				// keyed on the recipient's MX), so no TLSA records here.
+				// `tls = "starttls"` or `"implicit"` (one of them whenever AUTH
+				// is configured) forces TLS, and so does a REQUIRETLS message: a
+				// relay rule never lowers it. DANE does not apply to a configured
+				// smarthost (RFC 7672 is keyed on the recipient's MX), so no
+				// TLSA records here.
+				let tls = rule.tls_mode();
 				let session = Session {
 					stream,
 					server_name: host,
 					auth,
-					tls_required: rule.starttls || entry.envelope.require_tls,
+					tls_required: tls != crate::config::RelayTls::Opportunistic
+						|| entry.envelope.require_tls,
 					dane: crate::dane::rrset::TlsaRrset::Absent,
 					endpoints: None,
+					implicit_tls: tls == crate::config::RelayTls::Implicit,
 				};
 				self.attempt(&route, session).await.0
 			}

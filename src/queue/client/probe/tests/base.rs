@@ -202,3 +202,74 @@ async fn starttls_authenticates_the_certificate_by_default() {
 	assert_eq!(steps, ["connect", "EHLO"]);
 	let _ = task.await;
 }
+
+#[tokio::test]
+async fn implicit_tls_has_its_own_step_and_reads_the_greeting_inside_it() {
+	let certified = rcgen::generate_simple_self_signed(vec!["smarthost".to_string()]).unwrap();
+	let leaf = certified.cert.der().clone();
+	let key = PrivateKeyDer::try_from(certified.signing_key.serialize_der()).unwrap();
+	crate::tls::ensure_crypto_provider();
+	let config = ServerConfig::builder()
+		.with_no_client_auth()
+		.with_single_cert(vec![leaf.clone()], key)
+		.unwrap();
+	let acceptor = TlsAcceptor::from(Arc::new(config));
+	crate::queue::client::TEST_ROOTS.with(|roots| *roots.borrow_mut() = vec![leaf]);
+	let (client, server) = tokio::io::duplex(8192);
+	let task = tokio::spawn(async move {
+		let tls = acceptor.accept(server).await.expect("handshake");
+		scripted(
+			tls,
+			&[
+				"250-smarthost\r\n250 AUTH PLAIN\r\n",
+				"235 ok\r\n",
+				"221 bye\r\n",
+			],
+		)
+		.await
+	});
+	let mut steps = Vec::new();
+	let secret = crate::test_support::fixtures::fresh_secret();
+	probe_implicit(
+		client,
+		"smarthost",
+		"mail.example.org",
+		Some(("user", secret.as_str())),
+		&mut steps,
+	)
+	.await
+	.unwrap();
+	assert_eq!(steps, ["connect", "TLS", "EHLO", "AUTH", "QUIT"]);
+	let seen = task.await.unwrap();
+	assert!(seen[1].starts_with("AUTH PLAIN "), "{seen:?}");
+	assert!(!seen.iter().any(|line| line == "STARTTLS"), "{seen:?}");
+}
+
+/// The handshake is where it ends: the server is never sent a command, so no
+/// credential goes to a certificate nobody vouches for.
+#[tokio::test]
+async fn implicit_tls_with_an_untrusted_certificate_sends_no_credentials() {
+	crate::queue::client::TEST_ROOTS.with(|roots| roots.borrow_mut().clear());
+	let (client, server) = tokio::io::duplex(8192);
+	let acceptor = acceptor();
+	let task = tokio::spawn(async move {
+		let Ok(mut tls) = acceptor.accept(server).await else {
+			return None;
+		};
+		Some(read_line(&mut tls).await)
+	});
+	let mut steps = Vec::new();
+	let secret = crate::test_support::fixtures::fresh_secret();
+	let result = probe_implicit(
+		client,
+		"smarthost",
+		"mail.example.org",
+		Some(("user", secret.as_str())),
+		&mut steps,
+	)
+	.await;
+	assert!(result.is_err(), "{result:?}");
+	assert_eq!(steps, ["connect"]);
+	let read = task.await.expect("server");
+	assert!(read.unwrap_or_default().is_empty());
+}

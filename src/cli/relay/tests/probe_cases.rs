@@ -139,3 +139,26 @@ fn test_names_the_missing_rule() {
 	.unwrap_err();
 	assert_eq!(error.as_ref(), "no relay is configured for account alice");
 }
+
+#[test]
+fn test_of_an_implicit_tls_rule_starts_with_the_handshake() {
+	// The smarthost greets in clear, which is not a handshake.
+	let (port, _server) = smarthost();
+	let (_dir, _file, config) = config(port, "tls = 'implicit'\n");
+	let mut out = Vec::new();
+	let error = run_within(
+		&config,
+		&Target::default(),
+		Duration::from_secs(5),
+		&mut out,
+		&mut Vec::new(),
+	)
+	.unwrap_err();
+	assert!(
+		error.as_ref().starts_with(&format!(
+			"relay test failed for 127.0.0.1:{port}: TLS handshake failed"
+		)),
+		"{error}"
+	);
+	assert_eq!(String::from_utf8(out).unwrap(), "ok\tconnect\n");
+}

@@ -1,8 +1,8 @@
 //! Minimal SMTP client for outbound delivery.
 //!
 //! Speaks just enough ESMTP to hand a message to a remote server: EHLO,
-//! opportunistic STARTTLS, MAIL, RCPT, DATA. Strict about replies; any
-//! unexpected code aborts the attempt.
+//! opportunistic STARTTLS (or TLS from the first byte), MAIL, RCPT, DATA.
+//! Strict about replies; any unexpected code aborts the attempt.
 
 use std::sync::Arc;
 
@@ -169,6 +169,10 @@ pub struct Trace {
 	/// What the session was: the reply that accepted the message, the TLS
 	/// version and cipher, whether DANE authenticated the server.
 	pub facts: SessionFacts,
+	/// Given by the caller: the server speaks TLS from the first byte
+	/// (RFC 8314), so the handshake comes before the greeting, its
+	/// certificate must pass PKIX, and STARTTLS is not used.
+	pub implicit_tls: bool,
 }
 
 /// What a delivery session showed about how the message was handed over,
@@ -227,7 +231,19 @@ where
 	// records can authenticate the server (RFC 7672 section 2.2).
 	let tls_mandatory = require_tls || reqtls || *tlsa != TlsaRrset::Absent;
 	let tlsa = tlsa.records();
-	let mut conn = Conn::new(Box::new(stream));
+	let implicit = trace.implicit_tls;
+	let mut conn = if implicit {
+		// Always authenticated: no mode and no sender's wish accepts another
+		// certificate, and a failure never falls back to clear text.
+		let (stream, _) = tls_connect(Box::new(stream), server_name, true)
+			.await
+			.map_err(|failure| handshake_failed(failure, server_name, trace))?;
+		record_session(&stream, trace);
+		trace.tls = Some(TlsOutcome::Success);
+		Conn::new(Box::new(stream))
+	} else {
+		Conn::new(Box::new(stream))
+	};
 	conn.expect(220, Phase::Greeting).await?;
 	// The envelope is checked before a single byte is written: the reverse
 	// path and the recipients go into the `MAIL FROM` and `RCPT TO` command
@@ -239,17 +255,18 @@ where
 
 	conn.command(&format!("EHLO {ehlo_hostname}"), 250, Phase::Command)
 		.await?;
-	let offers_starttls = conn.offers_keyword("STARTTLS");
+	// Inside TLS already there is nothing to upgrade to.
+	let offers_starttls = !implicit && conn.offers_keyword("STARTTLS");
 	let mut offers_8bitmime = conn.last_reply().to_ascii_uppercase().contains("8BITMIME");
-	if !offers_starttls {
+	if !implicit && !offers_starttls {
 		trace.tls = Some(TlsOutcome::Failure(STARTTLS_NOT_SUPPORTED));
 	}
 	// DANE presence makes STARTTLS mandatory (RFC 7672 §2.2): never downgrade.
-	if tls_mandatory && !offers_starttls {
+	if tls_mandatory && !implicit && !offers_starttls {
 		return Err(LocalFailure::TlsRequired.transient(server_name, "no STARTTLS in EHLO"));
 	}
 
-	let mut tls_active = false;
+	let mut tls_active = implicit;
 	if offers_starttls {
 		if let Err(error) = conn.command("STARTTLS", 220, Phase::Command).await {
 			trace.tls = Some(TlsOutcome::Failure(STARTTLS_NOT_SUPPORTED));
@@ -262,29 +279,10 @@ where
 		let authenticate_pkix = pkix_required(require_tls || reqtls, !tlsa.is_empty(), mode);
 		let (stream, peer_chain) = tls_connect(inner, server_name, authenticate_pkix)
 			.await
-			.map_err(|(error, result_type)| {
-				trace.tls = Some(TlsOutcome::Failure(result_type));
-				match error {
-					// The text of the handshake error is for the log; the
-					// report says the fixed sentence.
-					DeliveryError::Transient(detail) if detail.starts_with(HANDSHAKE_FAILED) => {
-						LocalFailure::Handshake.transient(server_name, &detail)
-					}
-					error => error,
-				}
-			})?;
+			.map_err(|failure| handshake_failed(failure, server_name, trace))?;
 		// DANE: authenticate the presented chain against validated TLSA records.
 		// With none, this is a no-op (opportunistic); a mismatch fails closed.
-		{
-			let (_, connection) = stream.get_ref();
-			let version = connection
-				.protocol_version()
-				.map(|version| format!("{version:?}"));
-			let cipher = connection
-				.negotiated_cipher_suite()
-				.map(|suite| format!("{:?}", suite.suite()));
-			trace.facts.tls = version.zip(cipher);
-		}
+		record_session(&stream, trace);
 		match verify_chain(tlsa, &peer_chain, server_name) {
 			DaneOutcome::Authenticated => trace.facts.dane = true,
 			DaneOutcome::NoRecords => {}
@@ -298,14 +296,16 @@ where
 		conn.command(&format!("EHLO {ehlo_hostname}"), 250, Phase::Command)
 			.await?;
 		offers_8bitmime = conn.last_reply().to_ascii_uppercase().contains("8BITMIME");
-		// REQUIRETLS is offered only over an encrypted session (RFC 8689
-		// section 4.2): a server that does not offer it gets no message.
-		if reqtls && !conn.offers_keyword("REQUIRETLS") {
-			return Err(
-				LocalFailure::RequireTlsUnoffered.transient(server_name, "no REQUIRETLS in EHLO")
-			);
-		}
 		tls_active = true;
+	}
+
+	// REQUIRETLS is offered only over an encrypted session (RFC 8689
+	// section 4.2): a server that does not offer it gets no message. With
+	// `reqtls`, TLS is mandatory, so the last EHLO was read inside it.
+	if reqtls && !conn.offers_keyword("REQUIRETLS") {
+		return Err(
+			LocalFailure::RequireTlsUnoffered.transient(server_name, "no REQUIRETLS in EHLO")
+		);
 	}
 
 	// Relay (submission) AUTH: only over TLS, never in plaintext (fail closed).
@@ -438,6 +438,36 @@ fn check_address(raw: &str, role: &str) -> Result<(), DeliveryError> {
 		.map_err(|why| DeliveryError::Permanent(format!("invalid {role}: {why}")))
 }
 
+/// Keep how a failed handshake ended (for TLS-RPT) and give the error of the
+/// attempt. The text of the handshake error is for the log; the report to the
+/// sender says the fixed sentence.
+fn handshake_failed(
+	(error, result_type): (DeliveryError, &'static str),
+	server_name: &str,
+	trace: &mut Trace,
+) -> DeliveryError {
+	trace.tls = Some(TlsOutcome::Failure(result_type));
+	match error {
+		DeliveryError::Transient(detail) if detail.starts_with(HANDSHAKE_FAILED) => {
+			LocalFailure::Handshake.transient(server_name, &detail)
+		}
+		error => error,
+	}
+}
+
+/// Note the TLS version and cipher suite of the session, for the evidence of
+/// a delivered recipient.
+fn record_session(stream: &tokio_rustls::client::TlsStream<Box<dyn Stream>>, trace: &mut Trace) {
+	let (_, connection) = stream.get_ref();
+	let version = connection
+		.protocol_version()
+		.map(|version| format!("{version:?}"));
+	let cipher = connection
+		.negotiated_cipher_suite()
+		.map(|suite| format!("{:?}", suite.suite()));
+	trace.facts.tls = version.zip(cipher);
+}
+
 /// Whether the STARTTLS certificate must pass PKIX (webpki roots and the
 /// MX name). Usable TLSA records authenticate the server instead: DANE
 /// takes precedence over MTA-STS (RFC 8461 section 2) and satisfies
@@ -449,8 +479,9 @@ fn pkix_required(require_tls: bool, dane_records: bool, mode: OutboundTls) -> bo
 	!dane_records && (require_tls || mode == OutboundTls::Strict)
 }
 
-/// Complete a STARTTLS handshake, returning the encrypted stream and the DER
-/// certificate chain the peer presented (leaf first), for DANE authentication.
+/// Complete a TLS handshake (after STARTTLS, or from the first byte),
+/// returning the encrypted stream and the DER certificate chain the peer
+/// presented (leaf first), for DANE authentication.
 ///
 /// With `authenticate` set, the certificate is strictly verified against the
 /// webpki roots and must match `server_name` (PKIX). Otherwise the handshake
@@ -598,4 +629,4 @@ impl ServerCertVerifier for AcceptAnyServerCert {
 mod tests;
 
 mod probe;
-pub use probe::probe;
+pub use probe::{probe, probe_implicit};

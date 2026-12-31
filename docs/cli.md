@@ -670,6 +670,7 @@ lists and writes nothing. See
 epistle relay list [--json]
 epistle relay show [--account NAME | --domain DOMAIN] [--json]
 epistle relay add --host smtp.example.net --starttls --username mailer --password-stdin < pass.txt
+epistle relay add --host smtp.example.net --tls implicit --username mailer --password-stdin < pass.txt
 epistle relay add --domain example.net --host relay.example.net --port 2525
 epistle relay remove [--account NAME | --domain DOMAIN]
 epistle relay disable [--account NAME | --domain DOMAIN] [--yes|-y] [--dry-run]
@@ -679,11 +680,18 @@ epistle relay test [--account NAME | --domain DOMAIN]
 
 Each command edits one `[[transport]]` rule with `kind = "relay"`. Without
 `--account` or `--domain` it addresses the default route. `add` creates the rule or
-updates it in place; the port defaults to 587 with `--starttls` and 25 otherwise.
-`--username` needs `--starttls` (credentials never cross plaintext) and the password
+updates it in place. `--tls starttls|implicit|opportunistic` says how the
+connection is encrypted (see [`[[transport]]`](configuration.md#transport));
+`--starttls` is the same as `--tls starttls`, the two flags do not mix, and
+without either the rule is opportunistic. The port defaults to 465 with
+`--tls implicit`, 587 with `--tls starttls` and 25 otherwise. `--username` needs
+`--tls starttls` or `--tls implicit` (credentials never cross plaintext) and the password
 on stdin as one line; it is stored inline in the 0600 configuration file and
 `show` and `list` print only `set` or `unset`. A re-run without `--password-stdin`
-keeps the stored password when the user is unchanged. A domain or account that
+keeps the stored password when the user is unchanged. `list` prints
+`starttls=yes` for a STARTTLS rule and `tls=implicit` or `tls=opportunistic`
+for the others, `show` does the same, and `--json` carries both `starttls` and
+`tls`. A domain or account that
 already has a `fail` or `direct` rule is refused.
 
 `disable` writes `enabled = false` on the rule and keeps everything else, the
@@ -697,7 +705,8 @@ with exit 2. `add` on a disabled rule updates it and leaves it disabled. `show`
 and `list` print `enabled` (`list` marks a rule that is off).
 
 `test` connects to the smarthost (through `--socks-proxy` when set), sends EHLO,
-upgrades with STARTTLS and authenticates when configured, then QUITs. It never
+upgrades with STARTTLS (or, with `tls = "implicit"`, starts with the TLS
+handshake and prints a `TLS` step) and authenticates when configured, then QUITs. It never
 starts a mail transaction and gives up after 10 seconds. All commands accept
 `--dry-run` (print the diff, write nothing) and `--config FILE`.
 

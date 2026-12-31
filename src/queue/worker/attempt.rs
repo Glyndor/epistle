@@ -40,6 +40,9 @@ pub(super) struct Session {
 	/// Our address and the server's, for TLS-RPT; `None` for a smarthost,
 	/// which TLS-RPT does not cover.
 	pub(super) endpoints: Option<(Option<std::net::IpAddr>, Option<std::net::IpAddr>)>,
+	/// The server speaks TLS from the first byte (a relay with
+	/// `tls = "implicit"`).
+	pub(super) implicit_tls: bool,
 }
 
 impl Worker {
@@ -102,6 +105,7 @@ impl Worker {
 			tls_required: route.require_tls,
 			dane: tlsa,
 			endpoints: Some((connection.local_ip, connection.peer_ip)),
+			implicit_tls: false,
 		};
 		self.attempt(route, session).await
 	}
@@ -119,9 +123,11 @@ impl Worker {
 			tls_required,
 			dane,
 			endpoints,
+			implicit_tls,
 		} = session;
 		let mut trace = Trace {
 			sent: std::sync::Arc::clone(route.sent),
+			implicit_tls,
 			..Trace::default()
 		};
 		let result = client::deliver_each(
