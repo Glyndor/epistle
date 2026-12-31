@@ -1,0 +1,10 @@
+STAT
+USER acct-a
+PASS wrong
+STAT
+AUTH PLAIN
+*
+PASS $A
+USER nobody
+PASS $A
+QUIT

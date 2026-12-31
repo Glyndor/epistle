@@ -1,0 +1,11 @@
+EHLO client.test
+AUTH PLAIN
+{{|acct-a|wrong}}
+AUTH PLAIN
+*
+MAIL FROM:<x@other.test>
+RCPT TO:<x@other.test>
+RCPT TO:<acct-a@example.org>
+STARTTLS
+AUTH SCRAM-SHA-256
+QUIT

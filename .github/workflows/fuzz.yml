@@ -126,8 +126,8 @@ jobs:
     needs: plan
     if: needs.plan.outputs.targets != '[]'
     runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
-    # A group builds once (about fifteen minutes) and runs seven targets of a
-    # minute each with a link between them.
+    # A group builds once (about fifteen minutes) and runs up to eight targets
+    # of a minute each with a link between them.
     timeout-minutes: 60
     strategy:
       # A pull request stops at the first failing group; a push and the nightly
@@ -185,6 +185,11 @@ jobs:
           status=0
           for target in $TARGETS; do
             echo "::group::fuzz $target"
+            # A target with seeds in the repository starts from them.
+            if [ -d "fuzz/seeds/$target" ]; then
+              mkdir -p "fuzz/corpus/$target"
+              cp "fuzz/seeds/$target"/* "fuzz/corpus/$target/"
+            fi
             if ! cargo fuzz run "$target" -- -max_total_time=60 -timeout=10; then
               echo "::error::the fuzz target $target failed"
               status=1

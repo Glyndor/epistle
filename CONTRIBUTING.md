@@ -109,6 +109,13 @@ under `systemd-run` with self-signed TLS material and the `E2E_*`
 environment variables set. The default `cargo test` skips all three when
 those are absent.
 
+A fuzz target with a folder under `fuzz/seeds/` starts from the inputs in it:
+`mkdir -p fuzz/corpus/<target>`, then
+`cargo fuzz run <target> fuzz/corpus/<target> fuzz/seeds/<target>`. The
+`*_lines` targets read their input as one client line per line; how a seed
+writes a password or a SASL message is described in
+`fuzz/fuzz_targets/shared/lines.rs`.
+
 To run the e2e test against a server you started yourself, give it a
 certificate that is not CA-flagged (the client trusts it as root and leaf),
 two TLS listeners and an account:

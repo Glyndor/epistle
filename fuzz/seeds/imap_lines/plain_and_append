@@ -1,0 +1,8 @@
+a AUTHENTICATE PLAIN
+{{|acct-b|$B}}
+b APPEND INBOX {19}
+Subject: appended
+c LIST "" "*"
+d STATUS INBOX (MESSAGES)
+e CREATE box
+f COPY 1 box

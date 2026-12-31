@@ -1,0 +1,8 @@
+a LOGIN acct-a $A
+b SELECT INBOX
+c FETCH 1 (BODY.PEEK[])
+d STORE 1 +FLAGS (\Deleted)
+e EXPUNGE
+f IDLE
+DONE
+g LOGOUT

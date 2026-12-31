@@ -259,3 +259,24 @@ path = "fuzz_targets/message/signer_frame.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "smtp_lines"
+path = "fuzz_targets/smtp/smtp_lines.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "imap_lines"
+path = "fuzz_targets/mailbox/imap_lines.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pop3_lines"
+path = "fuzz_targets/mailbox/pop3_lines.rs"
+test = false
+doc = false
+bench = false

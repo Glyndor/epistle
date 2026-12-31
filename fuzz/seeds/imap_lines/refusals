@@ -1,0 +1,10 @@
+a SELECT INBOX
+b LOGIN acct-a wrong
+c AUTHENTICATE LOGIN
+{{acct-a}}
+{{wrong}}
+d AUTHENTICATE CRAM-MD5
+e LOGIN {6+}
+acct-a
+ $A
+f NOOP

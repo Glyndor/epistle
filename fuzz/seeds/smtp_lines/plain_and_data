@@ -1,0 +1,11 @@
+EHLO client.test
+AUTH PLAIN {{|acct-a|$A}}
+MAIL FROM:<acct-a@example.org>
+RCPT TO:<acct-b@example.org>
+DATA
+From: acct-a@example.org
+Subject: seed
+
+..hidden
+.
+QUIT
