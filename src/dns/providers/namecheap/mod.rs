@@ -338,3 +338,6 @@ mod xml;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod xml_answer_tests;

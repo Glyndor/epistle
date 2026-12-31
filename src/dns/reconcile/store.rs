@@ -84,7 +84,7 @@ pub fn store(data_dir: &Path, ledger: &Ledger) -> Result<(), String> {
 /// Create `dir` and its parents, readable by its owner alone: the ledger
 /// of a zone says what epistle published there, and it does not belong to
 /// the world.
-fn create_private_dir(dir: &Path) -> Result<(), String> {
+pub(super) fn create_private_dir(dir: &Path) -> Result<(), String> {
 	let mut builder = std::fs::DirBuilder::new();
 	builder.recursive(true);
 	#[cfg(unix)]

@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 
 use super::super::*;
-use crate::dns::provider::{ProviderError, RecordKind};
+use crate::dns::provider::{ProviderError, RecordKind, RelabelOp};
 
 /// A provider that remembers which zones it was asked about.
 struct Recording {
@@ -32,6 +32,13 @@ impl DnsProvider for Recording {
 			.unwrap()
 			.push((self.label, zone.to_string()));
 		Box::pin(async { Ok(Vec::new()) })
+	}
+	fn relabel<'a>(&'a self, zone: &'a str, _owned: &'a [DnsRecord]) -> RelabelOp<'a> {
+		self.seen
+			.lock()
+			.unwrap()
+			.push((self.label, zone.to_string()));
+		Box::pin(async { Ok(1) })
 	}
 }
 
@@ -152,4 +159,19 @@ async fn zone_case_and_final_dot_do_not_change_the_owner() {
 		.await
 		.expect("routed to the only entry");
 	assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn relabel_reaches_the_provider_of_its_zone_only() {
+	let seen = Seen::default();
+	let router = ZoneRouter::new(vec![
+		("example.org".into(), recording("a", &seen)),
+		("example.net".into(), recording("b", &seen)),
+	]);
+	let owned = vec![record("mail.example.net")];
+	assert_eq!(router.relabel("example.net", &owned).await, Ok(1));
+	assert_eq!(
+		seen.lock().unwrap().clone(),
+		vec![("b", "example.net".to_string())]
+	);
 }

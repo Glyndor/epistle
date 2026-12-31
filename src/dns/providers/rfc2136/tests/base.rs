@@ -415,4 +415,5 @@ async fn delete_is_idempotent_when_record_is_absent() {
 }
 
 mod mx_and_scope;
+mod smimea;
 mod txt;

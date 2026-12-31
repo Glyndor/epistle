@@ -18,7 +18,7 @@
 use std::sync::Arc;
 
 use crate::dns::provider::{
-	DnsProvider, DnsRecord, ListOp, ManualProvider, Op, ProviderError, ZoneOp,
+	DnsProvider, DnsRecord, ListOp, ManualProvider, Op, ProviderError, RelabelOp, ZoneOp,
 };
 use crate::dns::providers::check::CheckOp;
 use crate::dns::publish::provider::{Change, Receipt, ReceiptOp, SnapshotOp};
@@ -110,6 +110,9 @@ impl DnsProvider for ZoneRouter {
 	}
 	fn list(&self, zone: &str) -> ListOp<'_> {
 		self.route(zone).list(zone)
+	}
+	fn relabel<'a>(&'a self, zone: &'a str, owned: &'a [DnsRecord]) -> RelabelOp<'a> {
+		self.route(zone).relabel(zone, owned)
 	}
 	// A zone named in the configuration is a zone: the candidate that is
 	// exactly a route's zone answers yes without asking, so the search for

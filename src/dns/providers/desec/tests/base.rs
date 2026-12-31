@@ -150,6 +150,36 @@ async fn txt_delete_with_a_value_keeps_the_sibling_challenge() {
 	assert!(body.contains("token-bbbb"), "sibling value dropped: {body}");
 }
 
+/// `publish --undo` of one SMIMEA value keeps the other values of the same
+/// owner: the rrset is written again with only the remaining record.
+#[tokio::test]
+async fn smimea_delete_exact_keeps_the_other_smimea_values_of_the_owner() {
+	let a = format!("3 1 1 {}", "a".repeat(64));
+	let b = format!("3 1 1 {}", "b".repeat(64));
+	let rrsets = serde_json::json!([
+		{
+			"subname": "_443._tcp.www",
+			"type": "SMIMEA",
+			"ttl": 3600,
+			"records": [a, b],
+		},
+	]);
+	let (provider, state) = mock(rrsets).await;
+	let record = DnsRecord {
+		name: "_443._tcp.www.example.org".to_string(),
+		kind: RecordKind::Other("SMIMEA".to_string()),
+		value: a.clone(),
+		ttl: 3600,
+		proxied: None,
+	};
+	provider
+		.delete_exact("example.org", record)
+		.await
+		.expect("delete one SMIMEA value");
+	let body = state.lock().unwrap().puts[0].clone();
+	assert_eq!(extract_records(&body), vec![b], "body: {body}");
+}
+
 /// Pull the first `"records":[...]` array out of a deSEC PUT body and
 /// decode each element as a JSON string. The body is JSON, so this
 /// avoids any hand-rolled parsing.

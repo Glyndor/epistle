@@ -38,8 +38,7 @@ impl GcloudProvider {
 			.map_err(transport)?;
 		Self::classify(&response, true)?;
 		let text = self.read_body(response).await?;
-		let parsed: Value =
-			serde_json::from_str(&text).map_err(|e| ProviderError::Remote(e.to_string()))?;
+		let parsed: Value = crate::dns::providers::answer::parse("Google", &text)?;
 		let access_token = parsed
 			.get("access_token")
 			.and_then(Value::as_str)

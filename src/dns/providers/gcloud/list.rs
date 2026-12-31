@@ -35,7 +35,7 @@ impl GcloudProvider {
 			Self::classify(&response, false)?;
 			let text = self.read_body(response).await?;
 			let parsed: ListRrsetsResp =
-				serde_json::from_str(&text).map_err(|e| ProviderError::Remote(e.to_string()))?;
+				crate::dns::providers::answer::parse("Google Cloud DNS", &text)?;
 			rrsets.extend(parsed.rrsets);
 			match parsed.next_page_token {
 				Some(next) if !next.is_empty() => page_token = Some(next),

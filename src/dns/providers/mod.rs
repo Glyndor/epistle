@@ -248,6 +248,30 @@ pub(crate) async fn read_bounded(
 	Ok(String::from_utf8_lossy(&body).into_owned())
 }
 
+/// The type token of a kind that deSEC and RFC 2136 publish. SMIMEA is
+/// written only when an operator publishes an S/MIME certificate. The wire
+/// form of MX and SRV is each provider's to build from the value.
+pub(crate) fn presented_kind(
+	kind: &crate::dns::provider::RecordKind,
+) -> Result<&'static str, crate::dns::provider::ProviderError> {
+	use crate::dns::provider::{ProviderError, RecordKind};
+	match kind {
+		RecordKind::A => Ok("A"),
+		RecordKind::Aaaa => Ok("AAAA"),
+		RecordKind::Txt => Ok("TXT"),
+		RecordKind::Cname => Ok("CNAME"),
+		RecordKind::Mx => Ok("MX"),
+		RecordKind::Srv => Ok("SRV"),
+		RecordKind::Tlsa => Ok("TLSA"),
+		RecordKind::Caa => Ok("CAA"),
+		RecordKind::Other(token) if token == "SMIMEA" => Ok("SMIMEA"),
+		RecordKind::Ns | RecordKind::Https | RecordKind::Svcb | RecordKind::Other(_) => {
+			Err(ProviderError::Unsupported)
+		}
+	}
+}
+
+pub(crate) mod answer;
 pub mod bunny;
 pub mod check;
 pub mod cloudflare;

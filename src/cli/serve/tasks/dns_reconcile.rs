@@ -254,6 +254,8 @@ pub async fn tick(config: &Config, provider: &dyn crate::dns::provider::DnsProvi
 		.unwrap_or(0);
 	let outcome = crate::dns::reconcile::once::run(config, provider, now, NET_TIMEOUT).await;
 	drop(lock);
+	// The label pass writes no ledger and takes each zone's lock itself.
+	crate::dns::reconcile::labels::run(config, provider, NET_TIMEOUT).await;
 	log(&outcome);
 	match &outcome {
 		Ok(outcome) if outcome.failures.is_empty() => Tick::Clean,

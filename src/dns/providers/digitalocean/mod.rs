@@ -251,7 +251,7 @@ async fn decode<T: serde::de::DeserializeOwned>(
 		return Err(ProviderError::Auth);
 	}
 	let text = crate::dns::providers::read_body(response).await?;
-	serde_json::from_str(&text).map_err(|e| ProviderError::Remote(e.to_string()))
+	crate::dns::providers::answer::parse("DigitalOcean", &text)
 }
 
 mod guarded;
@@ -261,5 +261,7 @@ mod write;
 
 mod exact;
 
+#[cfg(test)]
+mod answer_tests;
 #[cfg(test)]
 mod tests;

@@ -342,7 +342,7 @@ async fn decode<T: serde::de::DeserializeOwned>(
 		return Err(ProviderError::Auth);
 	}
 	let text = crate::dns::providers::read_body(response).await?;
-	serde_json::from_str(&text).map_err(|e| ProviderError::Remote(e.to_string()))
+	crate::dns::providers::answer::parse("DNSimple", &text)
 }
 
 /// Confirm a write succeeded (2xx), mapping auth failures distinctly.
@@ -365,5 +365,7 @@ mod upsert;
 
 mod exact;
 
+#[cfg(test)]
+mod answer_tests;
 #[cfg(test)]
 mod tests;

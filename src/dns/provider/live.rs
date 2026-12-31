@@ -13,7 +13,7 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use super::{DnsProvider, DnsRecord, ListOp, Op, ZoneOp};
+use super::{DnsProvider, DnsRecord, ListOp, Op, RelabelOp, ZoneOp};
 use crate::dns::publish::provider::{Change, OperationOp, ReceiptOp, SnapshotOp};
 
 /// Builds the provider from the configuration as it is now. The error says
@@ -113,6 +113,10 @@ impl DnsProvider for LiveProvider {
 		let (provider, zone) = (self.get(), zone.to_string());
 		Box::pin(async move { provider.list(&zone).await })
 	}
+	fn relabel<'a>(&'a self, zone: &'a str, owned: &'a [DnsRecord]) -> RelabelOp<'a> {
+		let provider = self.get();
+		Box::pin(async move { provider.relabel(zone, owned).await })
+	}
 	fn flattens_apex_cname(&self, zone: &str) -> bool {
 		self.get().flattens_apex_cname(zone)
 	}
@@ -131,5 +135,54 @@ impl DnsProvider for LiveProvider {
 	fn lookup_operation<'a>(&'a self, operation_id: &'a str) -> OperationOp<'a> {
 		let provider = self.get();
 		Box::pin(async move { provider.lookup_operation(operation_id).await })
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::dns::provider::RecordKind;
+	use std::sync::Mutex;
+
+	/// Records the zone and the size of the owned set of each relabel call.
+	#[derive(Default)]
+	struct Relabeler {
+		seen: Mutex<Vec<(String, usize)>>,
+	}
+
+	impl DnsProvider for Relabeler {
+		fn upsert(&self, _zone: &str, _record: DnsRecord) -> Op<'_> {
+			Box::pin(async { Ok(()) })
+		}
+		fn delete(&self, _zone: &str, _record: DnsRecord) -> Op<'_> {
+			Box::pin(async { Ok(()) })
+		}
+		fn list(&self, _zone: &str) -> ListOp<'_> {
+			Box::pin(async { Ok(Vec::new()) })
+		}
+		fn relabel<'a>(&'a self, zone: &'a str, owned: &'a [DnsRecord]) -> RelabelOp<'a> {
+			self.seen
+				.lock()
+				.unwrap()
+				.push((zone.to_string(), owned.len()));
+			Box::pin(async { Ok(7) })
+		}
+	}
+
+	#[tokio::test]
+	async fn relabel_reaches_the_provider_of_the_cycle_with_the_owned_set() {
+		let inner = Arc::new(Relabeler::default());
+		let live = LiveProvider::fixed(inner.clone());
+		let owned = vec![DnsRecord::new(
+			"mail.example.org",
+			RecordKind::A,
+			"203.0.113.10",
+			300,
+		)];
+		assert_eq!(live.relabel("example.org", &owned).await, Ok(7));
+		assert_eq!(
+			*inner.seen.lock().unwrap(),
+			vec![("example.org".to_string(), 1)]
+		);
 	}
 }

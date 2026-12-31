@@ -101,7 +101,8 @@ pub(crate) async fn parse_response(
 		return Err(ProviderError::Remote(format!("HTTP {status}")));
 	}
 	let body = crate::dns::providers::read_bounded(response, MAX_BODY).await?;
-	let api: ApiResponse = from_str(&body).map_err(|e| ProviderError::Remote(e.to_string()))?;
+	let api: ApiResponse = from_str(&body)
+		.map_err(|_| crate::dns::providers::answer::unparsable("Namecheap", None))?;
 	if api.status.eq_ignore_ascii_case("ERROR") {
 		let first = api
 			.errors

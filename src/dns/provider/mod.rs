@@ -59,12 +59,12 @@ mod record;
 mod secret;
 mod values;
 
-pub use contract::{DnsProvider, ZoneOp};
-pub(crate) use contract::{ListOp, Op};
+pub use contract::{DnsProvider, RECORD_CHANGED, ZoneOp};
+pub(crate) use contract::{ListOp, Op, RelabelOp};
 pub use errors::ProviderError;
 pub use kind::{MAX_OTHER_KIND_LEN, RecordKind, UNKNOWN_KIND};
 pub use manual::ManualProvider;
-pub use record::{DnsRecord, record_description};
+pub use record::{DnsRecord, is_own_label, record_description};
 pub use secret::ScopedSecret;
 pub use values::{mx_target_for_api, parse_srv, same_txt_purpose, txt_purpose, unwrap_quotes};
 

@@ -69,25 +69,6 @@ impl DesecProvider {
 			.with_segments(["domains", self.secret.zone(), "rrsets", ""])?)
 	}
 
-	/// The record type token for a kind we can publish (deSEC handles each as
-	/// an rrset; MX needs the priority split out into a separate field which
-	/// epistle does not build yet).
-	fn rrset_kind(kind: &RecordKind) -> Result<&'static str, ProviderError> {
-		match kind {
-			RecordKind::A => Ok("A"),
-			RecordKind::Aaaa => Ok("AAAA"),
-			RecordKind::Txt => Ok("TXT"),
-			RecordKind::Cname => Ok("CNAME"),
-			RecordKind::Mx => Ok("MX"),
-			RecordKind::Srv => Ok("SRV"),
-			RecordKind::Tlsa => Ok("TLSA"),
-			RecordKind::Caa => Ok("CAA"),
-			RecordKind::Ns | RecordKind::Https | RecordKind::Svcb | RecordKind::Other(_) => {
-				Err(ProviderError::Unsupported)
-			}
-		}
-	}
-
 	/// The subname (label relative to the zone): the name with the trailing
 	/// `.zone` removed; the apex is the empty string.
 	fn subname(&self, name: &str) -> String {
@@ -135,7 +116,7 @@ impl DesecProvider {
 		records: Vec<String>,
 	) -> Result<(), ProviderError> {
 		self.authorize(record)?;
-		let kind = Self::rrset_kind(&record.kind)?;
+		let kind = crate::dns::providers::presented_kind(&record.kind)?;
 		let body = serde_json::json!([{
 			"subname": self.subname(&record.name),
 			"type": kind,
@@ -204,8 +185,7 @@ impl DesecProvider {
 				return Err(inconsistent_pages(self.secret.zone()));
 			}
 			let text = crate::dns::providers::read_body(response).await?;
-			let page: Vec<Rrset> =
-				serde_json::from_str(&text).map_err(|e| ProviderError::Remote(e.to_string()))?;
+			let page: Vec<Rrset> = crate::dns::providers::answer::parse("deSEC", &text)?;
 			// An rrset with no records still costs memory: it counts as one.
 			records += page.iter().map(|r| r.records.len().max(1)).sum::<usize>();
 			rrsets.extend(page);
@@ -257,7 +237,7 @@ impl DnsProvider for DesecProvider {
 			// purpose, so the siblings the live rrset holds go back in.
 			if record.kind == RecordKind::Txt {
 				self.authorize(&record)?;
-				let kind = Self::rrset_kind(&record.kind)?;
+				let kind = crate::dns::providers::presented_kind(&record.kind)?;
 				if let Some(rrset) = self.fetch_rrset(&record.name, kind).await? {
 					let siblings = rrset
 						.records
@@ -274,7 +254,7 @@ impl DnsProvider for DesecProvider {
 		Box::pin(crate::dns::providers::within(async move {
 			let _turn = lock::hold(self.secret.token(), self.secret.zone()).await;
 			self.authorize(&record)?;
-			let kind = Self::rrset_kind(&record.kind)?;
+			let kind = crate::dns::providers::presented_kind(&record.kind)?;
 			// The TXT matching rule from `src/dns/provider/mod.rs` is
 			// the contract: a value-bearing delete drops only the
 			// record whose content matches the value (a sibling ACME
@@ -303,6 +283,35 @@ impl DnsProvider for DesecProvider {
 			} else {
 				self.put_rrset(&record, Vec::new()).await
 			}
+		}))
+	}
+	/// Only SMIMEA is matched by value here: the live rrset is read, the one
+	/// record whose canonical value is `record.value` is taken out, and the
+	/// rest is PUT back (an empty list deletes the rrset when it was the last
+	/// one). Nothing matching means nothing is written.
+	fn delete_exact(&self, _zone: &str, record: DnsRecord) -> Op<'_> {
+		Box::pin(crate::dns::providers::within(async move {
+			let by_value = matches!(&record.kind, RecordKind::Other(token) if token == "SMIMEA");
+			if !by_value || record.value.trim().is_empty() {
+				return Err(ProviderError::Unsupported);
+			}
+			let _turn = lock::hold(self.secret.token(), self.secret.zone()).await;
+			self.authorize(&record)?;
+			let kind = crate::dns::providers::presented_kind(&record.kind)?;
+			let Some(rrset) = self.fetch_rrset(&record.name, kind).await? else {
+				return Ok(());
+			};
+			let wanted = crate::dns::rrset::canonical_value(&record.kind, &record.value);
+			let held = rrset.records.len();
+			let remainder: Vec<String> = rrset
+				.records
+				.into_iter()
+				.filter(|r| crate::dns::rrset::canonical_value(&record.kind, r) != wanted)
+				.collect();
+			if remainder.len() == held {
+				return Ok(());
+			}
+			self.put_rrset(&record, remainder).await
 		}))
 	}
 	fn list(&self, zone: &str) -> ListOp<'_> {

@@ -11,7 +11,9 @@ use super::super::dns_reconcile::{
 };
 use crate::config::Config;
 use crate::dns::lockdown::tests::support::Zone;
-use crate::dns::provider::{DnsProvider, DnsRecord, ListOp, Op, ProviderError, RecordKind};
+use crate::dns::provider::{
+	DnsProvider, DnsRecord, ListOp, Op, ProviderError, RecordKind, RelabelOp,
+};
 
 fn config(dir: &std::path::Path, extra: &str) -> Config {
 	toml::from_str(&format!(
@@ -63,6 +65,59 @@ impl DnsProvider for OneBlind {
 		}
 		self.inner.publish_snapshot(zone)
 	}
+}
+
+/// A provider that notes, at each label refresh, whether the ledger lock
+/// could be taken.
+struct LockProbe {
+	inner: Zone,
+	data_dir: std::path::PathBuf,
+	free: std::sync::Mutex<Vec<bool>>,
+}
+
+impl DnsProvider for LockProbe {
+	fn upsert(&self, zone: &str, record: DnsRecord) -> Op<'_> {
+		self.inner.upsert(zone, record)
+	}
+	fn delete(&self, zone: &str, record: DnsRecord) -> Op<'_> {
+		self.inner.delete(zone, record)
+	}
+	fn list(&self, zone: &str) -> ListOp<'_> {
+		self.inner.list(zone)
+	}
+	fn publish_snapshot<'a>(
+		&'a self,
+		zone: &'a str,
+	) -> crate::dns::publish::provider::SnapshotOp<'a> {
+		self.inner.publish_snapshot(zone)
+	}
+	fn relabel<'a>(&'a self, _zone: &'a str, _owned: &'a [DnsRecord]) -> RelabelOp<'a> {
+		Box::pin(async move {
+			let free = matches!(
+				crate::dns::reconcile::store::lock(&self.data_dir),
+				Ok(Some(_))
+			);
+			self.free.lock().expect("notes").push(free);
+			Ok(0)
+		})
+	}
+}
+
+#[tokio::test]
+async fn the_label_refresh_runs_without_the_ledger_lock() {
+	let dir = tempfile::tempdir().expect("directory");
+	let config = config(dir.path(), CLOUDFLARE);
+	let provider = LockProbe {
+		inner: Zone::default(),
+		data_dir: config.data_dir.clone(),
+		free: Default::default(),
+	};
+	tick(&config, &provider).await;
+	let free = provider.free.lock().expect("notes");
+	assert!(
+		!free.is_empty() && free.iter().all(|free| *free),
+		"{free:?}"
+	);
 }
 
 /// A provider that never answers.

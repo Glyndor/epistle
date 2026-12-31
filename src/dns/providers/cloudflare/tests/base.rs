@@ -21,6 +21,11 @@ struct MockState {
 	last_body: Option<String>,
 	/// Every POST/PUT body, in order.
 	bodies: Vec<String>,
+	/// Every PATCH body, in order (the label refresh sends only `comment`).
+	patches: Vec<String>,
+	/// What the read of one record by id answers in place of the listed one,
+	/// as when another client wrote to it after the listing.
+	read_instead: Option<serde_json::Value>,
 	/// Answer 400 to a write whose body carries `tags` (a Free plan zone).
 	reject_tags: bool,
 	/// What a listing says in `result_info.total_pages`; nothing when `None`.
@@ -110,6 +115,15 @@ async fn record_item(
 ) -> (axum::http::StatusCode, axum::Json<serde_json::Value>) {
 	let mut s = state.lock().unwrap();
 	s.calls.push(format!("{method} {}", uri.path()));
+	if method == axum::http::Method::GET {
+		let id = uri.path().rsplit('/').next().unwrap_or_default();
+		let listed = s.records.iter().find(|r| r["id"] == id).cloned();
+		let record = s.read_instead.clone().or(listed);
+		return (
+			axum::http::StatusCode::OK,
+			axum::Json(serde_json::json!({ "success": true, "result": record })),
+		);
+	}
 	if method == axum::http::Method::DELETE {
 		let id = uri
 			.path()
@@ -119,6 +133,9 @@ async fn record_item(
 			.to_string();
 		s.records.retain(|r| r["id"] != id.as_str());
 		s.inconsistent_reads = s.inconsistent_after_write;
+	}
+	if method == axum::http::Method::PATCH {
+		s.patches.push(body.clone());
 	}
 	if method == axum::http::Method::PUT {
 		if s.reject_tags && body.contains("\"tags\"") {
@@ -147,7 +164,10 @@ async fn mock(records: Vec<serde_json::Value>) -> (CloudflareProvider, Shared) {
 		)
 		.route(
 			"/zones/{zone}/dns_records/{id}",
-			axum::routing::put(record_item).delete(record_item),
+			axum::routing::put(record_item)
+				.get(record_item)
+				.patch(record_item)
+				.delete(record_item),
 		)
 		.with_state(state.clone());
 	let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -322,6 +342,7 @@ mod record_bodies;
 
 mod exact;
 mod guarded;
+mod relabel;
 
 fn srv_record(id: &str) -> serde_json::Value {
 	serde_json::json!({

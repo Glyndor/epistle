@@ -268,7 +268,7 @@ impl GcloudProvider {
 		Self::classify(&response, true)?;
 		let text = self.read_body(response).await?;
 		let parsed: ListZonesResp =
-			serde_json::from_str(&text).map_err(|e| ProviderError::Remote(e.to_string()))?;
+			crate::dns::providers::answer::parse("Google Cloud DNS", &text)?;
 		let wanted = zone.trim_end_matches('.');
 		let mut public = parsed.managedZones.into_iter().filter(|z| {
 			z.dnsName.trim_end_matches('.') == wanted

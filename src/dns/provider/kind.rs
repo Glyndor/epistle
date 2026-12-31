@@ -54,7 +54,8 @@ pub enum RecordKind {
 	Svcb,
 	/// Any other record type a provider listed (`NAPTR`, `SSHFP`, `LOC`,
 	/// ...), with its type token. Build it with [`RecordKind::from_token`], which
-	/// bounds the token. Providers refuse to publish or delete it.
+	/// bounds the token. Providers refuse to publish or delete it, except that
+	/// deSEC and RFC 2136 write `SMIMEA`.
 	#[serde(rename = "OTHER")]
 	Other(String),
 }

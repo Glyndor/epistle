@@ -730,8 +730,26 @@ Where a provider's record API has a free-text description, epistle sets it to
 `Epistle v<version>` on every record it creates or updates, so the provider's
 panel shows which records epistle wrote and with which release. The text is a
 label, not an ownership key: records are still matched by type, name and (for
-TXT) value. It is rewritten on each write, so a record touched by a newer
-release shows the newer version.
+TXT) value. Epistle's own records always carry its label: after an upgrade, the
+first reconcile pass for each zone refreshes the label of every record epistle
+owns (with the two exceptions below), and a text someone wrote on one of them is
+replaced at that next version.
+A record whose description is already an epistle label is brought up to date as
+well. No other record of the zone is touched. Providers without a description
+field (see the table) have nothing to refresh.
+
+Porkbun changes a description only by taking the whole record again, so epistle
+reads the record again right before the write, sends its value in the form
+epistle writes records, and leaves a type it does not write as it is.
+
+Cloudflare has no conditional write. Each record is read again right before
+its comment is changed. If in that instant another client turns the record
+into one that is not epistle's and sets its own comment, that comment is
+replaced; the record's value is never touched. This is accepted: a comment of
+epistle is kept current without asking.
+
+Bunny DNS is left out of that refresh: its records get the current description
+when epistle writes them for another reason.
 
 | Provider | Description | Field | Limit (documented) |
 |---|---|---|---|

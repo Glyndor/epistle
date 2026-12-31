@@ -9,9 +9,15 @@ use crate::dns::publish::provider::{
 pub(crate) type Op<'a> = Pin<Box<dyn Future<Output = Result<(), ProviderError>> + Send + 'a>>;
 pub(crate) type ListOp<'a> =
 	Pin<Box<dyn Future<Output = Result<Vec<DnsRecord>, ProviderError>> + Send + 'a>>;
+/// The answer of [`DnsProvider::relabel`]: how many records were written.
+pub type RelabelOp<'a> = Pin<Box<dyn Future<Output = Result<usize, ProviderError>> + Send + 'a>>;
 
 /// The answer of a provider's zone lookup: whether it holds the zone.
 pub type ZoneOp<'a> = Pin<Box<dyn Future<Output = Result<bool, ProviderError>> + Send + 'a>>;
+
+/// What [`DnsProvider::relabel`] says when a record changed under it: the
+/// zone is asked again at the next run, and nothing is logged for it.
+pub const RECORD_CHANGED: &str = "a record changed during the label refresh";
 
 /// A DNS provider that can publish and remove records in a zone. Object-safe
 /// and test-injectable (mirrors the [`crate::spf::DnsLookup`] pattern).
@@ -61,9 +67,12 @@ pub trait DnsProvider: Send + Sync {
 	/// - For every other record kind, `delete` removes the whole
 	///   `(name, type)` set.
 	fn delete(&self, zone: &str, record: DnsRecord) -> Op<'_>;
-	/// Remove only the TXT record whose logical value is `record.value`
+	/// Remove only the record whose value is `record.value` and nothing else
+	/// at the name. For TXT the match is the logical value
 	/// ([`crate::dns::txt::same_txt_value`]: whitespace, quoting and 255-octet
-	/// splitting do not count), and nothing else at the name.
+	/// splitting do not count); for the other kinds that a provider has been
+	/// shown to match by value (SMIMEA on deSEC and RFC 2136), it is the
+	/// canonical value of that kind.
 	///
 	/// [`DnsProvider::delete`] matches a tagged value (`v=DKIM1`, `v=spf1`) by
 	/// its tag, so it can take another record with the same tag along. A
@@ -77,6 +86,31 @@ pub trait DnsProvider: Send + Sync {
 	}
 	/// List the records epistle manages in `zone`.
 	fn list(&self, zone: &str) -> ListOp<'_>;
+	/// Write the epistle label of every record of `zone` that epistle owns,
+	/// so that it shows the running version. `owned` is the set epistle
+	/// wants published in the zone (its ledger and its desired records);
+	/// a record is epistle's when it matches an entry of `owned` by name,
+	/// type and value, or carries an own label (see
+	/// [`crate::dns::provider::is_own_label`]), or carries epistle's tag
+	/// where the provider has one. Everything else in the zone is never
+	/// touched, whatever its text.
+	///
+	/// Only the label is written: values, names, types and TTLs are never
+	/// changed, and nothing is created or deleted. A label already equal to
+	/// [`crate::dns::provider::record_description`] is not written.
+	///
+	/// Returns how many records were written. A provider whose records have
+	/// no label field keeps this default and writes nothing. One that cannot
+	/// write a label without risking the rest of the record answers
+	/// [`ProviderError::Unsupported`], and the caller does not ask again for
+	/// that version. A record that is
+	/// still epistle's but changed while it was being looked at is not
+	/// written, and after the other records the answer is
+	/// [`ProviderError::Remote`] with [`RECORD_CHANGED`]. Any other error stops
+	/// the pass; the records written before it stay written.
+	fn relabel<'a>(&'a self, _zone: &'a str, _owned: &'a [DnsRecord]) -> RelabelOp<'a> {
+		Box::pin(async { Ok(0) })
+	}
 	/// Whether this provider flattens a CNAME at the apex of `zone`, so that
 	/// other record types (MX, TXT, CAA) may sit next to it there. RFC 1034
 	/// section 3.6.2 forbids that anywhere else, and a provider that does not

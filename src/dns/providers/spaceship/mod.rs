@@ -174,13 +174,9 @@ impl SpaceshipProvider {
 			{
 				return Err(ProviderError::Auth);
 			}
-			let page: ListResponse =
-				crate::dns::providers::read_body(response)
-					.await
-					.and_then(|text| {
-						serde_json::from_str(&text)
-							.map_err(|e| ProviderError::Remote(e.to_string()))
-					})?;
+			let page: ListResponse = crate::dns::providers::read_body(response)
+				.await
+				.and_then(|text| crate::dns::providers::answer::parse("Spaceship", &text))?;
 			let count = page.items.len() as i64;
 			out.extend(page.items);
 			if out.len() > LIST_MAX_RECORDS {

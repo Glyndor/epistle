@@ -16,8 +16,8 @@ use serde::Deserialize;
 use crate::net::HttpsUrl;
 
 use crate::dns::provider::{
-	DnsProvider, DnsRecord, ProviderError, RecordKind, ScopedSecret, parse_srv, record_description,
-	same_txt_purpose,
+	DnsProvider, DnsRecord, ProviderError, RecordKind, RelabelOp, ScopedSecret, parse_srv,
+	record_description, same_txt_purpose,
 };
 // Bunny reads its JSON bodies with the Cloudflare `decode`, so a status that is
 // not a success is refused here too: a change to that function changes Bunny's
@@ -396,6 +396,14 @@ impl DnsProvider for BunnyProvider {
 	}
 	fn apply_guarded<'a>(&'a self, zone: &'a str, change: Change) -> ReceiptOp<'a> {
 		Box::pin(crate::dns::providers::guarded::apply(self, zone, change))
+	}
+	fn relabel<'a>(&'a self, zone: &'a str, owned: &'a [DnsRecord]) -> RelabelOp<'a> {
+		// Bunny changes a comment only by taking the whole record again and
+		// offers no conditional update, so a change made between a read and
+		// that write would be put back. The comment is brought up to date when
+		// epistle writes the record for another reason.
+		let _ = (zone, owned);
+		Box::pin(async { Err(ProviderError::Unsupported) })
 	}
 }
 
