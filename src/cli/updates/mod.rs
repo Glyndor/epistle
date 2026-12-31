@@ -123,6 +123,7 @@ fn check(config: &Config, source: &Source, json: bool, out: &mut impl Write) -> 
 		.available
 		.then(|| crate::updates::upgrade_command(Path::new("/")))
 		.flatten();
+	let too_old = index.too_old(now);
 	if json {
 		let value = json!({
 			"current": CURRENT,
@@ -131,13 +132,27 @@ fn check(config: &Config, source: &Source, json: bool, out: &mut impl Write) -> 
 			"security_update": found.security.is_some(),
 			"note": found.note,
 			"checked_at": state.checked_at.map(crate::clock::rfc3339),
+			"list_date": index.date,
 			"upgrade": upgrade,
 		});
 		return resource::json(out, &value);
 	}
 	let write = |error: std::io::Error| error.to_string();
 	let Some(latest) = found.latest.as_ref().filter(|_| found.available) else {
-		return writeln!(out, "up to date: no release is newer than {CURRENT}").map_err(write);
+		return if too_old {
+			writeln!(
+				out,
+				"unknown: the release list is from {}, too old to say that no newer release exists",
+				index.date
+			)
+		} else {
+			writeln!(
+				out,
+				"up to date: no release is newer than {CURRENT} in the list of {}",
+				index.date
+			)
+		}
+		.map_err(write);
 	};
 	let security = if found.security.is_some() {
 		" (fixes a security problem)"

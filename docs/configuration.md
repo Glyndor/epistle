@@ -1605,7 +1605,8 @@ The answer is kept in `<data_dir>/updates.json`. It shows in the
 [`updates` area of `status`](cli.md#health-epistle-status-epistle-check) and in
 the server log, where a security release is logged as a warning. A list that
 cannot be read or is not accepted changes nothing already known, and with nothing
-newer known it shows as unknown, never as up to date.
+newer known it shows as unknown, never as up to date. The answer names the day
+the list was made, and a list older than 180 days shows as unknown.
 
 ### `[metrics]`
 

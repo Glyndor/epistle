@@ -139,3 +139,52 @@ fn disabling_keeps_the_configured_address() {
 	assert!(!updates.check);
 	assert_eq!(updates.url, url);
 }
+
+/// What `check` prints for a list made at `published` that names `CURRENT` as
+/// the newest release, in the JSON form when `json`.
+fn check_output(published: u64, json: bool) -> String {
+	let (_dir, file) = test_config("");
+	let signer = Signer::new();
+	let server = Server::start(signer.publish(&sample(published, &[(CURRENT, 5, false)])));
+	let mut out = Vec::new();
+	let code = execute_with(
+		file.path(),
+		UpdatesCli::Check,
+		false,
+		json,
+		&mut out,
+		&mut Vec::new(),
+		|_| Ok(Source::local(&server.url, signer.key())),
+		no_restart,
+	)
+	.expect("command");
+	assert_eq!(code, ExitCode::SUCCESS);
+	String::from_utf8(out).expect("utf-8")
+}
+
+#[test]
+fn check_names_the_day_of_a_current_list() {
+	let out = check_output(crate::updates::task::unix_now(), false);
+	assert_eq!(
+		out.trim_end(),
+		format!("up to date: no release is newer than {CURRENT} in the list of 2026-09-21")
+	);
+}
+
+#[test]
+fn check_reads_an_old_list_as_unknown() {
+	let out = check_output(10, false);
+	assert_eq!(
+		out.trim_end(),
+		"unknown: the release list is from 2026-09-21, too old to say that no newer release exists"
+	);
+}
+
+#[test]
+fn check_json_names_the_day_of_the_list() {
+	let out = check_output(crate::updates::task::unix_now(), true);
+	let value: serde_json::Value = serde_json::from_str(&out).expect("json");
+	assert_eq!(value["list_date"], "2026-09-21");
+	assert_eq!(value["update_available"], false);
+	assert_eq!(value["current"], CURRENT);
+}

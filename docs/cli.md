@@ -370,7 +370,7 @@ after 5 s. `--config` defaults to `/etc/epistle/mail.toml`.
 | `deliverability` | every sender panel is enrolled (the list in `[deliverability] enrolled`) | one finding per panel the operator has not enrolled in, for a provider the server has delivered mail to (`[deliverability] remind = false` turns it off): the panel, what it is and where it lives (see [sender panels](operations/providers.md)) | |
 | `argon2` | always: it shows the argon2id cost configured in `[auth]` for new password hashes (memory, iterations, parallelism; a running server takes it when it starts); informational | | |
 | `second_factor` | no account has two recovery codes or fewer left | one finding per account low on recovery codes, and one for `second_factor.toml` when it cannot be read; accounts of an external directory are not listed | |
-| `updates` | the newest release is running, the check is off, or no check has been made yet ("unknown" when the only checks so far got no list that could be read or trusted) | a release exists, or no check has succeeded for 14 days ("could not check since ...") | a release that fixes a security problem, more than 7 days old, is not running |
+| `updates` | the newest release is running in a list that names its day, the check is off, or no check has been made yet ("unknown" when the only checks so far got no list that could be read or trusted, or when the list is older than 180 days) | a release exists, or no check has succeeded for 14 days ("could not check since ...") | a release that fixes a security problem, more than 7 days old, is not running |
 | `app_passwords` | no app password has gone 180 days without a sign-in ([last use](#app-password-protocols-and-last-use)) | one finding per app password that has; the files, the last use among them, cannot be read | |
 
 The `boot` area reads, without starting or changing anything, what the next
@@ -938,7 +938,8 @@ is on by default; `disable` turns it off. It only tells, in `epistle status` and
 the server log: nothing is downloaded or installed.
 
 `check` asks now and prints whether a release exists, its note, whether a
-release this server lacks fixes a security problem, and the command that
+release this server lacks fixes a security problem, the day the list was made
+(a list older than 180 days reads as unknown, never as up to date), and the command that
 upgrades with the package system of the host (apt, dnf, zypper or pacman). A
 distribution package may reach its repository after the release exists. It
 exits `1` when the list cannot be read or is not accepted, and `3` when the
@@ -946,6 +947,8 @@ check is off or the configuration is in an [`epistle local`](#epistle-local-test
 directory, which asks for nothing. `disable` writes `[updates] check = false`
 ([configuration](configuration.md#updates)); `enable` takes it out again. The
 configuration is validated, and the stack is restarted as after other edits.
+With `--json`, `check` prints the same answer as one object; `list_date` is the
+day the list was made, as `YYYY-MM-DD`.
 `--config FILE` selects another file.
 
 ## Webhook (`epistle webhook`)
