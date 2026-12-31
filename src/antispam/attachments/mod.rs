@@ -46,6 +46,11 @@ pub struct PartReport {
 	pub reasons: Vec<Reason>,
 	/// The decoded size of the part, in bytes.
 	pub size: usize,
+	/// Whether the part is an attachment rather than message text.
+	pub attachment: bool,
+	/// Whether the part is a signature or report part of the mail protocols
+	/// whose content is no recognised file format; no allow list judges it.
+	pub protocol: bool,
 }
 
 /// The inspection of one message.
@@ -146,6 +151,8 @@ fn judge_leaf(leaf: &Leaf, extensions: &Extensions) -> PartReport {
 			real_type,
 			reasons: limits_only(leaf),
 			size: leaf.content.len(),
+			attachment: leaf.attachment,
+			protocol: false,
 		};
 	}
 	let listing = opens_as_zip.then(|| archive::list_zip(&leaf.content));
@@ -178,6 +185,11 @@ fn judge_leaf(leaf: &Leaf, extensions: &Extensions) -> PartReport {
 		real_type,
 		reasons,
 		size: leaf.content.len(),
+		attachment: leaf.attachment,
+		// The exemption from the allow lists stops here: a signature or
+		// report part whose bytes are a binary format (a program, a PDF,
+		// an archive) is judged by them like any attachment.
+		protocol: leaf.protocol && !real_type.is_binary(),
 	}
 }
 

@@ -13,6 +13,7 @@
 
 use super::decode;
 use super::header::{self, Encoding, PartHeader};
+use super::rules::is_protocol_part;
 
 /// Largest header block a single part may carry.
 pub const MAX_HEADER_BYTES: usize = 64 * 1024;
@@ -76,7 +77,8 @@ pub struct Leaf {
 	pub declared_type: String,
 	/// Every declared `type/subtype`, from every copy of the header.
 	pub declared_types: Vec<String>,
-	/// Whether the part is an attachment rather than message text.
+	/// Whether the part is an attachment, or sits inside an attached multipart,
+	/// rather than message text.
 	pub attachment: bool,
 	/// Nesting depth; the top-level entity is 0.
 	pub depth: usize,
@@ -95,6 +97,10 @@ pub struct Leaf {
 	pub truncated: bool,
 	/// Two readers could see this part differently.
 	pub ambiguous: bool,
+	/// The part is the signature of a `multipart/signed` or the
+	/// machine-readable part of a `multipart/report` (see
+	/// [`super::rules`]), judged by the multipart directly around it.
+	pub protocol: bool,
 }
 
 impl Leaf {
@@ -170,6 +176,11 @@ struct Shared {
 /// An open multipart: its delimiter line and the depth of its children.
 struct Frame {
 	delimiter: Vec<u8>,
+	/// The declared `type/subtype` of the multipart.
+	kind: String,
+	/// Whether the multipart is itself an attachment; every part inside it is
+	/// one too.
+	attachment: bool,
 	child_depth: usize,
 }
 
@@ -270,6 +281,8 @@ impl<'a> Walker<'a> {
 			delimiter.extend_from_slice(boundary);
 			self.stack.push(Frame {
 				delimiter,
+				kind: header.declared_type.clone(),
+				attachment: header.attachment,
 				child_depth: depth + 1,
 			});
 			return Ok(State::Skip);
@@ -403,14 +416,21 @@ impl<'a> Walker<'a> {
 					content_type_params: Vec::new(),
 					truncated,
 					ambiguous: false,
+					protocol: false,
 				});
 			}
 		}
+		let protocol = !header.ambiguous
+			&& !garbled
+			&& self.stack.last().is_some_and(|frame| {
+				frame.child_depth == depth
+					&& is_protocol_part(&frame.kind, &header.declared_types, &header.names)
+			});
 		visit(Leaf {
 			names: header.names,
 			declared_type: header.declared_type,
 			declared_types: header.declared_types,
-			attachment: header.attachment,
+			attachment: header.attachment || self.stack.iter().any(|frame| frame.attachment),
 			depth,
 			content,
 			alternates,
@@ -418,6 +438,7 @@ impl<'a> Walker<'a> {
 			content_type_params: header.content_type_params,
 			truncated,
 			ambiguous: header.ambiguous || garbled,
+			protocol,
 		});
 		Ok(())
 	}

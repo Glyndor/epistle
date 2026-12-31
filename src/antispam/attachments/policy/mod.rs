@@ -10,18 +10,22 @@
 //! flagged and quarantined when `mode` quarantines, but never rejected on
 //! its own: a large or odd message is not proof of a disguise.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod content_type;
 mod overlay;
+mod type_list;
 
 pub use overlay::Overlay;
 
 use super::gate::{Gate, Permit};
-use super::rules::{Extensions, Reason};
-use super::{Budget, Report, inspect};
+use super::rules::{Extensions, Reason, name_ends_in};
+use super::{Budget, PartReport, Report, inspect};
 use crate::config::{AttachmentMode, Attachments, ContentAction};
+use type_list::TypeList;
 
 /// The header that carries the reason codes.
 pub const WARNING_HEADER: &str = "X-Epistle-Attachment-Warning";
@@ -87,7 +91,10 @@ pub struct Policy {
 	/// Largest single attachment, decoded, and the declared MIME types that
 	/// are a finding; both from `[attachments]`.
 	max_attachment_bytes: Option<u64>,
-	block_mime_types: Vec<String>,
+	block_mime_types: TypeList,
+	/// The allow lists of `[attachments]`; empty restricts nothing.
+	allow_mime_types: TypeList,
+	allow_only_extensions: BTreeSet<String>,
 	max_decoded: usize,
 	timeout: Duration,
 	/// Caps on concurrent inbound inspections, total and per client.
@@ -133,10 +140,10 @@ impl Policy {
 				&normalise(&section.allow_extensions),
 			),
 			max_attachment_bytes: section.max_attachment_bytes,
-			block_mime_types: section
-				.block_mime_types
-				.iter()
-				.map(|kind| kind.trim().to_ascii_lowercase())
+			block_mime_types: TypeList::new(&section.block_mime_types),
+			allow_mime_types: TypeList::new(&section.allow_mime_types),
+			allow_only_extensions: normalise(&section.allow_only_extensions)
+				.into_iter()
 				.collect(),
 			max_decoded,
 			timeout: DEFAULT_TIMEOUT,
@@ -207,15 +214,16 @@ impl Policy {
 			scoped = self.extensions.with_blocks(&overlay.block_extensions);
 			&scoped
 		};
+		let deadline = Some(Instant::now() + self.timeout);
 		let report = inspect(
 			raw,
 			extensions,
 			Budget {
 				max_decoded: self.max_decoded,
-				deadline: Some(Instant::now() + self.timeout),
+				deadline,
 			},
 		);
-		let decision = self.decide_with(&report, overlay);
+		let decision = self.decide_by(&report, overlay, deadline);
 		(report, decision)
 	}
 
@@ -226,9 +234,14 @@ impl Policy {
 
 	/// [`Self::decide`] with the settings of `overlay` on top.
 	pub fn decide_with(&self, report: &Report, overlay: &Overlay) -> Decision {
+		self.decide_by(report, overlay, None)
+	}
+
+	/// [`Self::decide_with`], giving up on the type lists at `deadline`.
+	fn decide_by(&self, report: &Report, overlay: &Overlay, deadline: Option<Instant>) -> Decision {
 		let mut action = Action::Deliver;
 		let mut reasons = report.reasons();
-		reasons.extend(self.size_and_type_reasons(report, overlay));
+		reasons.extend(self.size_and_type_reasons(report, overlay, deadline));
 		reasons.sort();
 		reasons.dedup();
 		let mut asked = Vec::new();
@@ -246,31 +259,84 @@ impl Policy {
 	}
 
 	/// The findings that need the policy's own settings: an attachment over
-	/// the size cap, and one declared as a blocked MIME type. The cap and
-	/// the types are the policy's and the overlay's together.
-	fn size_and_type_reasons(&self, report: &Report, overlay: &Overlay) -> Vec<Reason> {
+	/// the size cap, one declared as a blocked MIME type and one no allow
+	/// list admits. The cap and the blocked types are the policy's and the
+	/// overlay's together. Parts not reached by `deadline` while there are
+	/// type lists to compare are a [`Reason::ScanLimit`].
+	fn size_and_type_reasons(
+		&self,
+		report: &Report,
+		overlay: &Overlay,
+		deadline: Option<Instant>,
+	) -> Vec<Reason> {
 		let cap = match (self.max_attachment_bytes, overlay.max_attachment_bytes) {
 			(Some(a), Some(b)) => Some(a.min(b)),
 			(a, b) => a.or(b),
 		};
+		let scoped = TypeList::new(&overlay.block_mime_types);
+		let listing = !self.block_mime_types.is_empty()
+			|| !scoped.is_empty()
+			|| !self.allow_mime_types.is_empty()
+			|| !self.allow_only_extensions.is_empty();
+		// Each distinct name is read once, however many parts carry it.
+		let mut names = BTreeMap::new();
 		let mut reasons = Vec::new();
 		for part in &report.parts {
+			if listing && deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+				reasons.push(Reason::ScanLimit);
+				break;
+			}
 			if cap.is_some_and(|cap| part.size as u64 > cap) {
 				reasons.push(Reason::AttachmentTooLarge);
 			}
-			if self
-				.block_mime_types
+			if part
+				.declared_types
 				.iter()
-				.chain(&overlay.block_mime_types)
-				.any(|pattern| {
-					part.declared_types
-						.iter()
-						.any(|kind| overlay::mime_matches(pattern, kind))
-				}) {
+				.any(|kind| self.block_mime_types.matches(kind) || scoped.matches(kind))
+			{
 				reasons.push(Reason::BlockedMimeType);
+			}
+			if part.attachment && !part.protocol && !self.is_allowed_type(part, &mut names) {
+				reasons.push(Reason::TypeNotAllowed);
 			}
 		}
 		reasons
+	}
+
+	/// Whether every allow list the policy has admits `part`: all its declared
+	/// types, the type its recognized content has, and all its names. Under a
+	/// list of types, content that is not recognized passes only as a type no
+	/// content is recognized by.
+	fn is_allowed_type<'a>(
+		&self,
+		part: &'a PartReport,
+		names: &mut BTreeMap<&'a str, bool>,
+	) -> bool {
+		let declared = if part.declared_types.is_empty() {
+			std::slice::from_ref(&part.declared_type)
+		} else {
+			part.declared_types.as_slice()
+		};
+		let content = content_type::mime_types(part.real_type);
+		let listed = |kind: &str| self.allow_mime_types.matches(kind);
+		let types_admitted = self.allow_mime_types.is_empty()
+			|| (declared.iter().all(|kind| listed(kind))
+				&& if content.is_empty() {
+					!declared
+						.iter()
+						.any(|kind| content_type::is_recognizable(kind))
+				} else {
+					content.iter().any(|kind| listed(kind))
+				});
+		let mut names_admitted = || {
+			!part.names.is_empty()
+				&& part.names.iter().all(|name| {
+					*names.entry(name.as_str()).or_insert_with(|| {
+						name_ends_in(name, |ext| self.allow_only_extensions.contains(ext))
+					})
+				})
+		};
+		types_admitted && (self.allow_only_extensions.is_empty() || names_admitted())
 	}
 
 	fn action_for(&self, reason: Reason, overlay: &Overlay) -> Action {

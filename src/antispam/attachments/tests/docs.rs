@@ -24,6 +24,7 @@ const REASONS: &[Reason] = &[
 	Reason::ScanLimit,
 	Reason::AttachmentTooLarge,
 	Reason::BlockedMimeType,
+	Reason::TypeNotAllowed,
 ];
 
 #[test]

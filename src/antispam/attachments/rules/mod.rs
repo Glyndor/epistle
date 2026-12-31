@@ -181,6 +181,9 @@ pub enum Reason {
 	AttachmentTooLarge,
 	/// An attachment is declared as a type in `block_mime_types`.
 	BlockedMimeType,
+	/// An attachment's declared type or extension is not on an allow list
+	/// (`allow_mime_types`, `allow_only_extensions`) that is in force.
+	TypeNotAllowed,
 }
 
 impl Reason {
@@ -207,6 +210,7 @@ impl Reason {
 			Self::ScanLimit => "scan-limit",
 			Self::AttachmentTooLarge => "attachment-too-large",
 			Self::BlockedMimeType => "blocked-mime-type",
+			Self::TypeNotAllowed => "type-not-allowed",
 		}
 	}
 }
@@ -549,6 +553,10 @@ fn claims_svg(ext: Option<&str>, declared_type: &str) -> bool {
 fn claims_pdf(ext: Option<&str>, declared_type: &str) -> bool {
 	ext == Some("pdf") || declared_type == "application/pdf"
 }
+
+mod listed;
+pub(super) use listed::is_protocol_part;
+pub(super) use listed::name_ends_in;
 
 #[cfg(test)]
 mod tests;

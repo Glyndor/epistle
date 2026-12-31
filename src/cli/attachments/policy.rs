@@ -214,18 +214,28 @@ fn show(section: &Attachments, json: bool, out: &mut impl Write) -> Result<(), R
 		list(&section.block_extensions),
 		list(&section.allow_extensions),
 	);
+	// The two allow lists are shown only when written: without them the
+	// output names what restricts nothing.
+	let (only, types) = (
+		list(&section.allow_only_extensions),
+		&section.allow_mime_types,
+	);
 	if json {
-		return print_json(
-			out,
-			&serde_json::json!({
-				"mode": mode_name(section.mode),
-				"macros": action_name(section.macros),
-				"encrypted-archives": action_name(section.encrypted_archives),
-				"block-extensions": block,
-				"allow-extensions": allow,
-				"always-dangerous": ALWAYS_DANGEROUS,
-			}),
-		);
+		let mut object = serde_json::json!({
+			"mode": mode_name(section.mode),
+			"macros": action_name(section.macros),
+			"encrypted-archives": action_name(section.encrypted_archives),
+			"block-extensions": block,
+			"allow-extensions": allow,
+			"always-dangerous": ALWAYS_DANGEROUS,
+		});
+		if !only.is_empty() {
+			object["allow-only-extensions"] = only.into();
+		}
+		if !types.is_empty() {
+			object["allow-mime-types"] = types.clone().into();
+		}
+		return print_json(out, &object);
 	}
 	let joined = |values: &[String]| match values {
 		[] => "(none)".to_string(),
@@ -242,7 +252,17 @@ fn show(section: &Attachments, json: bool, out: &mut impl Write) -> Result<(), R
 		joined(&allow),
 		ALWAYS_DANGEROUS.join(","),
 	)
-	.map_err(|error| ResourceError::Failure(error.to_string()))
+	.map_err(|error| ResourceError::Failure(error.to_string()))?;
+	for (key, values) in [
+		("allow-only-extensions", &only),
+		("allow-mime-types", types),
+	] {
+		if !values.is_empty() {
+			writeln!(out, "{key}\t{}", values.join(","))
+				.map_err(|error| ResourceError::Failure(error.to_string()))?;
+		}
+	}
+	Ok(())
 }
 
 /// The configuration value of `mode`.

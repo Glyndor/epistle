@@ -246,9 +246,11 @@ if clamd answers `PING` at that moment.
 | `macros` | `allow`, `flag` or `quarantine` | `flag` (`init`: `quarantine`) | Office documents with VBA macros, never above `mode`. |
 | `encrypted_archives` | `allow`, `flag` or `quarantine` | `flag` | Archives no scanner can read, never above `mode`. |
 | `block_extensions` | list | empty | Extensions treated as dangerous on top of the built-in list. |
-| `allow_extensions` | list | empty | Extensions taken off the dangerous list, for names only. The always-dangerous ones are refused. |
+| `allow_extensions` | list | empty | Extensions taken off the dangerous list, for names only. The always-dangerous ones are refused. It is not a list of what may pass and restricts nothing: that is `allow_only_extensions`. |
 | `max_attachment_bytes` | integer | unset | Largest single attachment, in bytes after decoding. A larger one is the finding `attachment-too-large`, handled as `mode` says. Unset means no cap. Applies to what accounts submit too, when `mode` quarantines or rejects. |
 | `block_mime_types` | list | empty | Declared MIME types (`application/pdf`, or `image/*` for a whole family) that are the finding `blocked-mime-type`. The declared type is what the sender wrote; the bytes are judged by the other findings. |
+| `allow_mime_types` | list | empty (no restriction) | When it has an entry, an attachment whose declared type is not on it (`type/subtype` or `type/*`) is the finding `type-not-allowed`, handled as `mode` says. It lifts no block. |
+| `allow_only_extensions` | list | empty (no restriction) | When it has an entry, an attachment whose names do not all end in one of these extensions, or that has no name, is the finding `type-not-allowed`. It lifts no block: `allow_extensions` is what takes an extension off the dangerous list. Bounce and signature parts are not judged (see [attachments.md](attachments.md#letting-only-some-types-pass)). |
 
 What each finding means, what `allow_extensions` can and cannot do, and the
 residual risks are in [attachments.md](attachments.md).

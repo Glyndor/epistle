@@ -66,15 +66,3 @@ impl Overlay {
 		};
 	}
 }
-
-/// Whether the declared `kind` (`type/subtype`) is named by `pattern`, which
-/// is `type/subtype` or `type/*`.
-pub(super) fn mime_matches(pattern: &str, kind: &str) -> bool {
-	let kind = kind.trim().to_ascii_lowercase();
-	match pattern.strip_suffix("/*") {
-		Some(family) => kind
-			.split_once('/')
-			.is_some_and(|(declared, _)| declared == family),
-		None => kind == pattern,
-	}
-}
