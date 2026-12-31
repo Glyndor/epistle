@@ -58,7 +58,7 @@ impl Tls {
 		let fresh =
 			epistle::tls::acceptor_from_pem(self.cert_pem.as_bytes(), self.key_pem.as_bytes())
 				.expect("TLS acceptor");
-		self.acceptor.reload(fresh);
+		self.acceptor.reload(fresh, None);
 	}
 
 	/// A client that keeps its tickets in `store` and offers 0-RTT data

@@ -45,6 +45,40 @@ impl FsSpool {
 		}
 	}
 
+	/// [`FsSpool::load_envelope_within`] that never writes and never takes the
+	/// spool lock: a legacy plaintext envelope is left as it is. For a reader
+	/// that must not get in the way of delivery. A file longer than the bytes
+	/// `budget` has left is not read and fails with `FileTooLarge`.
+	pub fn load_envelope_read_only_within(
+		&self,
+		id: Uuid,
+		budget: &mut Budget,
+	) -> std::io::Result<Envelope> {
+		let read = self.read_envelope_and_length(id, budget.bytes());
+		budget.charge(read.as_ref().map_or(0, |(_, length)| *length));
+		read.map(|(envelope, _)| envelope)
+	}
+
+	/// The envelope of `id` as it is on disk, and the length of its file, which
+	/// is looked at before reading: past `most` bytes nothing is read.
+	fn read_envelope_and_length(
+		&self,
+		id: Uuid,
+		most: usize,
+	) -> std::io::Result<(Envelope, usize)> {
+		let mut file = crate::util::fs_walk::rooted::open(
+			&self.data_dir,
+			self.entry_file(SpoolDir::New, id, MessageExt::Json)?,
+		)?;
+		if file.metadata()?.len() > most as u64 {
+			return Err(std::io::ErrorKind::FileTooLarge.into());
+		}
+		let mut bytes = Vec::new();
+		std::io::Read::read_to_end(&mut file, &mut bytes)?;
+		let (envelope, _) = self.decode_envelope_bytes(id, &bytes)?;
+		Ok((envelope, bytes.len()))
+	}
+
 	/// The envelope of `id` and the length of its file.
 	fn load_envelope_and_length(&self, id: Uuid) -> std::io::Result<(Envelope, usize)> {
 		let bytes = crate::util::fs_walk::rooted::read(
@@ -135,12 +169,8 @@ impl FsSpool {
 	/// lock and rewrites the envelope sealed itself, so a migration here would
 	/// wait on that same lock forever.
 	pub(super) fn read_envelope_unlocked(&self, id: Uuid) -> std::io::Result<Envelope> {
-		let bytes = crate::util::fs_walk::rooted::read(
-			&self.data_dir,
-			self.entry_file(SpoolDir::New, id, MessageExt::Json)?,
-		)?;
-		let (envelope, _) = self.decode_envelope_bytes(id, &bytes)?;
-		Ok(envelope)
+		self.read_envelope_and_length(id, usize::MAX)
+			.map(|(envelope, _)| envelope)
 	}
 
 	/// If encryption is on and the on-disk envelope is plaintext, rewrite it

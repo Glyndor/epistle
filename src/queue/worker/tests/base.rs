@@ -302,3 +302,124 @@ fn created_at(spool: &FsSpool) -> u64 {
 }
 
 mod expiry;
+
+#[tokio::test]
+async fn a_delivery_is_timed_and_counted_under_the_sending_domain() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let spool = spool_with_message(dir.path(), "bob@remote.example");
+	let sink = Arc::new(MemorySink::new());
+	let connector = Arc::new(LoopbackConnector {
+		sink: sink.clone(),
+		domain: "remote.example".to_string(),
+	});
+	let data_dir = dir.path().canonicalize().expect("canonical");
+	let text = format!(
+		"hostname = \"mail.sender.example\"\ndata_dir = {data_dir:?}\n\
+		 domains = [\"sender.example\"]\n"
+	);
+	let config =
+		crate::config::Config::parse_text(&text, &data_dir.join("mail.toml")).expect("config");
+	let metrics = Arc::new(crate::metrics::Metrics::new());
+	metrics.label_domains(&config);
+
+	let worker = Worker::new(spool, connector, "mail.sender.example").with_metrics(metrics.clone());
+	assert_eq!(worker.pass().await.expect("pass"), 1);
+
+	let text = metrics.render();
+	assert!(
+		text.contains("mail_relayed_total{domain=\"sender.example\"} 1\n"),
+		"{text}"
+	);
+	assert!(
+		text.contains("mail_delivery_duration_seconds_count 1\n"),
+		"{text}"
+	);
+	assert!(!text.contains("remote.example"), "{text}");
+}
+
+#[test]
+fn each_recipient_a_conversation_delivered_is_timed() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let spool = FsSpool::open(dir.path()).expect("open spool");
+	let metrics = Arc::new(crate::metrics::Metrics::new());
+	let worker = Worker::new(spool, Arc::new(DownConnector), "mail.sender.example")
+		.with_metrics(metrics.clone());
+	let refused = crate::queue::client::DeliveryError::Permanent("550 no".to_string());
+	let mut conversation =
+		crate::queue::worker::conversation::Conversation::all(&[], None, refused.clone());
+	conversation.results = vec![
+		("a@remote.example".to_string(), Ok(())),
+		("b@remote.example".to_string(), Ok(())),
+		("c@remote.example".to_string(), Err(refused)),
+	];
+
+	worker.observe_delivery(uuid::Uuid::now_v7(), &conversation, 0);
+
+	let text = metrics.render();
+	assert!(
+		text.contains("mail_delivery_duration_seconds_count 2\n"),
+		"{text}"
+	);
+}
+
+#[tokio::test]
+async fn a_delivery_whose_outcome_is_not_written_is_not_timed() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let spool = spool_with_message(dir.path(), "bob@remote.example");
+	// The envelope is rewritten through a file made here first.
+	let tmp = dir.path().join("spool").join("tmp");
+	std::fs::remove_dir_all(&tmp).expect("remove tmp");
+	std::fs::write(&tmp, b"not a folder").expect("block tmp");
+	let sink = Arc::new(MemorySink::new());
+	let connector = Arc::new(LoopbackConnector {
+		sink: sink.clone(),
+		domain: "remote.example".to_string(),
+	});
+	let metrics = Arc::new(crate::metrics::Metrics::new());
+
+	let worker = Worker::new(spool, connector, "mail.sender.example").with_metrics(metrics.clone());
+	assert!(worker.pass().await.is_err());
+
+	assert_eq!(sink.messages().len(), 1, "the delivery was made");
+	let text = metrics.render();
+	assert!(
+		text.contains("mail_delivery_duration_seconds_count 0\n"),
+		"{text}"
+	);
+}
+
+#[tokio::test]
+async fn an_outcome_is_counted_under_the_hosted_owner_of_the_entry() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let spool = spool_with_message(dir.path(), "bob@remote.example");
+	let id = spool.list().expect("list")[0];
+	// The envelope sender is in a domain this server does not host.
+	spool
+		.update_envelope(id, |envelope| {
+			envelope.owner = Some("owner.example".to_string());
+		})
+		.expect("owner");
+	let sink = Arc::new(MemorySink::new());
+	let connector = Arc::new(LoopbackConnector {
+		sink: sink.clone(),
+		domain: "remote.example".to_string(),
+	});
+	let data_dir = dir.path().canonicalize().expect("canonical");
+	let text = format!(
+		"hostname = \"mail.sender.example\"\ndata_dir = {data_dir:?}\n\
+		 domains = [\"owner.example\"]\n"
+	);
+	let config =
+		crate::config::Config::parse_text(&text, &data_dir.join("mail.toml")).expect("config");
+	let metrics = Arc::new(crate::metrics::Metrics::new());
+	metrics.label_domains(&config);
+
+	let worker = Worker::new(spool, connector, "mail.sender.example").with_metrics(metrics.clone());
+	assert_eq!(worker.pass().await.expect("pass"), 1);
+
+	let text = metrics.render();
+	assert!(
+		text.contains("mail_relayed_total{domain=\"owner.example\"} 1\n"),
+		"{text}"
+	);
+}

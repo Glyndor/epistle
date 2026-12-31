@@ -73,7 +73,7 @@ impl FileAcceptor {
 		match Self::stamps(&self.config) {
 			Ok(stamps) if self.loaded.as_ref() != Some(&stamps) => match acceptor(&self.config) {
 				Ok(fresh) => {
-					self.acceptor.reload(fresh);
+					self.acceptor.reload(fresh, None);
 					self.loaded = Some(stamps);
 				}
 				Err(error) => tracing::warn!(%error, "cannot reload MTA-STS certificate"),

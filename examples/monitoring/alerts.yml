@@ -1,0 +1,55 @@
+# Alert rules for the series of the `metrics` listener, scraped under the job
+# name `epistle`. Adjust the thresholds to the traffic of the server.
+groups:
+  - name: epistle
+    rules:
+      - alert: EpistleQueueOld
+        expr: mail_queue_oldest_seconds > 14400
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: A message has waited in the outbound queue for over four hours.
+      - alert: EpistleQueueUnread
+        expr: up{job="epistle"} == 1 unless on (job, instance) mail_queue_oldest_seconds
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: The outbound queue is too large or too slow to be read; look at it with `epistle queue`.
+      - alert: EpistleQueueGrowing
+        expr: >-
+          delta(mail_queue_recipients[30m]) > 100
+          and mail_queue_recipients > 200
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: The outbound queue keeps growing.
+      - alert: EpistleDiskLow
+        expr: mail_disk_free_bytes / mail_disk_size_bytes < 0.1
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: Less than 10% of the data filesystem is free.
+      - alert: EpistleCertificateExpiring
+        expr: mail_tls_certificate_expiry_seconds - time() < 14 * 86400
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: The certificate for {{ $labels.name }} expires in under 14 days.
+      - alert: EpistleDown
+        expr: up{job="epistle"} == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: The metrics of the server cannot be scraped.
+      - alert: EpistleAuthFailures
+        expr: increase(mail_auth_login_failed_total[10m]) > 100
+        labels:
+          severity: warning
+        annotations:
+          summary: Over 100 failed sign-ins in ten minutes.

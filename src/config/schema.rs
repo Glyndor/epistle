@@ -377,6 +377,9 @@ pub struct Config {
 	/// `serve` warns that it is ignored.
 	#[serde(default)]
 	pub otel: Option<Otel>,
+	/// What `/metrics` carries beyond the server's own counters.
+	#[serde(default)]
+	pub metrics: super::MetricsSettings,
 	/// Multi-target aliases: an address that delivers to several accounts.
 	#[serde(default)]
 	pub alias: Vec<Alias>,

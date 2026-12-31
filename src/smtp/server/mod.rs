@@ -546,6 +546,7 @@ impl Server {
 			tokio::spawn(async move {
 				let _admitted = admitted;
 				let _tracked = tracked;
+				let _open = crate::metrics::open(server.protocol_label());
 				tracing::debug!(%peer, "connection accepted");
 				if let Err(error) = server.handle(stream, Some(peer.ip())).await {
 					tracing::debug!(%peer, %error, "connection ended with error");

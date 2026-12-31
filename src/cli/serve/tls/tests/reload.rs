@@ -58,7 +58,7 @@ impl Fixture {
 			.reloadable_tls
 			.as_ref()
 			.expect("reload handle")
-			.reload(fresh);
+			.reload(fresh, None);
 	}
 
 	fn directory(&self) -> crate::directory_store::DirectoryHandle {

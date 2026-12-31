@@ -106,6 +106,14 @@ impl Server {
 		self
 	}
 
+	/// The protocol the connections of this listener are counted as.
+	pub(super) fn protocol_label(&self) -> crate::metrics::Protocol {
+		match self.submission_listener {
+			true => crate::metrics::Protocol::Submission,
+			false => crate::metrics::Protocol::Smtp,
+		}
+	}
+
 	/// Attach a shared per-account submission rate limiter.
 	pub fn with_send_limiter(mut self, limiter: Arc<SendLimiter>) -> Self {
 		self.send_limiter = Some(limiter);

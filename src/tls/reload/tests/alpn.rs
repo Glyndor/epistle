@@ -161,7 +161,7 @@ async fn renewal_still_reaches_ordinary_handshakes() {
 	let store = Arc::new(AlpnChallengeStore::new());
 	let reloadable = ReloadableAcceptor::with_acme_alpn(acceptor, store);
 	let (renewed, renewed_leaf) = normal_acceptor();
-	reloadable.reload(renewed);
+	reloadable.reload(renewed, None);
 	assert_eq!(
 		which(
 			presented_leaf(reloadable.current(), &[]).await,

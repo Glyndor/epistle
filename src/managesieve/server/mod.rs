@@ -215,6 +215,7 @@ impl Server {
 			let peer_ip = peer.ip();
 			tokio::spawn(async move {
 				let _admitted = admitted;
+				let _open = crate::metrics::open(crate::metrics::Protocol::ManageSieve);
 				if let Err(error) = server.handle(stream, peer_ip).await {
 					tracing::debug!(%error, "ManageSieve connection closed");
 				}

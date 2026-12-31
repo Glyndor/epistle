@@ -34,6 +34,9 @@ impl ResolvesServerCert for Resolver {
 pub struct ReloadableAcceptor {
 	acceptor: TlsAcceptor,
 	resolver: Arc<Resolver>,
+	/// The leaf presented now, for whoever reports on it: the resolver does
+	/// not hand its certificate out without a handshake.
+	in_service: Arc<RwLock<Option<Vec<u8>>>>,
 }
 
 impl ReloadableAcceptor {
@@ -47,6 +50,7 @@ impl ReloadableAcceptor {
 		Self {
 			acceptor: TlsAcceptor::from(Arc::new(config)),
 			resolver,
+			in_service: Arc::default(),
 		}
 	}
 
@@ -74,6 +78,7 @@ impl ReloadableAcceptor {
 		Self {
 			acceptor: TlsAcceptor::from(Arc::new(config)),
 			resolver,
+			in_service: Arc::default(),
 		}
 	}
 
@@ -84,9 +89,25 @@ impl ReloadableAcceptor {
 
 	/// Publish a newly issued certificate to all listener acceptor clones.
 	/// TLS settings and client-auth policy remain those of the initial config.
-	pub fn reload(&self, acceptor: TlsAcceptor) {
+	/// `leaf` (DER) is what `ReloadableAcceptor::in_service` reports from
+	/// now on; `None` when nobody reports on this acceptor. Its lock is held
+	/// across both writes, so a reader never gets the leaf of the certificate
+	/// that was replaced.
+	pub fn reload(&self, acceptor: TlsAcceptor, leaf: Option<Vec<u8>>) {
+		let mut in_service = self.in_service.write().expect("TLS in-service lock");
 		*self.resolver.current.write().expect("TLS resolver lock") =
 			acceptor.config().cert_resolver.clone();
+		*in_service = leaf;
+	}
+
+	/// Remember the leaf (DER) of the certificate the acceptor started with.
+	pub(crate) fn record_in_service(&self, leaf: Vec<u8>) {
+		*self.in_service.write().expect("TLS in-service lock") = Some(leaf);
+	}
+
+	/// The leaf in service, `None` when nothing recorded one.
+	pub(crate) fn in_service(&self) -> Option<Vec<u8>> {
+		self.in_service.read().expect("TLS in-service lock").clone()
 	}
 
 	/// An acceptor for an HTTPS listener that presents the same, renewing
