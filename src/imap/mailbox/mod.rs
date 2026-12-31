@@ -206,6 +206,16 @@ pub fn list(data_dir: &Path, account: &str) -> Vec<String> {
 	list_checked(data_dir, account).names
 }
 
+/// [`list`], for a caller that must not take a folders directory it cannot
+/// read for one with no folders.
+///
+/// # Errors
+/// When the folders directory cannot be read in full.
+pub fn try_list(data_dir: &Path, account: &str) -> std::io::Result<Vec<String>> {
+	let listing = list_checked(data_dir, account);
+	listing.error.map_or(Ok(listing.names), Err)
+}
+
 /// The mailboxes of an account, as [`list`] gives them, and what the listing
 /// could not read.
 pub struct Listing {

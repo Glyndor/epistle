@@ -389,4 +389,5 @@ pub(in crate::cli) const CASES: &[(&[&str], bool)] = &[
 		],
 		true,
 	),
+	(&["search", "status"], true),
 ];

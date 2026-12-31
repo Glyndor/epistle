@@ -192,6 +192,7 @@ impl Snapshot {
 		let mut messages = std::mem::take(&mut self.messages);
 		let mut taken = Vec::new();
 		let mut changes = Vec::new();
+		let mut gone = Vec::new();
 		let mut failure = None;
 		let mut position = 0usize;
 		messages.retain(|message| {
@@ -208,6 +209,7 @@ impl Snapshot {
 					// that remove one message destroy it once.
 					if removed {
 						changes.push(Change::email(Op::Destroyed, message.id));
+						gone.push(message.id);
 					}
 					false
 				}
@@ -223,6 +225,15 @@ impl Snapshot {
 		if !changes.is_empty() {
 			changes.push(Change::mailbox(Op::Updated, &self.mailbox));
 			super::super::changelog::note(self.account_root.as_path(), &changes);
+		}
+		// The search index drops what is gone. A copy or a move gives the message
+		// a new id, so no removed id is one that stays.
+		for id in gone {
+			crate::search::queue::remove_for_account(
+				self.account_root.data_dir(),
+				self.account_root.name(),
+				id,
+			);
 		}
 		(taken, failure.map_or(Ok(()), Err))
 	}

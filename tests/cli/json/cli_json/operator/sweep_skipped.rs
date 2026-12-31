@@ -150,4 +150,20 @@ pub(crate) const SKIPPED: &[(&str, &str)] = &[
 		"antispam reputation show",
 		"reads one sender tally from the database, which the sweep does not start; src/cli/antispam/reputation.rs tests the lines it prints",
 	),
+	(
+		"search off",
+		"switches the search index of an account; src/cli/search/tests.rs",
+	),
+	(
+		"search on",
+		"switches the search index of an account on; src/cli/search/tests.rs",
+	),
+	(
+		"search rebuild",
+		"starts a rebuild job of the search index; src/cli/search/tests.rs",
+	),
+	(
+		"search status",
+		"reports the search index of the accounts, and runs in src/cli/command/tests/cases.rs",
+	),
 ];

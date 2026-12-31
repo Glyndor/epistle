@@ -497,4 +497,14 @@ impl Snapshot {
 			}
 		}
 	}
+
+	/// The account root and the key, for the search index of the account.
+	pub(crate) fn index_parts(
+		&self,
+	) -> (
+		&crate::util::path_component::AccountRoot,
+		&crate::storage::MessageCrypto,
+	) {
+		(&self.account_root, &self.crypto)
+	}
 }

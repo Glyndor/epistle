@@ -4,8 +4,11 @@
 
 use std::sync::Arc;
 
-use super::{ServeRole, evidence, tasks};
+use super::{ServeRole, evidence, tasks, undo};
 use crate::config::Config;
+use crate::shutdown::Drain;
+use crate::storage::MessageCrypto;
+use crate::storage::undo::Releaser;
 
 pub(super) struct Inputs<'a> {
 	pub config: &'a Config,
@@ -70,4 +73,25 @@ pub(super) fn spawn(inputs: Inputs<'_>) -> std::io::Result<()> {
 		tasks::spawn_remote_blob_upkeep(state.clone());
 	}
 	Ok(())
+}
+
+/// Start what has to be running before the queue worker and the listeners:
+/// the release of held sends, and the search index, whose indexer writes under
+/// the data directory and so waits for the privilege drop. The index stays off
+/// unless `search.index` is on.
+pub(super) fn start_before_mail(
+	releaser: Arc<Releaser>,
+	config: &Config,
+	drain: &Arc<Drain>,
+	crypto: &MessageCrypto,
+) {
+	undo::start(releaser);
+	crate::search::set_enabled(config.search.index);
+	if config.search.index {
+		crate::search::indexer::spawn(Arc::clone(drain), config.data_dir.clone(), crypto.clone());
+	} else {
+		// Switched off: what an earlier run built does not stay on disk.
+		let data_dir = config.data_dir.clone();
+		tokio::task::spawn_blocking(move || crate::search::rebuild::purge_all(&data_dir));
+	}
 }

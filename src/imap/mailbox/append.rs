@@ -94,6 +94,9 @@ pub(crate) fn append_filed(
 		remove_appended(data_dir, account, mailbox, &[stored.0], crypto);
 		return Err(error);
 	}
+	// Queued for the search index after the write is durable, before the
+	// caller answers OK. A failed queue write never fails the append.
+	crate::search::queue::enqueue_for_account(data_dir, account, mailbox, stored.0);
 	Ok(stored)
 }
 

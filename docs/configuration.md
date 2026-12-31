@@ -255,6 +255,30 @@ it: while scans keep failing, the antivirus area warns with how many failed,
 since when, and whether that mail was accepted unscanned or deferred, even
 if clamd answers `PING` at that moment.
 
+## `[search]`
+
+```toml
+[search]
+index = false
+```
+
+`index` turns the full-text search index on for the server. It is off by
+default: an upgrade starts nothing by itself. While it is off, nothing is
+created, read or queued for the index, and existing index files are not used.
+
+Turn it on with `index = true` and restart. Each account is then indexed in the
+background; the existing mail is read in bounded passes (2,000 messages per
+pass, 200 messages per second in the process), so a large store takes a while
+and delivery goes on meanwhile. A search answers completely during that time:
+messages the index has not reached are scanned. Turn it off for the server with
+`index = false`, which removes every account's index at the next start, or for one
+account with `epistle search off ACCOUNT`, which removes its index files at once.
+
+Unknown keys under `[search]` are refused.
+
+The `epistle_search_messages` metric (gauge) counts the records written to the
+indexes.
+
 ## `[attachments]` attachment policy
 
 | Key | Type | Default | Meaning |

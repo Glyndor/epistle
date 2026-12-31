@@ -317,6 +317,13 @@ impl FileLock {
 		}
 	}
 
+	/// Acquire an exclusive lock on `path`, waiting at most [`BOUNDED_WAIT`].
+	/// Another holder that keeps the lock past the bound is an
+	/// `io::ErrorKind::TimedOut` error.
+	pub fn acquire_bounded(path: &Path) -> std::io::Result<Self> {
+		Self::acquire_within(path, BOUNDED_WAIT)
+	}
+
 	/// Acquire an exclusive lock on `path`, waiting at most `wait`.
 	/// A lock still taken at the deadline is an `io::ErrorKind::TimedOut`
 	/// error carrying [`LockBusy`]; [`is_busy`] tells it apart from other
@@ -346,6 +353,9 @@ pub const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 // Short under test, so that a busy lock answers within the time budget of a test.
 #[cfg(test)]
 pub const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How long [`FileLock::acquire_bounded`] waits for a lock another holder keeps.
+pub const BOUNDED_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// The pause between two attempts of [`FileLock::acquire_within`].
 const BOUNDED_POLL: std::time::Duration = std::time::Duration::from_millis(10);

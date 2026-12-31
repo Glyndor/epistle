@@ -664,6 +664,29 @@ permission: restrict that file to `0600` first. Both take `--dry-run`, which
 lists and writes nothing. See
 [Sealed credentials](security.md#sealed-credentials).
 
+## `epistle search`
+
+```text
+epistle search status [ACCOUNT] [--json]   per account: enabled, messages, behind, indexed, partial, needs_rebuild, damaged
+epistle search rebuild ACCOUNT [--json]   ask for a rebuild now; the background pass runs it
+epistle search on ACCOUNT [--json]        keep the index for the account; a rebuild follows
+epistle search off ACCOUNT [--json]       stop keeping it and remove its index files
+```
+
+`rebuild` returns at once and prints the job id; progress shows in `status`. A
+second `rebuild` while one runs is refused with the running job's id. With
+`--json`, `rebuild` prints one object with `result`, `action` (`rebuild`),
+`account` and `job`; `on` and `off` print `result` (`saved`, or `unchanged` when
+the index was already in that state), `action`, `account` and `enabled`. A
+rebuild is also started on its own when an index is damaged, torn or not yet
+built, so the command is a tool, not a requirement. The index is kept only with
+`[search] index = true`.
+
+`behind` counts the messages the index does not cover yet: queued, or not reached
+by a pending rebuild. The disk check lists each account that has an index folder,
+with its size in bytes and its state: `off`, `rebuilding`, `needs rebuild`,
+`ready` or `not built`.
+
 ## Smarthost relay (`epistle relay`)
 
 ```sh

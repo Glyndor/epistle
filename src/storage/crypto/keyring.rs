@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use ring::aead::{CHACHA20_POLY1305, LessSafeKey, UnboundKey};
 use ring::hkdf;
+use ring::hmac;
 
 use super::{CryptoError, KEY_LEN};
 
@@ -27,6 +28,8 @@ const SALT: &[u8] = b"epistle storage key v2";
 const INFO_ID: &[u8] = b"key id";
 /// HKDF info for the version 2 sealing key.
 const INFO_AEAD: &[u8] = b"chacha20-poly1305";
+/// HKDF info for the keyed hash of the search index filters.
+const INFO_SEARCH: &[u8] = b"search index filter";
 
 /// The public name of a storage key: what a version 2 envelope records and
 /// what `status` and `account show` print. Not secret.
@@ -94,6 +97,8 @@ pub(super) struct StoredKey {
 	pub(super) raw: LessSafeKey,
 	/// The HKDF-expanded key, which seals and opens version 2 envelopes.
 	pub(super) derived: LessSafeKey,
+	/// The HMAC key of the search index filters, derived from the same root.
+	pub(super) search: hmac::Key,
 }
 
 /// `hkdf::KeyType` for an output of `len` bytes.
@@ -120,6 +125,11 @@ impl StoredKey {
 			.expand(&[INFO_AEAD], &CHACHA20_POLY1305)
 			.map(UnboundKey::from)
 			.map_err(|_| CryptoError::KeyMalformed)?;
+		let mut search_bytes = [0u8; 32];
+		prk.expand(&[INFO_SEARCH], Len(32))
+			.and_then(|okm| okm.fill(&mut search_bytes))
+			.map_err(|_| CryptoError::KeyMalformed)?;
+		let search = hmac::Key::new(hmac::HMAC_SHA256, &search_bytes);
 		let raw =
 			UnboundKey::new(&CHACHA20_POLY1305, raw).map_err(|_| CryptoError::KeyMalformed)?;
 		Ok(StoredKey {
@@ -127,6 +137,7 @@ impl StoredKey {
 			owner,
 			raw: LessSafeKey::new(raw),
 			derived: LessSafeKey::new(derived),
+			search,
 		})
 	}
 }

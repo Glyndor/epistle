@@ -59,7 +59,7 @@ fn delete_inner(
 	}
 	let account_root = account_name.root(data_dir)?;
 	let messages = contained_child(&dir, "new")?;
-	let (_taken, result) = archive::remove_folder(
+	let (taken, result) = archive::remove_folder(
 		&account_root,
 		&dir,
 		&messages,
@@ -67,6 +67,10 @@ fn delete_inner(
 		retention_days,
 		archive::current_unix_time(),
 	);
+	// What left the account leaves the search index, also when the folder stayed.
+	for id in &taken {
+		crate::search::queue::remove_for_account(data_dir, account_name.as_str(), *id);
+	}
 	result?;
 	journal::note(
 		data_dir,

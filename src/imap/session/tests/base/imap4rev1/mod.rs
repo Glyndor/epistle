@@ -17,6 +17,7 @@ mod rev1_recent;
 
 #[cfg(test)]
 mod rev1_search;
+mod rev1_search_index;
 
 #[cfg(test)]
 mod rfc5182_searchres;

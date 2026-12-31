@@ -297,6 +297,20 @@ impl MessageCrypto {
 		self.inner.enabled
 	}
 
+	/// The keyed hash key of the search index filters of `owner`'s records.
+	/// `None` when that key is not loaded.
+	#[must_use]
+	pub(crate) fn search_index_key(&self, owner: &KeyOwner) -> Option<&ring::hmac::Key> {
+		self.key_of(owner).map(|key| &key.search)
+	}
+
+	/// The id of the key `owner` holds, as the search index writes it in each
+	/// segment header. `None` when that key is not loaded.
+	#[must_use]
+	pub(crate) fn key_tag(&self, owner: &KeyOwner) -> Option<[u8; 16]> {
+		self.key_of(owner).map(|key| *key.id.as_bytes())
+	}
+
 	/// Attach the account to address lookup that tells a write which tenant
 	/// an account belongs to. Every clone sees it.
 	pub fn attach_accounts(&self, accounts: Arc<dyn AccountAddresses>) {

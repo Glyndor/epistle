@@ -33,10 +33,25 @@ impl Session {
 		// depending on `uid`) so the protocol reply and the resolver agree.
 		let mut saved_uids = Vec::new();
 		let mut modseqs = Vec::new();
+		// The index proposes candidates; the scan below checks each one.
+		let planned = {
+			let (root, crypto) = snapshot.index_parts();
+			let present: Vec<_> = (1..=total)
+				.filter_map(|seqno| snapshot.by_sequence(seqno))
+				.map(|message| message.id())
+				.collect();
+			crate::search::query::imap_candidates(root, crypto, criteria, &present)
+		};
 		for seqno in 1..=total {
 			let Some(message) = snapshot.by_sequence(seqno) else {
 				continue;
 			};
+			if planned
+				.as_ref()
+				.is_some_and(|set| !set.contains(&message.id()))
+			{
+				continue;
+			}
 			let mut cache = MessageCache::default();
 			let matches = criteria.iter().all(|key| {
 				search_matches(key, message, seqno, maxima, snapshot, &mut cache, saved)

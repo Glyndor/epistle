@@ -133,6 +133,9 @@ pub struct Config {
 	/// flags them.
 	#[serde(default)]
 	pub attachments: Attachments,
+	/// Whether the full-text search index is kept.
+	#[serde(default)]
+	pub search: super::Search,
 	/// LLM-assisted screening for unauthenticated mail whose Bayesian score
 	/// lands in an uncertain band. Absent disables the hook.
 	pub antispam_llm: Option<Llm>,

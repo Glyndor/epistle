@@ -76,6 +76,7 @@ fn no_pass_that_writes_under_the_data_directory_starts_before_the_drop() {
 		"fill_ids::run(",
 		".spawn(crate::directory_store::reload_status::POLL_INTERVAL)",
 		"background::spawn(",
+		"background::start_before_mail(",
 	] {
 		let at = SERVE
 			.find(call)
@@ -87,6 +88,7 @@ fn no_pass_that_writes_under_the_data_directory_starts_before_the_drop() {
 		"the API state is built before the drop: the upkeep of the ledgers cannot start there"
 	);
 	assert!(BACKGROUND.contains("tasks::spawn_remote_blob_upkeep("));
+	assert!(BACKGROUND.contains("search::indexer::spawn("));
 }
 
 /// The `[dns]` credential of the DKIM rotations may be a file only root can

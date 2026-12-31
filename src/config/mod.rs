@@ -58,6 +58,7 @@ mod read;
 mod scanner;
 mod schema;
 pub(crate) mod sealed;
+mod search;
 mod smtp;
 mod srs;
 mod storage;
@@ -121,6 +122,7 @@ pub use queue::{OutboundTls, Queue, SuppressionScope};
 pub use reports::Reports;
 pub use scanner::{Antispam, ClamdOnError, ClamdOnFound};
 pub use schema::Config;
+pub use search::Search;
 pub use smtp::{MailboxFull, RefusalDetail, Smtp};
 pub use srs::SrsDomain;
 pub use storage::{

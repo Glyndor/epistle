@@ -147,6 +147,11 @@ impl Metrics {
 				.samples(&histogram::DELIVERY, &BTreeMap::new()),
 		));
 		measured.extend(self.started.families());
+		measured.push(Family::gauge(
+			"epistle_search_messages",
+			"Records written to the full-text search indexes since the process started.",
+			vec![Sample::plain(crate::search::written())],
+		));
 		measured.extend(self.host_families());
 		write(&mut out, measured);
 		out

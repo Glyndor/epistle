@@ -723,6 +723,75 @@ counters `.uidnext` and `.modseqctr`, and the locks `.uid_lock` and
   reads as before until its first change. Its metadata index stays valid until
   the first new message advances the mailbox counter.
 
+## Full-text search index
+
+With `[search] index = true`, each account has an index under
+`<account>/.search-index/`: numbered segment files of records, one per message,
+each a Bloom filter of the message's folded trigrams (accents and case folded,
+no language list). IMAP `SEARCH` uses it to choose which messages to read, then
+checks each of them as it does without an index, so the answer is the same. It is
+a derived cache: deleting it is safe, and a rebuild writes it again from the
+mail. When it is missing, behind or damaged, the search reads the messages.
+
+- Encryption: when encryption at rest is on, the records are sealed with the key
+  the account's writes use (its tenant key for a tenant account, the server key
+  otherwise). The segment header names that key, and each record is bound to the
+  account's stable identifier. A key that changed or is missing, or a copy to
+  another account, makes the index unusable: it is discarded and rebuilt. When
+  encryption is off, the index is plain, as the mail is.
+- Removal: removing a message by any protocol, a retention sweep or a folder
+  delete queues a tombstone. While the server runs, the words of a deleted message
+  stay in a segment for at most 30 minutes after the background pass records the
+  deletion, then compaction rewrites that segment. A moved or copied message gets
+  a new id: the old one is tombstoned, and the new one is read by the search
+  itself until a rebuild covers it. Removing an account removes its folder, index
+  included, and a batch being indexed meanwhile writes nothing.
+- Turning it off: `epistle search off ACCOUNT` removes what was built for the
+  account. After `[search] index = false`, the server removes every account's
+  index when it next starts, keeping the `disabled` markers.
+- Coverage: a `manifest` file names the generation of the index and the segments
+  it holds. A missing, short or foreign segment sends the search to the messages
+  and asks for a rebuild, and a message no segment holds a record of is read by
+  the search.
+- Backup: `epistle backup` leaves the index out, except the marker that keeps it
+  off for an account. After a restore it is built again. Quota counts messages
+  only.
+- Concurrency: publishing a segment or a marker, compacting and discarding take a
+  lock file in the index folder, across processes; the queue of messages waiting
+  to be indexed has its own.
+- Key changes: a storage key replacement and the move to tenant keys do not
+  re-seal the index; they discard it, and the background pass rebuilds it under
+  the key in force.
+- Format: the segment header names a format version. An index of another version
+  does not open and is rebuilt.
+
+### Cost
+
+Cost with `[search] index = true`:
+
+- Storage: about 1.3 KB per message at typical size (a filter sized to the
+  message's distinct trigrams, 10 bits each, with framing and encryption), so
+  about 260 MB for 200,000 messages. Short messages take at least 64 bytes of
+  filter.
+- Writes: one fsync per batch of indexed messages; delivery and APPEND only add
+  an id to a queue on disk and do not wait for indexing.
+- Search: a term of three or more characters reads every segment of the account
+  (newest first), checks each filter, then reads only the candidates. The cost is
+  proportional to the index size, not the mailbox size; it has not been measured
+  on a large mailbox yet.
+- Memory: one segment is held at a time; a search keeps the ids it has seen.
+
+A term under three characters, a `NOT`, or an `OR` with a side the index does not
+answer is answered by reading the messages, as without an index.
+
+A SEARCH spends at most five seconds in the index, whatever its number of terms;
+the terms left after that are answered by reading the messages. While a rebuild
+has many messages left (about 10,000), searches read the messages.
+
+An account that would exceed 200 segments is too large for the index: its index
+is removed and its searches read the messages. `epistle search status` and
+`epistle status` show it; `epistle search rebuild ACCOUNT` tries again.
+
 ## `epistle status`
 
 The `spool` area reports whether `encrypt_at_rest` is on and how many spool
