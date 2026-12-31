@@ -2,6 +2,7 @@
 //! and encoded words in the headers.
 
 use super::*;
+use crate::antispam::bayes::segment::for_each_token;
 use crate::antispam::bayes::tokenize;
 
 fn has(raw: &[u8], word: &str) -> bool {
@@ -83,7 +84,7 @@ fn invisible_characters_do_not_split_a_word() {
 	assert!(has("Subject: x\r\n\r\nñandú comió\r\n".as_bytes(), "ñandú"));
 }
 
-/// The same in the readings that go through [`read::push_chars`]: UTF-16 in
+/// The same in the readings that go through `push_chars`: UTF-16 in
 /// both orders and with a mark, and Latin-1 where 0xAD is a soft hyphen.
 #[test]
 fn invisible_characters_do_not_split_a_word_in_utf16_or_latin1() {
@@ -233,4 +234,129 @@ fn the_second_encoding_of_a_part_is_read_in_its_charset() {
 		base64_of(&cyrillic_le())
 	));
 	assert!(has(&raw, "кредит"));
+}
+
+/// The tokens the reading takes from a plain body, without those of the header.
+fn body_tokens(body: &str) -> (Vec<String>, bool) {
+	let read = scoring_text(format!("Subject: x\r\n\r\n{body}\r\n").as_bytes());
+	let tokens = read.text.split_whitespace();
+	let tokens = tokens
+		.filter(|t| !t.eq_ignore_ascii_case("subject"))
+		.map(str::to_string);
+	(tokens.collect(), read.clipped)
+}
+
+/// A run longer than what is held at once, of a script without spaces, gives
+/// the tokens of the whole run: each pair once, those at the seams included.
+#[test]
+fn a_long_unspaced_run_gives_every_pair_once() {
+	let han: String = (0..3000)
+		.filter_map(|n| char::from_u32(0x4E00 + n))
+		.collect();
+	for run in [
+		han.clone(),
+		"ก\u{e31}ข\u{e33}ค\u{e48}".repeat(700),
+		"ｶ\u{ff9e}ｷ".repeat(900),
+		format!("{han}abc{han}"),
+	] {
+		let (tokens, clipped) = body_tokens(&run);
+		let mut whole = Vec::new();
+		for_each_token(&run, |token| {
+			whole.push(token);
+			true
+		});
+		assert_eq!(tokens, whole);
+		assert!(!clipped);
+	}
+}
+
+/// A character and its voiced mark on the two sides of a seam are composed as
+/// they are in the whole run.
+#[test]
+fn a_voiced_mark_after_a_seam_is_composed_with_its_character() {
+	let run = format!("{}\u{ff76}\u{ff9e}\u{ff77}", "日".repeat(1364));
+	let (tokens, clipped) = body_tokens(&run);
+	let mut whole = Vec::new();
+	for_each_token(&run, |token| {
+		whole.push(token);
+		true
+	});
+	assert_eq!(tokens, whole);
+	assert_eq!(whole[whole.len() - 2..], ["日ガ", "ガキ"]);
+	assert!(!clipped);
+}
+
+/// A run of a script without spaces that follows an oversize piece of a spaced
+/// script, with no space between, is read whole.
+#[test]
+fn a_long_unspaced_run_after_an_oversize_spaced_piece_is_read() {
+	let (tokens, clipped) = body_tokens(&format!("{}{}", "é".repeat(3000), "日".repeat(2000)));
+	assert_eq!(tokens, vec!["日日"; 1999]);
+	assert!(!clipped);
+}
+
+/// A piece of a spaced script longer than what is held at once is no token, so
+/// dropping it leaves nothing unread and the reading is not clipped.
+#[test]
+fn an_oversize_run_of_a_spaced_script_does_not_clip_the_reading() {
+	let long = "é".repeat(3000);
+	let (tokens, clipped) = body_tokens(&format!("{long} word"));
+	assert_eq!(tokens, ["word"]);
+	assert!(!clipped);
+	let (tokens, clipped) = body_tokens(&format!("{long}日本語"));
+	assert_eq!(tokens, ["日本", "本語"]);
+	assert!(!clipped);
+}
+
+/// The marks over the cap take no room in a run, so a word under any number of
+/// them is read as the word.
+#[test]
+fn a_word_under_thousands_of_marks_is_read_as_the_word() {
+	let mark = |count| "\u{336}".repeat(count);
+	for (case, written) in [
+		("on one letter", format!("w{}ord", mark(3000))),
+		(
+			"over the letters",
+			["w", "o", "r", "d"]
+				.map(|c| format!("{c}{}", mark(750)))
+				.concat(),
+		),
+	] {
+		let (tokens, clipped) = body_tokens(&written);
+		assert_eq!(tokens, ["word"], "{case}");
+		assert!(!clipped, "{case}");
+	}
+}
+
+/// A character keeps at most eight combining marks: the rest are left out as
+/// they are read, so they take no room in a run and nothing is clipped.
+#[test]
+fn a_character_keeps_at_most_eight_marks() {
+	for (mark, read) in [('\u{301}', '\u{301}'), ('\u{ff9e}', '\u{3099}')] {
+		let marks = mark.to_string().repeat(4000);
+		let (tokens, clipped) = body_tokens(&format!("日本語{marks}学問"));
+		let kept = read.to_string().repeat(8);
+		let expected = [
+			"日本".to_string(),
+			format!("本語{kept}"),
+			format!("語{kept}学"),
+			"学問".to_string(),
+		];
+		assert_eq!(tokens, expected, "U+{:04X}", u32::from(mark));
+		assert!(!clipped);
+	}
+}
+
+/// Thai, Hindi and Vietnamese words keep every mark they are written with.
+#[test]
+fn the_marks_of_a_word_are_all_kept() {
+	for (written, token) in [
+		("ที่นี่", "ที่นี่"),
+		("किताब", "किताब"),
+		("tie\u{302}\u{301}ng", "ti\u{1ebf}ng"),
+	] {
+		let (tokens, clipped) = body_tokens(written);
+		assert_eq!(tokens, [token]);
+		assert!(!clipped);
+	}
 }

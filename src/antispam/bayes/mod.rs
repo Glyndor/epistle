@@ -7,9 +7,9 @@
 
 use std::collections::{BinaryHeap, HashSet};
 
-/// Minimum and maximum token length kept during tokenization.
-const MIN_TOKEN_LEN: usize = 2;
-const MAX_TOKEN_LEN: usize = 30;
+pub(crate) mod segment;
+#[cfg(test)]
+use segment::MAX_TOKEN_LEN;
 
 /// How many of the most-interesting tokens feed the combined score.
 const SIGNIFICANT_TOKENS: usize = 15;
@@ -36,9 +36,9 @@ pub struct Corpus {
 	pub spam_messages: u64,
 }
 
-/// Split text into lowercased, deduplicated tokens. Tokens are alphanumeric
-/// runs within a length band; counting a token once per message matches
-/// Graham's training model.
+/// Split text into lowercased, deduplicated tokens (see `segment` for how the
+/// text is cut). Counting a token once per message matches Graham's training
+/// model.
 pub fn tokenize(text: &str) -> Vec<String> {
 	tokenize_bounded(text, usize::MAX)
 }
@@ -50,17 +50,15 @@ pub fn tokenize(text: &str) -> Vec<String> {
 pub fn tokenize_bounded(text: &str, max_tokens: usize) -> Vec<String> {
 	let mut seen = HashSet::new();
 	let mut tokens = Vec::new();
-	for raw in text.split(|c: char| !c.is_alphanumeric()) {
-		if tokens.len() >= max_tokens {
-			break;
-		}
-		if (MIN_TOKEN_LEN..=MAX_TOKEN_LEN).contains(&raw.len()) {
-			let token = raw.to_lowercase();
-			if seen.insert(token.clone()) {
-				tokens.push(token);
-			}
-		}
+	if max_tokens == 0 {
+		return tokens;
 	}
+	segment::for_each_token(text, |token| {
+		if seen.insert(token.clone()) {
+			tokens.push(token);
+		}
+		tokens.len() < max_tokens
+	});
 	tokens
 }
 
@@ -100,17 +98,13 @@ where
 	// A max-heap on the tag: the root is the worst token kept so far.
 	let mut kept: BinaryHeap<(TokenTag, String)> = BinaryHeap::with_capacity(cap + 1);
 	let mut tags: HashSet<TokenTag> = HashSet::with_capacity(cap + 1);
-	for raw in text.split(|c: char| !c.is_alphanumeric()) {
-		if !(MIN_TOKEN_LEN..=MAX_TOKEN_LEN).contains(&raw.len()) {
-			continue;
-		}
-		let token = raw.to_lowercase();
+	segment::for_each_token(text, |token| {
 		if exclude.contains(&token) {
-			continue;
+			return true;
 		}
 		let tag = tag_of(&token);
 		if tags.contains(&tag) {
-			continue;
+			return true;
 		}
 		if kept.len() < cap {
 			tags.insert(tag);
@@ -122,7 +116,8 @@ where
 			tags.insert(tag);
 			kept.push((tag, token));
 		}
-	}
+		true
+	});
 	kept.into_sorted_vec()
 		.into_iter()
 		.map(|(_, token)| token)
@@ -131,17 +126,19 @@ where
 
 /// The last `n` distinct tokens of `text`, in order of appearance.
 pub fn last_tokens(text: &str, n: usize) -> Vec<String> {
+	let mut all = Vec::new();
+	segment::for_each_token(text, |token| {
+		all.push(token);
+		true
+	});
 	let mut seen = HashSet::new();
 	let mut tokens = Vec::new();
-	for raw in text.rsplit(|c: char| !c.is_alphanumeric()) {
+	for token in all.into_iter().rev() {
 		if tokens.len() >= n {
 			break;
 		}
-		if (MIN_TOKEN_LEN..=MAX_TOKEN_LEN).contains(&raw.len()) {
-			let token = raw.to_lowercase();
-			if seen.insert(token.clone()) {
-				tokens.push(token);
-			}
+		if seen.insert(token.clone()) {
+			tokens.push(token);
 		}
 	}
 	tokens.reverse();
@@ -165,30 +162,41 @@ pub fn token_probability(counts: TokenCounts, corpus: Corpus) -> f64 {
 	prob.clamp(0.01, 0.99)
 }
 
+/// The `SIGNIFICANT_TOKENS` tokens whose probability is farthest from
+/// neutral, most telling first, each with that probability. They alone decide
+/// the score [`classify`] gives.
+pub fn significant<F>(tokens: &[String], counts_of: F, corpus: Corpus) -> Vec<(&str, f64)>
+where
+	F: Fn(&str) -> TokenCounts,
+{
+	let mut probs: Vec<(&str, f64)> = tokens
+		.iter()
+		.map(|t| (t.as_str(), token_probability(counts_of(t), corpus)))
+		.collect();
+	// Most interesting first: largest distance from 0.5.
+	probs.sort_by(|a, b| {
+		(b.1 - 0.5)
+			.abs()
+			.partial_cmp(&(a.1 - 0.5).abs())
+			.expect("finite probabilities")
+	});
+	probs.truncate(SIGNIFICANT_TOKENS);
+	probs
+}
+
 /// Combine token probabilities into a single spam score in `[0, 1]`, using the
-/// `SIGNIFICANT_TOKENS` tokens whose probability is farthest from neutral
-/// (Graham's combining rule). With no usable tokens the score is a neutral 0.5.
+/// [`significant`] tokens (Graham's combining rule). With no usable tokens the
+/// score is a neutral 0.5.
 pub fn classify<F>(tokens: &[String], counts_of: F, corpus: Corpus) -> f64
 where
 	F: Fn(&str) -> TokenCounts,
 {
-	let mut probs: Vec<f64> = tokens
-		.iter()
-		.map(|t| token_probability(counts_of(t), corpus))
-		.collect();
-	// Most interesting first: largest distance from 0.5.
-	probs.sort_by(|a, b| {
-		(b - 0.5)
-			.abs()
-			.partial_cmp(&(a - 0.5).abs())
-			.expect("finite probabilities")
-	});
-	probs.truncate(SIGNIFICANT_TOKENS);
+	let probs = significant(tokens, counts_of, corpus);
 	if probs.is_empty() {
 		return 0.5;
 	}
-	let prod: f64 = probs.iter().product();
-	let inv: f64 = probs.iter().map(|p| 1.0 - p).product();
+	let prod: f64 = probs.iter().map(|(_, p)| p).product();
+	let inv: f64 = probs.iter().map(|(_, p)| 1.0 - p).product();
 	prod / (prod + inv)
 }
 

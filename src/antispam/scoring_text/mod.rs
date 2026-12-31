@@ -32,12 +32,15 @@
 //! because the structure was odd. Text that travels encoded is not decoded
 //! that way, so such a message is `clipped`: one that was not read in full.
 
+use std::marker::PhantomData;
+
 use super::attachments::walk::{self, Limits, MAX_HEADER_BYTES};
 use super::training_queue::MAX_TRAINING_BYTES;
 use crate::util::mail_parser::unfold_flowed;
 
 mod html;
 pub(crate) mod read;
+pub(crate) mod reading_v1;
 
 /// Most decoded bytes the walk produces for one message. Decoded text parts
 /// are held in memory while the message is read.
@@ -66,8 +69,10 @@ pub struct ScoringText {
 	/// The tokens, separated by spaces; when the message did not fit, the
 	/// first half, a newline and the last half.
 	pub text: String,
-	/// The message had more text than fits in the window, and the middle was
-	/// left out.
+	/// Text that could have given tokens was not read: the middle of a message
+	/// with more than the window holds, what the walk could not decode, or the
+	/// rest of a cut run of a script without spaces. A word too long to be a
+	/// token is not such text.
 	pub clipped: bool,
 	/// The reduction failed, so nothing of the message was read. Nothing is
 	/// learned from such a message: it has no words to count.
@@ -114,7 +119,7 @@ fn reduce(raw: &[u8]) -> ScoringText {
 			// The structure or the size defeated the walk: read the bytes. Text
 			// the message carries in an encoding is not decoded that way, so
 			// it is not a message that was read in full.
-			let mut window = Window::default();
+			let mut window = Window::<read::Current>::default();
 			window.push_bytes(raw);
 			let mut reduced = window.finish();
 			reduced.clipped = true;
@@ -137,7 +142,7 @@ struct TextPart {
 
 /// Feed the header block and the text parts of `raw` to `window`. `None`
 /// when the message could not be read part by part.
-fn extract(raw: &[u8], window: &mut Window) -> Option<()> {
+fn extract(raw: &[u8], window: &mut Window<read::Current>) -> Option<()> {
 	read::push_header(window, header_block(raw));
 	let limits = Limits {
 		max_depth: MAX_DEPTH,
@@ -229,7 +234,7 @@ fn extract(raw: &[u8], window: &mut Window) -> Option<()> {
 
 /// The header block of the message: up to the first empty line, at most
 /// [`MAX_HEADER_BYTES`].
-fn header_block(raw: &[u8]) -> &[u8] {
+pub(super) fn header_block(raw: &[u8]) -> &[u8] {
 	let limit = raw.len().min(MAX_HEADER_BYTES);
 	let mut start = 0;
 	while start < limit {
@@ -246,18 +251,31 @@ fn header_block(raw: &[u8]) -> &[u8] {
 	&raw[..limit]
 }
 
+/// How a run of characters is cut into tokens: the one place where the
+/// readings differ. Each reading is a type of its own with its `push_chars`.
+trait Reading: Sized {
+	fn push_chars(
+		window: &mut Window<Self>,
+		chars: impl Iterator<Item = char>,
+		accented_only: bool,
+	);
+}
+
 /// The first and the last half of a stream of tokens, built as it goes.
 #[derive(Default)]
-struct Window {
+struct Window<R: Reading> {
 	head: String,
 	/// Whether the head is full: later tokens go to the tail.
 	head_full: bool,
 	tail: String,
 	/// Tokens were dropped from the front of the tail.
 	dropped: bool,
+	/// The rest of a cut run of a script without spaces was dropped.
+	cut: bool,
+	_reading: PhantomData<R>,
 }
 
-impl Window {
+impl<R: Reading> Window<R> {
 	const HEAD: usize = MAX_TRAINING_BYTES / 2;
 
 	/// Bytes of valid text are split into tokens; a byte that is not valid
@@ -272,7 +290,7 @@ impl Window {
 		if !text.is_ascii() {
 			// `push_chars` drops what takes no room on the screen, so that it
 			// does not split a word.
-			read::push_chars(self, text.chars(), false);
+			R::push_chars(self, text.chars(), false);
 			return;
 		}
 		for raw in text.split(|c: char| !c.is_alphanumeric()) {
@@ -325,7 +343,7 @@ impl Window {
 			self.head.push_str(&self.tail);
 			return ScoringText {
 				text: self.head,
-				clipped: false,
+				clipped: self.cut,
 				unread: false,
 			};
 		}

@@ -188,3 +188,253 @@ async fn a_message_read_in_part_is_learned_from_what_was_read() {
 	);
 	store.forget_scope(&account).await.expect("cleanup");
 }
+
+/// A message of spam in `script`, with a number that makes it its own message.
+fn script_message(script: &str, spam: bool, n: usize) -> Vec<u8> {
+	let verdict = if spam { "offer" } else { "agenda" };
+	format!("Subject: {verdict}\r\n\r\n{script}{n}\r\n").into_bytes()
+}
+
+#[tokio::test]
+async fn chinese_and_thai_lessons_move_the_score_of_the_same_script() {
+	let Some((_pool, store)) = connect().await else {
+		return;
+	};
+	for (script, spam_words) in [
+		(
+			"限时优惠免费领取现金红包点击链接立即参加",
+			"限时优惠免费领取",
+		),
+		("โปรโมชั่นพิเศษลดราคาทันทีคลิกที่นี่", "โปรโมชั่นพิเศษ"),
+	] {
+		let account = fresh_account();
+		for n in 0..6 {
+			let raw = script_message(spam_words, true, n);
+			assert_eq!(
+				store.learn(&account, &raw, true).await.expect("spam"),
+				LearnOutcome::Learned
+			);
+			// A number on its own is not a word of the message, so it is joined
+			// to one to make each lesson its own.
+			let raw = script_message(&format!("{OTHER_WORDS}item"), false, n);
+			assert_eq!(
+				store.learn(&account, &raw, false).await.expect("ham"),
+				LearnOutcome::Learned
+			);
+		}
+		let unseen = format!("Subject: x\r\n\r\n{script}99\r\n");
+		let spam_score = store
+			.score_message(&account, unseen.as_bytes())
+			.await
+			.expect("score");
+		let ham_score = store.score_message(&account, OTHER).await.expect("score");
+		assert!(
+			spam_score > 0.5 && spam_score > ham_score,
+			"{script}: spam {spam_score} against ham {ham_score}"
+		);
+		store.forget_scope(&account).await.expect("cleanup");
+	}
+}
+
+const OTHER_WORDS: &str = "meeting notes agenda project review ";
+
+#[tokio::test]
+async fn a_lesson_of_the_legacy_tokeniser_is_taken_back_with_it() {
+	let Some((pool, store)) = connect().await else {
+		return;
+	};
+	let account = fresh_account();
+	assert_eq!(
+		store.learn(&account, SPAM, true).await.expect("spam"),
+		LearnOutcome::Learned
+	);
+	let (_, spam_tokens, rows) = token_sums(&pool, &account).await;
+	// A row of the legacy tokeniser, as a row written before the column holds
+	// it. SPAM is Latin, so both readings give it the same tokens.
+	sqlx::query("UPDATE bayes_learned SET tokeniser = 1 WHERE scope = $1")
+		.bind(&account)
+		.execute(&pool)
+		.await
+		.expect("legacy row");
+	assert_eq!(
+		store.learn(&account, SPAM, false).await.expect("ham"),
+		LearnOutcome::Relearned
+	);
+	assert_eq!(totals(&store, &account).await, (1, 0));
+	assert_eq!(token_sums(&pool, &account).await, (spam_tokens, 0, rows));
+	let version: i16 = sqlx::query_scalar("SELECT tokeniser FROM bayes_learned WHERE scope = $1")
+		.bind(&account)
+		.fetch_one(&pool)
+		.await
+		.expect("version");
+	assert_eq!(
+		version, 2,
+		"the relearned row is counted with the current tokeniser"
+	);
+	assert_eq!(
+		store.learn(&account, SPAM, false).await.expect("again"),
+		LearnOutcome::Repeated
+	);
+	store.forget_scope(&account).await.expect("cleanup");
+}
+
+/// The legacy reading drops the whole run of this message, so it reads only
+/// the header of it; the present reading cuts the run in pairs.
+const WIDE: &[u8] = "Subject: x\r\n\r\n日本語日本語日本語日本語\r\n".as_bytes();
+
+/// The same header with no body: what the legacy reading makes of `WIDE`.
+const WIDE_AS_LEGACY: &[u8] = b"Subject: x\r\n\r\n\r\n";
+
+/// The digest and tokeniser version of every ledger row of the scope.
+async fn rows_of(pool: &PgPool, scope: &str) -> Vec<(String, i16)> {
+	sqlx::query_as("SELECT digest, tokeniser FROM bayes_learned WHERE scope = $1")
+		.bind(scope)
+		.fetch_all(pool)
+		.await
+		.expect("ledger rows")
+}
+
+#[tokio::test]
+async fn a_legacy_row_of_an_unspaced_message_is_found_and_counted_again_on_a_new_verdict() {
+	let Some((pool, store)) = connect().await else {
+		return;
+	};
+	let (account, present) = (fresh_account(), fresh_account());
+	// The row as the legacy tokeniser left it: its digest and its one token.
+	assert_eq!(
+		store
+			.learn(&account, WIDE_AS_LEGACY, true)
+			.await
+			.expect("seed"),
+		LearnOutcome::Learned
+	);
+	sqlx::query("UPDATE bayes_learned SET tokeniser = 1 WHERE scope = $1")
+		.bind(&account)
+		.execute(&pool)
+		.await
+		.expect("legacy row");
+	let legacy = rows_of(&pool, &account).await;
+	assert_eq!(token_sums(&pool, &account).await, (0, 1, 1));
+
+	assert_eq!(
+		store.learn(&account, WIDE, true).await.expect("same"),
+		LearnOutcome::Repeated
+	);
+	assert_eq!(rows_of(&pool, &account).await, legacy);
+	assert_eq!(token_sums(&pool, &account).await, (0, 1, 1));
+
+	assert_eq!(
+		store.learn(&account, WIDE, false).await.expect("opposite"),
+		LearnOutcome::Relearned
+	);
+	// The same message on another account gives the present digest.
+	store.learn(&present, WIDE, false).await.expect("present");
+	let relearned = rows_of(&pool, &account).await;
+	assert_eq!(relearned, rows_of(&pool, &present).await);
+	assert_eq!(relearned.len(), 1);
+	assert_eq!(relearned[0].1, 2);
+	assert_ne!(relearned[0].0, legacy[0].0);
+	// The legacy token left the spam side; the four present ones are ham.
+	assert_eq!(totals(&store, &account).await, (1, 0));
+	assert_eq!(token_sums(&pool, &account).await, (4, 0, 4));
+
+	assert_eq!(
+		store.learn(&account, WIDE, false).await.expect("again"),
+		LearnOutcome::Repeated
+	);
+	for scope in [&account, &present] {
+		store.forget_scope(scope).await.expect("cleanup");
+	}
+}
+
+#[tokio::test]
+async fn a_new_lesson_records_the_present_tokeniser() {
+	let Some((pool, store)) = connect().await else {
+		return;
+	};
+	let account = fresh_account();
+	assert_eq!(
+		store.learn(&account, WIDE, true).await.expect("learn"),
+		LearnOutcome::Learned
+	);
+	let rows = rows_of(&pool, &account).await;
+	assert_eq!(rows.len(), 1);
+	assert_eq!(rows[0].1, 2);
+	store.forget_scope(&account).await.expect("cleanup");
+}
+
+/// A row under the digest of the legacy reading that the present tokeniser
+/// wrote is the lesson of another message.
+#[tokio::test]
+async fn a_present_row_under_the_legacy_digest_is_another_message() {
+	let Some((pool, store)) = connect().await else {
+		return;
+	};
+	for verdict in [true, false] {
+		let account = fresh_account();
+		assert_eq!(
+			store
+				.learn(&account, WIDE_AS_LEGACY, true)
+				.await
+				.expect("other"),
+			LearnOutcome::Learned
+		);
+		assert_eq!(
+			store.learn(&account, WIDE, verdict).await.expect("wide"),
+			LearnOutcome::Learned
+		);
+		assert_eq!(rows_of(&pool, &account).await.len(), 2);
+		store.forget_scope(&account).await.expect("cleanup");
+	}
+}
+
+#[tokio::test]
+async fn a_present_row_under_the_legacy_digest_leaves_the_row_cap_in_force() {
+	let Some((pool, store)) = connect().await else {
+		return;
+	};
+	let account = fresh_account();
+	store
+		.learn(&account, WIDE_AS_LEGACY, true)
+		.await
+		.expect("other");
+	let (_, _, rows) = token_sums(&pool, &account).await;
+	let capped = store.with_learn_limits(LearnLimits {
+		token_rows: rows,
+		..LearnLimits::default()
+	});
+	assert_eq!(
+		capped.learn(&account, WIDE, true).await.expect("wide"),
+		LearnOutcome::Refused
+	);
+	capped.forget_scope(&account).await.expect("cleanup");
+}
+
+/// Taking a verdict back writes again the rows of its tokens that are gone,
+/// and those count against the cap as any new row does.
+#[tokio::test]
+async fn a_new_verdict_that_would_add_rows_past_the_cap_is_refused() {
+	let Some((pool, store)) = connect().await else {
+		return;
+	};
+	let account = fresh_account();
+	store.learn(&account, SPAM, true).await.expect("spam");
+	let (_, _, rows) = token_sums(&pool, &account).await;
+	sqlx::query(
+		"DELETE FROM bayes_token WHERE scope = $1 AND token = \
+		 (SELECT token FROM bayes_token WHERE scope = $1 LIMIT 1)",
+	)
+	.bind(&account)
+	.execute(&pool)
+	.await
+	.expect("one row gone");
+	let capped = store.with_learn_limits(LearnLimits {
+		token_rows: rows,
+		..LearnLimits::default()
+	});
+	assert_eq!(
+		capped.learn(&account, SPAM, false).await.expect("ham"),
+		LearnOutcome::Refused
+	);
+	capped.forget_scope(&account).await.expect("cleanup");
+}
