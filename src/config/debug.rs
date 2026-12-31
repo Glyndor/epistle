@@ -156,6 +156,7 @@ impl std::fmt::Debug for Config {
 			)
 			.field("transport", &self.transport)
 			.field("otel", &self.otel)
+			.field("metrics", &self.metrics)
 			.field("alias", &self.alias)
 			.field("arc", &self.arc)
 			.field("oauth", &self.oauth)

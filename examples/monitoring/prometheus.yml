@@ -1,0 +1,12 @@
+# Scrapes the `metrics` listener of one server. The listener has no
+# authentication: keep it on loopback or a private network.
+global:
+  scrape_interval: 30s
+
+rule_files:
+  - alerts.yml
+
+scrape_configs:
+  - job_name: epistle
+    static_configs:
+      - targets: ["127.0.0.1:9090"]

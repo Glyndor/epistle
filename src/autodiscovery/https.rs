@@ -97,6 +97,7 @@ async fn connection<S>(
 ) where
 	S: AsyncRead + AsyncWrite + Unpin,
 {
+	let _open = crate::metrics::open(crate::metrics::Protocol::Http);
 	let work = async {
 		let stream = tls.accept(stream).await.map_err(io::Error::other)?;
 		http1::Builder::new()

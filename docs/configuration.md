@@ -1591,6 +1591,97 @@ the server log, where a security release is logged as a warning. A list that
 cannot be read or is not accepted changes nothing already known, and with nothing
 newer known it shows as unknown, never as up to date.
 
+### `[metrics]`
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `domain_labels` | bool | `false` | Server scope. Whether `mail_messages_accepted_total`, `mail_relayed_total`, `mail_deferred_total` and `mail_bounced_total` carry a `domain` label. Accepted mail is counted under the first hosted domain among its recipients, outbound mail under the hosted domain that sends it; a domain alias counts as its domain, and a domain that is not hosted is never a label. Each family keeps one sample without the label for everything else, so `sum()` of a family is the same with the label on or off. Leave it off when whoever reads the metrics must not learn the hosted domains. The switch is read at start; the hosted domains follow every reload. |
+
+#### Exported metrics
+
+The `metrics` listener has no authentication; keep it on loopback or a private
+network. No metric added for the queue, the host or the connections carries an
+account name, an address or an IP. The one label that names accounts is
+`account` on `mail_fbl_complaints_by_sender_total`. The queue, disk and
+certificate figures are read at most once every 15 seconds, without the lock of
+the spool and without writing to the queue, and shared by every scrape; a scrape
+waits at most one second for a reading and otherwise serves the one before. A figure that cannot be read has
+no series. A queue of more than 100000 messages (or 256 MiB of envelopes, or
+one that takes more than 10 seconds to read) is not read whole, and neither is
+one holding an envelope that cannot be read:
+`mail_queue_messages` and `mail_queue_recipients` are left out.
+`mail_queue_oldest_seconds` stays, except when the listing of the queue itself
+passes 100000 messages or the 10 seconds: it is left out too. Its absence
+therefore means that the queue is too large or too slow to be read; the
+`EpistleQueueUnread` rule in `examples/monitoring/alerts.yml` alerts on it. A reading opens, and with encryption at
+rest decrypts, every queued envelope up to those limits: with a deep queue,
+scraping every 15 seconds is a steady load on the disk and the processor, which
+a longer scrape interval lowers.
+
+The counters and the histograms start again at zero when the server restarts.
+The `protocol` label is one of `smtp`, `submission`, `imap`, `pop3`,
+`managesieve` and `http`; `http` covers every HTTP listener, the scrape itself
+included. Examples of a Prometheus scrape configuration, alert rules and a
+Grafana dashboard are in [`examples/monitoring/`](../examples/monitoring/).
+
+| Metric | Type | What it is |
+|--------|------|------------|
+| `mail_connections_total` | counter | Accepted SMTP connections. |
+| `mail_messages_accepted_total` | counter | Delivered inbound messages. |
+| `mail_messages_quarantined_total` | counter | Messages filed to Rejects. |
+| `mail_messages_rejected_total` | counter | Rejected inbound messages by reason. |
+| `mail_connections_abuse_dropped_total` | counter | Connections dropped for too many errors. |
+| `mail_sieve_rejected_total` | counter | Messages refused by a Sieve reject. |
+| `mail_sieve_inspection_truncated_total` | counter | Messages a Sieve test could not look at whole (body past 1 MiB, more headers than a lookup visits). |
+| `mail_vacation_sent_total` | counter | Sieve vacation autoresponses sent. |
+| `mail_forwarded_total` | counter | Messages forwarded by a Sieve redirect. |
+| `mail_relayed_total` | counter | Messages relayed to remote servers. |
+| `mail_deferred_total` | counter | Outbound deliveries deferred for retry. |
+| `mail_bounced_total` | counter | Outbound messages permanently bounced. |
+| `mail_outbound_policy_rejected_total` | counter | Outbound recipients refused on policy grounds (5.7.x): check the sending reputation. |
+| `mail_webhook_sent_total` | counter | Webhook events delivered successfully. |
+| `mail_webhook_failed_total` | counter | Webhook events that failed to deliver. |
+| `mail_scanner_clamd_failed_total` | counter | Clamd scan failures that accepted the message. |
+| `mail_scanner_clamd_skipped_total` | counter | Messages skipped because they exceeded the clamd byte limit. |
+| `mail_url_scan_incomplete_total` | counter | Messages whose URLs the DNSBL screen read only in part, a limit being reached. |
+| `mail_outbound_virus_total` | counter | Submissions by local accounts that the antivirus refused. |
+| `mail_database_unavailable_total` | counter | Startups that could not reach the database and ran without the antispam engine. |
+| `mail_clock_drift_exceeded_total` | counter | Startups whose clock-drift probe observed a wall-clock jump past the TOTP acceptance window. |
+| `mail_auth_login_succeeded_total` | counter | Password-based authentication attempts that resolved an account. |
+| `mail_auth_login_failed_total` | counter | Password-based authentication attempts that were rejected. |
+| `mail_auth_hash_gate_rejected_total` | counter | Password sign-ins turned away with a temporary failure because too many password checks were already waiting. |
+| `mail_dmarc_reports_ingested_total` | counter | DMARC aggregate reports successfully ingested from a receiver. |
+| `mail_dmarc_report_rows_failing_total` | counter | DMARC report rows whose disposition was quarantine/reject or whose SPF and DKIM both failed. |
+| `mail_tlsrpt_reports_ingested_total` | counter | TLS-RPT reports successfully ingested from a receiver. |
+| `mail_tlsrpt_failed_sessions_total` | counter | Outbound TLS sessions the receivers reported as failed across ingested TLS-RPT reports. |
+| `mail_reports_dropped_total` | counter | Inbound DMARC or TLS-RPT reports dropped for being too large, malformed, or using an unsupported encoding. |
+| `mail_mta_sts_connections_dropped_total` | counter | Public MTA-STS HTTPS connections dropped before the TLS handshake because the listener's concurrency cap was full. |
+| `mail_warmup_held_total` | counter | IP warm-up days that went badly for a receiver group; its cap held. |
+| `mail_warmup_backoff_total` | counter | IP warm-up days that went very badly for a receiver group, or raises that did not hold; its cap went back. |
+| `mail_own_ip_blocklisted_total` | counter | New DNS blocklist listings found for the server's own public addresses. |
+| `mail_accept_failed_total` | counter | Failed accepts on any listener (out of descriptors, aborted connections); the listener keeps running. |
+| `mail_llm_consulted_total` | counter | Messages sent to the LLM antispam hook (uncertain band only). |
+| `mail_llm_quarantined_total` | counter | Messages quarantined after the LLM antispam hook answered spam. |
+| `mail_llm_failed_total` | counter | LLM antispam hook calls that failed (the message was accepted). |
+| `mail_send_limited_new_recipients_total` | counter | Submissions refused because the account would exceed the daily cap on first-time recipients. |
+| `mail_bayes_training_dropped_total` | counter | Bayesian training jobs dropped: a bounded hand-off queue was full, or the source had used its share of the shared corpus. |
+| `mail_bayes_learning_unreadable_total` | counter | Lessons from a user's decisions that the worker could not read because the message was gone. |
+| `mail_bayes_learning_failed_total` | counter | Lessons from a user's decisions that the database refused; nothing was recorded. |
+| `mail_bayes_learning_refused_total` | counter | Lessons from a user's decisions refused by an account's ceiling or day budget. |
+| `mail_subjectpass_passed_total` | counter | Unauthenticated messages accepted by a valid SubjectPass token in the subject. |
+| `mail_subjectpass_challenged_total` | counter | Unauthenticated messages refused with a SubjectPass challenge. |
+| `mail_connections_active` | gauge | Connections open now, by `protocol`. |
+| `mail_session_duration_seconds` | histogram | How long connections lasted, by `protocol`. Buckets of 0.1, 0.5, 1, 5, 15, 30, 60, 300, 900, 1800, 3600 and 7200 seconds. |
+| `mail_delivery_duration_seconds` | histogram | From a message queued to the delivery of one of its recipients by the outbound queue, taken once the delivery is recorded. Buckets of 1, 5, 15, 60, 300, 900, 3600, 14400, 43200, 86400, 172800 and 432000 seconds. |
+| `mail_queue_messages` | gauge | Messages in the outbound queue by `state`: `held` (somebody put it on hold), `deferred` (no pending recipient is due yet) or `ready` (a pending recipient is due). A message with no recipient pending is in no state. |
+| `mail_queue_recipients` | gauge | Recipients the outbound queue still has to deliver to. |
+| `mail_queue_oldest_seconds` | gauge | Age of the oldest queued message; 0 with an empty queue. |
+| `mail_disk_free_bytes` | gauge | Bytes free to the server on the filesystem of `data_dir` (Unix). |
+| `mail_disk_size_bytes` | gauge | Size of that filesystem (Unix). |
+| `mail_tls_certificate_expiry_seconds` | gauge | When the certificate served for `name` expires, in Unix seconds. |
+| `mail_build_info` | gauge | Always 1, with the `version` that runs. |
+| `mail_start_time_seconds` | gauge | When the server started, in Unix seconds. |
+
 ### `[[alerts]]`
 Metric alerts. Each block is one rule; an empty list (the default) disables
 the engine entirely. Every `window_secs` the engine reads the chosen counter,

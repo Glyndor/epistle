@@ -170,6 +170,7 @@ impl Server {
 			let peer_ip = peer.ip();
 			tokio::spawn(async move {
 				let _admitted = admitted;
+				let _open = crate::metrics::open(crate::metrics::Protocol::Pop3);
 				if let Err(error) = server.handle(stream, peer_ip).await {
 					tracing::debug!(%error, "POP3 connection closed");
 				}

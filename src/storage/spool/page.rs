@@ -2,6 +2,7 @@
 
 use std::collections::BinaryHeap;
 use std::path::Path;
+use std::time::Instant;
 
 use uuid::Uuid;
 
@@ -51,23 +52,49 @@ impl FsSpool {
 		})
 	}
 
+	/// Every id of the queue, oldest first, or `None` when it holds more than
+	/// `limit` or the walk of the directory reaches `deadline`: what was seen
+	/// by then comes in no order, so it says nothing about the queue.
+	pub fn list_within(
+		&self,
+		limit: usize,
+		deadline: Instant,
+	) -> std::io::Result<Option<Vec<Uuid>>> {
+		let mut ids = Vec::new();
+		for seen in self.directory()? {
+			if Instant::now() >= deadline {
+				return Ok(None);
+			}
+			let Some(id) = seen? else { continue };
+			if ids.len() == limit {
+				return Ok(None);
+			}
+			ids.push(id);
+		}
+		ids.sort();
+		Ok(Some(ids))
+	}
+
 	/// The ids of the complete entries, in the order the directory gives them.
 	fn ids(&self) -> std::io::Result<impl Iterator<Item = std::io::Result<Uuid>>> {
+		Ok(self.directory()?.filter_map(Result::transpose))
+	}
+
+	/// One item per file of the directory: the id of a complete entry, `None`
+	/// for any other file.
+	fn directory(&self) -> std::io::Result<impl Iterator<Item = std::io::Result<Option<Uuid>>>> {
 		let entries = crate::util::fs_walk::rooted::read_dir(
 			&self.data_dir,
 			self.path_in(Path::new(SpoolDir::New.name()))?,
 		)?;
-		Ok(entries.filter_map(|entry| {
-			let entry = match entry {
-				Ok(entry) => entry,
-				Err(error) => return Some(Err(error)),
-			};
+		Ok(entries.map(|entry| {
+			let entry = entry?;
 			if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
-				return None;
+				return Ok(None);
 			}
 			let name = entry.file_name();
-			let stem = name.to_str()?.strip_suffix(".json")?;
-			Uuid::parse_str(stem).ok().map(Ok)
+			let stem = name.to_str().and_then(|name| name.strip_suffix(".json"));
+			Ok(stem.and_then(|stem| Uuid::parse_str(stem).ok()))
 		}))
 	}
 }

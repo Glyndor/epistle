@@ -52,6 +52,7 @@ impl Server {
 			tokio::spawn(async move {
 				let _admitted = admitted;
 				let _tracked = tracked;
+				let _open = crate::metrics::open(crate::metrics::Protocol::Imap);
 				tracing::debug!(%peer, "imap connection accepted");
 				if let Err(error) = server.handle(stream, Some(peer.ip())).await {
 					tracing::debug!(%peer, %error, "imap connection ended with error");

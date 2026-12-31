@@ -204,7 +204,14 @@ fn install(
 	crate::storage::write_secret(&key_path(data_dir), key_pem.as_bytes())
 		.map_err(|e| AcmeError::Transport(e.to_string()))?;
 	if let Some(reloadable) = reloadable {
-		reloadable.reload(acceptor);
+		use rustls_pki_types::CertificateDer;
+		use rustls_pki_types::pem::PemObject;
+
+		let leaf = CertificateDer::pem_slice_iter(chain.as_bytes())
+			.next()
+			.and_then(Result::ok)
+			.map(|leaf| leaf.as_ref().to_vec());
+		reloadable.reload(acceptor, leaf);
 	}
 	Ok(())
 }

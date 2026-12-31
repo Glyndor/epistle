@@ -105,7 +105,7 @@ async fn tls_listener_presents_a_renewed_certificate() {
 	let addr = start(Some(reloadable.https())).await;
 	// A renewal published after the listener started reaches new handshakes.
 	let (renewed, renewed_cert) = acceptor_and_cert();
-	reloadable.reload(renewed);
+	reloadable.reload(renewed, None);
 	let tcp = TcpStream::connect(addr).await.expect("connect");
 	let handshake = connector(renewed_cert).connect(server_name(), tcp).await;
 	assert!(

@@ -36,6 +36,11 @@ impl Budget {
 		self.entries
 	}
 
+	/// The bytes of envelope the request may still read.
+	pub(super) fn bytes(&self) -> usize {
+		self.bytes
+	}
+
 	/// True when the request may read no further entry.
 	pub fn is_spent(&self) -> bool {
 		self.entries == 0 || self.bytes == 0

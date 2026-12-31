@@ -345,3 +345,94 @@ async fn serve_applies_the_junk_command_limit_to_smtp() {
 		"the EHLO and ten NOOPs are answered, the eleventh NOOP is cut: {output}"
 	);
 }
+
+/// The `metrics` listener of `serve` answers with the figures of its queue.
+#[tokio::test]
+async fn serve_gives_the_metrics_the_queue_of_the_server() {
+	let port = crate::test_support::fixtures::free_port();
+	let dir = tempfile::tempdir().expect("tempdir");
+	let listener: Listener = toml::from_str(&format!(
+		"kind = \"metrics\"\naddr = \"127.0.0.1\"\nport = {port}"
+	))
+	.expect("listener config");
+	let server = tokio::spawn(serve(test_config(dir.path(), vec![listener])));
+	let mut stream = None;
+	for _ in 0..200 {
+		match tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await {
+			Ok(connected) => {
+				stream = Some(connected);
+				break;
+			}
+			Err(_) => tokio::time::sleep(std::time::Duration::from_millis(50)).await,
+		}
+	}
+	let mut stream = stream.expect("the metrics listener comes up");
+	stream
+		.write_all(b"GET /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+		.await
+		.expect("request");
+	let mut response = Vec::new();
+	let _ = stream.read_to_end(&mut response).await;
+	server.abort();
+	let response = String::from_utf8_lossy(&response);
+	assert!(
+		response.contains("mail_queue_oldest_seconds 0\n"),
+		"{response}"
+	);
+}
+
+/// The `metrics` listener gives the expiry of the certificate in service.
+#[tokio::test]
+async fn the_metrics_give_the_expiry_of_the_certificate_in_service() {
+	use tower::ServiceExt;
+
+	let dir = tempfile::tempdir().expect("tempdir");
+	let config = test_config(dir.path(), Vec::new());
+	let (acceptor, leaf) = crate::tls::test_support::acceptor_and_cert();
+	let reloadable = crate::tls::ReloadableAcceptor::new(acceptor);
+	let router = super::super::metrics::router(
+		&config,
+		&std::sync::Arc::new(crate::metrics::Metrics::new()),
+		&crate::editable::LiveConfig::new(config.clone()),
+		&crate::storage::MessageCrypto::disabled(),
+		&Some(reloadable.clone()),
+	)
+	.expect("router");
+	reloadable.record_in_service(leaf.to_vec());
+	let request = axum::http::Request::get("/metrics")
+		.body(axum::body::Body::empty())
+		.expect("request");
+	let response = router.oneshot(request).await.expect("response");
+	let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+		.await
+		.expect("body");
+	let text = String::from_utf8_lossy(&body);
+	assert!(
+		text.contains("mail_tls_certificate_expiry_seconds{name=\"mail.example.org\"} "),
+		"{text}"
+	);
+}
+
+#[test]
+fn each_dns_name_of_the_certificate_is_given_once_lower_cased() {
+	let names = vec!["Mail.Example.org".into(), "mail.example.ORG".into()];
+	let mut params = rcgen::CertificateParams::new(names).expect("params");
+	params
+		.subject_alt_names
+		.push(rcgen::SanType::IpAddress(Ipv4Addr::LOCALHOST.into()));
+	params.not_after = rcgen::date_time_ymd(2040, 1, 1);
+	let key = rcgen::KeyPair::generate().expect("key");
+	let certificate = params.self_signed(&key).expect("certificate");
+
+	assert_eq!(
+		super::super::metrics::names_and_expiry(certificate.der()),
+		vec![("mail.example.org".to_string(), 2_208_988_800)]
+	);
+}
+
+#[test]
+fn a_certificate_that_does_not_parse_has_no_names() {
+	for leaf in [&b""[..], b"not a certificate"] {
+		assert!(super::super::metrics::names_and_expiry(leaf).is_empty());
+	}
+}

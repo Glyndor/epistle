@@ -136,6 +136,7 @@ pub(crate) async fn serve_on_with<A: crate::net::accept::Accept>(
 			Held {
 				stream,
 				_admitted: admitted,
+				_open: crate::metrics::open(crate::metrics::Protocol::Http),
 				pacer,
 			},
 			router,
@@ -150,6 +151,7 @@ pub(crate) async fn serve_on_with<A: crate::net::accept::Accept>(
 struct Held<S> {
 	stream: S,
 	_admitted: Admitted,
+	_open: crate::metrics::Open,
 	/// Shared with the router, which starts each answer's count.
 	pacer: Arc<Mutex<Pacer>>,
 }

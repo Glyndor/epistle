@@ -78,7 +78,8 @@ pub(super) fn build_tls_for(
 	// TLS is loaded once and shared; failure to load is fatal (fail closed).
 	// The certificate comes from the shared resolver: after a restart the
 	// persisted ACME pair must win over the bootstrap one.
-	let tls_acceptor = match crate::tls::served_tls(config) {
+	let served = crate::tls::served_tls(config);
+	let tls_acceptor = match &served {
 		Some(served) => Some(crate::tls::acceptor(&served.tls).map_err(std::io::Error::other)?),
 		None => None,
 	};
@@ -94,6 +95,12 @@ pub(super) fn build_tls_for(
 		None => ReloadableAcceptor::new(acceptor),
 	});
 	let tls_acceptor = reloadable_tls.as_ref().map(ReloadableAcceptor::current);
+	// What the metrics report as the certificate in service.
+	if let (Some(served), Some(reloadable)) = (&served, &reloadable_tls)
+		&& let Ok(leaf) = crate::tls::leaf_cert_der(&served.tls.cert_file)
+	{
+		reloadable.record_in_service(leaf);
+	}
 
 	// SCRAM-SHA-256-PLUS channel binding (tls-server-end-point). Offered only
 	// with a static [tls] certificate: under ACME the certificate is reloaded at

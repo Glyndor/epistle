@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::metrics::Counted;
 use crate::smtp::sink::MessageSink;
 use crate::storage::{FsSpool, RecipientStatus, SpoolEntry};
 
@@ -17,6 +18,7 @@ mod claims;
 mod conversation;
 mod delay_plan;
 mod evidence;
+mod observe;
 mod provider;
 mod refusal;
 mod report_failures;
@@ -525,10 +527,14 @@ impl Worker {
 				let mut gone = entry.envelope.clone();
 				apply(&mut gone);
 				self.write_owed(&gone);
+				self.observe_delivery(id, conversation, now);
 				return Err(error);
 			}
 			Err(error) => return Err(error),
 		}
+		// Only what the envelope records: a recipient whose outcome was not
+		// written is delivered, and timed, again.
+		self.observe_delivery(id, conversation, now);
 		if let Some(slow) = slow {
 			self.remember_slow(&slow);
 		}
@@ -564,10 +570,10 @@ impl Worker {
 			self.expire(id, &expired)?;
 		}
 		if delivered {
-			self.metric(|m| m.relayed());
+			self.count_outcome(&envelope, Counted::Relayed);
 		}
 		if self.report_failures(id)? {
-			self.metric(|m| m.bounced());
+			self.count_outcome(&envelope, Counted::Bounced);
 		}
 		let envelope = self.spool.load_envelope(id)?;
 		let pending = envelope.pending();
@@ -602,7 +608,7 @@ impl Worker {
 		if !capped {
 			// Waiting for the warm-up cap is not a deferral.
 			tracing::debug!(%id, age, "delivery deferred");
-			self.metric(|m| m.deferred());
+			self.count_outcome(&envelope, Counted::Deferred);
 		}
 		Ok(())
 	}

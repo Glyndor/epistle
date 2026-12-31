@@ -91,7 +91,7 @@ async fn a_replaced_certificate_reaches_every_handshake_not_yet_made() {
 	// Two handshakes held between STARTTLS and ClientHello across the swap.
 	let held_new = pending(&listener).await;
 	let held_old = pending(&listener).await;
-	acceptor.reload(new.acceptor.clone());
+	acceptor.reload(new.acceptor.clone(), None);
 
 	assert!(
 		handshake(&old, held_old).await.is_err(),

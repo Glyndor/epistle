@@ -88,3 +88,33 @@ fn an_entry_that_cannot_be_read_spends_one_entry() {
 	assert_eq!(budget.entries(), 0);
 	assert!(budget.is_spent());
 }
+
+#[test]
+fn a_read_only_load_does_not_read_a_file_longer_than_the_budget() {
+	let (dir, spool, ids) = spool_with(1);
+	let file = dir.path().join(format!("spool/new/{}.json", ids[0]));
+	let length = std::fs::metadata(file).expect("envelope").len() as usize;
+
+	let mut budget = Budget::new(2, length - 1);
+	let error = spool
+		.load_envelope_read_only_within(ids[0], &mut budget)
+		.expect_err("too long");
+	assert_eq!(error.kind(), std::io::ErrorKind::FileTooLarge);
+	assert_eq!(budget.entries(), 1);
+	assert!(!budget.is_spent(), "no byte was read");
+
+	spool
+		.load_envelope_read_only_within(ids[0], &mut Budget::new(2, length))
+		.expect("as long as the budget");
+}
+
+#[test]
+fn a_listing_past_its_limit_or_deadline_gives_nothing() {
+	let (_dir, spool, ids) = spool_with(3);
+	let later = std::time::Instant::now() + std::time::Duration::from_secs(60);
+
+	assert_eq!(spool.list_within(3, later).expect("list"), Some(ids));
+	assert_eq!(spool.list_within(2, later).expect("list"), None);
+	let past = std::time::Instant::now();
+	assert_eq!(spool.list_within(3, past).expect("list"), None);
+}

@@ -380,6 +380,17 @@ impl Server {
 		// Delivered to the inbox, as opposed to Junk or Rejects: only such
 		// mail counts as accepted from its sender.
 		let to_inbox = message.mailbox.is_none();
+		// Read before the sink takes the message; the domains are
+		// looked up as hosted only once the message is accepted.
+		let recipient_domains: Vec<String> = message
+			.recipients
+			.iter()
+			.filter_map(|recipient| {
+				recipient
+					.rsplit_once('@')
+					.map(|(_, domain)| domain.to_owned())
+			})
+			.collect();
 		let (handed, accepted) = match session.authenticated() {
 			Some(account) => {
 				// The checks above take time: ask again right before the
@@ -446,7 +457,10 @@ impl Server {
 			Ok(()) => {
 				charge.accept();
 				session.message_delivered();
-				self.metrics.accepted();
+				self.metrics.count_under(
+					crate::metrics::Counted::Accepted,
+					recipient_domains.iter().map(String::as_str),
+				);
 				// The message is accepted: the one line
 				// that says so at the default level.
 				crate::smtp::session_log::accepted(&accepted);

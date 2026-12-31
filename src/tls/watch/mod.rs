@@ -145,7 +145,8 @@ impl CertWatcher {
 		}
 		match load_pair(&self.tls) {
 			Ok(pair) => {
-				self.reloadable.reload(pair.acceptor);
+				self.reloadable
+					.reload(pair.acceptor, Some(pair.leaf.clone()));
 				if let Some(end_point) = &self.end_point {
 					end_point.set(end_point_of(&pair.leaf));
 				}

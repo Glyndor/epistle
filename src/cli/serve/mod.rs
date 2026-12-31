@@ -208,7 +208,7 @@ async fn serve(
 			}
 			ListenerKind::Metrics => {
 				let listener = tasks::bind(listener_config, &ipv4_any_ports).await?;
-				let router = metrics::router(Arc::clone(&metrics));
+				let router = metrics::router(&config, &metrics, &live, &crypto, &reloadable_tls)?;
 				tasks.push(tasks::serve_http(listener, router, http_limits));
 			}
 			ListenerKind::Imaps | ListenerKind::Imap => {

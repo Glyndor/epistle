@@ -1,53 +1,193 @@
 //! The Prometheus text rendering of [`Metrics`], kept apart from the
 //! counters themselves so the list of what is counted stays readable.
 
-use std::sync::atomic::Ordering;
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::{ACCEPT_FAILED, Metrics, REASONS};
+use serde_json::Number;
+
+use super::{ACCEPT_FAILED, Metrics, REASONS, histogram, sessions};
+
+/// One metric with its samples.
+pub(super) struct Family {
+	name: &'static str,
+	kind: &'static str,
+	help: &'static str,
+	samples: Vec<Sample>,
+}
+
+impl Family {
+	pub(super) fn counter(name: &'static str, help: &'static str, samples: Vec<Sample>) -> Self {
+		Self::of("counter", name, help, samples)
+	}
+
+	pub(super) fn gauge(name: &'static str, help: &'static str, samples: Vec<Sample>) -> Self {
+		Self::of("gauge", name, help, samples)
+	}
+
+	pub(super) fn histogram(name: &'static str, help: &'static str, samples: Vec<Sample>) -> Self {
+		Self::of("histogram", name, help, samples)
+	}
+
+	fn of(
+		kind: &'static str,
+		name: &'static str,
+		help: &'static str,
+		samples: Vec<Sample>,
+	) -> Self {
+		Self {
+			name,
+			kind,
+			help,
+			samples,
+		}
+	}
+
+	pub(super) fn name(&self) -> &'static str {
+		self.name
+	}
+
+	pub(super) fn set_samples(&mut self, samples: Vec<Sample>) {
+		self.samples = samples;
+	}
+}
+
+/// One value of a metric, with the labels that tell it from its siblings.
+pub(super) struct Sample {
+	/// What follows the name of the metric in the series of a histogram
+	/// (`_bucket`, `_sum`, `_count`); empty for every other metric.
+	suffix: &'static str,
+	labels: BTreeMap<&'static str, String>,
+	value: Number,
+}
+
+impl Sample {
+	/// A value with its labels.
+	pub(super) fn new(labels: BTreeMap<&'static str, String>, value: u64) -> Self {
+		Self::series("", labels, value.into())
+	}
+
+	/// A value without labels.
+	pub(super) fn plain(value: u64) -> Self {
+		Self::new(BTreeMap::new(), value)
+	}
+
+	/// One series of a histogram.
+	pub(super) fn series(
+		suffix: &'static str,
+		labels: BTreeMap<&'static str, String>,
+		value: Number,
+	) -> Self {
+		Self {
+			suffix,
+			labels,
+			value,
+		}
+	}
+}
+
+/// A counter that is one value without labels.
+fn single(name: &'static str, help: &'static str, counter: &AtomicU64) -> Family {
+	let value = counter.load(Ordering::Relaxed);
+	Family::counter(name, help, vec![Sample::plain(value)])
+}
+
+/// Append `families` in the Prometheus text format.
+fn write(out: &mut String, families: Vec<Family>) {
+	for Family {
+		name,
+		kind,
+		help,
+		samples,
+	} in families
+	{
+		out.push_str(&format!("# HELP {name} {help}\n# TYPE {name} {kind}\n"));
+		for Sample {
+			suffix,
+			labels,
+			value,
+		} in samples
+		{
+			let labels: Vec<String> = labels
+				.iter()
+				.map(|(label, text)| format!("{label}=\"{}\"", escape(text)))
+				.collect();
+			if labels.is_empty() {
+				out.push_str(&format!("{name}{suffix} {value}\n"));
+			} else {
+				let labels = labels.join(",");
+				out.push_str(&format!("{name}{suffix}{{{labels}}} {value}\n"));
+			}
+		}
+	}
+}
+
+/// A label value in the Prometheus text format: backslash, quote and line
+/// feed escaped.
+fn escape(value: &str) -> String {
+	value
+		.replace('\\', "\\\\")
+		.replace('"', "\\\"")
+		.replace('\n', "\\n")
+}
 
 impl Metrics {
-	/// Render all counters in Prometheus text exposition format.
+	/// Render all metrics in Prometheus text exposition format.
 	pub fn render(&self) -> String {
 		let mut out = String::new();
-		out.push_str("# HELP mail_connections_total Accepted SMTP connections.\n");
-		out.push_str("# TYPE mail_connections_total counter\n");
-		out.push_str(&format!(
-			"mail_connections_total {}\n",
-			self.connections.load(Ordering::Relaxed)
+		let mut counters = self.counter_families();
+		self.split_by_domain(&mut counters);
+		write(&mut out, counters);
+		self.render_fbl(&mut out);
+		let mut measured = Vec::from(sessions::families());
+		measured.push(Family::histogram(
+			"mail_delivery_duration_seconds",
+			"From a message queued to the delivery of one of its recipients.",
+			self.delivery
+				.samples(&histogram::DELIVERY, &BTreeMap::new()),
 		));
+		measured.extend(self.started.families());
+		measured.extend(self.host_families());
+		write(&mut out, measured);
+		out
+	}
 
-		out.push_str("# HELP mail_messages_accepted_total Delivered inbound messages.\n");
-		out.push_str("# TYPE mail_messages_accepted_total counter\n");
-		out.push_str(&format!(
-			"mail_messages_accepted_total {}\n",
-			self.accepted.load(Ordering::Relaxed)
-		));
-
-		out.push_str("# HELP mail_messages_quarantined_total Messages filed to Rejects.\n");
-		out.push_str("# TYPE mail_messages_quarantined_total counter\n");
-		out.push_str(&format!(
-			"mail_messages_quarantined_total {}\n",
-			self.quarantined.load(Ordering::Relaxed)
-		));
-
-		out.push_str("# HELP mail_messages_rejected_total Rejected inbound messages by reason.\n");
-		out.push_str("# TYPE mail_messages_rejected_total counter\n");
-		for reason in REASONS {
-			out.push_str(&format!(
-				"mail_messages_rejected_total{{reason=\"{}\"}} {}\n",
-				reason.label(),
-				self.counter(reason).load(Ordering::Relaxed)
-			));
-		}
-
-		out.push_str(
-			"# HELP mail_connections_abuse_dropped_total Connections dropped for too many errors.\n",
-		);
-		out.push_str("# TYPE mail_connections_abuse_dropped_total counter\n");
-		out.push_str(&format!(
-			"mail_connections_abuse_dropped_total {}\n",
-			self.abuse_dropped.load(Ordering::Relaxed)
-		));
+	/// The counters this value holds, but for the feedback loop's.
+	fn counter_families(&self) -> Vec<Family> {
+		let rejected = REASONS
+			.into_iter()
+			.map(|reason| {
+				let labels = BTreeMap::from([("reason", reason.label().to_string())]);
+				Sample::new(labels, self.counter(reason).load(Ordering::Relaxed))
+			})
+			.collect();
+		let mut families = vec![
+			single(
+				"mail_connections_total",
+				"Accepted SMTP connections.",
+				&self.connections,
+			),
+			single(
+				"mail_messages_accepted_total",
+				"Delivered inbound messages.",
+				&self.accepted,
+			),
+			single(
+				"mail_messages_quarantined_total",
+				"Messages filed to Rejects.",
+				&self.quarantined,
+			),
+			Family::counter(
+				"mail_messages_rejected_total",
+				"Rejected inbound messages by reason.",
+				rejected,
+			),
+			single(
+				"mail_connections_abuse_dropped_total",
+				"Connections dropped for too many errors.",
+				&self.abuse_dropped,
+			),
+		];
 
 		for (name, help, counter) in [
 			(
@@ -251,10 +391,8 @@ impl Metrics {
 				&self.subjectpass_challenged,
 			),
 		] {
-			out.push_str(&format!("# HELP {name} {help}\n# TYPE {name} counter\n"));
-			out.push_str(&format!("{name} {}\n", counter.load(Ordering::Relaxed)));
+			families.push(single(name, help, counter));
 		}
-		self.render_fbl(&mut out);
-		out
+		families
 	}
 }

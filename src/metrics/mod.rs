@@ -6,13 +6,22 @@
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::dnsbl::own::Listing;
 
+mod domains;
 mod fbl;
+mod histogram;
+mod host;
+mod process;
 mod reject;
+mod sessions;
+
+pub(crate) use domains::Counted;
+pub(crate) use host::Host;
+pub(crate) use sessions::{Open, Protocol, open};
 
 use reject::REASONS;
 pub use reject::RejectReason;
@@ -159,6 +168,13 @@ pub struct Metrics {
 	own_ip_blocklisted: AtomicU64,
 	own_ip_listings: Mutex<BTreeMap<IpAddr, Listing>>,
 	dnsbl_zone_paused: AtomicU64,
+	/// Hosted domains of the counters that carry one; unset without the label.
+	domains: OnceLock<domains::Domains>,
+	/// Where the queue, disk and certificate gauges are read from.
+	host: OnceLock<Arc<host::Host>>,
+	/// From a message queued to the delivery of a recipient.
+	delivery: histogram::Histogram,
+	started: process::Started,
 }
 
 impl Metrics {
@@ -185,6 +201,11 @@ impl Metrics {
 	/// Count a connection dropped by the error-streak abuse guard.
 	pub fn abuse_dropped(&self) {
 		self.abuse_dropped.fetch_add(1, Ordering::Relaxed);
+	}
+
+	/// Time the delivery of one recipient, `after` its message was queued.
+	pub(crate) fn delivered_after(&self, after: std::time::Duration) {
+		self.delivery.observe(&histogram::DELIVERY, after);
 	}
 
 	/// Count an accepted inbound SMTP connection.

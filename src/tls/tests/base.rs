@@ -15,7 +15,7 @@ fn acceptor_from_pem_builds_and_reloads() {
 
 	let (cert2, key2) = self_signed_pem("b.example");
 	let a2 = acceptor_from_pem(cert2.as_bytes(), key2.as_bytes()).expect("acceptor 2");
-	handle.reload(a2);
+	handle.reload(a2, None);
 	let _ = handle.current(); // smoke: still available after reload
 }
 
