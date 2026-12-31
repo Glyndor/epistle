@@ -1,0 +1,3 @@
++ AUTHENTICATE PLAIN
+{{|acct-b|$B}}
+b LIST "" "*"

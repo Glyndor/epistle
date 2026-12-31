@@ -98,6 +98,56 @@ fn rejects_malformed_lines() {
 }
 
 #[test]
+fn a_plus_sign_in_the_tag_is_malformed() {
+	// RFC 9051: a tag is any ASTRING-CHAR except "+", so an answer `+ OK` to a
+	// command tagged `+` would read as a continuation request.
+	for line in ["+ NOOP", "+a NOOP", "a+1 NOOP"] {
+		assert_eq!(
+			parse(line, DEFAULT_APPEND_LIMIT),
+			Err(ParseError::Malformed),
+			"{line}"
+		);
+	}
+	for line in [
+		"+ AUTHENTICATE PLAIN",
+		"+a AUTHENTICATE PLAIN",
+		"a+1 AUTHENTICATE PLAIN",
+	] {
+		assert_eq!(
+			parse_line(line, DEFAULT_APPEND_LIMIT).err(),
+			Some(ParseError::Malformed),
+			"{line}"
+		);
+	}
+}
+
+#[test]
+fn dots_dashes_and_underscores_in_the_tag_are_accepted() {
+	assert_eq!(
+		parse("a.1-b_2 NOOP", DEFAULT_APPEND_LIMIT)
+			.expect("parses")
+			.tag,
+		"a.1-b_2".to_string()
+	);
+}
+
+#[test]
+fn a_tag_of_32_characters_is_accepted_and_one_of_33_is_malformed() {
+	let at_cap = "a".repeat(32);
+	assert_eq!(
+		parse(&format!("{at_cap} NOOP"), DEFAULT_APPEND_LIMIT)
+			.expect("parses")
+			.tag,
+		at_cap
+	);
+	let over = "a".repeat(33);
+	assert_eq!(
+		parse(&format!("{over} NOOP"), DEFAULT_APPEND_LIMIT),
+		Err(ParseError::Malformed)
+	);
+}
+
+#[test]
 fn a_line_over_the_folded_command_line_cap_is_refused() {
 	// The connection applies MAX_COMMAND_LINE to the physical line; the parser
 	// applies the bound of a line with its literals folded in.
