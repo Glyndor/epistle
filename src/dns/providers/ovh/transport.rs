@@ -12,7 +12,7 @@ impl OvhProvider {
 		body: &str,
 	) -> Result<T, ProviderError> {
 		let text = self.send(method, url, body).await?;
-		serde_json::from_str(&text).map_err(|e| ProviderError::Remote(e.to_string()))
+		crate::dns::providers::answer::parse("OVH", &text)
 	}
 
 	/// Send a signed request and read the body as text. Useful when the body
@@ -170,8 +170,7 @@ impl OvhProvider {
 			return Err(ProviderError::Remote(format!("HTTP {status}")));
 		}
 		let text = crate::dns::providers::read_body(response).await?;
-		let rec: OvhRecord =
-			serde_json::from_str(&text).map_err(|e| ProviderError::Remote(e.to_string()))?;
+		let rec: OvhRecord = crate::dns::providers::answer::parse("OVH", &text)?;
 		Ok(Some(rec))
 	}
 

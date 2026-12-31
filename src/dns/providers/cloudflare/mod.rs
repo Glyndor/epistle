@@ -13,9 +13,10 @@ use crate::net::HttpsUrl;
 
 mod check;
 mod list;
+mod relabel;
 mod tags;
 use crate::dns::provider::{
-	DnsProvider, DnsRecord, ProviderError, RecordKind, ScopedSecret, ZoneOp, parse_srv,
+	DnsProvider, DnsRecord, ProviderError, RecordKind, RelabelOp, ScopedSecret, ZoneOp, parse_srv,
 	record_description, same_txt_purpose,
 };
 use crate::dns::providers::transport;
@@ -96,6 +97,9 @@ struct RecordRef {
 	/// The MX preference; Cloudflare lists it apart from the target.
 	#[serde(default)]
 	priority: Option<u16>,
+	/// The record's comment, which carries epistle's label.
+	#[serde(default)]
+	comment: Option<String>,
 }
 
 impl CloudflareProvider {
@@ -281,6 +285,11 @@ impl DnsProvider for CloudflareProvider {
 			Ok(self.find_zone_id(&zone).await?.is_some())
 		}))
 	}
+	fn relabel<'a>(&'a self, zone: &'a str, owned: &'a [DnsRecord]) -> RelabelOp<'a> {
+		Box::pin(crate::dns::providers::within(
+			self.relabel_inner(zone, owned),
+		))
+	}
 }
 
 /// Whether a refused write may have been refused over its tags: a client
@@ -304,7 +313,7 @@ pub(crate) async fn decode<T: serde::de::DeserializeOwned>(
 		return Err(ProviderError::Remote(format!("HTTP {status}")));
 	}
 	let text = crate::dns::providers::read_body(response).await?;
-	serde_json::from_str(&text).map_err(|e| ProviderError::Remote(e.to_string()))
+	crate::dns::providers::answer::parse("Cloudflare", &text)
 }
 
 /// Confirm a write succeeded (2xx), mapping auth failures distinctly.
@@ -326,5 +335,7 @@ mod write;
 
 mod exact;
 
+#[cfg(test)]
+mod answer_tests;
 #[cfg(test)]
 mod tests;

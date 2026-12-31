@@ -72,7 +72,7 @@ use hickory_resolver::proto::rr::{
 	DNSClass, Name, RData, Record, RecordType, TSigner,
 	rdata::tlsa::{CertUsage, Matching, Selector},
 	rdata::tsig::TsigAlgorithm,
-	rdata::{CAA, CNAME, MX, SRV, TLSA, TXT},
+	rdata::{CAA, CNAME, MX, SMIMEA, SRV, TLSA, TXT},
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -168,23 +168,13 @@ impl Rfc2136Provider {
 		}
 	}
 
-	/// The record kinds this provider can publish. SRV maps directly from the
-	/// presentation form to the wire format; MX needs the priority split out
-	/// (epistle still packs it into the value).
-	fn supported_kind(kind: &RecordKind) -> Result<&'static str, ProviderError> {
-		match kind {
-			RecordKind::A => Ok("A"),
-			RecordKind::Aaaa => Ok("AAAA"),
-			RecordKind::Txt => Ok("TXT"),
-			RecordKind::Cname => Ok("CNAME"),
-			RecordKind::Mx => Ok("MX"),
-			RecordKind::Srv => Ok("SRV"),
-			RecordKind::Tlsa => Ok("TLSA"),
-			RecordKind::Caa => Ok("CAA"),
-			RecordKind::Ns | RecordKind::Https | RecordKind::Svcb | RecordKind::Other(_) => {
-				Err(ProviderError::Unsupported)
-			}
-		}
+	/// The zone and the owner name of `record`, as DNS names.
+	fn zone_and_name(&self, record: &DnsRecord) -> Result<(Name, Name), ProviderError> {
+		let zone = Name::from_ascii(self.secret.zone())
+			.map_err(|e| ProviderError::Remote(format!("invalid zone: {e}")))?;
+		let name = Name::from_ascii(record.name.trim_end_matches('.'))
+			.map_err(|e| ProviderError::Remote(format!("invalid name: {e}")))?;
+		Ok((zone, name))
 	}
 }
 
@@ -217,21 +207,29 @@ impl DnsProvider for Rfc2136Provider {
 			Ok(())
 		}))
 	}
-	/// Strict by value: this provider's delete removes a value-bearing TXT
-	/// only when `same_txt_value` matches.
-	fn delete_exact(&self, _zone: &str, record: DnsRecord) -> Op<'_> {
-		if record.kind != RecordKind::Txt || record.value.is_empty() {
+	/// Strict by value: a value-bearing TXT is removed only when
+	/// `same_txt_value` matches, and a value-bearing SMIMEA only its own
+	/// record (a `class NONE` delete with that RDATA).
+	fn delete_exact(&self, zone: &str, record: DnsRecord) -> Op<'_> {
+		let smimea = matches!(&record.kind, RecordKind::Other(token) if token == "SMIMEA");
+		if record.value.is_empty() || !(record.kind == RecordKind::Txt || smimea) {
 			return Box::pin(async { Err(ProviderError::Unsupported) });
 		}
-		self.delete(_zone, record)
+		if record.kind == RecordKind::Txt {
+			return self.delete(zone, record);
+		}
+		Box::pin(crate::dns::providers::within(async move {
+			self.authorize(&record)?;
+			let (zone, name) = self.zone_and_name(&record)?;
+			let message =
+				Self::build_value_delete_message(&zone, &name, &record.kind, &record.value)?;
+			self.send_update(message).await
+		}))
 	}
 	fn delete(&self, _zone: &str, record: DnsRecord) -> Op<'_> {
 		Box::pin(crate::dns::providers::within(async move {
 			self.authorize(&record)?;
-			let zone = Name::from_ascii(self.secret.zone())
-				.map_err(|e| ProviderError::Remote(format!("invalid zone: {e}")))?;
-			let name = Name::from_ascii(record.name.trim_end_matches('.'))
-				.map_err(|e| ProviderError::Remote(format!("invalid name: {e}")))?;
+			let (zone, name) = self.zone_and_name(&record)?;
 			let message = if record.kind == RecordKind::Txt {
 				Self::build_txt_delete_message(&zone, &name, &record.value)?
 			} else {
@@ -311,39 +309,9 @@ fn record_rdata(kind: &RecordKind, value: &str) -> Result<RData, ProviderError> 
 				.map_err(|e| ProviderError::Remote(format!("bad TXT value: {e}")))?;
 			Ok(RData::TXT(txt))
 		}
-		RecordKind::Tlsa => {
-			// TLSA in presentation form: "usage selector matching cert-hex".
-			let mut parts = value.split_whitespace();
-			let usage = parts
-				.next()
-				.and_then(|p| p.parse::<u8>().ok())
-				.ok_or_else(|| {
-					ProviderError::Remote("TLSA needs usage selector matching cert".into())
-				})?;
-			let selector = parts
-				.next()
-				.and_then(|p| p.parse::<u8>().ok())
-				.ok_or_else(|| {
-					ProviderError::Remote("TLSA needs usage selector matching cert".into())
-				})?;
-			let matching = parts
-				.next()
-				.and_then(|p| p.parse::<u8>().ok())
-				.ok_or_else(|| {
-					ProviderError::Remote("TLSA needs usage selector matching cert".into())
-				})?;
-			let cert_hex = parts.next().ok_or_else(|| {
-				ProviderError::Remote("TLSA needs usage selector matching cert".into())
-			})?;
-			let cert = hex_decode(cert_hex)
-				.map_err(|e| ProviderError::Remote(format!("TLSA cert is not hex: {e}")))?;
-			Ok(RData::TLSA(TLSA::new(
-				CertUsage::from(usage),
-				Selector::from(selector),
-				Matching::from(matching),
-				cert,
-			)))
-		}
+		RecordKind::Tlsa => Ok(RData::TLSA(tlsa(value)?)),
+		// The SMIMEA wire format is the TLSA one (RFC 8162 section 2).
+		RecordKind::Other(token) if token == "SMIMEA" => Ok(RData::SMIMEA(SMIMEA(tlsa(value)?))),
 		RecordKind::Srv => {
 			let (priority, weight, port, target) = parse_srv(value)
 				.ok_or_else(|| ProviderError::Remote(format!("bad SRV value: {value}")))?;
@@ -410,6 +378,34 @@ fn record_rdata(kind: &RecordKind, value: &str) -> Result<RData, ProviderError> 
 			Err(ProviderError::Unsupported)
 		}
 	}
+}
+
+/// A TLSA value in presentation form, "usage selector matching cert-hex".
+fn tlsa(value: &str) -> Result<TLSA, ProviderError> {
+	let mut parts = value.split_whitespace();
+	let usage = parts
+		.next()
+		.and_then(|p| p.parse::<u8>().ok())
+		.ok_or_else(|| ProviderError::Remote("TLSA needs usage selector matching cert".into()))?;
+	let selector = parts
+		.next()
+		.and_then(|p| p.parse::<u8>().ok())
+		.ok_or_else(|| ProviderError::Remote("TLSA needs usage selector matching cert".into()))?;
+	let matching = parts
+		.next()
+		.and_then(|p| p.parse::<u8>().ok())
+		.ok_or_else(|| ProviderError::Remote("TLSA needs usage selector matching cert".into()))?;
+	let cert_hex = parts
+		.next()
+		.ok_or_else(|| ProviderError::Remote("TLSA needs usage selector matching cert".into()))?;
+	let cert = hex_decode(cert_hex)
+		.map_err(|e| ProviderError::Remote(format!("TLSA cert is not hex: {e}")))?;
+	Ok(TLSA::new(
+		CertUsage::from(usage),
+		Selector::from(selector),
+		Matching::from(matching),
+		cert,
+	))
 }
 
 /// Hex string → bytes, both upper- and lower-case.

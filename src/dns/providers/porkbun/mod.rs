@@ -22,8 +22,8 @@ use serde::Deserialize;
 use crate::net::HttpsUrl;
 
 use crate::dns::provider::{
-	DnsProvider, DnsRecord, ProviderError, RecordKind, ScopedSecret, parse_srv, record_description,
-	same_txt_purpose, unwrap_quotes,
+	DnsProvider, DnsRecord, ProviderError, RecordKind, RelabelOp, ScopedSecret, parse_srv,
+	record_description, same_txt_purpose, unwrap_quotes,
 };
 use crate::dns::providers::transport;
 use crate::dns::publish::provider::{Change, ReceiptOp, SnapshotOp};
@@ -94,6 +94,10 @@ struct Record {
 	ttl: String,
 	#[serde(default)]
 	prio: String,
+	/// The note the panel shows; epistle writes its label here. Absent in
+	/// replies that predate the field.
+	#[serde(default)]
+	notes: Option<String>,
 }
 
 impl PorkbunProvider {
@@ -353,6 +357,11 @@ impl DnsProvider for PorkbunProvider {
 	fn apply_guarded<'a>(&'a self, zone: &'a str, change: Change) -> ReceiptOp<'a> {
 		Box::pin(crate::dns::providers::guarded::apply(self, zone, change))
 	}
+	fn relabel<'a>(&'a self, zone: &'a str, owned: &'a [DnsRecord]) -> RelabelOp<'a> {
+		Box::pin(crate::dns::providers::within(
+			self.relabel_inner(zone, owned),
+		))
+	}
 }
 
 /// Decode a reply, treating anything but `status: "SUCCESS"` as a failure even
@@ -365,8 +374,7 @@ async fn decode(response: reqwest::Response) -> Result<Reply, ProviderError> {
 		return Err(ProviderError::Auth);
 	}
 	let text = crate::dns::providers::read_body(response).await?;
-	let reply: Reply =
-		serde_json::from_str(&text).map_err(|e| ProviderError::Remote(e.to_string()))?;
+	let reply: Reply = crate::dns::providers::answer::parse("Porkbun", &text)?;
 	if reply.status.eq_ignore_ascii_case("SUCCESS") {
 		return Ok(reply);
 	}
@@ -385,6 +393,9 @@ async fn decode(response: reqwest::Response) -> Result<Reply, ProviderError> {
 mod exact;
 mod fields;
 mod guarded;
+mod relabel;
 
+#[cfg(test)]
+mod answer_tests;
 #[cfg(test)]
 mod tests;

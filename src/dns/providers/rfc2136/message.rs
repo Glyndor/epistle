@@ -48,7 +48,7 @@ impl Rfc2136Provider {
 		value: &str,
 		ttl: u32,
 	) -> Result<Message, ProviderError> {
-		let rr_type = RecordType::from_str(Self::supported_kind(kind)?)
+		let rr_type = RecordType::from_str(crate::dns::providers::presented_kind(kind)?)
 			.map_err(|e| ProviderError::Remote(format!("unknown record type: {e}")))?;
 		let mut message = Message::new(rand_id(), MessageType::Query, OpCode::Update);
 
@@ -78,7 +78,7 @@ impl Rfc2136Provider {
 		name: &Name,
 		kind: &RecordKind,
 	) -> Result<Message, ProviderError> {
-		let rr_type = RecordType::from_str(Self::supported_kind(kind)?)
+		let rr_type = RecordType::from_str(crate::dns::providers::presented_kind(kind)?)
 			.map_err(|e| ProviderError::Remote(format!("unknown record type: {e}")))?;
 		let mut message = Message::new(rand_id(), MessageType::Query, OpCode::Update);
 
@@ -90,6 +90,27 @@ impl Rfc2136Provider {
 		delete.dns_class = DNSClass::ANY;
 		message.add_update(delete);
 
+		Ok(message)
+	}
+
+	/// Build the delete of one value of a kind matched by value (SMIMEA): a
+	/// single `class NONE` update carrying the RDATA of `value`, so the server
+	/// removes that record and leaves the others of the RRset (RFC 2136
+	/// §2.5.4).
+	pub(super) fn build_value_delete_message(
+		zone: &Name,
+		name: &Name,
+		kind: &RecordKind,
+		value: &str,
+	) -> Result<Message, ProviderError> {
+		let mut message = Message::new(rand_id(), MessageType::Query, OpCode::Update);
+		let mut zone_query = Query::query(zone.clone(), RecordType::SOA);
+		zone_query.set_query_class(DNSClass::IN);
+		message.add_zone(zone_query);
+		let rdata = record_rdata(kind, value)?;
+		let mut delete = Record::from_rdata(name.clone(), 0, rdata);
+		delete.dns_class = DNSClass::NONE;
+		message.add_update(delete);
 		Ok(message)
 	}
 

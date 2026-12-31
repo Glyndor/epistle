@@ -21,6 +21,10 @@ struct Call {
 struct MockState {
 	/// Records `POST /dns/retrieve/{zone}` reports.
 	records: serde_json::Value,
+	/// Replies of the retrieve served first, one per read.
+	later: std::collections::VecDeque<serde_json::Value>,
+	/// An edit answers well and leaves the note as it was.
+	keeps_notes: bool,
 	/// When set, every endpoint answers this instead (with `200 OK`).
 	fail: Option<serde_json::Value>,
 	/// Every request seen, in order.
@@ -67,16 +71,25 @@ async fn hit(
 		serde_json::from_str(s.bodies.last().unwrap()).unwrap_or(serde_json::Value::Null);
 	s.calls.push(Call {
 		path: path.clone(),
-		body: parsed,
+		body: parsed.clone(),
 	});
 	if let Some(fail) = s.fail.clone() {
 		return axum::Json(fail);
 	}
+	// An edit changes the note the next reading shows.
+	if path.starts_with("/dns/edit/") && !s.keeps_notes {
+		let id = path.rsplit('/').next();
+		let records = s.records.as_array_mut().into_iter().flatten();
+		for record in records.filter(|record| record["id"].as_str() == id) {
+			record["notes"] = parsed["notes"].clone();
+		}
+	}
 	if path.starts_with("/dns/retrieve/") {
+		let records = s.later.pop_front().unwrap_or_else(|| s.records.clone());
 		return axum::Json(serde_json::json!({
 			"status": "SUCCESS",
 			"cloudflare": "disabled",
-			"records": s.records.clone(),
+			"records": records,
 		}));
 	}
 	if path.starts_with("/dns/create/") {
@@ -351,5 +364,6 @@ mod kinds;
 mod exact;
 
 mod guarded;
+mod relabel;
 
 mod zone_scope;

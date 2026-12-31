@@ -287,5 +287,6 @@ mod exact;
 
 mod guarded;
 
+mod relabel;
 mod status;
 mod zone_scope;
