@@ -184,3 +184,64 @@ fn a_secret_is_not_cleared_on_an_account_re_created_during_the_confirmation() {
 	assert_eq!(code, ExitCode::from(crate::cli::exit::REFUSED));
 	assert!(store.dynamic_account("bob").unwrap().totp_secret.is_some());
 }
+
+#[test]
+fn a_disable_of_an_unknown_account_asks_nothing() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let store = open_store(dir.path());
+	seed_bob(&store);
+
+	let mut out = Vec::new();
+	let code = crate::cli::account::two_factor_disable_with(
+		&store,
+		"nobody",
+		&mut out,
+		false,
+		|_| -> Result<(), ExitCode> { panic!("the question was asked for an unknown account") },
+	);
+
+	assert_eq!(code, ExitCode::from(2));
+	assert!(
+		out.is_empty(),
+		"stdout held {:?}",
+		String::from_utf8_lossy(&out)
+	);
+}
+
+#[test]
+fn a_disable_of_a_static_account_says_no_such_account() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let mut file = tempfile::NamedTempFile::new().expect("config file");
+	use std::io::Write as _;
+	write!(
+		file,
+		"hostname = \"mail.example.org\"\ndata_dir = {:?}\ndomains = [\"{DOMAIN}\"]\n\n\
+		 [[accounts]]\nname = \"alice\"\naddresses = [\"alice@{DOMAIN}\"]\n",
+		dir.path()
+	)
+	.expect("write config");
+	let config = crate::config::Config::load(file.path()).expect("config loads");
+	let store = AccountStore::open(
+		&config.data_dir,
+		config.domains.clone(),
+		config.domain_aliases.clone(),
+		config.accounts.clone(),
+	)
+	.expect("open store");
+	assert!(store.is_static("alice"));
+
+	let mut out = Vec::new();
+	let mut asked = 0;
+	let code =
+		crate::cli::account::two_factor_disable_with(&store, "alice", &mut out, false, |_| {
+			asked += 1;
+			Ok(())
+		});
+
+	assert_eq!(code, ExitCode::from(2));
+	assert_eq!(asked, 1, "the question was not asked once");
+	assert!(
+		store.dynamic_account("alice").is_none(),
+		"a dynamic account appeared for a static one"
+	);
+}

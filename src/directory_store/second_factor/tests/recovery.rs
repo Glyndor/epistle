@@ -379,3 +379,34 @@ fn a_code_found_before_the_set_was_replaced_is_refused_and_the_new_set_stands() 
 	assert_eq!(store.recovery_codes("bob").expect("read"), Some((10, 0)));
 	assert!(signs_in(&store, &new[0], Protocol::Imaps));
 }
+
+#[test]
+fn a_new_set_keeps_the_time_step_that_was_used() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let store = store_with_bob(dir.path());
+	let secret = secret();
+	let step = crate::limits::epoch_now() / 30;
+	let key = crate::totp::decode_base32_secret(&secret).expect("base32");
+	let used = format!("{:06}", crate::totp::totp(&key, step * 30));
+	store
+		.activate_totp_if(
+			"bob",
+			secret.clone(),
+			step,
+			crate::directory_store::issue_recovery_codes().expect("codes"),
+			|_| true,
+		)
+		.expect("activate");
+	assert!(!signs_in(&store, &used, Protocol::Imaps));
+	store
+		.replace_recovery_codes_if(
+			"bob",
+			crate::directory_store::issue_recovery_codes().expect("codes"),
+			|_| true,
+		)
+		.expect("replace");
+	assert!(
+		!signs_in(&store, &used, Protocol::Imaps),
+		"the replaced set reopened the step that was used"
+	);
+}

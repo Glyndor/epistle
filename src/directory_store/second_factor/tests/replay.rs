@@ -113,3 +113,27 @@ fn the_code_after_the_one_used_to_enrol_signs_in_at_once() {
 		.expect("activate");
 	assert!(signs_in(&store, &code(&secret, 30), Protocol::Imaps));
 }
+
+#[test]
+fn a_restore_keeps_a_change_made_after_the_install() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let store = store_with_bob(dir.path());
+	let ledger = store.factor_ledger();
+	let secret = secret();
+	let set = crate::directory_store::issue_recovery_codes()
+		.expect("codes")
+		.set;
+	let (undo, _) = ledger
+		.install_undoable(&secret, set, Some(1))
+		.expect("install");
+	assert!(ledger.spend_step(&secret, 2).expect("spend"));
+	undo.restore().expect("restore");
+	assert!(
+		!ledger.is_fresh(&secret, 2).expect("read"),
+		"the step spent after the install came back"
+	);
+	assert!(
+		ledger.codes(&secret).expect("read").is_some(),
+		"the restore removed the recovery set"
+	);
+}

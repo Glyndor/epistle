@@ -6,7 +6,10 @@ use std::process::ExitCode;
 use clap::Parser;
 
 use crate::cli::Cli;
-use crate::cli::account::{commit_recovery_regenerate, two_factor_disable, two_factor_enroll};
+use crate::cli::account::{
+	commit_recovery_regenerate, two_factor_disable, two_factor_enroll,
+	two_factor_recovery_regenerate,
+};
 use crate::directory_store::{AccountStore, DynamicAccount};
 use crate::smtp::auth::tests::base::{fixture_password, hash};
 
@@ -205,4 +208,226 @@ fn recovery_regenerate_works_when_the_account_is_unchanged() {
 
 	assert_eq!(code, ExitCode::SUCCESS);
 	assert_eq!(store.recovery_codes("bob").expect("read"), Some((10, 0)));
+}
+
+/// The audit events among `events`: the ones that carry an `event` field.
+fn audit_of(
+	events: &[crate::cli::trace::capture::CapturedEvent],
+) -> Vec<&crate::cli::trace::capture::CapturedEvent> {
+	events
+		.iter()
+		.filter(|event| event.fields.contains_key("event"))
+		.collect()
+}
+
+#[test]
+fn enroll_with_json_keeps_the_uri_off_stdout() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let store = store_with_bob(dir.path());
+
+	let mut out = Vec::new();
+	let code = two_factor_enroll(
+		&store,
+		"bob",
+		"example.org",
+		SECRET,
+		|| Some(current_code()),
+		&mut out,
+		true,
+	);
+
+	assert_eq!(code, ExitCode::SUCCESS);
+	let text = String::from_utf8(out).expect("utf-8");
+	assert!(
+		!text.contains("otpauth://"),
+		"the URI reached stdout: {text}"
+	);
+	let value: serde_json::Value = serde_json::from_str(&text).expect("one JSON object");
+	assert_eq!(value["action"], "2fa enroll");
+	assert_eq!(value["enrolled"], true);
+	assert_eq!(value["recovery_codes"].as_array().map(Vec::len), Some(10));
+}
+
+#[test]
+fn a_regeneration_writes_the_recovery_codes_audit_event() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let store = store_with_bob(dir.path());
+	store
+		.set_totp("bob", Some(SECRET.to_string()))
+		.expect("enrol");
+	let started = store.dynamic_account("bob").expect("bob");
+
+	let mut out = Vec::new();
+	let mut code = None;
+	let events = crate::cli::trace::capture::run_with_capture(|| {
+		code = Some(commit_recovery_regenerate(
+			&store, "bob", &started, &mut out, false,
+		));
+	});
+
+	assert_eq!(code, Some(ExitCode::SUCCESS));
+	let audit = audit_of(&events);
+	assert_eq!(audit.len(), 1, "one audit event: {audit:?}");
+	let event = audit[0];
+	assert_eq!(
+		event.fields["event"],
+		"account.totp_recovery_codes_replaced"
+	);
+	assert_eq!(event.fields["source"], "cli");
+	assert_eq!(
+		event.fields["account"],
+		crate::log_id::account("bob").to_string()
+	);
+}
+
+#[test]
+fn recovery_regenerate_with_json_prints_one_object() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let store = store_with_bob(dir.path());
+	store
+		.set_totp("bob", Some(SECRET.to_string()))
+		.expect("enrol");
+
+	let mut out = Vec::new();
+	let code = two_factor_recovery_regenerate(&store, "bob", true, &mut out, true);
+
+	assert_eq!(code, ExitCode::SUCCESS);
+	let text = String::from_utf8(out).expect("utf-8");
+	let value: serde_json::Value = serde_json::from_str(&text).expect("one JSON object");
+	assert_eq!(value["action"], "2fa recovery regenerate");
+	let codes = value["recovery_codes"].as_array().expect("codes");
+	assert_eq!(codes.len(), 10);
+	for code in codes {
+		let code = code.as_str().expect("code text");
+		assert!(
+			!text.lines().any(|line| line.trim() == code),
+			"a bare code line in the JSON output"
+		);
+	}
+}
+
+#[test]
+fn enroll_without_a_code_changes_nothing() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let store = store_with_bob(dir.path());
+
+	let mut out = Vec::new();
+	let code = two_factor_enroll(
+		&store,
+		"bob",
+		"example.org",
+		SECRET,
+		|| None,
+		&mut out,
+		false,
+	);
+
+	assert_eq!(code, ExitCode::from(2));
+	assert_eq!(
+		store.dynamic_account("bob").expect("bob").totp_secret,
+		None,
+		"a factor was put in force without a code"
+	);
+	assert_eq!(store.recovery_codes("bob").expect("read"), None);
+}
+
+#[test]
+fn recovery_regenerate_refuses_an_account_without_a_second_factor() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let store = store_with_bob(dir.path());
+
+	let mut out = Vec::new();
+	let code = two_factor_recovery_regenerate(&store, "bob", true, &mut out, false);
+
+	assert_eq!(code, ExitCode::from(2));
+	assert_eq!(store.recovery_codes("bob").expect("read"), None);
+}
+
+#[test]
+fn enroll_refuses_when_the_records_cannot_be_written() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let store = store_with_bob(dir.path());
+	// Another holder keeps the lock of the second factor records.
+	let lock_path = crate::storage::locked::lock_path(
+		&dir.path().join(crate::directory_store::SECOND_FACTOR_FILE),
+	);
+	let _held = crate::storage::lock::FileLock::try_acquire(&lock_path)
+		.expect("lock file")
+		.expect("lock taken");
+
+	let mut out = Vec::new();
+	let code = two_factor_enroll(
+		&store,
+		"bob",
+		"example.org",
+		SECRET,
+		|| Some(current_code()),
+		&mut out,
+		false,
+	);
+
+	assert_eq!(code, ExitCode::FAILURE);
+	let printed = String::from_utf8(out).expect("utf-8");
+	assert!(
+		!printed
+			.lines()
+			.any(|line| line.len() == 6 && line.chars().all(|c| c.is_ascii_digit())),
+		"a code was printed: {printed}"
+	);
+	assert_eq!(
+		store.dynamic_account("bob").expect("bob").totp_secret,
+		None,
+		"the factor was put in force"
+	);
+}
+
+#[test]
+fn an_enrolment_writes_the_totp_enrolled_audit_event() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let store = store_with_bob(dir.path());
+
+	let mut out = Vec::new();
+	let mut code = None;
+	let events = crate::cli::trace::capture::run_with_capture(|| {
+		code = Some(two_factor_enroll(
+			&store,
+			"bob",
+			"example.org",
+			SECRET,
+			|| Some(current_code()),
+			&mut out,
+			false,
+		));
+	});
+
+	assert_eq!(code, Some(ExitCode::SUCCESS));
+	let audit = audit_of(&events);
+	assert_eq!(audit.len(), 1, "one audit event: {audit:?}");
+	assert_eq!(audit[0].fields["event"], "account.totp_enrolled");
+	assert_eq!(audit[0].fields["source"], "cli");
+	assert_eq!(
+		audit[0].fields["account"],
+		crate::log_id::account("bob").to_string()
+	);
+}
+
+#[test]
+fn a_disable_writes_the_totp_disabled_audit_event() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let store = store_with_bob(dir.path());
+	store
+		.set_totp("bob", Some(SECRET.to_string()))
+		.expect("enrol");
+
+	let mut out = Vec::new();
+	let mut code = None;
+	let events = crate::cli::trace::capture::run_with_capture(|| {
+		code = Some(two_factor_disable(&store, "bob", true, &mut out, true));
+	});
+
+	assert_eq!(code, Some(ExitCode::SUCCESS));
+	let audit = audit_of(&events);
+	assert_eq!(audit.len(), 1, "one audit event: {audit:?}");
+	assert_eq!(audit[0].fields["event"], "account.totp_disabled");
+	assert_eq!(audit[0].fields["source"], "cli");
 }
