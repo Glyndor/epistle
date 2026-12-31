@@ -18,6 +18,7 @@ use reject::REASONS;
 pub use reject::RejectReason;
 
 pub(crate) const OWN_IP_BLOCKLISTED: &str = "own_ip_blocklisted";
+pub(crate) const DNSBL_ZONE_PAUSED: &str = "dnsbl_zone_paused";
 
 /// Canonical short names of every counter, paired with the matching field.
 ///
@@ -73,6 +74,7 @@ const COUNTERS: &[(&str, &str)] = &[
 	("warmup_held", "warmup_held"),
 	("warmup_backoff", "warmup_backoff"),
 	(OWN_IP_BLOCKLISTED, OWN_IP_BLOCKLISTED),
+	(DNSBL_ZONE_PAUSED, DNSBL_ZONE_PAUSED),
 ];
 
 /// Failed accepts on any listener. Process-wide rather than per
@@ -156,6 +158,7 @@ pub struct Metrics {
 	warmup_backoff: AtomicU64,
 	own_ip_blocklisted: AtomicU64,
 	own_ip_listings: Mutex<BTreeMap<IpAddr, Listing>>,
+	dnsbl_zone_paused: AtomicU64,
 }
 
 impl Metrics {
@@ -364,6 +367,11 @@ impl Metrics {
 		self.warmup_backoff.fetch_add(1, Ordering::Relaxed);
 	}
 
+	/// Count a DNS blocklist paused because it failed its probes.
+	pub(crate) fn dnsbl_zone_paused(&self) {
+		self.dnsbl_zone_paused.fetch_add(1, Ordering::Relaxed);
+	}
+
 	pub(crate) fn own_ip_blocklisted(&self, listing: Listing) {
 		self.own_ip_blocklisted.fetch_add(1, Ordering::Relaxed);
 		let mut listings = self
@@ -521,6 +529,7 @@ impl Metrics {
 			"warmup_held" => &self.warmup_held,
 			"warmup_backoff" => &self.warmup_backoff,
 			OWN_IP_BLOCKLISTED => &self.own_ip_blocklisted,
+			DNSBL_ZONE_PAUSED => &self.dnsbl_zone_paused,
 			other => unreachable!("unknown counter field {other}"),
 		}
 	}

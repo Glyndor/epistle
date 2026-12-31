@@ -243,3 +243,14 @@ fn test_names_the_missing_webhook() {
 		"no webhook is configured; run `epistle webhook set` first"
 	);
 }
+
+#[test]
+fn the_event_list_is_one_line_with_no_raw_tab() {
+	let text = crate::cli::webhook::admin::stops(&[]);
+	assert!(!text.contains('\n'), "{text:?}");
+	assert!(!text.contains('\t'), "{text:?}");
+	assert!(
+		text.contains("dnsbl_zone_paused, dnsbl_zone_resumed"),
+		"{text}"
+	);
+}

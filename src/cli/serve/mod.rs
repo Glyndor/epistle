@@ -149,6 +149,8 @@ async fn serve(
 	}
 	let api_keys_set = startup::api_keys(&config);
 	let warmup = queue::open_warmup(&config, &metrics, webhook.as_ref());
+	let dnsbl = tasks::DnsblChecks::new(&config, role, &metrics, webhook.as_ref());
+	let paused = dnsbl.paused();
 	let TlsStack {
 		tls_acceptor,
 		reloadable_tls,
@@ -315,11 +317,7 @@ async fn serve(
 				let mut server = Server::new(&config.hostname, Arc::clone(&sink))
 					.with_directory(directory.clone())
 					.with_spf(Arc::clone(&spf_dns))
-					.with_dnsbl(
-						crate::dnsbl::Dnsbl::new(config.dnsbl_zones.clone())
-							.with_domain_zones(config.dnsbl_domain_zones.clone())
-							.with_url_zones(config.dnsbl_url_zones.clone()),
-					)
+					.with_dnsbl(tasks::screens(&config, &paused))
 					.with_first_time_delay(config.first_time_sender_delay_secs)
 					.with_inbound_policy(crate::smtp::server::InboundPolicy::from_config(&config))
 					.with_max_connections(max_conn)
@@ -462,6 +460,8 @@ async fn serve(
 			Arc::clone(&live) as Arc<dyn crate::directory_store::file_watcher::StateReloader>
 		)
 		.spawn(crate::directory_store::reload_status::POLL_INTERVAL);
+	// The blocklist probe and the own IP check run from here on.
+	let dnsbl = dnsbl.start();
 	background::spawn(background::Inputs {
 		config: &config,
 		role,
@@ -474,6 +474,7 @@ async fn serve(
 		evidence: &mut evidence,
 		reputation_pool: &reputation_pool,
 		known_network_window_secs: policy.known_network_window_secs,
+		paused,
 		api_state: &api_state,
 	})?;
 	let threads_stop = Arc::new(AtomicBool::new(false));
@@ -496,7 +497,7 @@ async fn serve(
 	)?;
 	let handles: Vec<tokio::task::JoinHandle<std::io::Result<()>>> =
 		tasks.into_iter().map(tokio::spawn).collect();
-	let stopped = wait::until_stopped(handles, &drain, acme_renewal).await;
+	let stopped = wait::until_stopped(handles, &drain, acme_renewal, dnsbl).await;
 	if stopped.is_ok() {
 		evidence::record_stop(&evidence);
 	}

@@ -284,6 +284,11 @@ pub(super) const KEPT: &[Kept] = &[
 		why: "the pending ACME dns-01 challenges",
 	},
 	Kept {
+		file: "dnsbl-health.json",
+		modules: &["dnsbl/health"],
+		why: "the state of the configured blocklists; it names no account",
+	},
+	Kept {
 		file: "domains.toml",
 		modules: &["domain/state"],
 		why: "the hosted domains",

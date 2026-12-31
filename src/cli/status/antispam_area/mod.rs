@@ -9,6 +9,8 @@
 //! `status` line so a misconfigured operator sees it without reading
 //! logs.
 
+mod dnsbl;
+
 use super::Ctx;
 use super::report::{AreaReport, Item, Level};
 
@@ -95,6 +97,8 @@ pub(super) async fn check(ctx: &Ctx) -> AreaReport {
 		));
 		on_count += 1;
 	}
+	let (lists, lists_note) = dnsbl::items(config);
+	items.extend(lists);
 	// The area is healthy as long as something is wired in. A pure
 	// default install (no `[database]`, no `clamd_socket`) still has
 	// greylisting when the operator enables it; without it every item
@@ -103,6 +107,10 @@ pub(super) async fn check(ctx: &Ctx) -> AreaReport {
 		format!("{on_count} antispam feature(s) wired in")
 	} else {
 		"antispam is off: no [database], no clamd_socket, greylist_delay_secs=0".to_string()
+	};
+	let summary = match lists_note {
+		Some(note) => format!("{summary}; {note}"),
+		None => summary,
 	};
 	AreaReport::from_items(items, summary)
 }

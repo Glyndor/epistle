@@ -9,7 +9,9 @@
 use std::net::IpAddr;
 
 use crate::spf::{DnsFailure, DnsLookup};
+use health::{Paused, Test};
 
+pub(crate) mod health;
 mod label;
 pub(crate) mod own;
 
@@ -43,6 +45,8 @@ pub struct Dnsbl {
 	ip_zones: Vec<String>,
 	domain_zones: Vec<String>,
 	url_zones: Vec<String>,
+	/// Zones that failed their probes and are not queried.
+	paused: Paused,
 }
 
 impl Dnsbl {
@@ -54,6 +58,7 @@ impl Dnsbl {
 			ip_zones: zones.into_iter().map(|z| z.to_ascii_lowercase()).collect(),
 			domain_zones: Vec::new(),
 			url_zones: Vec::new(),
+			paused: Paused::default(),
 		}
 	}
 
@@ -73,25 +78,36 @@ impl Dnsbl {
 		self
 	}
 
+	/// Leave out, lookup by lookup, the zones `paused` names at that time.
+	pub(crate) fn with_paused(mut self, paused: Paused) -> Self {
+		self.paused = paused;
+		self
+	}
+
+	/// Whether one of `zones` is queried now.
+	fn any_active(&self, zones: &[String], test: Test) -> bool {
+		zones.iter().any(|zone| !self.paused.contains(test, zone))
+	}
+
 	/// Whether any of the three zone lists is non-empty.
 	pub fn is_empty(&self) -> bool {
 		self.ip_zones.is_empty() && self.domain_zones.is_empty() && self.url_zones.is_empty()
 	}
 
-	/// Whether any zone is configured that screens an IP. Used by the SMTP
-	/// path to gate the existing IP lookup.
+	/// Whether any zone screens an IP now. Used by the SMTP path to gate the
+	/// existing IP lookup.
 	pub fn has_ip_zones(&self) -> bool {
-		!self.ip_zones.is_empty()
+		self.any_active(&self.ip_zones, Test::Ip)
 	}
 
-	/// Whether any zone is configured that screens an envelope-sender domain.
+	/// Whether any zone screens an envelope-sender domain now.
 	pub fn has_domain_zones(&self) -> bool {
-		!self.domain_zones.is_empty()
+		self.any_active(&self.domain_zones, Test::Name)
 	}
 
-	/// Whether any zone is configured that screens URL hosts in the body.
+	/// Whether any zone screens URL hosts in the body now.
 	pub fn has_url_zones(&self) -> bool {
-		!self.url_zones.is_empty()
+		self.any_active(&self.url_zones, Test::Name)
 	}
 
 	/// Screen `ip` against every IP zone, returning on the first listing. When
@@ -104,8 +120,15 @@ impl Dnsbl {
 		let reversed = reverse_ip(ip);
 		let mut any_error = false;
 		for zone in &self.ip_zones {
+			if self.paused.contains(Test::Ip, zone) {
+				continue;
+			}
 			let query = format!("{reversed}.{zone}");
-			match dns.addresses(&query).await {
+			let answer = dns.addresses(&query).await;
+			if self.paused.contains(Test::Ip, zone) {
+				continue;
+			}
+			match answer {
 				Ok(addrs) => match classify_answer(&addrs) {
 					AnswerClass::Listed => return DnsblOutcome::Listed { zone: zone.clone() },
 					AnswerClass::Error => any_error = true,
@@ -130,8 +153,15 @@ impl Dnsbl {
 		}
 		let mut any_error = false;
 		for zone in &self.domain_zones {
+			if self.paused.contains(Test::Name, zone) {
+				continue;
+			}
 			let query = format!("{domain}.{zone}");
-			match dns.addresses(&query).await {
+			let answer = dns.addresses(&query).await;
+			if self.paused.contains(Test::Name, zone) {
+				continue;
+			}
+			match answer {
 				Ok(addrs) => match classify_answer(&addrs) {
 					AnswerClass::Listed => return DnsblOutcome::Listed { zone: zone.clone() },
 					AnswerClass::Error => any_error = true,
@@ -161,6 +191,9 @@ impl Dnsbl {
 		let mut spent = 0usize;
 		'zones: for zone in &self.url_zones {
 			for host in hosts {
+				if self.paused.contains(Test::Name, zone) {
+					continue 'zones;
+				}
 				if spent >= MAX_URL_QUERIES {
 					tracing::debug!(
 						"URIBL query budget exhausted ({MAX_URL_QUERIES}), treating as not listed"
@@ -168,7 +201,12 @@ impl Dnsbl {
 					break 'zones;
 				}
 				let query = format!("{host}.{zone}");
-				match dns.addresses(&query).await {
+				let answer = dns.addresses(&query).await;
+				spent += 1;
+				if self.paused.contains(Test::Name, zone) {
+					continue 'zones;
+				}
+				match answer {
 					Ok(addrs) => match classify_answer(&addrs) {
 						AnswerClass::Listed => return DnsblOutcome::Listed { zone: zone.clone() },
 						AnswerClass::Error => any_error = true,
@@ -176,7 +214,6 @@ impl Dnsbl {
 					},
 					Err(DnsFailure::Temporary) => any_error = true,
 				}
-				spent += 1;
 				if host.split('.').count() > 2 && spent < MAX_URL_QUERIES {
 					let Some(reg_domain) = registrable_domain(host) else {
 						continue;
@@ -185,7 +222,12 @@ impl Dnsbl {
 						continue;
 					}
 					let query = format!("{reg_domain}.{zone}");
-					match dns.addresses(&query).await {
+					let answer = dns.addresses(&query).await;
+					spent += 1;
+					if self.paused.contains(Test::Name, zone) {
+						continue 'zones;
+					}
+					match answer {
 						Ok(addrs) => match classify_answer(&addrs) {
 							AnswerClass::Listed => {
 								return DnsblOutcome::Listed { zone: zone.clone() };
@@ -195,7 +237,6 @@ impl Dnsbl {
 						},
 						Err(DnsFailure::Temporary) => any_error = true,
 					}
-					spent += 1;
 				}
 			}
 		}

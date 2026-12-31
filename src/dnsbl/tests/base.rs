@@ -243,3 +243,203 @@ impl DnsLookup for CountingDns {
 		Box::pin(async { Ok(Vec::new()) })
 	}
 }
+
+#[tokio::test]
+async fn a_paused_zone_leaves_the_other_ip_zone_screening() {
+	let paused = Paused::default();
+	paused.replace([(Test::Ip, "a.example".to_string())].into());
+	let dnsbl = Dnsbl::new(["a.example".to_string(), "b.example".to_string()]).with_paused(paused);
+	let dns = ScriptedDns::with("5.2.0.192.b.example");
+	assert!(dnsbl.has_ip_zones());
+	assert_eq!(
+		dnsbl.check(ipv4("192.0.2.5"), &dns).await,
+		DnsblOutcome::Listed {
+			zone: "b.example".to_string()
+		}
+	);
+}
+
+/// DNS stub whose lookup of `name` never completes; any other has no address.
+struct HangingDns {
+	name: &'static str,
+}
+
+impl DnsLookup for HangingDns {
+	fn txt(&self, _name: &str) -> Fut<'_, Vec<String>> {
+		Box::pin(async { Ok(Vec::new()) })
+	}
+
+	fn addresses(&self, name: &str) -> Fut<'_, Vec<IpAddr>> {
+		if name == self.name {
+			return Box::pin(std::future::pending());
+		}
+		Box::pin(async { Ok(Vec::new()) })
+	}
+
+	fn mx(&self, _name: &str) -> Fut<'_, Vec<String>> {
+		Box::pin(async { Ok(Vec::new()) })
+	}
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_probe_lookup_that_never_completes_times_out_as_unreachable() {
+	let dns = HangingDns {
+		name: "2.0.0.127.bl.example",
+	};
+	let started = tokio::time::Instant::now();
+	let probe = health::probe("bl.example", Test::Ip, &dns).await;
+	assert_eq!(probe.verdict, health::Verdict::Unreachable);
+	assert_eq!(started.elapsed().as_secs(), own::LOOKUP_TIMEOUT_SECS);
+}
+
+#[tokio::test]
+async fn an_error_range_answer_to_the_unlisted_entry_is_a_refusal() {
+	let mut dns = ScriptedDns::with("2.0.0.127.bl.example");
+	dns.listed.insert(
+		"1.0.0.127.bl.example".to_string(),
+		vec![ipv4("127.255.255.254")],
+	);
+	let probe = health::probe("bl.example", Test::Ip, &dns).await;
+	assert_eq!(probe.verdict, health::Verdict::Refused);
+}
+
+/// DNS stub that pauses `a.example` while the lookup of `trigger` is in flight,
+/// then answers it. Every name in `listed` has a listing address.
+struct PausingDns {
+	paused: Paused,
+	trigger: &'static str,
+	listed: &'static [&'static str],
+	queries: std::sync::Mutex<Vec<String>>,
+}
+
+impl PausingDns {
+	fn new(trigger: &'static str, listed: &'static [&'static str]) -> Self {
+		PausingDns {
+			paused: Paused::default(),
+			trigger,
+			listed,
+			queries: Default::default(),
+		}
+	}
+
+	fn queries(&self) -> Vec<String> {
+		self.queries.lock().expect("queries").clone()
+	}
+}
+
+impl DnsLookup for PausingDns {
+	fn txt(&self, _name: &str) -> Fut<'_, Vec<String>> {
+		Box::pin(async { Ok(Vec::new()) })
+	}
+
+	fn addresses(&self, name: &str) -> Fut<'_, Vec<IpAddr>> {
+		let name = name.to_string();
+		Box::pin(async move {
+			self.queries.lock().expect("queries").push(name.clone());
+			if name == self.trigger {
+				let zones = [Test::Ip, Test::Name].map(|test| (test, "a.example".to_string()));
+				self.paused.replace(zones.into());
+			}
+			if self.listed.contains(&name.as_str()) {
+				Ok(vec![ipv4("127.0.0.2")])
+			} else {
+				Ok(Vec::new())
+			}
+		})
+	}
+
+	fn mx(&self, _name: &str) -> Fut<'_, Vec<String>> {
+		Box::pin(async { Ok(Vec::new()) })
+	}
+}
+
+fn two_zones() -> [String; 2] {
+	["a.example".to_string(), "b.example".to_string()]
+}
+
+fn listed_on_b() -> DnsblOutcome {
+	DnsblOutcome::Listed {
+		zone: "b.example".to_string(),
+	}
+}
+
+#[tokio::test]
+async fn an_ip_listing_from_a_zone_paused_in_flight_is_discarded() {
+	let dns = PausingDns::new(
+		"5.2.0.192.a.example",
+		&["5.2.0.192.a.example", "5.2.0.192.b.example"],
+	);
+	let dnsbl = Dnsbl::new(two_zones()).with_paused(dns.paused.clone());
+	assert_eq!(dnsbl.check(ipv4("192.0.2.5"), &dns).await, listed_on_b());
+}
+
+#[tokio::test]
+async fn a_domain_listing_from_a_zone_paused_in_flight_is_discarded() {
+	let dns = PausingDns::new(
+		"sender.example.a.example",
+		&["sender.example.a.example", "sender.example.b.example"],
+	);
+	let dnsbl = Dnsbl::default()
+		.with_domain_zones(two_zones())
+		.with_paused(dns.paused.clone());
+	assert_eq!(
+		dnsbl.check_domain("sender.example", &dns).await,
+		listed_on_b()
+	);
+}
+
+#[tokio::test]
+async fn a_url_listing_from_a_zone_paused_in_flight_is_discarded() {
+	let dns = PausingDns::new(
+		"foo.spam.example.a.example",
+		&["foo.spam.example.a.example", "foo.spam.example.b.example"],
+	);
+	let dnsbl = Dnsbl::default()
+		.with_url_zones(two_zones())
+		.with_paused(dns.paused.clone());
+	let hosts = ["foo.spam.example".to_string(), "other.example".to_string()];
+	assert_eq!(dnsbl.check_url_hosts(&hosts, &dns).await, listed_on_b());
+	assert_eq!(
+		dns.queries(),
+		["foo.spam.example.a.example", "foo.spam.example.b.example"]
+	);
+}
+
+#[tokio::test]
+async fn a_registrable_domain_listing_from_a_zone_paused_in_flight_is_discarded() {
+	let dns = PausingDns::new(
+		"spam.example.a.example",
+		&["spam.example.a.example", "foo.spam.example.b.example"],
+	);
+	let dnsbl = Dnsbl::default()
+		.with_url_zones(two_zones())
+		.with_paused(dns.paused.clone());
+	let hosts = ["foo.spam.example".to_string(), "other.example".to_string()];
+	assert_eq!(dnsbl.check_url_hosts(&hosts, &dns).await, listed_on_b());
+	assert_eq!(
+		dns.queries(),
+		[
+			"foo.spam.example.a.example",
+			"spam.example.a.example",
+			"foo.spam.example.b.example"
+		]
+	);
+}
+
+#[tokio::test]
+async fn a_zone_paused_in_flight_gets_no_further_url_queries() {
+	let dns = PausingDns::new("one.example.a.example", &["two.example.b.example"]);
+	let dnsbl = Dnsbl::default()
+		.with_url_zones(two_zones())
+		.with_paused(dns.paused.clone());
+	let hosts = ["one.example".to_string(), "two.example".to_string()];
+	assert_eq!(dnsbl.check_url_hosts(&hosts, &dns).await, listed_on_b());
+	assert_eq!(
+		dns.queries(),
+		[
+			"one.example.a.example",
+			"one.example.b.example",
+			"two.example.b.example"
+		]
+	);
+}

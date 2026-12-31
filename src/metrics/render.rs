@@ -186,6 +186,11 @@ impl Metrics {
 				&self.own_ip_blocklisted,
 			),
 			(
+				"mail_dnsbl_zone_paused_total",
+				"DNS blocklists paused because they failed their probes.",
+				&self.dnsbl_zone_paused,
+			),
+			(
 				"mail_accept_failed_total",
 				"Failed accepts on any listener (out of descriptors, aborted connections); the listener keeps running.",
 				&ACCEPT_FAILED,

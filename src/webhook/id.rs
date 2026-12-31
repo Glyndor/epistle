@@ -68,6 +68,8 @@ pub(super) fn of(event: &WebhookEvent) -> Uuid {
 		| WebhookEvent::OwnIpBlocklisted { .. }
 		| WebhookEvent::DkimRotationFailed { .. }
 		| WebhookEvent::OutboundVirus { .. }
+		| WebhookEvent::DnsblZonePaused { .. }
+		| WebhookEvent::DnsblZoneResumed { .. }
 		| WebhookEvent::Test { .. } => Uuid::now_v7(),
 	}
 }

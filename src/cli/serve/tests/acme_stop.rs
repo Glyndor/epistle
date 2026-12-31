@@ -22,9 +22,13 @@ async fn a_stop_signal_waits_for_the_renewal_loop_to_wind_down() {
 	let listener = tokio::spawn(std::future::pending::<std::io::Result<()>>());
 	let drain = crate::shutdown::Drain::new();
 
-	let result = wait::until(vec![listener], &drain, Some(renewal(&wound_down)), async {
-		"SIGTERM"
-	})
+	let result = wait::until(
+		vec![listener],
+		&drain,
+		Some(renewal(&wound_down)),
+		None,
+		async { "SIGTERM" },
+	)
 	.await;
 
 	assert!(result.is_ok(), "{result:?}");
@@ -44,6 +48,7 @@ async fn a_failing_listener_waits_for_the_renewal_loop_to_wind_down() {
 		vec![listener],
 		&drain,
 		Some(renewal(&wound_down)),
+		None,
 		std::future::pending(),
 	)
 	.await;

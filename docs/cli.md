@@ -1308,6 +1308,22 @@ removes the tally and the hourly spam cap its networks held for that key; the
 next message is judged afresh. Needs `[database]`. What is counted is set out in
 [configuration.md](configuration.md) under `[antispam] reputation`.
 
+### DNS blocklist test (`epistle antispam dnsbl test`)
+
+```sh
+epistle antispam dnsbl test
+epistle antispam dnsbl test spamhaus.org --json
+```
+
+Probes the configured DNS blocklists now with their test entries and prints the
+state of each and what each entry answered. The optional argument is a zone as
+configured or its public label; lists are printed by public label only. Nothing
+is paused or saved. A zone named in `[dnsbl_health] skip_zones` is probed too,
+and marked as skipped by the periodic probe. With `--json` the result is
+`{"probes": [{"zone", "list", "state", "skipped", "must_be_listed", "must_not_be_listed"}]}`,
+each of the last two `{"name", "answers"}`, with `answers` `null` when the
+lookup failed. See [`[dnsbl_health]`](configuration.md#dnsbl_health).
+
 ## Attachments (`epistle attachments`)
 
 ```sh

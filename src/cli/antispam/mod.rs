@@ -23,6 +23,8 @@ use crate::config::Config;
 use super::config_edit::{ConfigDocument, Outcome};
 use super::style;
 
+mod dnsbl;
+
 /// All keys the antispam surface accepts. Each maps to the TOML field the
 /// loader actually reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -151,6 +153,12 @@ pub enum AntispamCli {
 		#[command(subcommand)]
 		action: reputation::ReputationAction,
 	},
+	/// Probe the configured DNS blocklists.
+	Dnsbl {
+		/// Blocklist action.
+		#[command(subcommand)]
+		action: dnsbl::DnsblAction,
+	},
 }
 
 /// Run the chosen antispam action.
@@ -173,6 +181,7 @@ fn execute(
 	let mut out = std::io::stdout().lock();
 	let mut err = style::stderr();
 	match action {
+		AntispamCli::Dnsbl { action } => dnsbl::execute(path, action, json, &mut out),
 		AntispamCli::Show { json: leaf } => {
 			let config = Config::load(path)
 				.map_err(|e| super::resource::ResourceError::Failure(e.to_string()))?;
