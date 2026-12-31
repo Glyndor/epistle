@@ -1,0 +1,5 @@
+AUTH PLAIN
+{{|acct-b|$B}}
+STAT
+NOOP
+QUIT

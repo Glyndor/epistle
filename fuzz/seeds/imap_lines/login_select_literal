@@ -1,0 +1,5 @@
+a LOGIN acct-a $A
+b SELECT {5000}
+INBOX
+
+c LOGOUT

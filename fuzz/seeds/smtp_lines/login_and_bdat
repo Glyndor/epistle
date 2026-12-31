@@ -1,0 +1,12 @@
+EHLO client.test
+AUTH LOGIN
+{{acct-b}}
+{{$B}}
+MAIL FROM:<acct-b@example.org>
+RCPT TO:<acct-a@example.org>
+BDAT 16
+Subject: chunk
+BDAT 4 LAST
+hi
+RSET
+QUIT

@@ -58,13 +58,14 @@ class SelectTests(unittest.TestCase):
     def test_one_protocol_runs_only_its_targets(self):
         self.assertEqual(
             ft.select("pull_request", ["src/imap/session/mod.rs"]),
-            ["imap_command", "imap_session", "mime", "migrate_imap_response", "sasl_exchange"],
+            ["imap_command", "imap_session", "imap_lines", "mime", "migrate_imap_response", "sasl_exchange"],
         )
         self.assertEqual(
             ft.select("pull_request", ["src/smtp/a.rs", "src/smtp/b/c.rs"]),
             [
                 "smtp_command",
                 "smtp_session",
+                "smtp_lines",
                 "smtp_bdat",
                 "smtp_line",
                 "smtp_address",
@@ -103,6 +104,20 @@ class SelectTests(unittest.TestCase):
             "imap_session", ft.select("pull_request", ["src/smtp/session/mod.rs"])
         )
 
+    def test_the_smtp_modules_of_the_mailbox_sessions_run_their_line_targets(self):
+        for path in (
+            "src/smtp/address/mod.rs",
+            "src/smtp/auth/mod.rs",
+            "src/smtp/quota.rs",
+            "src/smtp/quota/reserve.rs",
+            "src/smtp/scram/mod.rs",
+        ):
+            with self.subTest(path=path):
+                got = ft.select("pull_request", [path])
+                self.assertIn("imap_lines", got)
+                self.assertIn("pop3_lines", got)
+                self.assertIn("smtp_session", got)
+
     def test_the_attachment_folder_runs_both_attachment_targets(self):
         for path in (
             "src/antispam/attachments/sniff/mod.rs",
@@ -128,7 +143,7 @@ class SelectTests(unittest.TestCase):
         got = ft.select("pull_request", ["src/pop3/a.rs", "src/dkim/b.rs"])
         self.assertEqual(
             got,
-            ["pop3_command", "pop3_session", "dkim_signature", "mime", "sender_auth_records", "signer_frame"],
+            ["pop3_command", "pop3_session", "pop3_lines", "dkim_signature", "mime", "sender_auth_records", "signer_frame"],
         )
 
     def test_the_signer_socket_runs_only_its_frame_target(self):
@@ -139,7 +154,7 @@ class SelectTests(unittest.TestCase):
     def test_the_pop3_session_target_runs_with_the_pop3_source(self):
         self.assertEqual(
             ft.select("pull_request", ["src/pop3/session/mod.rs"]),
-            ["pop3_command", "pop3_session"],
+            ["pop3_command", "pop3_session", "pop3_lines"],
         )
 
     def test_the_dmarc_folder_runs_the_record_and_the_author_reader(self):
@@ -364,10 +379,10 @@ class GroupTests(unittest.TestCase):
     def test_nothing_chosen_makes_no_group(self):
         self.assertEqual(ft.groups([]), [])
 
-    def test_the_whole_set_is_five_groups_of_seven_and_the_old_cost_is_gone(self):
+    def test_the_whole_set_is_five_groups_of_eight_or_seven(self):
         result = ft.groups(ft.ALL)
-        self.assertEqual([len(group) for group in result], [7, 7, 7, 7, 7])
-        self.assertEqual(len(ft.ALL), 35)
+        self.assertEqual([len(group) for group in result], [8, 8, 8, 7, 7])
+        self.assertEqual(len(ft.ALL), 38)
 
     def test_neighbours_in_the_list_do_not_share_a_group(self):
         result = ft.groups(ft.ALL)

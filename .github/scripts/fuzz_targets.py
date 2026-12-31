@@ -20,17 +20,20 @@ import tempfile
 ALL = [
     "smtp_command",
     "smtp_session",
+    "smtp_lines",
     "smtp_bdat",
     "smtp_line",
     "smtp_address",
     "imap_command",
     "imap_session",
+    "imap_lines",
     "sieve_message",
     "sieve_script",
     "sieve_run",
     "sieve_validate",
     "pop3_command",
     "pop3_session",
+    "pop3_lines",
     "managesieve_command",
     "smtp_data",
     "dkim_signature",
@@ -59,8 +62,20 @@ ALL = [
 # dependency graph once (about fifteen minutes) and then about a minute of
 # fuzzing and a link per target, so a job per target spent more than ninety
 # percent of its time compiling what the next job compiled again. Five jobs of
-# seven targets cost about a fifth of thirty-five jobs of one.
+# eight targets cost about a fifth of thirty-eight jobs of one.
 GROUPS = 5
+
+# The targets that exercise the SMTP source and nothing else.
+SMTP = [
+    "smtp_command",
+    "smtp_session",
+    "smtp_lines",
+    "smtp_bdat",
+    "smtp_line",
+    "smtp_address",
+    "smtp_data",
+    "sasl_exchange",
+]
 
 # Folder of the source -> the targets that exercise it and nothing else.
 FOLDERS = {
@@ -69,25 +84,26 @@ FOLDERS = {
     "src/smtp/directory/": [
         "smtp_command",
         "smtp_session",
+        "smtp_lines",
         "smtp_bdat",
         "smtp_line",
         "smtp_address",
         "smtp_data",
         "imap_session",
+        "imap_lines",
+        "pop3_lines",
         "sasl_exchange",
     ],
-    "src/smtp/": [
-        "smtp_command",
-        "smtp_session",
-        "smtp_bdat",
-        "smtp_line",
-        "smtp_address",
-        "smtp_data",
-        "sasl_exchange",
-    ],
-    "src/imap/": ["imap_command", "mime", "migrate_imap_response", "imap_session", "sasl_exchange"],
+    # Before "src/smtp/" too: the IMAP and POP3 sessions call into these. No
+    # trailing slash where a module is both a file and a folder.
+    "src/smtp/address/": SMTP + ["imap_lines", "pop3_lines"],
+    "src/smtp/auth/": SMTP + ["imap_lines", "pop3_lines"],
+    "src/smtp/quota": SMTP + ["imap_lines", "pop3_lines"],
+    "src/smtp/scram": SMTP + ["imap_lines", "pop3_lines"],
+    "src/smtp/": SMTP,
+    "src/imap/": ["imap_command", "mime", "migrate_imap_response", "imap_session", "imap_lines", "sasl_exchange"],
     "src/sieve/": ["sieve_message", "sieve_script", "sieve_run", "sieve_validate"],
-    "src/pop3/": ["pop3_command", "pop3_session"],
+    "src/pop3/": ["pop3_command", "pop3_session", "pop3_lines"],
     "src/managesieve/": ["managesieve_command", "sieve_validate"],
     # Before "src/dkim/": the signer's socket code feeds only its own target,
     # while the rest of the DKIM folder (the header block check) reaches it.
