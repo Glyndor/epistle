@@ -108,8 +108,8 @@ fn classify(path: &[&str], value: &str, positionals: &[String]) -> Option<Kind> 
 		(["account", "catch-all", ..], "DOMAIN") => Some(Kind::Domain),
 		(["export" | "import" | "mobileconfig"], "NAME") => Some(Kind::Account),
 		(["masked", ..], "ACCOUNT") => Some(Kind::Account),
-		(["app-password", "create" | "revoke"], "ACCOUNT") => Some(Kind::Account),
-		(["app-password", "revoke"], "LABEL") => {
+		(["app-password", "create" | "revoke" | "set"], "ACCOUNT") => Some(Kind::Account),
+		(["app-password", "revoke" | "set"], "LABEL") => {
 			positionals.first().cloned().map(Kind::AppPassword)
 		}
 		(["api-key", "revoke" | "rotate"], "LABEL") => Some(Kind::ApiKey),

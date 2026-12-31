@@ -100,12 +100,15 @@ pub(in super::super) fn seed(dir: &Path, store: &Arc<AccountStore>, spool: &FsSp
 			name,
 			crate::directory_store::AppPassword {
 				number: 0,
+				rotated_from: 0,
 				label: "phone".to_string(),
 				hash: "$argon2id$placeholder".to_string(),
 				expires_at: None,
 				ip_cidr: None,
 				save_sent: None,
 				account_id: None,
+				protocols: None,
+				created_at: None,
 			},
 		)
 		.expect("add app pw");

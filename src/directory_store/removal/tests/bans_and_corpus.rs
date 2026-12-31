@@ -31,12 +31,15 @@ async fn a_recreated_account_does_not_inherit_the_previous_app_passwords() {
 			"alice",
 			crate::directory_store::AppPassword {
 				number: 0,
+				rotated_from: 0,
 				label: "phone".to_string(),
 				hash: app_hash,
 				expires_at: None,
 				ip_cidr: None,
 				save_sent: None,
 				account_id: None,
+				protocols: None,
+				created_at: None,
 			},
 		)
 		.expect("add app pw");

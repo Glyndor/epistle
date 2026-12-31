@@ -69,6 +69,7 @@ fn create_with_save_sent_off_persists_the_override() {
 			None,
 			Some("off".into()),
 			None,
+			None,
 			false,
 			&mut out
 		),
@@ -95,6 +96,7 @@ fn create_with_save_sent_on_persists_the_override() {
 			None,
 			Some("on".into()),
 			None,
+			None,
 			false,
 			&mut out
 		),
@@ -114,7 +116,7 @@ fn create_without_save_sent_leaves_the_field_unset() {
 	let mut out = Vec::new();
 	assert_eq!(
 		create(
-			&cfg, "alice", "phone", None, None, None, None, false, &mut out
+			&cfg, "alice", "phone", None, None, None, None, None, false, &mut out
 		),
 		ExitCode::SUCCESS
 	);
@@ -138,6 +140,7 @@ fn create_with_a_garbled_save_sent_value_is_refused() {
 			None,
 			None,
 			Some("maybe".into()),
+			None,
 			None,
 			false,
 			&mut out,

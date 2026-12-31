@@ -6,7 +6,16 @@ use std::process::ExitCode;
 use clap::Subcommand;
 
 use crate::config::Config;
+use crate::directory_store::app_passwords::protocols;
 use crate::directory_store::{AccountStore, AppPassword, AppPasswordStore};
+
+mod list;
+mod read;
+mod revoke;
+mod set;
+
+pub(in crate::cli) use self::revoke::revoke;
+pub(in crate::cli) use list::list;
 
 /// The `epistle app-password …` resource actions.
 #[derive(Debug, Subcommand)]
@@ -49,6 +58,28 @@ pub enum AppPasswordCli {
 		/// (`transactional`, `marketing`, `personal`).
 		#[arg(long, value_name = "CLASS", value_parser = crate::evidence::class::parse_arg)]
 		class: Option<crate::evidence::MailClass>,
+		/// The protocols the credential opens, comma-separated (`smtp`,
+		/// `submission`, `submissions`, `imap`, `imaps`, `pop3s`,
+		/// `manage-sieve`, `web-dav`, `api`), `send-only` for the three that
+		/// submit mail, or `all` (the default). The account's own list still
+		/// applies.
+		#[arg(long, value_name = "LIST")]
+		protocols: Option<String>,
+	},
+	/// Change the protocols an app password opens.
+	///
+	/// The secret and every other setting stay. The change applies from the
+	/// next sign-in.
+	Set {
+		/// The account the app password belongs to.
+		#[arg(value_name = "ACCOUNT", value_parser = crate::cli::account::name::parse)]
+		account: String,
+		/// The label of the app password to change.
+		#[arg(value_name = "LABEL")]
+		label: String,
+		/// The protocols, as for `create`; `all` lifts the restriction.
+		#[arg(long, value_name = "LIST")]
+		protocols: String,
 	},
 	/// Replace an app password's secret and print the new one once.
 	///
@@ -122,6 +153,7 @@ pub(in crate::cli) fn create(
 	ip_cidr: Option<String>,
 	save_sent: Option<String>,
 	class: Option<crate::evidence::MailClass>,
+	protocols: Option<String>,
 	json: bool,
 	out: &mut impl std::io::Write,
 ) -> ExitCode {
@@ -147,6 +179,14 @@ pub(in crate::cli) fn create(
 	{
 		return crate::cli::exit::refused(crate::cidr::Cidr::refusal(spec));
 	}
+	let protocols = match protocols.as_deref().map(protocols::parse_list).transpose() {
+		Ok(list) => list.flatten(),
+		Err(error) => {
+			return crate::cli::exit::refused(format_args!(
+				"account {account}: app-password protocols: {error}"
+			));
+		}
+	};
 	let account_id = match ensure_known_dynamic_account(config, account) {
 		Ok(account_id) => account_id,
 		Err(code) => return code,
@@ -175,10 +215,14 @@ pub(in crate::cli) fn create(
 			return ExitCode::FAILURE;
 		}
 	};
-	let fields = serde_json::json!({
+	let mut fields = serde_json::json!({
 		"account": account, "label": label, "secret": secret,
 		"expires_at": expires_at, "ip_cidr": ip_cidr, "save_sent": save_sent,
 	});
+	if let Some(list) = &protocols {
+		fields["protocols"] = serde_json::json!(list);
+		set::warn_unusable(config, account, list);
+	}
 	// Bound before the credential exists: a binding to a hash nobody holds
 	// is inert, a credential without its binding would send as personal.
 	if let Some(class) = class {
@@ -192,12 +236,15 @@ pub(in crate::cli) fn create(
 	}
 	let app = AppPassword {
 		number: 0,
+		rotated_from: 0,
 		label: label.to_string(),
 		hash,
 		expires_at,
 		ip_cidr,
 		save_sent,
 		account_id,
+		protocols,
+		created_at: Some(crate::storage::delivery_log::now_epoch()),
 	};
 	let gate = match AccountStore::gate_from_config(config, account) {
 		Ok(gate) => gate,
@@ -270,78 +317,6 @@ fn first_address(store: &AccountStore, account: &str) -> Option<String> {
 		.map(|(_, addresses, _)| addresses.into_iter().next().unwrap_or_default())
 }
 
-/// List the app passwords (never the secret or hash) of every account, or
-/// of `account` alone when it is given, one per line or, with `json`, as
-/// an array of objects.
-pub(in crate::cli) fn list(
-	config: &Config,
-	account: Option<&str>,
-	json: bool,
-	out: &mut impl std::io::Write,
-) -> ExitCode {
-	let store = match AppPasswordStore::open(&config.data_dir) {
-		Ok(store) => store,
-		Err(error) => {
-			crate::cli::style::error(format_args!("opening app-password store: {error}"));
-			return ExitCode::FAILURE;
-		}
-	};
-	// An app password written for an earlier holder of the name is not listed
-	// under the account that holds the name now.
-	let accounts = match AccountStore::open(
-		&config.data_dir,
-		config.domains.clone(),
-		config.domain_aliases.clone(),
-		config.accounts.clone(),
-	) {
-		Ok(accounts) => accounts,
-		Err(error) => {
-			crate::cli::style::error(format_args!("cannot open the account store: {error}"));
-			return ExitCode::FAILURE;
-		}
-	};
-	let rows = store
-		.list_held(|name| accounts.account_id(name))
-		.into_iter()
-		.filter(|(owner, ..)| account.is_none_or(|wanted| owner.eq_ignore_ascii_case(wanted)));
-	if json {
-		let rows = rows
-			.map(|(account, label, expires_at, ip_cidr, save_sent)| {
-				serde_json::json!({
-					"account": account,
-					"label": label,
-					"expires_at": expires_at,
-					"ip_cidr": ip_cidr,
-					"save_sent": save_sent,
-				})
-			})
-			.collect();
-		return crate::cli::json_out::print(out, &serde_json::Value::Array(rows));
-	}
-	for (account, label, expires_at, ip_cidr, save_sent) in rows {
-		let expiry = expires_at.map_or_else(|| "never".to_string(), crate::clock::rfc3339_or_epoch);
-		let cidr = ip_cidr.unwrap_or_else(|| "any".to_string());
-		let save_sent = match save_sent {
-			Some(true) => "save_sent=on",
-			Some(false) => "save_sent=off",
-			None => "save_sent=default",
-		};
-		let (account, label) = (
-			crate::cli::term::sanitize(&account),
-			crate::cli::term::sanitize(&label),
-		);
-		if writeln!(
-			out,
-			"{account}\t{label}\texpires={expiry}\tip={cidr}\t{save_sent}"
-		)
-		.is_err()
-		{
-			return ExitCode::FAILURE;
-		}
-	}
-	ExitCode::SUCCESS
-}
-
 /// Run `epistle app-password …` against the same handlers the flat
 /// forms use. The actions live as a resource so a single root
 /// (`epistle app-password …`) covers list, create, and revoke.
@@ -363,9 +338,15 @@ pub(in crate::cli) fn run(
 			ip_cidr,
 			save_sent,
 			class,
+			protocols,
 		} => create(
-			config, &account, &label, expires_at, ip_cidr, save_sent, class, json, out,
+			config, &account, &label, expires_at, ip_cidr, save_sent, class, protocols, json, out,
 		),
+		AppPasswordCli::Set {
+			account,
+			label,
+			protocols,
+		} => set::set(config, (&account, &label), &protocols, json, out),
 		AppPasswordCli::Rotate {
 			account,
 			label,
@@ -419,9 +400,14 @@ fn rotate(
 	json: bool,
 	out: &mut impl std::io::Write,
 ) -> ExitCode {
-	if let Err(code) = open_known(config, account, label) {
-		return code;
-	}
+	// The one the question is about: what takes its label while the question
+	// is open is not replaced.
+	let asked = match open_known(config, account, label)
+		.and_then(|store| read::entry(&store, account, label))
+	{
+		Ok(entry) => entry,
+		Err(code) => return code,
+	};
 	let mut report = crate::cli::json_out::Report::new(out, json);
 	let fields = serde_json::json!({ "account": account, "label": label });
 	if dry_run {
@@ -458,13 +444,13 @@ fn rotate(
 		Ok(store) => store,
 		Err(code) => return code,
 	};
+	let seen = match read::still(&store, account, &asked) {
+		Ok(entry) => entry,
+		Err(code) => return code,
+	};
 	// The class follows the credential to its new hash: bound to the new one
 	// before the store changes, the old binding dropped after it.
-	let old = store
-		.for_account(account)
-		.iter()
-		.find(|app| app.label == label)
-		.map(|app| crate::evidence::bindings::app_password_key(&app.hash));
+	let old = Some(crate::evidence::bindings::app_password_key(&seen.hash));
 	let new = crate::evidence::bindings::app_password_key(&hash);
 	if let Some(old) = &old
 		&& let Err(error) = crate::evidence::bindings::update(&config.data_dir, |bindings| {
@@ -475,7 +461,7 @@ fn rotate(
 		crate::cli::style::error(format_args!("carrying the class over: {error}"));
 		return ExitCode::FAILURE;
 	}
-	if let Err(error) = store.rotate(account, label, hash) {
+	if let Err(error) = store.rotate_read(account, &seen, hash) {
 		// The new binding was written before the store changed. The store did
 		// not change, so the binding is taken back: it must not name a hash that
 		// was never stored. The old binding stays.
@@ -526,6 +512,10 @@ fn rename(
 		Ok(store) => store,
 		Err(code) => return code,
 	};
+	let seen = match read::entry(&store, account, label) {
+		Ok(entry) => entry,
+		Err(code) => return code,
+	};
 	let taken = store
 		.for_account(account)
 		.iter()
@@ -548,7 +538,7 @@ fn rename(
 		object["result"] = "dry-run".into();
 		return report.object(object);
 	}
-	if !unchanged && let Err(error) = store.rename(account, label, new_label) {
+	if !unchanged && let Err(error) = store.rename_read(account, &seen, new_label) {
 		let code = crate::cli::exit::for_store_error(&error);
 		crate::cli::style::error(error);
 		return code;
@@ -557,59 +547,6 @@ fn rename(
 		"renamed app password \"{label}\" of {account} to \"{new_label}\""
 	));
 	report.change("rename", !unchanged, fields, None)
-}
-
-/// Revoke an account's app password by label. Asks
-/// `Revoke app password "<label>" for "<account>"? [y/N]` on a
-/// terminal; `yes` (`--yes` / `-y`) skips it. Without `--yes` on a
-/// non-interactive stdin the command refuses with exit code 2 and a
-/// message that names `--yes`.
-pub(in crate::cli) fn revoke(
-	config: &Config,
-	account: &str,
-	label: &str,
-	yes: bool,
-	json: bool,
-	out: &mut impl std::io::Write,
-) -> ExitCode {
-	let mut store = match AppPasswordStore::open(&config.data_dir) {
-		Ok(store) => store,
-		Err(error) => {
-			crate::cli::style::error(format_args!("opening app-password store: {error}"));
-			return ExitCode::FAILURE;
-		}
-	};
-	let known = store
-		.list()
-		.iter()
-		.any(|(owner, name, _, _, _)| owner.eq_ignore_ascii_case(account) && name == label);
-	if !known {
-		return crate::cli::exit::refused(crate::directory_store::StoreError::NotFound(format!(
-			"{}/{label}",
-			account.to_ascii_lowercase()
-		)));
-	}
-	let question = format!("Revoke app password \"{label}\" for \"{account}\"? [y/N]");
-	if let Err(code) =
-		crate::cli::prompt::confirm_destructive("app-password-revoke", &question, yes)
-	{
-		return code;
-	}
-	match store.remove(account, label) {
-		Ok(()) => {
-			let mut report = crate::cli::json_out::Report::new(out, json);
-			report.line(format_args!(
-				"revoked app password \"{label}\" for {account}"
-			));
-			let fields = serde_json::json!({ "account": account, "label": label });
-			report.change("revoke", true, fields, None)
-		}
-		Err(error) => {
-			let code = crate::cli::exit::for_store_error(&error);
-			crate::cli::style::error(error);
-			code
-		}
-	}
 }
 
 #[cfg(test)]

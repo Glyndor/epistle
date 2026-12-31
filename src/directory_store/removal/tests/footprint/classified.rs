@@ -91,6 +91,14 @@ pub(super) const CLEARED: &[Cleared] = &[
 		),
 	},
 	Cleared {
+		store: "app_password_use.json",
+		modules: &["directory_store/app_passwords"],
+		proof: (
+			"directory_store/app_passwords/tests/last_use.rs",
+			"removing_the_account_removes_the_last_use_of_its_app_passwords",
+		),
+	},
+	Cleared {
 		store: "masked.json",
 		modules: &[
 			"aliases/edit",

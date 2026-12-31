@@ -19,12 +19,15 @@ fn with_bob(dir: &std::path::Path) -> (AccountStore, AccountId) {
 fn app(label: &str, secret: &str, account_id: Option<AccountId>) -> AppPassword {
 	AppPassword {
 		number: 0,
+		rotated_from: 0,
 		label: label.to_string(),
 		hash: hash(secret),
 		expires_at: None,
 		ip_cidr: None,
 		save_sent: None,
 		account_id,
+		protocols: None,
+		created_at: None,
 	}
 }
 

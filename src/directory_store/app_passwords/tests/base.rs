@@ -16,12 +16,15 @@ fn ip(text: &str) -> IpAddr {
 pub(super) fn app_password(label: &str, secret: &str) -> AppPassword {
 	AppPassword {
 		number: 0,
+		rotated_from: 0,
 		label: label.to_string(),
 		hash: crate::smtp::auth::tests::base::hash(secret),
 		expires_at: None,
 		ip_cidr: None,
 		save_sent: None,
 		account_id: None,
+		protocols: None,
+		created_at: None,
 	}
 }
 

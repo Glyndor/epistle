@@ -332,12 +332,15 @@ fn a_move_into_a_full_tenant_is_refused() {
 fn app(label: &str) -> AppPassword {
 	AppPassword {
 		number: 0,
+		rotated_from: 0,
 		label: label.to_string(),
 		hash: "$argon2id$stub".to_string(),
 		expires_at: None,
 		ip_cidr: None,
 		save_sent: None,
 		account_id: None,
+		protocols: None,
+		created_at: None,
 	}
 }
 

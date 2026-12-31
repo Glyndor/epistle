@@ -89,6 +89,7 @@ pub(crate) const CASES: &[(&str, &[&str], Expect)] = &[
 	("app-password create", &["bob", "phone"], Done),
 	("app-password rotate", &["bob", "phone", "--yes"], Done),
 	("app-password rename", &["bob", "phone", "mobile"], Done),
+	("app-password set", &["bob", "mobile", "--protocols", "imaps"], Done),
 	("app-password revoke", &["bob", "mobile", "--yes"], Done),
 	("archive list", &["bob"], Done),
 	("archive restore", &["bob", ID], Refused(1)),

@@ -43,6 +43,7 @@ impl AccountStore {
 		let gate = self.gate_of(account);
 		let app = AppPassword {
 			number: 0,
+			rotated_from: 0,
 			account_id: self.account_id(account),
 			..app
 		};
@@ -86,6 +87,12 @@ impl AccountStore {
 			self.rebuild_directory();
 		}
 		Ok(filled)
+	}
+
+	/// Wait until the last-use records handed over so far are on disk.
+	#[cfg(test)]
+	pub(crate) fn flush_app_password_use(&self) {
+		self.app_use.flush();
 	}
 
 	/// Replace the in-memory mirror with `entries`: everything the file

@@ -175,7 +175,8 @@ fn status_covers_every_area_in_a_stable_order() {
 			"deliverability",
 			"argon2",
 			"second_factor",
-			"updates"
+			"updates",
+			"app_passwords"
 		]
 	);
 }

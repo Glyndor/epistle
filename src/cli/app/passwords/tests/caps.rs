@@ -20,6 +20,7 @@ fn make(config: &Config, label: &str) -> ExitCode {
 		None,
 		None,
 		None,
+		None,
 		false,
 		&mut Vec::new(),
 	)

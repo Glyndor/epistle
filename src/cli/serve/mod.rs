@@ -1,6 +1,6 @@
 use crate::config::{Config, ListenerKind};
 use crate::directory_store::FileWatcher;
-use crate::smtp::server::{Server, TlsMode};
+use crate::smtp::server::Server;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 mod api_listener;
@@ -310,12 +310,10 @@ async fn serve(
 			}
 			ListenerKind::Smtp | ListenerKind::Submission | ListenerKind::Submissions => {
 				let listener = tasks::bind(listener_config, &ipv4_any_ports).await?;
-				let mode = match listener_config.kind {
-					ListenerKind::Submissions => TlsMode::Implicit,
-					_ => TlsMode::Opportunistic,
-				};
+				let (mode, auth_protocol) = listeners::smtp_kind(listener_config.kind)?;
 				let mut server = Server::new(&config.hostname, Arc::clone(&sink))
 					.with_directory(directory.clone())
+					.with_auth_protocol(auth_protocol)
 					.with_spf(Arc::clone(&spf_dns))
 					.with_dnsbl(tasks::screens(&config, &paused))
 					.with_first_time_delay(config.first_time_sender_delay_secs)

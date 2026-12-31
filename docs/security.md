@@ -344,6 +344,14 @@ Configured SHA-256 comparisons and legacy argon2id verification are unchanged.
   another account's name, whoever asks. Blobs from older versions in the
   shared pool are served only to the owner their `.owner` sidecar records.
 
+An app password can be limited to the protocols its client needs, so that the
+secret stored in a device that only sends mail cannot read the mailbox. The
+limit and the account's `allowed_protocols` only narrow each other, and a right
+secret on a protocol outside them does the same password work and gets the same
+answer as a wrong one. Each app password keeps its last sign-in (time, address,
+protocol) for its owner and the administrator; see
+[app password protocols](cli.md#app-password-protocols-and-last-use).
+
 ## Process and host
 
 - **Privilege separation**: with `[privileges]`, the daemon drops to an
@@ -1000,7 +1008,7 @@ clients when replacing a credential, and retain decryption keys for old backups.
 | Dynamic account password: `accounts.toml` | Salted argon2id PHC with parameters | `epistle account password N` |
 | Static account password: `[[accounts]] password_hash` in `mail.toml`; SQL directory `password_hash` | Argon2id PHC | Replace the configured argon2id PHC hash and restart; update SQL at its source (the account CLI manages dynamic accounts only) |
 | SCRAM: `accounts.toml`, alongside password hash | Base64 salt, iteration count, StoredKey and ServerKey; PBKDF2-HMAC-SHA256 | `epistle account password N` derives a fresh verifier; older work factors upgrade on successful PLAIN/LOGIN |
-| App passwords: `app_passwords.toml` | Salted argon2id PHC, with label and restrictions | `epistle app-password rotate N LABEL`; distribute the new secret |
+| App passwords: `app_passwords.toml` | Salted argon2id PHC, with label and restrictions (expiry, network, protocols). A release older than 0.20.0 ignores the protocols, see [app password protocols](cli.md#app-password-protocols-and-last-use) | `epistle app-password rotate N LABEL`; distribute the new secret |
 | TOTP: `accounts.toml` | Base32 shared secret; `enc:v1:<base64>` ChaCha20-Poly1305 envelope when storage encryption is enabled | DELETE then POST `/api/v1/accounts/{name}/totp`; scan the new secret in the authenticator |
 | Storage key: `[storage] encryption_key_file` or `encryption_key_env`; init writes beside the data directory in `secrets/` | Base64 32-byte encryption key | `epistle storage-keygen`; move the old file to `[storage] retired_key_files`, point `encryption_key_file` at the new one, restart and run `epistle storage tenant-keys migrate` with the stack stopped (see "Keys per tenant"); changing only the key loses access. With S3 blobs, migration is refused: retain all required keys until a backend-aware migration exists |
 | Tenant keys: `[[tenant]] encryption_key_file` | Base64 32-byte encryption key, one per tenant | `epistle storage-keygen`; the same retire and migrate steps as the storage key, per tenant, are not available yet: re-encrypt the tenant back to the server key with `--rollback`, change its key, and migrate forward again. This requires filesystem blobs; S3 tenant writes and migration are refused |
