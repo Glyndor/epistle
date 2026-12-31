@@ -166,7 +166,8 @@ impl AccountStore {
 	) -> Result<Vec<String>, StoreError> {
 		let mut reset = Vec::new();
 		let mut secrets: Vec<String> = Vec::new();
-		self.mutate_store(|state| {
+		let mut dropped = Vec::new();
+		let written = self.mutate_store(|state| {
 			for target in targets {
 				let Some(account) = state
 					.accounts
@@ -191,10 +192,26 @@ impl AccountStore {
 				}
 				credentials_changed(account);
 				account.password_changed_at = Some(crate::storage::delivery_log::now_epoch());
+				// A second factor still waiting was asked for before the reset.
+				match self.factor_ledger().take_waiting(&account.name) {
+					Ok(taken) => dropped.extend(taken),
+					Err(error) => tracing::warn!(
+						target: "epistle::auth",
+						event = "totp.records.not_removed",
+						error = %error,
+						"a waiting second factor could not be dropped; it is refused all the same"
+					),
+				}
 				reset.push(account.name.clone());
 			}
 			Ok(())
-		})?;
+		});
+		if let Err(error) = written {
+			if !matches!(&error, StoreError::Io(io) if crate::storage::renamed(io)) {
+				dropped.into_iter().for_each(|taken| taken.put_back());
+			}
+			return Err(error);
+		}
 		for secret in &secrets {
 			self.forget_factor(secret);
 		}

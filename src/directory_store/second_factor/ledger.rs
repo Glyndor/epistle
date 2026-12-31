@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use super::pending::Pending;
 use super::recovery::RecoverySet;
 use crate::directory_store::credential_reset::hash_digest;
 use crate::storage::lock::{FileLock, is_busy};
@@ -22,10 +23,13 @@ pub const FILE_NAME: &str = "second_factor.toml";
 const LOCK_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Default, Serialize, Deserialize)]
-struct State {
+pub(super) struct State {
 	/// By the digest of the factor's secret.
 	#[serde(default)]
 	factors: BTreeMap<String, Factor>,
+	/// The secrets that wait for their first code, by account name.
+	#[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+	pub(super) pending: BTreeMap<String, Pending>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -58,7 +62,7 @@ impl FactorLedger {
 		}
 	}
 
-	fn load(&self) -> std::io::Result<State> {
+	pub(super) fn load(&self) -> std::io::Result<State> {
 		match std::fs::read_to_string(&self.path) {
 			Ok(text) => parse(&text),
 			Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(State::default()),
@@ -81,8 +85,12 @@ impl FactorLedger {
 	}
 
 	/// Run `change` on the records as they are under the lock, and write them
-	/// when it answers something.
-	fn edit<R>(&self, change: impl FnOnce(&mut State) -> Option<R>) -> std::io::Result<Option<R>> {
+	/// when it answers something, or when a waiting secret expired: every
+	/// write drops those, so a secret nobody confirmed does not stay on disk.
+	pub(super) fn edit<R>(
+		&self,
+		change: impl FnOnce(&mut State) -> Option<R>,
+	) -> std::io::Result<Option<R>> {
 		match self.edit_written(change)? {
 			(_, Some(unsynced)) => Err(unsynced),
 			(made, None) => Ok(made),
@@ -92,16 +100,19 @@ impl FactorLedger {
 	/// [`Self::edit`] that tells a write that did not happen, the error, from
 	/// one that is in force but could not be made durable, answered beside
 	/// what the change made.
-	fn edit_written<R>(
+	pub(super) fn edit_written<R>(
 		&self,
 		change: impl FnOnce(&mut State) -> Option<R>,
 	) -> std::io::Result<(Option<R>, Option<std::io::Error>)> {
 		may_block(|| {
 			let _lock = self.lock()?;
 			let mut state = self.load()?;
+			let before = state.pending.len();
+			state.pending.retain(|_, waiting| waiting.alive());
+			let expired = state.pending.len() != before;
 			let made = change(&mut state);
 			let mut unsynced = None;
-			if made.is_some() {
+			if made.is_some() || expired {
 				match write_secret(&self.path, serialize(&state)?.as_bytes()) {
 					Err(error) if renamed(&error) => unsynced = Some(error),
 					written => written?,

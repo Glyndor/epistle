@@ -8,6 +8,8 @@ use crate::smtp::auth::tests::base::{fixture_password, hash};
 use crate::test_support::fixtures;
 
 mod activation;
+mod dropped;
+mod pending;
 mod recovery;
 mod replay;
 mod shared;

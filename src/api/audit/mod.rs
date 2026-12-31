@@ -6,7 +6,7 @@
 //! that made the change carry a `key` field with its label (never the
 //! key). Operators correlate these from the JSON log output. The four
 //! privileged handlers (`create`, `remove`,
-//! `set_password`, `enroll_totp`, `disable_totp`) call
+//! `set_password`, the second-factor handlers, `disable_totp`) call
 //! [`log_privilege_change`] after a successful state change so an operator
 //! with the bearer token cannot reset the 2FA of any account, receive the
 //! new secret in the response, and leave no trace.

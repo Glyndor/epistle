@@ -14,6 +14,9 @@ async fn removing_an_account_drops_the_records_of_its_second_factor() {
 		store
 			.set_totp(name, Some(secret.to_string()))
 			.expect("enrol");
+		store
+			.begin_totp(name, secret, "marker".to_string(), None)
+			.expect("waiting");
 		assert!(
 			store
 				.factor_ledger()
@@ -42,6 +45,8 @@ async fn removing_an_account_drops_the_records_of_its_second_factor() {
 		!ledger.is_fresh(secrets[1].1, 100).expect("read"),
 		"bob's step went"
 	);
+	assert!(store.pending_totp("alice").expect("read").is_none());
+	assert!(store.pending_totp("bob").expect("read").is_some());
 }
 
 #[tokio::test]
@@ -53,6 +58,9 @@ async fn a_removal_that_stops_half_way_keeps_the_records_of_the_second_factor() 
 	store
 		.set_totp("bob", Some(secret.to_string()))
 		.expect("enrol");
+	store
+		.begin_totp("bob", secret, "marker".to_string(), None)
+		.expect("waiting");
 	assert!(
 		store
 			.factor_ledger()
@@ -70,4 +78,5 @@ async fn a_removal_that_stops_half_way_keeps_the_records_of_the_second_factor() 
 		!store.factor_ledger().is_fresh(secret, 100).expect("read"),
 		"the step went"
 	);
+	assert!(store.pending_totp("bob").expect("read").is_some());
 }

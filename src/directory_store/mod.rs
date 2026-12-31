@@ -25,6 +25,7 @@ pub(crate) use names::{validate_name, validate_new_name};
 use names::{warn_case_duplicates, with_safe_names};
 mod account_views;
 pub use account_views::HeldAccounts;
+pub(crate) use account_views::Holder;
 mod app_passwords_api;
 mod masked_api;
 mod reload_api;
@@ -75,7 +76,8 @@ mod scram_settings;
 mod second_factor;
 pub use second_factor::{FILE_NAME as SECOND_FACTOR_FILE, FactorLedger};
 pub(crate) use second_factor::{
-	LOW_RECOVERY_CODES, NewCodes, issue as issue_recovery_codes, split_recovery_code,
+	LOW_RECOVERY_CODES, NewCodes, WRITTEN as RECOVERY_CODE_LEN, issue as issue_recovery_codes,
+	split_recovery_code,
 };
 mod set_totp;
 mod sign_out;

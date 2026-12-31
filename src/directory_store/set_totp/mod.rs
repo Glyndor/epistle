@@ -103,7 +103,7 @@ impl super::AccountStore {
 		secret: Option<String>,
 		authorize: impl FnOnce(&super::DynamicAccount) -> bool,
 	) -> Result<(), super::StoreError> {
-		match self.replace_totp(name, secret, authorize, |_| Ok(()))? {
+		match self.replace_totp(name, secret, authorize, |_, _| Ok(()))? {
 			Some(unsynced) => Err(super::StoreError::Io(unsynced)),
 			None => Ok(()),
 		}
@@ -119,6 +119,12 @@ impl super::AccountStore {
 	/// Records of a replaced secret are dropped only when no other account
 	/// still uses that secret.
 	///
+	/// A secret that waits for its first code was asked for before this change,
+	/// so it is dropped with it. `records` is told the one that waited, as the
+	/// records kept it, or why they could not be asked. Records that cannot be
+	/// used do not stop the change: the credential marker, which the change
+	/// moves, still refuses that secret.
+	///
 	/// An `accounts.toml` that is in place but could not be made durable is a
 	/// change made: its records stay, and the error is answered beside success.
 	pub(crate) fn replace_totp(
@@ -126,7 +132,10 @@ impl super::AccountStore {
 		name: &str,
 		secret: Option<String>,
 		authorize: impl FnOnce(&super::DynamicAccount) -> bool,
-		records: impl FnOnce(&mut Vec<super::second_factor::Undo>) -> std::io::Result<()>,
+		records: impl FnOnce(
+			std::io::Result<Option<&str>>,
+			&mut Vec<super::second_factor::Undo>,
+		) -> std::io::Result<()>,
 	) -> Result<Option<std::io::Error>, super::StoreError> {
 		let secret = secret.map(Secret::new);
 		let stored = secret
@@ -136,6 +145,7 @@ impl super::AccountStore {
 		let mut previous = None;
 		let mut undo = Vec::new();
 		let mut replaced: Option<String> = None;
+		let mut dropped = None;
 		let written = self.mutate_store_bounded(|state| {
 			let target = state
 				.accounts
@@ -147,7 +157,19 @@ impl super::AccountStore {
 			}
 			previous = std::mem::replace(&mut target.totp_secret, stored);
 			super::credential_reset::second_factor_replaced(target);
-			records(&mut undo).map_err(super::StoreError::Io)?;
+			let waited = self.factor_ledger().take_waiting(name).map(|taken| {
+				dropped = taken;
+				dropped.as_ref().map(super::second_factor::Dropped::secret)
+			});
+			if let Err(error) = &waited {
+				tracing::warn!(
+					target: "epistle::auth",
+					event = "totp.records.not_removed",
+					error = %error,
+					"a waiting second factor could not be dropped; it is refused all the same"
+				);
+			}
+			records(waited, &mut undo).map_err(super::StoreError::Io)?;
 			// The same secret set again keeps the step it was last accepted at.
 			let Some(previous) = previous.as_deref() else {
 				return Ok(());
@@ -183,6 +205,9 @@ impl super::AccountStore {
 							"the second-factor records of a refused change could not be put back"
 						);
 					}
+				}
+				if let Some(dropped) = dropped {
+					dropped.put_back();
 				}
 				return Err(error);
 			}
