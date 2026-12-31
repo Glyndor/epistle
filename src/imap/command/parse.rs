@@ -85,14 +85,15 @@ pub(super) fn split_line(line: &str) -> Result<(String, &str, &str), ParseError>
 }
 
 /// Whether `tag` is a tag the server accepts: one to 32 characters of
-/// `A-Za-z0-9.-_+`. The tag of every answer is one of these, whatever the
-/// client wrote.
+/// `A-Za-z0-9.-_`. The tag of every answer is one of these, whatever the
+/// client wrote. A `+` is not part of a tag (RFC 9051), because the answer
+/// would read as a continuation request.
 pub(crate) fn valid_tag(tag: &str) -> bool {
 	!tag.is_empty()
 		&& tag.len() <= 32
 		&& tag
 			.chars()
-			.all(|c| c.is_ascii_alphanumeric() || ".-_+".contains(c))
+			.all(|c| c.is_ascii_alphanumeric() || ".-_".contains(c))
 }
 
 /// Parse one command line. LOGIN and AUTHENTICATE carry credentials and are
