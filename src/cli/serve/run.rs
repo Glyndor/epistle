@@ -43,6 +43,7 @@ pub fn run_from(config: Config, role: ServeRole, path: Option<std::path::PathBuf
 		}
 	};
 	crate::cli::trace::init_tracing(&config);
+	crate::webdav::tz::set_default_timezone(&config.calendar.default_timezone);
 	if let Some(handed) = HANDED.get() {
 		report(handed);
 	}

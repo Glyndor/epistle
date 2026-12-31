@@ -19,7 +19,10 @@ const ALL_DAY: &str =
 /// 2026-01-10 08:00 to 09:00 UTC, with two attendees.
 const EARLY: &str = "BEGIN:VEVENT\r\nUID:early\r\nDTSTART:20260110T080000Z\r\nDTEND:20260110T090000Z\r\nATTENDEE:mailto:ada@example.org\r\nATTENDEE:mailto:bob@example.org\r\nEND:VEVENT\r\n";
 
-const TODO: &str = "BEGIN:VTODO\r\nUID:todo\r\nSUMMARY:Buy milk\r\nEND:VTODO\r\n";
+/// An event and a to-do that share their `UID`, so one object may hold both.
+const PAIRED: &str = "BEGIN:VEVENT\r\nUID:pair\r\nDTSTART:20260110T080000Z\r\nDTEND:20260110T090000Z\r\nEND:VEVENT\r\n";
+
+const TODO: &str = "BEGIN:VTODO\r\nUID:pair\r\nSUMMARY:Buy milk\r\nEND:VTODO\r\n";
 
 /// A calendar at `/cal` with one object per entry of `objects`, each named
 /// `<name>.ics` and wrapping the given components in a VCALENDAR.
@@ -104,7 +107,7 @@ async fn is_not_defined_on_a_component_excludes_objects_that_have_it() {
 	let dir = tempfile::tempdir().expect("tempdir");
 	let app = calendar(
 		dir.path(),
-		&[("event", &[EARLY]), ("mixed", &[EARLY, TODO])],
+		&[("event", &[EARLY]), ("mixed", &[PAIRED, TODO])],
 	)
 	.await;
 	let filter = "<C:comp-filter name=\"VTODO\"><C:is-not-defined/></C:comp-filter>";
@@ -118,7 +121,7 @@ async fn sibling_comp_filters_must_all_match() {
 	let dir = tempfile::tempdir().expect("tempdir");
 	let app = calendar(
 		dir.path(),
-		&[("event", &[EARLY]), ("mixed", &[EARLY, TODO])],
+		&[("event", &[EARLY]), ("mixed", &[PAIRED, TODO])],
 	)
 	.await;
 	let filter = "<C:comp-filter name=\"VEVENT\"/><C:comp-filter name=\"VTODO\"/>";
@@ -155,5 +158,31 @@ async fn unsupported_or_malformed_filters_are_refused() {
 		assert_eq!(status, StatusCode::FORBIDDEN, "accepted: {filter}");
 		assert!(found.is_empty());
 		assert!(text.contains("<C:supported-filter/>"));
+	}
+}
+
+#[tokio::test]
+async fn floating_zone_covers_all_filter_ranges() {
+	// A zone of this test's own with the rules of central Europe.
+	let zone = "BEGIN:VCALENDAR\r\nBEGIN:VTIMEZONE\r\nTZID:Custom/Zone\r\n\
+	BEGIN:STANDARD\r\nDTSTART:19701025T030000\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\n\
+	RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU\r\nEND:STANDARD\r\n\
+	BEGIN:DAYLIGHT\r\nDTSTART:19700329T020000\r\nTZOFFSETFROM:+0100\r\nTZOFFSETTO:+0200\r\n\
+	RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU\r\nEND:DAYLIGHT\r\nEND:VTIMEZONE\r\nEND:VCALENDAR\r\n";
+	let event = "BEGIN:VEVENT\r\nUID:pair\r\nDTSTART:20270301T120000\r\nDTEND:20270301T130000\r\nEND:VEVENT\r\n";
+	// Noon on 1 June is 10:00 UTC there.
+	let todo = "BEGIN:VTODO\r\nUID:pair\r\nDUE:20270601T120000\r\nEND:VTODO\r\n";
+	let dir = tempfile::tempdir().expect("tempdir");
+	let app = calendar(dir.path(), &[("both", &[event, todo])]).await;
+	let calendar = dir.path().join("accounts/alice/dav/cal");
+	std::fs::write(calendar.join(".calendar-timezone"), zone).expect("write");
+
+	let march = vevent_range("start=\"20270301T000000Z\" end=\"20270302T000000Z\"");
+	let june = "<C:comp-filter name=\"VTODO\">\
+	<C:time-range start=\"20270601T093000Z\" end=\"20270601T103000Z\"/></C:comp-filter>";
+	for filters in [format!("{march}{june}"), format!("{june}{march}")] {
+		let (status, found, body) = query(&app, &filters, &["both"]).await;
+		assert_eq!(status, StatusCode::MULTI_STATUS, "{body}");
+		assert_eq!(found, ["both"], "{filters}");
 	}
 }

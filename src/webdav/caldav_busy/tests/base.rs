@@ -226,6 +226,29 @@ async fn a_rule_that_is_not_evaluated_is_refused_only_when_it_can_reach_the_rang
 }
 
 #[tokio::test]
+async fn an_unreadable_exdate_refuses_the_series() {
+	// The hour 25 excluded time is not a date-time: its occurrence is unknown.
+	let text = "BEGIN:VEVENT\r\nUID:one\r\nDTSTART:20300101T100000Z\r\nDTEND:20300101T103000Z\r\nRRULE:FREQ=DAILY;COUNT=5\r\nEXDATE:20300103T250000Z\r\nEND:VEVENT\r\n";
+	let dir = calendar_with(&[("a.ics", text.to_string())]);
+	assert_eq!(
+		scan_roomy(&dir, "20300101T000000Z", "20300110T000000Z").await,
+		Err(BusyError::Unsupported)
+	);
+}
+
+#[tokio::test]
+async fn an_unreadable_recurrence_id_refuses_the_series() {
+	// The override names an hour 25 time, so the occurrence it replaces is unknown.
+	let master = "BEGIN:VEVENT\r\nUID:one\r\nDTSTART:20300101T100000Z\r\nDTEND:20300101T103000Z\r\nRRULE:FREQ=DAILY;COUNT=5\r\nEND:VEVENT\r\n";
+	let change = "BEGIN:VEVENT\r\nUID:one\r\nRECURRENCE-ID:20300103T250000Z\r\nDTSTART:20300103T150000Z\r\nDTEND:20300103T153000Z\r\nEND:VEVENT\r\n";
+	let dir = calendar_with(&[("a.ics", format!("{master}{change}"))]);
+	assert_eq!(
+		scan_roomy(&dir, "20300101T000000Z", "20300110T000000Z").await,
+		Err(BusyError::Unsupported)
+	);
+}
+
+#[tokio::test]
 async fn a_realistic_calendar_is_answered_exactly() {
 	let calendar = [
 		// Weekly on Monday and Wednesday, from Monday 5 January 2026.

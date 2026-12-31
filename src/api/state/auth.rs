@@ -313,7 +313,7 @@ impl From<DeriveError> for ApiError {
 /// every worker and stalls the listeners that share the runtime, so each one
 /// runs on a blocking worker and only as many as the gate admits at once. A
 /// request past the places and the line is refused before anything is hashed.
-pub(super) struct PasswordGate {
+pub(crate) struct PasswordGate {
 	running: std::sync::Arc<tokio::sync::Semaphore>,
 	/// Requests waiting for a place now.
 	waiting: std::sync::atomic::AtomicUsize,
@@ -324,7 +324,7 @@ pub(super) struct PasswordGate {
 impl PasswordGate {
 	/// The gate of this host: half its cores at once, at least one, with a line
 	/// of the same size.
-	pub(super) fn for_host() -> Self {
+	pub(crate) fn for_host() -> Self {
 		let cores = std::thread::available_parallelism().map_or(1, usize::from);
 		let places = (cores / 2).max(1);
 		Self::new(places, places)
@@ -332,7 +332,7 @@ impl PasswordGate {
 
 	/// A gate letting `permits` derivations run at once, with `max_waiting` more
 	/// requests in line.
-	pub(super) fn new(permits: usize, max_waiting: usize) -> Self {
+	pub(crate) fn new(permits: usize, max_waiting: usize) -> Self {
 		Self {
 			running: std::sync::Arc::new(tokio::sync::Semaphore::new(permits)),
 			waiting: std::sync::atomic::AtomicUsize::new(0),
@@ -343,7 +343,7 @@ impl PasswordGate {
 	/// A place to derive in: at once when one is free, after a wait when the
 	/// line has room, and `None` when neither holds. The place is given back when
 	/// the permit is dropped.
-	pub(super) async fn enter(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+	pub(crate) async fn enter(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
 		if let Ok(permit) = std::sync::Arc::clone(&self.running).try_acquire_owned() {
 			return Some(permit);
 		}
@@ -356,13 +356,13 @@ impl PasswordGate {
 
 	/// Test-only: requests waiting for a place now.
 	#[cfg(test)]
-	pub(super) fn waiting(&self) -> usize {
+	pub(crate) fn waiting(&self) -> usize {
 		self.waiting.load(std::sync::atomic::Ordering::SeqCst)
 	}
 
 	/// Test-only: places free now.
 	#[cfg(test)]
-	pub(super) fn free(&self) -> usize {
+	pub(crate) fn free(&self) -> usize {
 		self.running.available_permits()
 	}
 }

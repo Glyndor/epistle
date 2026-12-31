@@ -1,17 +1,15 @@
 //! The iCalendar side of the `calendar-query` filter: the top-level
-//! components of an object with their properties, and the RFC 4791 §9.9
-//! overlap test a `time-range` applies to them.
+//! components of an object with their properties.
 
-use super::caldav_filter::{TimeRange, Verdict};
-use super::rrule;
+use super::series::Timing;
 
 const DAY: i64 = 86_400;
 
 /// One property line: name (uppercased, no parameters), parameters, value.
-struct Property {
-	name: String,
-	params: String,
-	value: String,
+pub(super) struct Property {
+	pub(super) name: String,
+	pub(super) params: String,
+	pub(super) value: String,
 }
 
 /// A component directly under `VCALENDAR` (`VEVENT`, `VTODO`, ...). Lines of
@@ -74,7 +72,7 @@ pub fn top_level(ics: &str) -> (Vec<Component>, bool) {
 }
 
 /// Split a content line at the first `:` outside a quoted parameter value.
-fn parse_line(line: &str) -> Option<Property> {
+pub(super) fn parse_line(line: &str) -> Option<Property> {
 	let mut quoted = false;
 	let colon = line.char_indices().find_map(|(i, c)| {
 		if c == '"' {
@@ -86,7 +84,7 @@ fn parse_line(line: &str) -> Option<Property> {
 	let (name, params) = head.split_once(';').unwrap_or((head, ""));
 	Some(Property {
 		name: name.trim().to_ascii_uppercase(),
-		params: params.to_ascii_uppercase(),
+		params: params.to_string(),
 		value: value.to_string(),
 	})
 }
@@ -105,78 +103,19 @@ impl Component {
 			.map(|p| p.value.as_str())
 	}
 
-	fn property(&self, name: &str) -> Option<&Property> {
-		self.properties.iter().find(|p| p.name == name)
-	}
-
-	/// A date or date-time property as epoch seconds, and whether it is a
-	/// whole-day `DATE` value.
-	fn instant(&self, name: &str) -> Option<(i64, bool)> {
-		let property = self.property(name)?;
-		let value = property.value.trim();
-		let all_day = value.len() == 8
-			|| property.params.contains("VALUE=DATE;")
-			|| property.params.ends_with("VALUE=DATE");
-		Some((rrule::parse_datetime(value)?, all_day))
-	}
-
-	/// Whether any occurrence of this component overlaps `range`, following
-	/// the table in RFC 4791 §9.9. The length of an occurrence comes from
-	/// `DTEND` (`DUE` for a `VTODO`), else `DURATION`, else one day for an
-	/// all-day start and zero otherwise. A `VTODO` without `DTSTART` is
-	/// placed at its `DUE`, and one with neither matches every range.
-	///
-	/// The expansion charges the caller's remaining work and answers
-	/// [`Verdict::Unknown`] when it ran out before it could tell: a series
-	/// that was not expanded may still hold an occurrence inside the range.
-	pub fn overlaps(&self, range: TimeRange, left: &mut usize) -> Verdict {
+	/// When the component happens. A `VTODO` ends at its `DUE`.
+	pub(super) fn timing(&self) -> Timing {
 		let todo = self.name == "VTODO";
-		let end_name = if todo { "DUE" } else { "DTEND" };
-		let Some((start, all_day)) = self.instant("DTSTART") else {
-			return match self.instant("DUE") {
-				Some((due, _)) if todo => {
-					if range.start < due && range.end >= due {
-						Verdict::Matched
-					} else {
-						Verdict::No
-					}
-				}
-				_ if todo => Verdict::Matched,
-				_ => Verdict::No,
+		let mut timing = Timing::default();
+		for property in &self.properties {
+			let name = match property.name.as_str() {
+				"DUE" if todo => "DTEND",
+				"DTEND" if todo => continue,
+				name => name,
 			};
-		};
-		let length = match self.instant(end_name) {
-			Some((end, _)) => end - start,
-			None => match self.property("DURATION").and_then(|p| duration(&p.value)) {
-				Some(seconds) => seconds,
-				None if all_day => DAY,
-				None => 0,
-			},
+			timing.apply(name, &property.params, &property.value);
 		}
-		.max(0);
-		let rule = self
-			.property("RRULE")
-			.and_then(|p| rrule::parse_rule(&p.value));
-		let from = range.start.saturating_sub(length);
-		let (occurrences, exceeded) =
-			rrule::expand_shared(start, rule.as_ref(), from, range.end, left);
-		let hit = occurrences.into_iter().any(|occurrence| {
-			occurrence < range.end
-				&& if length > 0 {
-					occurrence.saturating_add(length) > range.start
-				} else {
-					occurrence >= range.start
-				}
-		});
-		if hit {
-			// One occurrence inside the range is enough; the rest of the
-			// series cannot change the answer.
-			return Verdict::Matched;
-		}
-		if exceeded {
-			return Verdict::Unknown;
-		}
-		Verdict::No
+		timing
 	}
 }
 

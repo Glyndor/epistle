@@ -137,6 +137,27 @@ fn the_occurrences_of_every_event_count_against_the_request() {
 	assert_eq!(got, Err(BusyError::TooMuchWork));
 }
 
+#[test]
+fn the_periods_a_recurrence_walks_past_count_against_the_request() {
+	// Each series walks ten days of February-only rules from January, spending
+	// its budget without producing a single occurrence; two of them exceed 12.
+	let limits = Limits {
+		items: 12,
+		..small()
+	};
+	let series = |uid: &str| event(uid, "20260101T100000Z", Some("FREQ=DAILY;BYMONTH=2"));
+	let ics = [series("a"), series("b")].concat();
+	let mut scan = Scan::default();
+	let got = collect_busy(
+		&ics,
+		dt("20260101T000000Z"),
+		dt("20260105T000000Z"),
+		&mut scan,
+		limits,
+	);
+	assert_eq!(got, Err(BusyError::TooMuchWork));
+}
+
 #[tokio::test]
 async fn a_duration_or_an_all_day_start_gives_the_event_its_length() {
 	let busy = |from: &str, to: &str| vec![(dt(from), dt(to))];

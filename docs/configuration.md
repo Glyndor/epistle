@@ -45,6 +45,7 @@ escaped. The source line is not shown.
 | `hostname` | string | — (required) | FQDN the server identifies as (EHLO, TLS, HELO/PTR). One consistent name for all outbound. |
 | `public_ipv4` | IPv4 | unset | Public IPv4 the hostname resolves to. Required by `verify-dns` to check the PTR and confirm the address matches the published A record; absent leaves `verify-dns` to look it up on the fly. Loopback, link-local, RFC 1918, carrier-grade NAT (`100.64.0.0/10`, RFC 6598), multicast, broadcast and the documentation ranges are refused by `epistle init` and by validation: only a global unicast address is accepted. A value already in the file that fails the rule (an older release accepted more, for example a site-local `fec0::` address) does not stop the server from starting: it is ignored, as if unset, with a warning that names the value and says what to do, in the log, in `epistle config-check` and in `epistle status`. |
 | `public_ipv6` | IPv6 | unset | Same for IPv6, including the way a value in the file that fails the rule is ignored with a warning. Publishing SPF for a host that also has AAAA without listing the v6 makes mail sent over IPv6 fail SPF. |
+| `calendar.default_timezone` | string | `"UTC"` | Zone of floating times and all-day events in calendars that name none, see [`[calendar]`](#calendar). |
 | `data_dir` | path | — (required) | Absolute path where all server state lives (mail, spool, suppression, …). |
 | `domains` | list | `[]` | Domains this server accepts mail for. Required once any listener is configured. A domain needs at least one dot: `localhost` and `intranet` are refused, because RFC 5321 §2.3.5 keeps unqualified names out of an SMTP transaction and mail for them cannot be delivered on the public internet. Seeds the [domain state file](#the-domain-state-file), which wins once it exists. |
 | `domain_aliases` | table | `{}` | `alias → target`: mail to `user@alias` is delivered as `user@target`. Seeds the [domain state file](#the-domain-state-file). |
@@ -1320,6 +1321,23 @@ outside its bounds is a load error naming the key.
 | `max_secs` | Longest ban, in seconds. Default `86400`. Floor and ceiling: `3600` to `2592000`, and not shorter than `base_secs`. |
 | `account_threshold_factor` | How many times `threshold` the account subject needs. Default `4`. Bounds: `2` to `8`. |
 | `known_network_max_per_account` | Networks kept per account on the known-network list. Default `32`. Bounds: `1` to `256`. The window of that list is `known_network_window_secs` at the top of the file. |
+
+### `[calendar]`
+
+How free-busy and `calendar-query` read a time that names no zone: a floating
+time or an all-day date.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `default_timezone` | `"UTC"` | An IANA zone name the host's time zone database has, for calendars and accounts without a `calendar-timezone` of their own. Another name stops the configuration from loading. A host with no zone database (`/usr/share/zoneinfo`) loads any well-formed name; a name other than `UTC`, `GMT`, their `Etc/` forms or `Z` is then an unknown zone, and floating times and all-day events count as busy at every offset they could have. |
+
+```toml
+[calendar]
+default_timezone = "Europe/Madrid"
+```
+
+See [known limits](limits.md#known-limits-of-caldav-free-busy) for how a `TZID`
+is resolved. A change applies when the server restarts.
 
 ### `[oauth]`
 OAuth2/OIDC bearer-token verification (OAUTHBEARER/XOAUTH2) for IMAP/SMTP/JMAP.

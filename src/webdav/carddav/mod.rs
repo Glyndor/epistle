@@ -19,6 +19,7 @@
 //! account's cards nor escape the account root via `..` — confinement is the
 //! same fail-closed gate as the rest of the module.
 
+use crate::webdav::work::Refused;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -168,7 +169,7 @@ async fn report_within(root: &Path, target: &Path, body: &[u8], read_allowance: 
 				Err(_) => return super::carddav_filter::unsupported_filter_response(),
 			};
 			let request = super::href::resource(root, target).unwrap_or_default();
-			collect_cards_filtered(
+			if let Err(refused) = collect_cards_filtered(
 				root,
 				target,
 				&filter,
@@ -177,7 +178,10 @@ async fn report_within(root: &Path, target: &Path, body: &[u8], read_allowance: 
 				data,
 				read_allowance,
 			)
-			.await;
+			.await
+			{
+				return refused.response();
+			}
 		}
 	}
 	reply.finish("")
@@ -234,9 +238,9 @@ async fn collect_cards_filtered(
 	reply: &mut Reply,
 	data: bool,
 	read_allowance: usize,
-) {
+) -> Result<(), Refused> {
 	let Ok(mut dir) = tokio::fs::read_dir(collection).await else {
-		return;
+		return Ok(());
 	};
 	// One budget for the whole request: every card draws from it, so the
 	// per-card bound cannot be multiplied by the size of the address book.
@@ -282,7 +286,7 @@ async fn collect_cards_filtered(
 		// it ends the listing, which says so.
 		if bytes.len() > read_left {
 			reply.truncated(request);
-			return;
+			return Ok(());
 		}
 		read_left -= bytes.len();
 		// Apply the filter, on the blocking pool. An empty filter (no
@@ -291,7 +295,7 @@ async fn collect_cards_filtered(
 		// and pays for what it spends.
 		if request_left == 0 {
 			reply.truncated(request);
-			return;
+			return Ok(());
 		}
 		let granted = request_left.min(MAX_QUERY_WORK);
 		let (verdict, spent, bytes) = super::caldav_filter::search_off_workers(
@@ -300,7 +304,7 @@ async fn collect_cards_filtered(
 			granted,
 			super::carddav_filter::matches,
 		)
-		.await;
+		.await?;
 		request_left -= spent;
 		match verdict {
 			Ok(true) => {}
@@ -309,7 +313,7 @@ async fn collect_cards_filtered(
 				// The request ran out of work, not the card: nothing after
 				// this point can be searched, so say the answer is cut short.
 				reply.truncated(request);
-				return;
+				return Ok(());
 			}
 			Err(_) => {
 				// The card could not be judged: it holds more property
@@ -331,9 +335,10 @@ async fn collect_cards_filtered(
 			reply.too_large(&href);
 		} else {
 			reply.truncated(request);
-			return;
+			return Ok(());
 		}
 	}
+	Ok(())
 }
 
 /// Extract every `<...:href>VALUE</...:href>` value from a REPORT body. The

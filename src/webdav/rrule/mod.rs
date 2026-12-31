@@ -25,9 +25,8 @@
 //! refuse it; an unflagged-unaware caller gets the rule without those parts. A
 //! `YEARLY` rule with `BYDAY` and no `BYMONTH` is flagged too, but its `BYDAY` is
 //! evaluated across all twelve months. A list longer than the standard allows is
-//! flagged and kept as a set. `EXDATE` is ignored (an excluded
-//! occurrence still counts as busy, the safe side); `RDATE` is read by the
-//! free-busy scan, not here. Local and floating times are read as UTC.
+//! flagged and kept as a set. `EXDATE`, `RDATE`, overrides and time zones are
+//! applied by the caller, which expands a zoned series in its wall-clock time.
 //! A non-recurring event yields its single `DTSTART` when it lands in the
 //! window.
 
@@ -144,9 +143,12 @@ pub fn civil_from_secs(secs: i64) -> (i64, i64, i64) {
 
 /// Parse an `RRULE` value (the part after `RRULE:`), e.g.
 /// `FREQ=WEEKLY;INTERVAL=2;COUNT=10`. Returns `None` if no recognised `FREQ`
-/// is present. A part this module does not evaluate sets
-/// [`Rule::unsupported`].
+/// is present, or the text is longer than `MAX_RULE_TEXT`. A part this
+/// module does not evaluate sets [`Rule::unsupported`].
 pub fn parse_rule(value: &str) -> Option<Rule> {
+	if value.len() > MAX_RULE_TEXT {
+		return None;
+	}
 	let mut freq = None;
 	let mut rule = Rule {
 		freq: Freq::Daily,
@@ -221,6 +223,10 @@ pub fn parse_rule(value: &str) -> Option<Rule> {
 	Some(rule)
 }
 
+/// The longest `RRULE` value, in bytes, that is read: far above the lists the
+/// standard allows, and below what an upload may hold.
+const MAX_RULE_TEXT: usize = 1024 * 1024;
+
 /// The most entries a `BYMONTH` list may name, repeats included: the months.
 const MAX_BY_MONTH: usize = 12;
 
@@ -274,12 +280,14 @@ pub fn fully_supported(value: &str) -> bool {
 
 /// The `UNTIL` of an `RRULE` value, when it has a readable one.
 pub fn until_of(value: &str) -> Option<i64> {
+	until_text(value).and_then(parse_datetime)
+}
+
+/// The `UNTIL` of an `RRULE` value as it is written.
+pub(super) fn until_text(value: &str) -> Option<&str> {
 	value.split(';').find_map(|part| {
 		let (key, val) = part.split_once('=')?;
-		key.trim()
-			.eq_ignore_ascii_case("UNTIL")
-			.then(|| parse_datetime(val.trim()))
-			.flatten()
+		key.trim().eq_ignore_ascii_case("UNTIL").then(|| val.trim())
 	})
 }
 

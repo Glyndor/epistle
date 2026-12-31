@@ -33,8 +33,8 @@ The image holds the following:
 - `/etc/passwd` and `/etc/group` supplied by the base. The image sets
   `USER 65532:65532`, so the binary runs as `nonroot`.
 - `/usr/share/zoneinfo/` and the tzdata package metadata under
-  `/usr/share/doc/tzdata/`. The binary is single-timezone (the host's
-  `TZ`), so tzdata is not exercised at runtime; it is in the base.
+  `/usr/share/doc/tzdata/`. The server stamps in UTC; CalDAV reads the
+  `TZID` of calendar events against this database.
 - No shell, no package manager, no `openssl`, no `libc` (musl is
   statically linked into the binary), no `ca-certificates` source
   tools, no editor. Nothing in the server calls `sh -c`: the keys it

@@ -24,6 +24,7 @@ mod auth_settings;
 mod bans;
 mod boot;
 mod bounds;
+mod calendar;
 mod clip;
 mod database;
 mod debug;
@@ -87,6 +88,7 @@ pub use attachments::{
 pub use auth::Auth;
 pub use bans::Bans;
 pub use boot::Boot;
+pub use calendar::Calendar;
 pub use database::{Database, DatabaseTls};
 pub use deliverability::{Deliverability, Portal};
 pub use dkim::{DKIM_RSA_REQUIRED_FROM, Dkim, DkimDomain};
