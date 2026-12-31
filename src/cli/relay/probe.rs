@@ -5,8 +5,8 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use super::{Target, find};
-use crate::config::Config;
-use crate::queue::client::{DeliveryError, probe};
+use crate::config::{Config, RelayTls};
+use crate::queue::client::{DeliveryError, probe, probe_implicit};
 
 use super::super::resource::ResourceError;
 
@@ -53,15 +53,15 @@ pub(super) fn run_within(
 		tokio::time::timeout(limit, async {
 			let stream =
 				crate::queue::relay_connect(&host, port, rule.socks_proxy.as_deref()).await?;
-			probe(
-				stream,
-				&host,
-				&config.hostname,
-				rule.starttls,
-				auth,
-				&mut steps,
-			)
-			.await
+			match rule.tls_mode() {
+				RelayTls::Implicit => {
+					probe_implicit(stream, &host, &config.hostname, auth, &mut steps).await
+				}
+				mode => {
+					let starttls = mode == RelayTls::Starttls;
+					probe(stream, &host, &config.hostname, starttls, auth, &mut steps).await
+				}
+			}
 		})
 		.await
 	});

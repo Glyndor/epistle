@@ -142,7 +142,7 @@ fn a_relay_field_on_a_direct_or_fail_rule_loads_and_is_ignored_with_a_line() {
 			let rule = &config.transport[0];
 			assert_eq!(rule.host, None, "{kind} {field}");
 			assert_eq!(rule.port, None, "{kind} {field}");
-			assert!(!rule.starttls, "{kind} {field}");
+			assert_ne!(rule.starttls, Some(true), "{kind} {field}");
 			assert_eq!(rule.username, None, "{kind} {field}");
 			assert_eq!(rule.password, None, "{kind} {field}");
 			assert_eq!(rule.socks_proxy, None, "{kind} {field}");

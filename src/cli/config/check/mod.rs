@@ -111,6 +111,13 @@ fn warnings(config: &Config) -> Vec<String> {
 			));
 		}
 	}
+	// A relay on port 465 or 587 spoken the way the other port usually is.
+	warnings.extend(
+		config
+			.transport
+			.iter()
+			.filter_map(crate::config::Transport::port_pairing_warning),
+	);
 	for domain in crate::cli::role_addresses::missing_postmaster(config) {
 		warnings.push(format!(
 			"{domain} has no postmaster@ address, alias or catch-all; RFC 5321 requires one (`epistle alias add postmaster@{domain} <member>`)"

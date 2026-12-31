@@ -107,7 +107,7 @@ fn list_prints_relay_rules_only_and_never_the_password() {
 	let (_, json) = capture(vec!["list", "--json"]);
 	assert_eq!(
 		json,
-		"[{\"target\":\"default\",\"account\":null,\"domain\":null,\"host\":\"smtp.example.net\",\"port\":587,\"starttls\":true,\"username\":\"u\",\"password\":\"set\",\"socks_proxy\":null,\"enabled\":true}]\n"
+		"[{\"target\":\"default\",\"account\":null,\"domain\":null,\"host\":\"smtp.example.net\",\"port\":587,\"starttls\":true,\"tls\":\"starttls\",\"username\":\"u\",\"password\":\"set\",\"socks_proxy\":null,\"enabled\":true}]\n"
 	);
 }
 

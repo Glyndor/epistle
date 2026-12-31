@@ -1,8 +1,8 @@
 //! Read-only reachability probe for a configured smarthost.
 //!
 //! Walks the same handshake `deliver` performs before it starts a mail
-//! transaction (greeting, EHLO, STARTTLS, AUTH) and stops with QUIT, so no
-//! envelope or message is ever sent.
+//! transaction (greeting, EHLO, STARTTLS or implicit TLS, AUTH) and stops
+//! with QUIT, so no envelope or message is ever sent.
 
 use tokio::io::{AsyncRead, AsyncWrite};
 
@@ -33,6 +33,32 @@ where
 		steps,
 	)
 	.await
+}
+
+/// [`probe`] for a smarthost that speaks TLS from the first byte: the
+/// handshake comes first, authenticated against the web PKI as relay delivery
+/// does it, and the greeting is read inside it.
+pub async fn probe_implicit<S>(
+	stream: S,
+	server_name: &str,
+	ehlo_hostname: &str,
+	auth: Option<(&str, &str)>,
+	steps: &mut Vec<&'static str>,
+) -> Result<(), DeliveryError>
+where
+	S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+	steps.push("connect");
+	let (tls, _chain) = tls_connect(Box::new(stream), server_name, true)
+		.await
+		.map_err(|(error, _)| error)?;
+	steps.push("TLS");
+	let mut conn = Conn::new(Box::new(tls));
+	conn.expect(220, Phase::Greeting).await?;
+	conn.command(&format!("EHLO {ehlo_hostname}"), 250, Phase::Command)
+		.await?;
+	steps.push("EHLO");
+	finish(conn, true, auth, steps).await
 }
 
 async fn probe_with<S>(
@@ -68,8 +94,19 @@ where
 			.await?;
 		steps.push("STARTTLS");
 	}
+	finish(conn, starttls, auth, steps).await
+}
+
+/// AUTH, when the rule has credentials and the session is encrypted, then
+/// QUIT.
+async fn finish(
+	mut conn: Conn,
+	encrypted: bool,
+	auth: Option<(&str, &str)>,
+	steps: &mut Vec<&'static str>,
+) -> Result<(), DeliveryError> {
 	if let Some((username, password)) = auth {
-		if !starttls {
+		if !encrypted {
 			return Err(DeliveryError::Permanent(
 				"relay AUTH requires STARTTLS".into(),
 			));

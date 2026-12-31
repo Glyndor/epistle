@@ -91,8 +91,9 @@ fn a_rule_is_switched_by_its_selector() {
 	);
 	let output = epistle(&["relay", "--config", &env.config, "list"], b"");
 	assert!(
-		String::from_utf8_lossy(&output.stdout)
-			.contains("domain:example.com\tother.example.net:25\tstarttls=no\tauth=no\tdisabled\n"),
+		String::from_utf8_lossy(&output.stdout).contains(
+			"domain:example.com\tother.example.net:25\ttls=opportunistic\tauth=no\tdisabled\n"
+		),
 		"list: {}",
 		String::from_utf8_lossy(&output.stdout)
 	);

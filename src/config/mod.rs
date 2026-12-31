@@ -129,7 +129,7 @@ pub use storage::{
 };
 pub use tenant::Tenant;
 pub use tls::Tls;
-pub use transport::{Transport, TransportKind, select as select_transport};
+pub use transport::{RelayTls, Transport, TransportKind, select as select_transport};
 pub use undo_send::{DEFAULT_MAX_SECS, HARD_MAX_SECS, UndoScope, UndoSend};
 pub use updates::Updates;
 pub use webhook::Webhook;

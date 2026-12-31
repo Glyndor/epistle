@@ -9,7 +9,8 @@ fn rule(account: Option<&str>, domain: Option<&str>, kind: TransportKind) -> Tra
 		kind,
 		host: None,
 		port: None,
-		starttls: false,
+		starttls: None,
+		tls: None,
 		username: None,
 		password: None,
 		socks_proxy: None,
@@ -63,7 +64,7 @@ fn relay_auth_requires_starttls() {
 	r.username = Some("user".into());
 	// AUTH without STARTTLS is rejected (no plaintext credentials).
 	assert!(r.validate().is_err());
-	r.starttls = true;
+	r.starttls = Some(true);
 	assert!(r.validate().is_ok());
 }
 
@@ -96,10 +97,11 @@ fn a_rule_matches_by_account_or_by_domain_not_both() {
 #[test]
 fn a_direct_or_fail_rule_takes_no_relay_field() {
 	type Setter = fn(&mut Transport);
-	let fields: [(&str, Setter); 6] = [
+	let fields: [(&str, Setter); 7] = [
 		("host", |rule| rule.host = Some("smarthost.test".into())),
 		("port", |rule| rule.port = Some(587)),
-		("starttls", |rule| rule.starttls = true),
+		("starttls", |rule| rule.starttls = Some(true)),
+		("tls", |rule| rule.tls = Some(RelayTls::Implicit)),
 		("username", |rule| rule.username = Some("u".into())),
 		("password", |rule| rule.password = Some("p".into())),
 		("socks_proxy", |rule| {
@@ -120,7 +122,7 @@ fn a_direct_or_fail_rule_takes_no_relay_field() {
 	let mut relay = rule(None, Some("partner.example"), TransportKind::Relay);
 	relay.host = Some("smarthost.test".into());
 	relay.port = Some(587);
-	relay.starttls = true;
+	relay.starttls = Some(true);
 	relay.socks_proxy = Some("127.0.0.1:1080".into());
 	assert!(relay.validate().is_ok());
 }
@@ -132,7 +134,7 @@ fn debug_redacts_the_relay_password() {
 	r.port = Some(587);
 	r.username = Some("relay-bot".into());
 	r.password = Some("super-secret-relay-password".into());
-	r.starttls = true;
+	r.starttls = Some(true);
 	let rendered = format!("{r:?}");
 	assert!(
 		!rendered.contains("super-secret-relay-password"),

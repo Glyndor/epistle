@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use super::resource;
 use super::stack::StackAction;
-use crate::config::{Config, Transport, TransportKind};
+use crate::config::{Config, RelayTls, Transport, TransportKind};
 
 mod edit;
 mod probe;
@@ -79,13 +79,19 @@ pub enum RelayCli {
 		/// Smarthost name or address.
 		#[arg(long)]
 		host: String,
-		/// Smarthost port (587 with --starttls, otherwise 25).
+		/// Smarthost port (465 with --tls implicit, 587 with --tls starttls,
+		/// otherwise 25).
 		#[arg(long)]
 		port: Option<u16>,
-		/// Upgrade to TLS with STARTTLS before AUTH and mail.
-		#[arg(long)]
+		/// How the connection is encrypted before AUTH and mail
+		/// (opportunistic when neither this nor --starttls is given).
+		#[arg(long, value_enum, value_name = "MODE")]
+		tls: Option<RelayTls>,
+		/// The same as --tls starttls.
+		#[arg(long, conflicts_with = "tls")]
 		starttls: bool,
-		/// SMTP AUTH user name. Requires --starttls and --password-stdin.
+		/// SMTP AUTH user name. Requires TLS (starttls or implicit) and
+		/// --password-stdin.
 		#[arg(long)]
 		username: Option<String>,
 		/// Read the SMTP AUTH password from stdin (one line).
@@ -120,7 +126,7 @@ pub enum RelayCli {
 		#[arg(long, short = 'y')]
 		yes: bool,
 	},
-	/// Connect, EHLO, STARTTLS and AUTH as configured, then QUIT. Sends no mail.
+	/// Connect, TLS, EHLO and AUTH as configured, then QUIT. Sends no mail.
 	Test {
 		/// The rule to test.
 		#[command(flatten)]
@@ -136,6 +142,8 @@ struct Row {
 	host: String,
 	port: u16,
 	starttls: bool,
+	/// The mode; `starttls` alone does not tell implicit from opportunistic.
+	tls: &'static str,
 	username: Option<String>,
 	password: &'static str,
 	socks_proxy: Option<String>,
@@ -154,7 +162,12 @@ fn row(rule: &Transport) -> Row {
 		domain: rule.domain.clone(),
 		host: rule.host.clone().unwrap_or_default(),
 		port: rule.port.unwrap_or(0),
-		starttls: rule.starttls,
+		starttls: rule.tls_mode() == RelayTls::Starttls,
+		tls: match rule.tls_mode() {
+			RelayTls::Starttls => "starttls",
+			RelayTls::Implicit => "implicit",
+			RelayTls::Opportunistic => "opportunistic",
+		},
 		username: rule.username.clone(),
 		password: if rule.password.is_some() {
 			"set"
@@ -179,13 +192,16 @@ fn list(config: &Config, json: bool, out: &mut impl Write) -> Result<(), String>
 		return resource::json(out, &rows);
 	}
 	for row in rows {
+		let tls = match row.starttls {
+			true => "starttls=yes".to_string(),
+			false => format!("tls={}", row.tls),
+		};
 		writeln!(
 			out,
-			"{}\t{}:{}\tstarttls={}\tauth={}{}",
+			"{}\t{}:{}\t{tls}\tauth={}{}",
 			row.target,
 			row.host,
 			row.port,
-			if row.starttls { "yes" } else { "no" },
 			if row.username.is_some() { "yes" } else { "no" },
 			if row.enabled { "" } else { "\tdisabled" },
 		)
@@ -211,11 +227,15 @@ fn show(
 		return resource::json(out, &row).map_err(Into::into);
 	}
 	let none = "-".to_string();
+	let encryption = match row.starttls {
+		true => ("starttls", "true".to_string()),
+		false => ("tls", row.tls.to_string()),
+	};
 	for (key, value) in [
 		("target", row.target.clone()),
 		("host", row.host.clone()),
 		("port", row.port.to_string()),
-		("starttls", row.starttls.to_string()),
+		encryption,
 		(
 			"username",
 			row.username.clone().unwrap_or_else(|| none.clone()),
@@ -335,11 +355,17 @@ fn execute_with(
 			target,
 			host,
 			port,
+			tls,
 			starttls,
 			username,
 			password_stdin,
 			socks_proxy,
 		} => {
+			let tls = tls.unwrap_or(if starttls {
+				RelayTls::Starttls
+			} else {
+				RelayTls::Opportunistic
+			});
 			let password = if password_stdin {
 				Some(resource::read_secret(input, "relay password")?)
 			} else {
@@ -352,7 +378,7 @@ fn execute_with(
 				target,
 				host,
 				port,
-				starttls,
+				tls,
 				username,
 				password,
 				socks_proxy,

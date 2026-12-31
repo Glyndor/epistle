@@ -143,7 +143,7 @@ fn invalid_input_is_refused_and_leaves_the_file_untouched() {
 		(
 			vec!["add", "--host", "h.example.net", "--username", "u"],
 			"p\n",
-			"--username requires --starttls: credentials are never sent in plaintext",
+			"--username requires --tls starttls or implicit: credentials are never sent in plaintext",
 		),
 		(
 			vec![
@@ -316,4 +316,149 @@ fn add_seals_the_password_when_encryption_is_on_and_keeps_a_sealed_one_sealed() 
 	let after = std::fs::read_to_string(file.path()).expect("config");
 	assert!(!after.contains("second-pass"), "{after}");
 	assert_eq!(password(file.path()).as_deref(), Some("second-pass"));
+}
+
+#[test]
+fn add_with_implicit_tls_writes_the_tls_key_and_defaults_to_465() {
+	let run = run(
+		&[
+			"add",
+			"--domain",
+			"example.net",
+			"--host",
+			"relay.example.net",
+			"--tls",
+			"implicit",
+			"--username",
+			"mailer",
+			"--password-stdin",
+		],
+		"s3cret-pass\n",
+		false,
+	);
+	assert_eq!(run.result.unwrap(), ExitCode::SUCCESS);
+	assert!(
+		run.after.contains(
+			"port = 465\ntls = \"implicit\"\nusername = \"mailer\"\npassword = \"s3cret-pass\"\n"
+		),
+		"{}",
+		run.after
+	);
+}
+
+#[test]
+fn tls_starttls_writes_what_the_starttls_flag_writes() {
+	let written = |flags: &[&str]| {
+		let mut args = vec!["add", "--domain", "example.net", "--host", "h.example.net"];
+		args.extend_from_slice(flags);
+		let run = run(&args, "", false);
+		assert_eq!(run.result.unwrap(), ExitCode::SUCCESS);
+		// Each run has a data directory of its own, so only the rules compare.
+		let rules = run.after.find("[[transport]]").expect("a rule");
+		run.after[rules..].to_string()
+	};
+	assert_eq!(written(&["--tls", "starttls"]), written(&["--starttls"]));
+	assert!(written(&["--tls", "starttls"]).contains("port = 587\nstarttls = true\n"));
+	assert!(written(&["--tls", "opportunistic"]).contains("port = 25\n"));
+}
+
+#[test]
+fn the_tls_and_starttls_flags_do_not_mix() {
+	let parsed = <crate::cli::Cli as clap::Parser>::try_parse_from([
+		"epistle",
+		"relay",
+		"add",
+		"--host",
+		"h.example.net",
+		"--tls",
+		"implicit",
+		"--starttls",
+	]);
+	assert_eq!(
+		parsed.err().map(|error| error.kind()),
+		Some(clap::error::ErrorKind::ArgumentConflict)
+	);
+}
+
+#[test]
+fn an_implicit_tls_rule_is_listed_and_shown_as_such() {
+	let (_dir, file) = test_config(
+		"\n[[transport]]\nkind = 'relay'\nhost = 'smtp.example.net'\nport = 465\ntls = 'implicit'\n",
+	);
+	for (args, expected) in [
+		(
+			["list"],
+			"default\tsmtp.example.net:465\ttls=implicit\tauth=no\n",
+		),
+		(["show"], "port\t465\ntls\timplicit\n"),
+	] {
+		let mut out = Vec::new();
+		let _ = execute_with(
+			file.path(),
+			parse(&args),
+			false,
+			false,
+			&mut std::io::BufReader::new(std::io::empty()),
+			&mut out,
+			&mut Vec::new(),
+			no_restart,
+		)
+		.unwrap();
+		let out = String::from_utf8(out).unwrap();
+		assert!(out.contains(expected), "{out}");
+	}
+}
+
+#[test]
+fn adding_implicit_tls_over_a_starttls_rule_leaves_one_key() {
+	let run = run(
+		&[
+			"add",
+			"--host",
+			"smtp.example.net",
+			"--tls",
+			"implicit",
+			"--port",
+			"465",
+		],
+		"",
+		false,
+	);
+	assert_eq!(run.result.unwrap(), ExitCode::SUCCESS);
+	assert!(run.before.contains("starttls = true"), "{}", run.before);
+	assert!(!run.after.contains("starttls"), "{}", run.after);
+	assert_eq!(
+		run.after.matches("tls = \"implicit\"").count(),
+		1,
+		"{}",
+		run.after
+	);
+}
+
+#[test]
+fn an_opportunistic_rule_is_listed_by_its_mode() {
+	let (_dir, file) =
+		test_config("\n[[transport]]\nkind = 'relay'\nhost = 'smtp.example.net'\nport = 25\n");
+	for (args, expected) in [
+		(
+			["list"],
+			"default\tsmtp.example.net:25\ttls=opportunistic\tauth=no\n",
+		),
+		(["show"], "port\t25\ntls\topportunistic\n"),
+	] {
+		let mut out = Vec::new();
+		let _ = execute_with(
+			file.path(),
+			parse(&args),
+			false,
+			false,
+			&mut std::io::BufReader::new(std::io::empty()),
+			&mut out,
+			&mut Vec::new(),
+			no_restart,
+		)
+		.unwrap();
+		let out = String::from_utf8(out).unwrap();
+		assert!(out.contains(expected), "{out}");
+	}
 }

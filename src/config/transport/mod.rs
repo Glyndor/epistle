@@ -2,12 +2,12 @@
 //!
 //! Each `[[transport]]` rule matches by sender account, recipient domain, or
 //! (when neither is set) everything, and selects how to deliver: `direct` (MX
-//! lookup, the default), `relay` to a fixed smarthost (optionally over STARTTLS,
-//! with SMTP AUTH, and/or through a SOCKS5 proxy — covering submission and
-//! plain relay), or `fail` (refuse). Most-specific match wins: account, then
+//! lookup, the default), `relay` to a fixed smarthost (optionally over STARTTLS
+//! or implicit TLS, with SMTP AUTH, and/or through a SOCKS5 proxy — covering
+//! submission and plain relay), or `fail` (refuse). Most-specific match wins: account, then
 //! domain, then catch-all.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// How a matched transport delivers mail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -20,6 +20,18 @@ pub enum TransportKind {
 	Relay,
 	/// Refuse to send (fail closed).
 	Fail,
+}
+
+/// How the connection to a smarthost is encrypted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum RelayTls {
+	/// The session starts in clear and must upgrade with STARTTLS.
+	Starttls,
+	/// TLS from the first byte (RFC 8314), usually on port 465.
+	Implicit,
+	/// STARTTLS when the smarthost offers it, in clear otherwise.
+	Opportunistic,
 }
 
 /// One outbound transport rule.
@@ -41,10 +53,15 @@ pub struct Transport {
 	/// Smarthost port (required for `relay`).
 	#[serde(default)]
 	pub port: Option<u16>,
-	/// Upgrade to TLS via STARTTLS before AUTH/mail on a relay.
+	/// The older spelling of `tls`: `true` is `"starttls"`, `false` or absent
+	/// `"opportunistic"`. A rule writes one of the two keys, not both.
 	#[serde(default)]
-	pub starttls: bool,
-	/// SMTP AUTH username for the relay (submission). Requires `starttls`.
+	pub starttls: Option<bool>,
+	/// How the connection to a relay is encrypted; see [`Self::tls_mode`].
+	#[serde(default)]
+	pub tls: Option<RelayTls>,
+	/// SMTP AUTH username for the relay (submission). Requires `tls` to be
+	/// `"starttls"` or `"implicit"`.
 	#[serde(default)]
 	pub username: Option<String>,
 	/// SMTP AUTH password for the relay.
@@ -77,6 +94,7 @@ impl std::fmt::Debug for Transport {
 			.field("host", &self.host)
 			.field("port", &self.port)
 			.field("starttls", &self.starttls)
+			.field("tls", &self.tls)
 			.field("username", &self.username)
 			.field("password", &self.password.as_ref().map(|_| "***"))
 			.field("socks_proxy", &self.socks_proxy)
@@ -110,8 +128,11 @@ impl Transport {
 		if self.port.take().is_some() {
 			set.push("port");
 		}
-		if std::mem::take(&mut self.starttls) {
+		if self.starttls.take() == Some(true) {
 			set.push("starttls");
+		}
+		if self.tls.take().is_some() {
+			set.push("tls");
 		}
 		if self.username.take().is_some() {
 			set.push("username");
@@ -153,6 +174,33 @@ impl Transport {
 		Some(Specificity::Any)
 	}
 
+	/// How a relay rule encrypts its connection: `tls` when written, else
+	/// what `starttls` means.
+	pub fn tls_mode(&self) -> RelayTls {
+		self.tls.unwrap_or(match self.starttls {
+			Some(true) => RelayTls::Starttls,
+			_ => RelayTls::Opportunistic,
+		})
+	}
+
+	/// What the operator is told about a relay on a port that is normally
+	/// spoken the other way. The rule still loads and is used as written.
+	pub(crate) fn port_pairing_warning(&self) -> Option<String> {
+		if self.kind != TransportKind::Relay {
+			return None;
+		}
+		let (port, written) = match (self.port?, self.tls_mode()) {
+			(465, RelayTls::Starttls) => (465, "starttls"),
+			(587, RelayTls::Implicit) => (587, "implicit"),
+			_ => return None,
+		};
+		let host = self.host.as_deref().unwrap_or("-");
+		Some(format!(
+			"[[transport]] relay {host}:{port} uses tls = \"{written}\": the usual pairing is \
+			 port 465 with tls = \"implicit\" and port 587 with tls = \"starttls\""
+		))
+	}
+
 	/// Validate the fields of a rule belong together: a rule matches by account
 	/// or by domain, not both; a `relay` rule has a host and port, and AUTH is
 	/// only used over STARTTLS (credentials never cross plaintext); and the
@@ -175,14 +223,26 @@ impl Transport {
 			if self.host.is_none() || self.port.is_none() {
 				return Err("relay transport needs host and port".into());
 			}
-			if self.username.is_some() && !self.starttls {
-				return Err("relay AUTH requires starttls (no plaintext credentials)".into());
+			if self.tls.is_some() && self.starttls.is_some() {
+				return Err(
+					"a relay transport takes tls or starttls, not both: keep tls and remove \
+					 starttls"
+						.into(),
+				);
+			}
+			if self.username.is_some() && self.tls_mode() == RelayTls::Opportunistic {
+				return Err(
+					"relay AUTH requires tls = \"starttls\" or \"implicit\" (no plaintext \
+					 credentials)"
+						.into(),
+				);
 			}
 		} else {
 			let set: Vec<&str> = [
 				("host", self.host.is_some()),
 				("port", self.port.is_some()),
-				("starttls", self.starttls),
+				("starttls", self.starttls == Some(true)),
+				("tls", self.tls.is_some()),
 				("username", self.username.is_some()),
 				("password", self.password.is_some()),
 				("socks_proxy", self.socks_proxy.is_some()),

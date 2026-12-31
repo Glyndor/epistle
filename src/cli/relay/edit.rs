@@ -5,14 +5,14 @@ use toml_edit::Value;
 use super::{Target, find};
 use crate::cli::config_edit::ConfigDocument;
 use crate::cli::resource::ResourceError;
-use crate::config::{Config, TransportKind};
+use crate::config::{Config, RelayTls, TransportKind};
 
 /// Everything `relay add` was asked to write.
 pub(super) struct Request {
 	pub target: Target,
 	pub host: String,
 	pub port: Option<u16>,
-	pub starttls: bool,
+	pub tls: RelayTls,
 	pub username: Option<String>,
 	pub password: Option<String>,
 	pub password_stdin: bool,
@@ -64,6 +64,15 @@ fn check_target(target: &Target) -> Result<Target, String> {
 	Ok(target)
 }
 
+/// The port of a smarthost spoken to with `tls`, when none is named.
+fn default_port(tls: RelayTls) -> u16 {
+	match tls {
+		RelayTls::Implicit => 465,
+		RelayTls::Starttls => 587,
+		RelayTls::Opportunistic => 25,
+	}
+}
+
 pub(super) fn add(
 	document: &mut ConfigDocument,
 	config: &Config,
@@ -97,9 +106,11 @@ pub(super) fn add(
 		Some(user) if user.is_empty() || user.chars().any(char::is_control) => {
 			return Err("--username must not be empty or contain control characters".into());
 		}
-		Some(_) if !request.starttls => {
+		Some(_) if request.tls == RelayTls::Opportunistic => {
 			return Err(
-				"--username requires --starttls: credentials are never sent in plaintext".into(),
+				"--username requires --tls starttls or implicit: credentials are never sent in \
+				 plaintext"
+					.into(),
 			);
 		}
 		Some(user) => {
@@ -121,9 +132,7 @@ pub(super) fn add(
 			Some((user.to_string(), password))
 		}
 	};
-	let port = request
-		.port
-		.unwrap_or(if request.starttls { 587 } else { 25 });
+	let port = request.port.unwrap_or(default_port(request.tls));
 	let string = |value: &str| Some(Value::from(value));
 	let fields = [
 		("account", target.account.as_deref().and_then(string)),
@@ -131,7 +140,15 @@ pub(super) fn add(
 		("kind", string("relay")),
 		("host", string(&request.host)),
 		("port", Some(Value::from(i64::from(port)))),
-		("starttls", request.starttls.then(|| Value::from(true))),
+		// STARTTLS keeps its older spelling, which earlier versions read.
+		(
+			"starttls",
+			(request.tls == RelayTls::Starttls).then(|| Value::from(true)),
+		),
+		(
+			"tls",
+			(request.tls == RelayTls::Implicit).then(|| Value::from("implicit")),
+		),
 		("username", auth.as_ref().and_then(|(user, _)| string(user))),
 		("password", auth.as_ref().and_then(|(_, pass)| string(pass))),
 		(
