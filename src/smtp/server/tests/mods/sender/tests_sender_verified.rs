@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use super::*;
+use super::super::*;
 use crate::dkim::Signer;
 use crate::dkim::test_support::KeyDns;
 use crate::smtp::session::AcceptedMessage;

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM reputation_spam_seen WHERE scope = $1 AND value = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "18fbe5c0dfd80f176c1d87a4ba717bf3d6afd5dd6005e1a74c254841850089a1"
+}

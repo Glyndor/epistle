@@ -127,7 +127,7 @@ impl Server {
 		}
 		// SPF and DKIM apply to unauthenticated mail from a
 		// known peer.
-		let (auth_headers, sender_passed) =
+		let (auth_headers, sender_passed, verified) =
 			match self.authenticate_inbound(&mut message, session, peer).await {
 				Ok(outcome) => outcome,
 				Err(reply) => {
@@ -221,10 +221,15 @@ impl Server {
 		stamped.extend_from_slice(auth_headers.as_bytes());
 		stamped.append(&mut message.data);
 		message.data = stamped;
-		let rep_domain = message
-			.reverse_path
-			.rsplit_once('@')
-			.map(|(_, d)| d.to_ascii_lowercase());
+		// The reputation of the sender, under the identity the server verified
+		// for it (see `run_reputation`). A sender nobody verified is neither
+		// screened nor counted. Refused or quarantined mail counts against
+		// its sender, unless the recipients favour the sender.
+		let subject = match (&verified, session.authenticated()) {
+			(Some(domain), None) => Some(self.reputation_subject(&message, domain, peer)),
+			_ => None,
+		};
+		let counted = subject.as_ref().filter(|_| !favoured);
 		// Reputation screen for unauthenticated senders: reject a
 		// poor reputation, slow down a first-time sender.
 		// The slow path (`FirstTime` -> sleep) is skipped when
@@ -234,20 +239,23 @@ impl Server {
 		// hard `Reject` branch is still honoured; a poor
 		// reputation is independent of whether the sender is
 		// known to a local account.
-		if let (Some(pool), Some(domain), None, false) = (
-			&self.reputation,
-			rep_domain.as_deref(),
-			session.authenticated(),
-			favoured,
-		) {
-			use crate::antispam::reputation::{Scope, Screen, screen_with};
+		if let (Some(pool), Some(subject), false) = (&self.reputation, &subject, favoured) {
+			use crate::antispam::reputation::{Screen, screen_with};
 			let min = self.inbound.reputation_min_observations;
-			match screen_with(pool, Scope::Domain, domain, min).await {
+			let screened = screen_with(
+				pool,
+				self.inbound.reputation_half_life_days,
+				subject.scope,
+				&subject.value,
+				min,
+			)
+			.await;
+			match screened {
 				Screen::Reject => {
 					// Quarantine rather than hard-reject: poor reputation
 					// is a heuristic, so keep the mail recoverable in the
 					// Rejects mailbox instead of losing it.
-					tracing::info!(%domain, "quarantining poor-reputation sender to Rejects");
+					tracing::info!("quarantining poor-reputation sender to Rejects");
 					self.train_corpus(&message, peer, true);
 					self.metrics.quarantined();
 					message.mailbox = Some("Rejects".to_string());
@@ -271,6 +279,7 @@ impl Server {
 				crate::antispam::hook::HookVerdict::Reject => {
 					self.metrics.rejected(crate::metrics::RejectReason::Scanner);
 					self.train_corpus(&message, peer, true);
+					self.count_reputation(counted, true);
 					self.refuse(
 						peer,
 						stream,
@@ -282,6 +291,7 @@ impl Server {
 				crate::antispam::hook::HookVerdict::Quarantine => {
 					self.metrics.quarantined();
 					self.train_corpus(&message, peer, true);
+					self.count_reputation(counted, true);
 					message.mailbox = Some("Rejects".to_string());
 				}
 				crate::antispam::hook::HookVerdict::Defer => {
@@ -317,17 +327,18 @@ impl Server {
 		// `bayes_reject_at` (when configured) refuses the DATA
 		// phase with `550 5.7.1`. Runs before the uncertain band
 		// so a high-confidence verdict never burns an LLM call.
-		if !favoured
-			&& matches!(
-				self.handle_bayes_thresholds(
-					&mut message,
-					session.authenticated().is_some(),
-					stream
-				)
-				.await?,
-				super::run_band::BayesOutcome::Rejected
-			) {
-			return Ok(());
+		if !favoured {
+			match self
+				.handle_bayes_thresholds(&mut message, session.authenticated().is_some(), stream)
+				.await?
+			{
+				super::run_band::BayesOutcome::Rejected => {
+					self.count_reputation(counted, true);
+					return Ok(());
+				}
+				super::run_band::BayesOutcome::SendToJunk => self.count_reputation(counted, true),
+				super::run_band::BayesOutcome::Continue => {}
+			}
 		}
 		// Uncertain-band logic: SubjectPass (if enabled) accepts
 		// the retry that carries a valid token in the subject,
@@ -366,6 +377,9 @@ impl Server {
 		// where the message is handed to the sink: the sink
 		// takes it and it cannot be read again, and the
 		// submission path may have changed it before that.
+		// Delivered to the inbox, as opposed to Junk or Rejects: only such
+		// mail counts as accepted from its sender.
+		let to_inbox = message.mailbox.is_none();
 		let (handed, accepted) = match session.authenticated() {
 			Some(account) => {
 				// The checks above take time: ask again right before the
@@ -441,15 +455,8 @@ impl Server {
 						tracing::warn!(%error, "mailbox-full report not delivered");
 					}
 				}
-				if let (Some(pool), Some(domain), None) =
-					(&self.reputation, rep_domain, session.authenticated())
-				{
-					crate::antispam::reputation::record_in_background(
-						pool.clone(),
-						crate::antispam::reputation::Scope::Domain,
-						domain,
-						false,
-					);
+				if to_inbox {
+					self.count_reputation(subject.as_ref(), false);
 				}
 				match dropped {
 					0 => reply,

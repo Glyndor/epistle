@@ -66,9 +66,8 @@ async fn serve(
 			&config.data_dir,
 		));
 	}
-	let ban_admin = reputation_pool
-		.as_ref()
-		.map(|pool| ban_policy::pg_ban_admin(pool, &metrics, policy));
+	let ban_admin = ban_policy::pg_ban_admin_for(reputation_pool.as_ref(), &metrics, policy);
+	let reputation = ban_policy::reputation_for(reputation_pool.as_ref(), &config);
 	let account_store = store
 		.with_scram_enabled(config.auth.scram)
 		.with_password_policy(crate::password::Policy::from_config(&config.auth))
@@ -190,6 +189,7 @@ async fn serve(
 						bayes: &bayes,
 						live: &live,
 						ban_admin: &ban_admin,
+						reputation: &reputation,
 						config_path: &config_path,
 						health_gate: &health_gate,
 					},

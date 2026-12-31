@@ -34,6 +34,24 @@ pub(super) fn pg_ban_admin(
 	))
 }
 
+/// The ban admin over the reputation database, if one is configured.
+pub(super) fn pg_ban_admin_for(
+	pool: Option<&sqlx::PgPool>,
+	metrics: &std::sync::Arc<crate::metrics::Metrics>,
+	policy: crate::antispam::bans::BanPolicy,
+) -> Option<std::sync::Arc<dyn crate::antispam::bans::operator::BanAdmin>> {
+	pool.map(|pool| pg_ban_admin(pool, metrics, policy))
+}
+
+/// The reputation database of the running server with its half-life, if one
+/// is configured.
+pub(super) fn reputation_for(
+	pool: Option<&sqlx::PgPool>,
+	config: &Config,
+) -> Option<(sqlx::PgPool, u32)> {
+	pool.map(|pool| (pool.clone(), config.antispam.reputation_half_life_days))
+}
+
 /// The store of bans and known networks over `pool`, with the policy of the
 /// operator's configuration.
 pub(super) fn pg_ban_store(

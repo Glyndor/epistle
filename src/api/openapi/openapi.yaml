@@ -77,6 +77,8 @@ tags:
     description: The checks `epistle status` and `epistle check` make, through the same code.
   - name: Bans
     description: The bans in force, banning and lifting, and the allow list, through the same code as `epistle ban`.
+  - name: Reputation
+    description: The sender reputation tallies of the server, listed and reset through the same code as `epistle antispam reputation`.
   - name: Keys
     description: API keys, made and revoked by the rules `epistle api-key` follows, never reaching further than the key that makes them.
   - name: Aliases
@@ -786,6 +788,143 @@ paths:
           $ref: "#/components/responses/AuthRateLimited"
         "500":
           $ref: "#/components/responses/Internal"
+  /api/v1/antispam/reputation:
+    get:
+      operationId: listReputation
+      tags: [Reputation]
+      summary: The sender reputation tallies
+      description: |-
+        One page of the tallies the server keeps per verified sender domain (and
+        per full address for a domain listed in `reputation_shared_domains`), by
+        scope and value, the same ones `epistle antispam reputation list` prints.
+        Each count is faded to the moment of the read by the configured half-life.
+        Only an unconfined key reaches them: the tallies belong to the server.
+      x-epistle-scope: [manage:read]
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          description: "How many to return, from 1 to 500. Defaults to 100."
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+        - name: offset
+          in: query
+          required: false
+          description: "How many to skip. Defaults to 0."
+          schema:
+            type: integer
+            minimum: 0
+      responses:
+        "200":
+          description: One page of the tallies.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/ReputationTally"
+        "400":
+          $ref: "#/components/responses/InvalidInput"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/ReputationForbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/AuthRateLimited"
+        "500":
+          $ref: "#/components/responses/Internal"
+        "503":
+          description: "`unavailable`: the tallies cannot be read right now; try again."
+  /api/v1/antispam/reputation/{domain}:
+    get:
+      operationId: showReputation
+      tags: [Reputation]
+      summary: The tally of one domain
+      description: |-
+        The tally of one domain, faded to now, as `epistle antispam reputation show`
+        prints it. A domain with no history is `404`.
+      x-epistle-scope: [manage:read]
+      parameters:
+        - name: domain
+          in: path
+          required: true
+          description: "The domain, in lower case as it is kept."
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The tally.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReputationTally"
+        "400":
+          $ref: "#/components/responses/InvalidInput"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/ReputationForbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/AuthRateLimited"
+        "500":
+          $ref: "#/components/responses/Internal"
+        "503":
+          description: "`unavailable`: the tallies cannot be read right now; try again."
+    delete:
+      operationId: resetReputation
+      tags: [Reputation]
+      summary: Forget the tally of one domain
+      description: |-
+        Removes the tally of one domain and the hourly cap its networks held for
+        it, as `epistle antispam reputation reset` does. A domain with no history
+        is `404`. Audited as `reputation.reset`. The tallies of the senders of a
+        shared domain are reset with the command line.
+      x-epistle-scope: [manage:write]
+      parameters:
+        - name: domain
+          in: path
+          required: true
+          description: "The domain, in lower case as it is kept."
+          schema:
+            type: string
+      responses:
+        "200":
+          description: What was removed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [domain, removed]
+                properties:
+                  domain:
+                    type: string
+                  removed:
+                    type: integer
+                    minimum: 1
+        "400":
+          $ref: "#/components/responses/InvalidInput"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/ReputationForbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/AuthRateLimited"
+        "500":
+          $ref: "#/components/responses/Internal"
+        "503":
+          description: "`unavailable`: the tallies cannot be read right now; try again."
   /api/v1/domains:
     get:
       operationId: listDomains
@@ -4161,6 +4300,14 @@ components:
       schema:
         type: string
   responses:
+    ReputationForbidden:
+      description: |-
+        `forbidden`: the key is confined to some domains or bound to one account,
+        and the tallies belong to the whole server.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ApiError"
     Unauthenticated:
       description: |-
         `unauthenticated`: no `Authorization: Bearer` header, an unknown or
@@ -4369,6 +4516,28 @@ components:
           schema:
             $ref: "#/components/schemas/OAuthErrorBody"
   schemas:
+    ReputationTally:
+      type: object
+      required: [scope, value, ham, spam, last_seen]
+      properties:
+        scope:
+          type: string
+          enum: [domain, sender]
+        value:
+          type: string
+          description: The domain, or the full sender address of a shared domain.
+        ham:
+          type: integer
+          minimum: 0
+          description: Accepted observations, faded to now and rounded down.
+        spam:
+          type: integer
+          minimum: 0
+          description: Refused or quarantined observations, faded to now and rounded down.
+        last_seen:
+          type: string
+          format: date-time
+          description: When the tally was last written.
     DomainChanged:
       type: object
       required: [changed, domain, reload]

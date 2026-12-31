@@ -6,6 +6,7 @@
 
 use std::net::IpAddr;
 
+use crate::antispam::reputation::verified_domain;
 use crate::smtp::reply::Reply;
 use crate::smtp::session::{AcceptedMessage, Session};
 use crate::smtp::trace::{format_auth_results, is_helo_identity, spf_domain};
@@ -16,7 +17,8 @@ impl Server {
 	/// Authenticate `message` from `peer` when the session did not log in
 	/// and a resolver is configured. Returns the trace headers to prepend
 	/// (empty when nothing ran) and whether the sender passed SPF or DKIM
-	/// (see [`sender_passed`]), or the reply that refuses the message: SPF
+	/// (see [`sender_passed`]) and the domain verified for it, which its
+	/// reputation is kept under, or the reply that refuses the message: SPF
 	/// or DMARC failed, or either could not be evaluated right now. A DMARC
 	/// failure whose policy asks for quarantine files the message in Junk.
 	pub(super) async fn authenticate_inbound(
@@ -24,14 +26,15 @@ impl Server {
 		message: &mut AcceptedMessage,
 		session: &Session,
 		peer: Option<IpAddr>,
-	) -> Result<(String, bool), Reply> {
+	) -> Result<(String, bool, Option<String>), Reply> {
 		let mut auth_headers = String::new();
 		let mut passed = false;
+		let mut verified = None;
 		// A relay the operator listed in `[smtp] trusted_networks` hands over
 		// mail for other senders' domains, which its own address never
 		// passes. Nothing is verified for it, so nothing is claimed.
 		if self.inbound.trusts(peer) {
-			return Ok((auth_headers, passed));
+			return Ok((auth_headers, passed, verified));
 		}
 		if let (Some(dns), Some(ip), None) = (&self.spf, peer, session.authenticated()) {
 			// A HELO name that is not a host name or a literal is no SPF domain
@@ -83,6 +86,11 @@ impl Server {
 						.rsplit_once('@')
 						.map(|(_, domain)| domain.to_ascii_lowercase());
 					passed = sender_passed(outcome, envelope.as_deref(), &dkim_results);
+					// SPF passed for the envelope domain only when it checked that domain.
+					let spf_for_envelope = outcome == crate::spf::SpfOutcome::Pass
+						&& domain.as_deref().map(str::to_ascii_lowercase) == envelope;
+					verified =
+						verified_domain(spf_for_envelope, envelope.as_deref(), &dkim_results);
 					let (dmarc, published, aligned) = match &author {
 						crate::dmarc::author::AuthorDomain::One(from) => {
 							crate::dmarc::evaluate_aligned(
@@ -323,7 +331,7 @@ impl Server {
 				}
 			}
 		}
-		Ok((auth_headers, passed))
+		Ok((auth_headers, passed, verified))
 	}
 }
 

@@ -10,6 +10,7 @@ pub mod bans;
 pub mod bayes;
 pub mod clamd;
 pub mod corpus;
+mod deadline;
 pub mod greylist;
 #[path = "greylist_sql.rs"]
 mod greylist_sql;

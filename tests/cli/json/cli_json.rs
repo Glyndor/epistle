@@ -62,6 +62,9 @@ mod init;
 #[path = "cli_json/operator/sweep.rs"]
 mod sweep;
 
+#[path = "cli_json/operator/sweep_skipped.rs"]
+mod sweep_skipped;
+
 #[path = "cli_json/operator/panel.rs"]
 mod panel;
 

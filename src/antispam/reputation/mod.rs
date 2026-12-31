@@ -2,18 +2,44 @@
 //!
 //! The engine consults reputation before heavier analysis: a sender we have
 //! reliably accepted from before passes quickly, and one we have repeatedly
-//! rejected is treated with suspicion. Tallies are stored in PostgreSQL.
+//! refused or quarantined for its content is treated with suspicion. Tallies
+//! are stored in PostgreSQL. What counts, and when, is set out in
+//! `docs/configuration.md`.
+//!
+//! Only a verified identity is judged or counted (see [`verified_domain`]).
+//! A tally fades: each row halves every half-life, counted from its last
+//! write, and the fading is computed when a row is read or written, so no
+//! background job runs.
+
+mod admin;
+mod decay;
+mod identity;
+mod observe;
+mod source;
+#[cfg(test)]
+mod tests;
+
+pub use admin::{Entry, MAX_LIST, Removed, key_scope, list, reset, reset_if, senders_over, show};
+pub use decay::{decay_factor, decayed};
+pub use identity::verified_domain;
+pub use observe::{
+	Outcome, SENDERS_PER_DOMAIN, domain_of, note_sender, observe, observe_in_background,
+};
+pub use source::{is_shared, source_network};
 
 use sqlx::PgPool;
+
+/// The half-life a tally fades by when the configuration names none.
+pub const DEFAULT_HALF_LIFE_DAYS: u32 = 30;
 
 /// The kind of identity a reputation row tracks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
 	/// Reverse-DNS / EHLO host.
 	Host,
-	/// Organizational domain.
+	/// Organizational domain, or the domain of a verified signature.
 	Domain,
-	/// Full sender address.
+	/// Full sender address, for a domain listed in `reputation_shared_domains`.
 	Sender,
 	/// Source IP literal.
 	Ip,
@@ -31,14 +57,13 @@ impl Scope {
 	}
 }
 
-/// Accumulated ham/spam counts for one identity.
+/// Accumulated ham/spam counts for one identity, faded to the moment they
+/// were read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReputationScore {
-	/// Number of accepted observations recorded for this identity. Each
-	/// `record` call with `spam = false` increments this by one.
+	/// Accepted observations recorded for this identity, faded.
 	pub ham: i64,
-	/// Number of rejected observations recorded for this identity. Each
-	/// `record` call with `spam = true` increments this by one.
+	/// Refused or quarantined observations recorded for this identity, faded.
 	pub spam: i64,
 }
 
@@ -76,61 +101,51 @@ impl ReputationScore {
 	}
 }
 
-/// Record one observation for `value`, incrementing the ham or spam tally and
-/// creating the row on first sight. `value` must already be normalized
-/// (lowercased) by the caller.
-pub async fn record(
-	pool: &PgPool,
-	scope: Scope,
-	value: &str,
-	spam: bool,
-) -> Result<(), sqlx::Error> {
-	let ham_inc: i64 = if spam { 0 } else { 1 };
-	let spam_inc: i64 = if spam { 1 } else { 0 };
-	sqlx::query!(
-		"INSERT INTO reputation (id, scope, value, ham_count, spam_count) \
-		 VALUES ($1, $2, $3, $4, $5) \
-		 ON CONFLICT (scope, value) DO UPDATE SET \
-		     ham_count = reputation.ham_count + $4, \
-		     spam_count = reputation.spam_count + $5, \
-		     last_seen = now(), updated_at = now()",
-		uuid::Uuid::now_v7(),
-		scope.as_str(),
-		value,
-		ham_inc,
-		spam_inc,
-	)
-	.execute(pool)
-	.await?;
-	Ok(())
-}
-
 /// What screening an inbound sender's reputation recommends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
 	/// No bad history: accept normally.
 	Allow,
-	/// Bad history dominates: reject.
+	/// Bad history dominates: quarantine to Rejects.
 	Reject,
 	/// Little or no history: a first-time sender (candidate for slowdown).
 	FirstTime,
 }
 
-/// Screen `value` by looking up its reputation and mapping the verdict. A
-/// lookup error yields `Allow` — a database hiccup must never block mail.
-pub async fn screen(pool: &PgPool, scope: Scope, value: &str) -> Screen {
-	screen_with(pool, scope, value, MIN_OBSERVATIONS).await
+/// Look up the tallies for `value`, faded to now, or `None` if it has no
+/// history.
+pub async fn lookup(
+	pool: &PgPool,
+	half_life_days: u32,
+	scope: Scope,
+	value: &str,
+) -> Result<Option<ReputationScore>, sqlx::Error> {
+	let query = sqlx::query!(
+		"SELECT ham_count, spam_count, GREATEST(0, EXTRACT(EPOCH FROM (now() - last_seen)))::float8 AS \"age_secs!\" FROM reputation WHERE scope = $1 AND value = $2",
+		scope.as_str(),
+		value,
+	)
+	.fetch_optional(pool);
+	let row = crate::antispam::deadline::bounded(crate::antispam::deadline::SHORT, query).await?;
+	Ok(row.map(|row| {
+		let factor = decay_factor(row.age_secs, half_life_days);
+		ReputationScore {
+			ham: decayed(row.ham_count, factor),
+			spam: decayed(row.spam_count, factor),
+		}
+	}))
 }
 
-/// [`screen`] with the observations a judgement needs set by
-/// `min_observations`.
+/// Screen `value` by looking up its reputation and mapping the verdict. A
+/// lookup error yields `Allow`: a database hiccup must never block mail.
 pub async fn screen_with(
 	pool: &PgPool,
+	half_life_days: u32,
 	scope: Scope,
 	value: &str,
 	min_observations: i64,
 ) -> Screen {
-	match lookup(pool, scope, value).await {
+	match lookup(pool, half_life_days, scope, value).await {
 		Ok(Some(score)) => match score.verdict_with(min_observations) {
 			Verdict::Suspect => Screen::Reject,
 			Verdict::Trusted => Screen::Allow,
@@ -143,35 +158,3 @@ pub async fn screen_with(
 		}
 	}
 }
-
-/// Record one observation in the background, logging on failure. Used on the
-/// delivery hot path where reputation must never block or fail mail.
-pub fn record_in_background(pool: PgPool, scope: Scope, value: String, spam: bool) {
-	tokio::spawn(async move {
-		if let Err(error) = record(&pool, scope, &value, spam).await {
-			tracing::warn!(%error, "failed to record reputation");
-		}
-	});
-}
-
-/// Look up the tallies for `value`, or `None` if it has no history.
-pub async fn lookup(
-	pool: &PgPool,
-	scope: Scope,
-	value: &str,
-) -> Result<Option<ReputationScore>, sqlx::Error> {
-	let row = sqlx::query!(
-		"SELECT ham_count, spam_count FROM reputation WHERE scope = $1 AND value = $2",
-		scope.as_str(),
-		value,
-	)
-	.fetch_optional(pool)
-	.await?;
-	Ok(row.map(|row| ReputationScore {
-		ham: row.ham_count,
-		spam: row.spam_count,
-	}))
-}
-
-#[cfg(test)]
-mod tests;

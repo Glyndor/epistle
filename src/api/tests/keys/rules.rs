@@ -172,6 +172,18 @@ pub(super) const RULES: &[Rule] = &[
 		"a_confined_or_bound_key_is_refused_on_every_route",
 	),
 	rule(
+		"/api/v1/antispam/reputation",
+		"manage:read",
+		Domain::Unconfined,
+		"a_confined_key_is_refused_the_sender_reputation",
+	),
+	rule(
+		"/api/v1/antispam/reputation/{domain}",
+		"manage:read/manage:write",
+		Domain::Unconfined,
+		"a_confined_key_is_refused_the_sender_reputation",
+	),
+	rule(
 		"/api/v1/keys",
 		"key",
 		Domain::Filtered,

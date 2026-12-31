@@ -89,7 +89,7 @@ async fn migrations_apply_and_reputation_roundtrips() {
 
 #[tokio::test]
 async fn reputation_record_accumulates_and_judges() {
-	use epistle::antispam::reputation::{self, Scope, Verdict};
+	use epistle::antispam::reputation::{self, Outcome, Scope, Verdict};
 
 	let Some(url) = database_url() else {
 		eprintln!("skipping: DATABASE_URL not set");
@@ -103,7 +103,7 @@ async fn reputation_record_accumulates_and_judges() {
 
 	// No history yet.
 	assert!(
-		reputation::lookup(&pool, Scope::Domain, &value)
+		reputation::lookup(&pool, 30, Scope::Domain, &value)
 			.await
 			.expect("lookup")
 			.is_none()
@@ -111,15 +111,18 @@ async fn reputation_record_accumulates_and_judges() {
 
 	// Four ham observations, one spam: accumulates and reads back as trusted.
 	for _ in 0..4 {
-		reputation::record(&pool, Scope::Domain, &value, false)
+		reputation::observe(&pool, 30, Scope::Domain, &value, &Outcome::Ham)
 			.await
 			.expect("record ham");
 	}
-	reputation::record(&pool, Scope::Domain, &value, true)
+	let spam = Outcome::Spam {
+		network: "192.0.2.0/24".to_owned(),
+	};
+	reputation::observe(&pool, 30, Scope::Domain, &value, &spam)
 		.await
 		.expect("record spam");
 
-	let score = reputation::lookup(&pool, Scope::Domain, &value)
+	let score = reputation::lookup(&pool, 30, Scope::Domain, &value)
 		.await
 		.expect("lookup")
 		.expect("has history");
@@ -136,7 +139,7 @@ async fn reputation_record_accumulates_and_judges() {
 
 #[tokio::test]
 async fn reputation_screen_maps_verdicts() {
-	use epistle::antispam::reputation::{self, Scope, Screen};
+	use epistle::antispam::reputation::{self, Outcome, Scope, Screen};
 
 	let Some(url) = database_url() else {
 		eprintln!("skipping: DATABASE_URL not set");
@@ -149,19 +152,23 @@ async fn reputation_screen_maps_verdicts() {
 	// Unknown identity: first-time.
 	let fresh = format!("screen-{}.example", uuid::Uuid::now_v7());
 	assert_eq!(
-		reputation::screen(&pool, Scope::Domain, &fresh).await,
+		reputation::screen_with(&pool, 30, Scope::Domain, &fresh, 3).await,
 		Screen::FirstTime
 	);
 
 	// Spam-heavy identity: rejected.
 	let bad = format!("bad-{}.example", uuid::Uuid::now_v7());
-	for _ in 0..5 {
-		reputation::record(&pool, Scope::Domain, &bad, true)
+	// One spam per network: the hourly cap counts each network once.
+	for network in 0..5 {
+		let spam = Outcome::Spam {
+			network: format!("10.0.{network}.0/24"),
+		};
+		reputation::observe(&pool, 30, Scope::Domain, &bad, &spam)
 			.await
 			.expect("record spam");
 	}
 	assert_eq!(
-		reputation::screen(&pool, Scope::Domain, &bad).await,
+		reputation::screen_with(&pool, 30, Scope::Domain, &bad, 3).await,
 		Screen::Reject
 	);
 

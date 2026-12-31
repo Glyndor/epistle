@@ -11,7 +11,8 @@ mod inbound;
 use crate::antispam::clamd::{DEFAULT_MAX_BYTES, DEFAULT_TIMEOUT_SECS, HEADROOM_BYTES};
 use crate::antispam::hook::HookVerdict;
 pub use inbound::{
-	DEFAULT_GREYLIST_LIFETIME_SECS, DEFAULT_HOOK_TIMEOUT_SECS, DEFAULT_REPUTATION_MIN_OBSERVATIONS,
+	DEFAULT_GREYLIST_LIFETIME_SECS, DEFAULT_HOOK_TIMEOUT_SECS, DEFAULT_REPUTATION_HALF_LIFE_DAYS,
+	DEFAULT_REPUTATION_MIN_OBSERVATIONS,
 };
 
 /// Action to apply when clamd reports a signature.
@@ -118,6 +119,15 @@ pub struct Antispam {
 	/// from 3 to 1000 (default 3). Fewer would quarantine a domain on a
 	/// single bad message.
 	pub reputation_min_observations: u32,
+	/// Days after which a reputation tally has lost half its weight, from 1 to
+	/// 365 (default 30). The tally of a domain that was compromised recovers
+	/// on this schedule. Server only.
+	pub reputation_half_life_days: u32,
+	/// Domains whose reputation is kept per full sender address rather than
+	/// per domain, so one provider shared by many senders is not judged as one
+	/// sender. An entry is a domain, or `*.example.net` for its subdomains.
+	/// Compared in lower case. Server only, empty by default.
+	pub reputation_shared_domains: Vec<String>,
 }
 
 impl Default for Antispam {
@@ -139,6 +149,8 @@ impl Default for Antispam {
 			greylist_lifetime_secs: DEFAULT_GREYLIST_LIFETIME_SECS,
 			reputation: true,
 			reputation_min_observations: DEFAULT_REPUTATION_MIN_OBSERVATIONS,
+			reputation_half_life_days: DEFAULT_REPUTATION_HALF_LIFE_DAYS,
+			reputation_shared_domains: Vec::new(),
 		}
 	}
 }

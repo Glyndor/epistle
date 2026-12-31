@@ -38,6 +38,7 @@ mod run_band;
 mod run_checks;
 mod run_class;
 mod run_deliver;
+mod run_reputation;
 mod run_scopes;
 mod run_sent;
 mod run_upgrade;
