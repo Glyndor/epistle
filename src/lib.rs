@@ -64,6 +64,7 @@ pub mod tenant_ids;
 pub mod tls;
 pub mod tlsrpt;
 pub mod totp;
+pub(crate) mod updates;
 pub mod util;
 pub mod webdav;
 pub mod webhook;

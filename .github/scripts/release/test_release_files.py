@@ -52,6 +52,7 @@ def make_dist(dist):
     for arch in ("x86_64", "aarch64"):
         (dist / f"epistle-{VERSION}-1.glyndor.any.{arch}.rpm").write_bytes(f"rpm {arch}".encode())
     (dist / f"epistle-{VERSION}-1-x86_64.pkg.tar.zst").write_bytes(b"pacman")
+    (dist / "releases.json").write_text("{}")
     write_sums(dist)
 
 
@@ -155,8 +156,8 @@ class Directory(unittest.TestCase):
         self.assertEqual(out.split(), ["SHA256SUMS", "epistle-0.13.4-1-x86_64.pkg.tar.zst",
                                        "epistle-0.13.4-1.glyndor.any.aarch64.rpm", "epistle-0.13.4-1.glyndor.any.x86_64.rpm",
                                        "epistle-v0.13.4-x86_64-linux", "epistle-v0.13.4.cdx.json",
-                                       "epistle_0.13.4_amd64.deb", "epistle_0.13.4_arm64.deb"])
-        self.assertEqual(len(run("names", "v0.13.4", "signed")[1].split()), 16)
+                                       "epistle_0.13.4_amd64.deb", "epistle_0.13.4_arm64.deb", "releases.json"])
+        self.assertEqual(len(run("names", "v0.13.4", "signed")[1].split()), 18)
 
     def test_a_prerelease_tag_names_its_packages_with_the_prerelease(self):
         self.assertIn("epistle_1.0.0-rc.1_amd64.deb", run("names", "v1.0.0-rc.1", "built")[1])

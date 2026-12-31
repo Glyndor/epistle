@@ -278,6 +278,9 @@ pub(in crate::cli) const CASES: &[(&[&str], bool)] = &[
 	(&["srs", "show"], true),
 	(&["srs", "split"], true),
 	(&["srs", "rotate", "example.org"], true),
+	(&["updates", "check"], true),
+	(&["updates", "enable"], true),
+	(&["updates", "disable"], true),
 	(&["webhook", "show"], true),
 	(
 		&[

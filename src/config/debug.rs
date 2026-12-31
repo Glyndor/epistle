@@ -171,6 +171,7 @@ impl std::fmt::Debug for Config {
 			.field("queue", &self.queue)
 			.field("auth", &self.auth)
 			.field("alerts", &self.alerts)
+			.field("updates", &self.updates)
 			.field("hold_outbound", &self.hold_outbound)
 			.field("clock_external", &self.clock_external)
 			.finish()

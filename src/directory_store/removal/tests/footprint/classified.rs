@@ -383,6 +383,11 @@ pub(super) const KEPT: &[Kept] = &[
 		why: "the settings of the timestamp authority",
 	},
 	Kept {
+		file: "updates.json",
+		modules: &["updates"],
+		why: "the last release list seen; it names no account",
+	},
+	Kept {
 		file: "warmup-state.json",
 		modules: &["queue/warmup"],
 		why: "daily history of the warm-up; it names accounts with bad replies and grants nothing",

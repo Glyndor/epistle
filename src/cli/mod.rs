@@ -58,6 +58,7 @@ mod suppression;
 pub(crate) mod term;
 pub(crate) mod trace;
 mod ui;
+mod updates;
 mod util;
 mod verify;
 mod warmup;

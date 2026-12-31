@@ -63,8 +63,10 @@ def packages(tag):
 
 
 def built_names(tag):
+    # The update index goes with stable releases: servers read it from the latest one.
+    index = [] if "-" in version_of(tag) else ["releases.json"]
     return sorted(
-        [f"epistle-{tag}-x86_64-linux", f"epistle-{tag}.cdx.json", "SHA256SUMS", *packages(tag).values()]
+        [f"epistle-{tag}-x86_64-linux", f"epistle-{tag}.cdx.json", "SHA256SUMS", *packages(tag).values(), *index]
     )
 
 

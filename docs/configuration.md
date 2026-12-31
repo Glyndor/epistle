@@ -106,6 +106,7 @@ escaped. The source line is not shown.
 | `limits` | table | `{}` | Caps on addresses, aliases, lists, list members, API keys, app passwords, sessions and message size, for the whole server. See [`[limits]` and `[[limit_scope]]`](#limit_scope). |
 | `limit_scope` | array | `[]` | The same caps for one tenant, domain or account; each may only tighten the scope above it. Empty changes nothing. |
 | `antispam_scope` | array | `[]` | Antispam settings for one tenant, domain or account, on top of the server-wide sections: sender and recipient lists and stronger attachment settings. Empty changes nothing. See [`[[antispam_scope]]`](#antispam_scope). |
+| `updates` | table | checks once a day | The daily look for a newer release. See [`[updates]`](#updates). |
 | `alerts` | array | `[]` | Metric alerts: rules that fire a webhook or email when a counter crosses its configured threshold over a sample window. |
 | `tenant` | array | `[]` | Tenant definitions: named groups of domains with optional aggregate caps on accounts, domains, storage and submission rate. Empty means no tenancy is in effect. See [`[[tenant]]`](#tenant). |
 
@@ -1571,6 +1572,24 @@ The challenge text the sender sees:
 ```
 550 5.7.1 this message needs a human; resend it with EP-XXXXXXXXXXXX anywhere in the subject
 ```
+
+### `[updates]`
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `check` | bool | `true` | Ask once a day, at a random minute, whether a newer release exists, including on a server installed before this section existed. `false` makes no request at all. |
+| `url` | string | the project's latest release | The signed release list to read, for a mirror: an `https` URL with a public address and no credentials. Its signature is read from the same path with `.sig` appended, and has to be one of the release key the binary carries, so a mirror copies both files as they are. |
+
+The check is on by default. It contacts the release list of the project on
+GitHub (or `url`), once a day, with two `GET` requests that carry no identifier,
+configuration, counts or version
+([what is sent](security.md#update-check)). `check = false` turns it off.
+
+The answer is kept in `<data_dir>/updates.json`. It shows in the
+[`updates` area of `status`](cli.md#health-epistle-status-epistle-check) and in
+the server log, where a security release is logged as a warning. A list that
+cannot be read or is not accepted changes nothing already known, and with nothing
+newer known it shows as unknown, never as up to date.
 
 ### `[[alerts]]`
 Metric alerts. Each block is one rule; an empty list (the default) disables

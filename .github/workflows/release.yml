@@ -516,6 +516,11 @@ jobs:
           rustup toolchain install 1.100.0 --profile minimal
           rustup default 1.100.0
 
+      - name: Write the update index
+        # Stable tags only: servers read it from the latest release, which is never a pre-release.
+        if: ${{ !contains(env.TAG, '-') }}
+        run: python3 -I .github/scripts/release/update_index.py .github/release/releases.json "$TAG" releases.json
+
       - name: Build release binary
         run: cargo build --release --locked
 
@@ -590,6 +595,7 @@ jobs:
               [ -f "$RUNNER_TEMP/pacman/$name" ] \
                 || { echo "::error::no pacman package named $name reached the release job"; exit 1; }
               cp "$RUNNER_TEMP/pacman/$name" "$dist/$name"
+              cp releases.json "$dist/releases.json"
               ;;
           esac
           cd "$dist"
@@ -1041,7 +1047,7 @@ jobs:
           case "$version" in
             *-*) ;;
             *) bases+=("epistle-${version}-1.glyndor.any.x86_64.rpm" "epistle-${version}-1.glyndor.any.aarch64.rpm"
-              "epistle-${version}-1-x86_64.pkg.tar.zst") ;;
+              "epistle-${version}-1-x86_64.pkg.tar.zst" releases.json) ;;
           esac
           expected=$(
             for base in "${bases[@]}"; do
@@ -1121,7 +1127,7 @@ jobs:
           case "$version" in
             *-*) ;;
             *) bases+=("epistle-${version}-1.glyndor.any.x86_64.rpm" "epistle-${version}-1.glyndor.any.aarch64.rpm"
-              "epistle-${version}-1-x86_64.pkg.tar.zst") ;;
+              "epistle-${version}-1-x86_64.pkg.tar.zst" releases.json) ;;
           esac
           files=()
           for base in "${bases[@]}"; do

@@ -279,6 +279,12 @@ impl Cli {
 				dry_run,
 				json,
 			} => crate::cli::webhook::admin::run(&config, action, dry_run, json),
+			Command::Updates {
+				config,
+				action,
+				dry_run,
+				json,
+			} => crate::cli::updates::run(&config, action, dry_run, json),
 			Command::Alert {
 				config,
 				action,

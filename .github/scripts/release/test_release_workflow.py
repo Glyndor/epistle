@@ -491,6 +491,7 @@ class TheRpmAndPacmanPackages(unittest.TestCase):
                 (tmp / "target/release").mkdir(parents=True)
                 (tmp / "target/release/epistle").write_text("binary")
                 (tmp / "epistle.cdx.json").write_text("{}")
+                (tmp / "releases.json").write_text("{}")
                 for arch, deb_arch in (("x86_64", "amd64"), ("aarch64", "arm64")):
                     (tmp / "debs" / deb_arch).mkdir(parents=True)
                     (tmp / "debs" / deb_arch / f"epistle_1.2.3_{deb_arch}.deb").write_text("deb")

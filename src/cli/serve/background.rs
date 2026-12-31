@@ -62,6 +62,7 @@ pub(super) fn spawn(inputs: Inputs<'_>) -> std::io::Result<()> {
 	);
 	if role != ServeRole::Certs {
 		tasks::spawn_own_ip_blocklist(config, Arc::clone(metrics), paused);
+		drop(crate::updates::task::spawn(config));
 	}
 	tasks::spawn_storage_maintenance(config, evidence.service.time(), crypto.clone());
 	tasks::spawn_ban_sweep(reputation_pool.clone(), known_network_window_secs);
