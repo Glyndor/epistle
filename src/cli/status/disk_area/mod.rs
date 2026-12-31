@@ -6,6 +6,8 @@
 //! reported as its own finding: under it the server answers 452 and refuses
 //! new mail.
 
+mod search_index;
+
 use std::path::Path;
 
 use super::Ctx;
@@ -26,11 +28,11 @@ pub(super) async fn check(ctx: &Ctx) -> AreaReport {
 		Err(report) => return report,
 	};
 	let data_dir = config.data_dir.clone();
-	let reading = ctx
-		.blocking(move || measure(&data_dir))
+	let (reading, too_large) = ctx
+		.blocking(move || (measure(&data_dir), search_index::too_large(&data_dir)))
 		.await
-		.unwrap_or(None);
-	evaluate(reading)
+		.unwrap_or_default();
+	search_index::report(evaluate(reading), too_large)
 }
 
 /// Free and total bytes of the filesystem that holds `path`, or of its

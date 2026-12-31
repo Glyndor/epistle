@@ -13,7 +13,7 @@ use mail_parser::{HeaderForm, HeaderValue, Mailbox};
 /// in their parsed form, `Name <local@domain>` per address and
 /// `group: members;` per group, so comments and odd spacing inside an address
 /// do not hide it from a search for the plain address.
-pub(super) fn header_matches(name: &str, needle: &str, raw: &[u8]) -> bool {
+pub(crate) fn header_matches(name: &str, needle: &str, raw: &[u8]) -> bool {
 	let text = String::from_utf8_lossy(raw);
 	header_values(&text, name).iter().any(|value| {
 		if needle.is_empty() {
@@ -26,6 +26,18 @@ pub(super) fn header_matches(name: &str, needle: &str, raw: &[u8]) -> bool {
 		.unwrap_or_else(|| encoded_word::decode(value));
 		haystack.to_lowercase().contains(needle)
 	})
+}
+
+/// The address form of every From, To, Cc and Bcc field, as
+/// [`header_matches`] compares it, for the text the search index holds.
+pub(crate) fn address_readings(raw: &[u8]) -> Vec<String> {
+	let text = String::from_utf8_lossy(raw);
+	["from", "to", "cc", "bcc"]
+		.into_iter()
+		.flat_map(|name| header_values(&text, name))
+		.map(|value| addresses_text(&value))
+		.filter(|reading| !reading.is_empty())
+		.collect()
 }
 
 /// Every field named `name` (ASCII case-insensitive) in the header block,

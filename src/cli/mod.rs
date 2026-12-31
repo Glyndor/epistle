@@ -46,6 +46,7 @@ mod reports;
 mod resource;
 mod role_addresses;
 mod rotate;
+pub(crate) mod search;
 mod secret;
 mod serve;
 mod service;

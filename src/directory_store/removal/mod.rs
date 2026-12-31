@@ -522,6 +522,9 @@ pub async fn remove_account_on(
 		let lock = crate::smtp::quota::delivery_lock_for(data_dir, name);
 		let _admission = lock.lock().unwrap_or_else(|e| e.into_inner());
 		let mailbox_root = account_root(data_dir, name).map_err(StoreError::Io)?;
+		// An index batch of the account is over, and none starts, while the
+		// folder goes.
+		let _index = crate::search::retire(&mailbox_root);
 		let files = remove_mailbox_dir(&mailbox_root).map_err(StoreError::Io)?;
 		store.remove_reserved(name, &reserved.token)?;
 		Ok(files)

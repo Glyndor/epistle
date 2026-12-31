@@ -6,7 +6,7 @@ use mail_parser::{HeaderForm, HeaderValue};
 
 /// `BODY`: `needle` (lowercased by the parser) occurs after the header block.
 /// `text` is the searchable text of the message, lowercased.
-pub(super) fn body_matches(needle: &str, text: &str) -> bool {
+pub(crate) fn body_matches(needle: &str, text: &str) -> bool {
 	body_of(text).contains(needle)
 }
 

@@ -9,7 +9,7 @@ const MAX_MIME_DEPTH: usize = 64;
 /// Returns searchable text in this order: decoded headers, stored headers,
 /// a blank line, decoded text parts, then the stored body. The first blank
 /// line always ends the headers because BODY splits there.
-pub(super) fn searchable(raw: &[u8]) -> String {
+pub(crate) fn searchable(raw: &[u8]) -> String {
 	let (header, _) = header_block::split_at_blank_line(raw);
 	let lower_ascii = String::from_utf8_lossy(raw).to_ascii_lowercase();
 	let needs_decoding = std::str::from_utf8(raw).is_err()

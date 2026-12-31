@@ -145,3 +145,16 @@ fn a_retired_key_is_never_a_target() {
 	let (_dir, crypto) = crypto(true, true);
 	assert!(crypto.seal_for(&KeyOwner::Retired(0), b"x").is_err());
 }
+
+#[test]
+fn a_bound_seal_opens_only_with_its_own_associated_data() {
+	let (_dir, crypto) = crypto(true, false);
+	let sealed = crypto
+		.seal_for_bound(&KeyOwner::Server, b"body", b"one")
+		.expect("seal");
+	assert!(crypto.decode_with_aad(&sealed, b"two").is_err());
+	assert_eq!(
+		crypto.decode_with_aad(&sealed, b"one").expect("open"),
+		b"body"
+	);
+}

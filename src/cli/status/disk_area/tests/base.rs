@@ -87,3 +87,23 @@ async fn a_data_directory_that_does_not_exist_yet_is_measured_at_its_nearest_par
 	let report = check(&ctx).await;
 	assert!(report.detail.contains("% free ("), "{report:?}");
 }
+
+#[test]
+fn an_account_too_large_to_index_is_a_warning_that_names_it() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let index = dir.path().join("accounts/alice/.search-index");
+	std::fs::create_dir_all(&index).expect("mkdir");
+	let area = || evaluate(free_percent(50));
+	let report = |accounts| super::super::search_index::report(area(), accounts);
+	let accounts = || super::super::search_index::too_large(dir.path());
+	let before = report(accounts());
+	assert_eq!(before.status, Level::Ok);
+	assert_eq!(before.items.len(), area().items.len());
+	std::fs::write(index.join("too-large"), b"").expect("marker");
+	let after = report(accounts());
+	assert_eq!(after.status, Level::Warn);
+	assert_eq!(after.items.len(), area().items.len() + 1);
+	let item = format!("{:?}", after.items.last());
+	assert!(item.contains("search index"), "{item}");
+	assert!(item.contains("alice: too large to index"), "{item}");
+}

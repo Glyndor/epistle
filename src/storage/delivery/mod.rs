@@ -307,6 +307,9 @@ impl LocalDelivery {
 		// counter are made durable with the directory.
 		crate::util::fs_walk::rooted_write::sync_deferred(&self.data_dir, &new_dir)?;
 		io::sync_up_to(&new_dir, &self.data_dir)?;
+		// Queued for the search index once durable. The indexer runs later; a
+		// failed queue write never fails delivery.
+		crate::search::queue::enqueue_for_account(&self.data_dir, account.as_str(), name, id);
 		Ok(id)
 	}
 

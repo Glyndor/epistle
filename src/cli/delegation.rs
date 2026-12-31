@@ -38,6 +38,7 @@ impl Command {
 			| Command::Db { .. }
 			| Command::Service { .. }
 			| Command::Limits { .. }
+			| Command::Search { .. }
 			| Command::Status { .. }
 			| Command::Check { .. }
 			| Command::Relay { .. }

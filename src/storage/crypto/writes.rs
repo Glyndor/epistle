@@ -71,14 +71,24 @@ impl MessageCrypto {
 	/// When `owner` is a retired key (never a target), has no loaded key,
 	/// or the CSPRNG or the AEAD fails.
 	pub fn seal_for(&self, owner: &KeyOwner, plaintext: &[u8]) -> std::io::Result<Vec<u8>> {
+		self.seal_for_bound(owner, plaintext, &[])
+	}
+
+	/// [`seal_for`](Self::seal_for), bound to `aad`.
+	pub(crate) fn seal_for_bound(
+		&self,
+		owner: &KeyOwner,
+		plaintext: &[u8],
+		aad: &[u8],
+	) -> std::io::Result<Vec<u8>> {
 		match owner {
 			KeyOwner::Server => {
 				let key = self.key_of(owner).ok_or_else(|| {
 					std::io::Error::other("the server key is not loaded, nothing can be sealed")
 				})?;
-				envelope::seal_v1(key, &self.inner.rng, plaintext, &[])
+				envelope::seal_v1(key, &self.inner.rng, plaintext, aad)
 			}
-			KeyOwner::Tenant(_) => self.seal_v2_for(owner, plaintext, &[]),
+			KeyOwner::Tenant(_) => self.seal_v2_for(owner, plaintext, aad),
 			KeyOwner::Retired(_) => Err(std::io::Error::other(
 				"a retired key only reads; nothing is sealed with it",
 			)),

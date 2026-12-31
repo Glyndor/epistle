@@ -151,6 +151,18 @@ fn archived_from_rotation(relative: &Path) -> bool {
 			.any(|name| relative == Path::new(name))
 }
 
+/// Whether a file under `data_dir` at `relative` belongs in the archive as far
+/// as the search index is concerned. The index is rebuilt from the mail and
+/// holds its words, so only the marker that turns it off for an account is kept.
+fn archived_from_search(relative: &Path) -> bool {
+	!relative
+		.components()
+		.any(|part| part.as_os_str() == crate::search::DIR_NAME)
+		|| relative
+			.file_name()
+			.is_some_and(|name| name == crate::search::DISABLED)
+}
+
 /// A regular file to archive: its name in the archive, its permission bits,
 /// its path under the data directory, and the size the walk saw.
 pub(super) struct Planned {
@@ -228,7 +240,7 @@ pub(super) fn plan_files(root: &Path) -> std::io::Result<Plan> {
 				{
 					continue;
 				}
-				if !archived_from_rotation(relative) {
+				if !archived_from_rotation(relative) || !archived_from_search(relative) {
 					continue;
 				}
 				let name = format!("data/{}", relative.to_string_lossy());

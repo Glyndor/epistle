@@ -23,7 +23,8 @@ pub(super) fn guard(command: &Command) -> Result<Option<FileLock>, String> {
 		| Command::Warmup { config, .. }
 		| Command::Deliverability { config, .. }
 		| Command::Learning { config, .. }
-		| Command::ReportAbuse { config, .. } => config,
+		| Command::ReportAbuse { config, .. }
+		| Command::Search { config, .. } => config,
 		Command::Storage {
 			config,
 			action:

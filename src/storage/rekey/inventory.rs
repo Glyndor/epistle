@@ -90,6 +90,17 @@ impl Inventory {
 		}
 		files.sort();
 		files.dedup();
+		// The search index is a derived cache sealed under the key being
+		// replaced: it is not re-encrypted file by file. It is discarded once,
+		// and the background pass rebuilds it under the key in force.
+		let account_root =
+			crate::util::path_component::AccountName::new(account)?.root(&self.data_dir)?;
+		let index = crate::search::index_dir(account_root.as_path());
+		files.retain(|file| !file.starts_with(&index));
+		if !dry_run {
+			crate::search::discard(account_root.as_path())
+				.map_err(|error| std::io::Error::other(error.to_string()))?;
+		}
 		super::rekey_paths(crypto, files, target, dry_run, hooks)
 	}
 }

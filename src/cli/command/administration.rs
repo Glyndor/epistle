@@ -36,7 +36,18 @@ macro_rules! administration_commands {
 				action: limits::Action,
 			},
 
-			/// Manage the DNS provider used for record automation.
+			/// The full-text search index: status, rebuild and switches.
+	///
+	/// The switch is set per account.
+	Search {
+		/// Configuration file; accepted before or after the search action.
+		#[arg(long, value_name = "FILE", global = true, default_value = DEFAULT_CONFIG)]
+		config: PathBuf,
+		/// Search index action.
+		#[command(subcommand)]
+		action: crate::cli::search::Action,
+	},
+	/// Manage the DNS provider used for record automation.
 			Dns {
 				/// Configuration file; accepted before or after the dns action.
 				#[arg(long, value_name = "FILE", global = true, default_value = DEFAULT_CONFIG)]

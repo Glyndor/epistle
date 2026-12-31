@@ -303,6 +303,24 @@ impl Cli {
 				action,
 				dry_run,
 			} => super::limits::run(&config, action, dry_run, &mut std::io::stdout().lock()),
+			Command::Search { config, action } => {
+				with_config(
+					&config,
+					|config| match crate::storage::MessageCrypto::from_full_config(config) {
+						Ok(crypto) => crate::cli::search::run(
+							&config.data_dir,
+							&crypto,
+							config.search.index,
+							action,
+							&mut std::io::stdout().lock(),
+						),
+						Err(error) => {
+							eprintln!("error: {error}");
+							ExitCode::FAILURE
+						}
+					},
+				)
+			}
 			Command::Status { config, json } => live::run("status", json, |mut out| {
 				status::run_status(&config, json, &mut out)
 			}),

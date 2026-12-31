@@ -13,6 +13,7 @@ pub(super) mod paths;
 pub(super) mod pg;
 pub(super) mod restore_flow;
 pub(super) mod rotation;
+pub(super) mod search_index;
 pub(super) mod streaming;
 pub(super) mod vanished;
 
