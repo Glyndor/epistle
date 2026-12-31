@@ -1,6 +1,7 @@
 use super::*;
 use crate::evidence::record::{GENESIS, Record, hash_from_hex, sha256};
 use crate::evidence::test_support::{accepted, at, delivered};
+use crate::storage::lock::LockBusy;
 
 const DAY: i64 = 20_740;
 
@@ -16,6 +17,25 @@ fn lines_of(chain: &Chain, day: Day) -> Vec<Vec<u8>> {
 fn prev_of(line: &[u8]) -> [u8; 32] {
 	let record: Record = serde_json::from_slice(line).expect("record");
 	hash_from_hex(&record.prev).expect("hex prev")
+}
+
+/// Append `entry` at `time`, again while a bounded lock wait ran out (at most
+/// 30 times). Safe to repeat: the chain lock is taken before anything is
+/// written, so a `LockBusy` timeout left no record behind.
+fn append_past_a_busy_lock(chain: &Chain, time: u64, entry: Entry) -> std::io::Result<[u8; 32]> {
+	let mut retries = 0;
+	loop {
+		match chain.append_at(time, entry.clone()) {
+			Err(error)
+				if retries < 30
+					&& error.kind() == std::io::ErrorKind::TimedOut
+					&& error.get_ref().is_some_and(|inner| inner.is::<LockBusy>()) =>
+			{
+				retries += 1;
+			}
+			other => return other,
+		}
+	}
 }
 
 #[test]
@@ -130,8 +150,7 @@ fn two_writers_never_fork_the_chain() {
 			std::thread::spawn(move || {
 				let chain = Chain::open(&root).expect("open");
 				for n in 0..50 {
-					chain
-						.append_at(at(DAY, 1), accepted(writer * 100 + n))
+					append_past_a_busy_lock(&chain, at(DAY, 1), accepted(writer * 100 + n))
 						.expect("append");
 				}
 			})
