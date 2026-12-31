@@ -8,7 +8,7 @@
 //! [`HeldAccounts`] is the lookup for a write that has to stay true of the
 //! accounts until it is on disk.
 
-use super::{AccountStore, DynamicFile, StoreError};
+use super::{AccountStore, DynamicAccount, DynamicFile, StoreError};
 use crate::config::Account;
 use crate::storage::lock::FileLock;
 use crate::storage::locked::lock_path;
@@ -22,7 +22,57 @@ pub struct HeldAccounts<'a> {
 	_lock: FileLock,
 }
 
+/// Who held an account name when a request was admitted, for a later write
+/// to decide on the current account: from [`AccountStore::holder_of`].
+///
+/// The write is refused unless the same holder still has the name.
+#[derive(Clone)]
+pub(crate) struct Holder {
+	name: String,
+	id: Option<super::AccountId>,
+	/// The whole row, kept only for an account with no identifier: nothing
+	/// else tells its holder apart, so any change to it refuses the write.
+	row: Option<serde_json::Value>,
+	fixed: bool,
+	crypto: crate::storage::MessageCrypto,
+}
+
+impl Holder {
+	/// Whether `current`, read under the lock that covers the write, is the
+	/// account this was taken from.
+	pub(crate) fn is(&self, current: &DynamicAccount) -> bool {
+		if self.fixed || current.name != self.name {
+			return false;
+		}
+		match self.id {
+			Some(id) => current.id == Some(id),
+			None => self.row.is_some() && self.row == comparable(&self.crypto, current),
+		}
+	}
+}
+
+/// A row as two reads of it compare: the second-factor secret opened, since
+/// the same secret is sealed differently on disk and in memory.
+fn comparable(
+	crypto: &crate::storage::MessageCrypto,
+	account: &DynamicAccount,
+) -> Option<serde_json::Value> {
+	let mut account = account.clone();
+	account.totp_secret = account
+		.totp_secret
+		.map(|stored| super::set_totp::try_open(crypto, &stored).unwrap_or(stored));
+	serde_json::to_value(&account).ok()
+}
+
 impl HeldAccounts<'_> {
+	/// The dynamic account `name`, as `accounts.toml` has it now.
+	pub(crate) fn row(&self, name: &str) -> Option<&DynamicAccount> {
+		self.file
+			.accounts
+			.iter()
+			.find(|account| account.name == name)
+	}
+
 	/// The addresses of the account `name`, static or dynamic, as
 	/// `accounts.toml` has them now; `None` when there is no such account.
 	pub fn addresses_of(&self, name: &str) -> Option<Vec<String>> {
@@ -67,6 +117,17 @@ impl AccountStore {
 	/// wait for itself.
 	pub fn hold_accounts(&self) -> Result<HeldAccounts<'_>, StoreError> {
 		let lock = FileLock::acquire(&lock_path(&self.path))?;
+		self.held_under(lock)
+	}
+
+	/// [`Self::hold_accounts`] for a request: it gives up, with
+	/// [`std::io::ErrorKind::TimedOut`], when the lock stays taken.
+	pub(crate) fn hold_accounts_bounded(&self) -> Result<HeldAccounts<'_>, StoreError> {
+		let lock = super::second_factor::lock_bounded(&self.path).map_err(StoreError::Io)?;
+		self.held_under(lock)
+	}
+
+	fn held_under(&self, lock: FileLock) -> Result<HeldAccounts<'_>, StoreError> {
 		let text = super::reload_api::read_state(&self.path)?;
 		let parsed: DynamicFile = toml::from_str(&text).map_err(|error| {
 			StoreError::Invalid(crate::storage::unparsable::unparsable(
@@ -79,6 +140,26 @@ impl AccountStore {
 			file: super::normalize::file(parsed),
 			_lock: lock,
 		})
+	}
+
+	/// Who holds `name` now; `None` when no static or dynamic account has it.
+	pub(crate) fn holder_of(&self, name: &str) -> Option<Holder> {
+		let holder = |id, row, fixed| Holder {
+			name: name.to_string(),
+			id,
+			row,
+			fixed,
+			crypto: self.crypto.clone(),
+		};
+		if self.is_static(name) {
+			return Some(holder(self.account_id(name), None, true));
+		}
+		let current = self.dynamic(name)?;
+		let row = match current.id {
+			Some(_) => None,
+			None => comparable(&self.crypto, &current),
+		};
+		Some(holder(current.id, row, false))
 	}
 
 	/// True when `name` exists in either the static `[accounts]` table

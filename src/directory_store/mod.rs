@@ -72,6 +72,11 @@ pub mod scram_upgrade;
 
 mod password_policy_settings;
 mod scram_settings;
+mod second_factor;
+pub use second_factor::{FILE_NAME as SECOND_FACTOR_FILE, FactorLedger};
+pub(crate) use second_factor::{
+	LOW_RECOVERY_CODES, NewCodes, issue as issue_recovery_codes, split_recovery_code,
+};
 mod set_totp;
 mod sign_out;
 mod switches;
@@ -473,7 +478,7 @@ impl AccountStore {
 			.with_server_name(hosted.hostname)
 			.with_send_off_domains(hosted.send_off)
 			.with_scram(scram)
-			.with_totp(totp)
+			.with_second_factors(totp, self.factor_ledger())
 			.with_disabled(disabled)
 			.with_credential_reset(credential_reset::names(&dynamic))
 			.with_switches(send_off, receive_off)

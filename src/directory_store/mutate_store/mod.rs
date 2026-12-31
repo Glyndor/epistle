@@ -70,17 +70,40 @@ impl AccountStore {
 			},
 			|state| serialize_dynamic_file(self, state),
 			DynamicFile::default,
-			|state: &mut DynamicFile| {
-				let held = crate::directory_store::removal::reservation::held(state, removing);
-				mutate(state)?;
-				crate::directory_store::removal::reservation::untouched(state, &held)
-			},
+			|state: &mut DynamicFile| apply(state, removing, mutate),
 			|state| self.refresh_after_write(state),
 		)
 		.map_err(|error| match error {
 			EditError::Io(io) => StoreError::Io(io),
 			EditError::Mutate(store) => store,
 		})
+	}
+
+	/// [`mutate_store`](Self::mutate_store) for a request: it gives up, with
+	/// [`std::io::ErrorKind::TimedOut`] and nothing written, when the lock
+	/// stays taken.
+	pub(super) fn mutate_store_bounded<F>(&self, mutate: F) -> Result<(), StoreError>
+	where
+		F: FnOnce(&mut DynamicFile) -> Result<(), StoreError>,
+	{
+		let _lock = crate::directory_store::second_factor::lock_bounded(&self.path)
+			.map_err(StoreError::Io)?;
+		let text = crate::directory_store::reload_api::read_state(&self.path)?;
+		let parsed: DynamicFile = toml::from_str(&text).map_err(|error| {
+			StoreError::Invalid(crate::storage::unparsable::unparsable(
+				"accounts.toml",
+				crate::storage::unparsable::toml_place(&text, &error),
+			))
+		})?;
+		let mut state = super::normalize::file(parsed);
+		apply(&mut state, None, mutate)?;
+		let written = serialize_dynamic_file(self, &state).map_err(StoreError::Io)?;
+		let written = crate::storage::write_secret(&self.path, written.as_bytes());
+		// A write that is in place is what the file says, durable or not.
+		if written.as_ref().err().is_none_or(crate::storage::renamed) {
+			self.refresh_after_write(state);
+		}
+		written.map_err(StoreError::Io)
 	}
 
 	/// Replace the in-memory dynamic-account mirror with the
@@ -94,6 +117,16 @@ impl AccountStore {
 		*self.dynamic.write().expect("store lock") = new_state.accounts;
 		self.rebuild_directory();
 	}
+}
+
+/// `mutate` applied to `state` under the rules every write of the file keeps.
+fn apply<F>(state: &mut DynamicFile, removing: Option<&str>, mutate: F) -> Result<(), StoreError>
+where
+	F: FnOnce(&mut DynamicFile) -> Result<(), StoreError>,
+{
+	let held = crate::directory_store::removal::reservation::held(state, removing);
+	mutate(state)?;
+	crate::directory_store::removal::reservation::untouched(state, &held)
 }
 
 #[cfg(test)]

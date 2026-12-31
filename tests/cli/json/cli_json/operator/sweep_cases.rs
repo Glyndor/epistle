@@ -46,6 +46,8 @@ pub(crate) const CASES: &[(&str, &[&str], Expect)] = &[
 	("account find-log-id", &["acct-000000000000"], Refused(2)),
 	("account 2fa show", &["alice"], Done),
 	("account 2fa disable", &["alice", "--yes"], Done),
+	("account 2fa enroll", &["alice"], Refused(2)),
+	("account 2fa recovery regenerate", &["alice", "--yes"], Refused(2)),
 	("account forward list", &["alice"], Done),
 	("account forward add", &["alice", "out@example.com"], Done),
 	(

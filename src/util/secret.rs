@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use std::fmt;
 use std::ops::{Deref, DerefMut};
 
+use serde::{Deserialize, Deserializer};
 use zeroize::{Zeroize, Zeroizing};
 
 /// A secret whose bytes are cleared when it is dropped, and which `Debug`
@@ -33,6 +34,13 @@ impl<T: Zeroize> Deref for Secret<T> {
 impl<T: Zeroize> DerefMut for Secret<T> {
 	fn deref_mut(&mut self) -> &mut T {
 		&mut self.0
+	}
+}
+
+/// Read as the value itself, which then lives only in the wiped buffer.
+impl<'de, T: Zeroize + Deserialize<'de>> Deserialize<'de> for Secret<T> {
+	fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+		T::deserialize(deserializer).map(Secret::new)
 	}
 }
 

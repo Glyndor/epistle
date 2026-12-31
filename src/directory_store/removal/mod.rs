@@ -9,6 +9,8 @@
 //! - the ManageSieve scripts under the same directory;
 //! - masked addresses owned by the account;
 //! - app passwords on the account;
+//! - the records of its second factor: recovery codes and the last accepted
+//!   step (`second_factor.toml`);
 //! - the per-account suppression list;
 //! - queued outbound mail the account submitted;
 //! - outbound mail the account still holds back by undo send;
@@ -393,6 +395,9 @@ pub async fn remove_account_on(
 	let _running = store.running_removal(name)?;
 	let reserved = store.reserve_removal(name, data_dir, authorize)?;
 	let addresses = reserved.addresses;
+	// Read while the row is there: it finds the records of the factor once the
+	// row is gone.
+	let factor_secret = store.dynamic(name).and_then(|account| account.totp_secret);
 
 	let (mut queued_messages_discarded, mut queued_messages_left) =
 		process_spool_queue(spool, data_dir, (name, reserved.id), queue).map_err(StoreError::Io)?;
@@ -521,6 +526,14 @@ pub async fn remove_account_on(
 		store.remove_reserved(name, &reserved.token)?;
 		Ok(files)
 	})?;
+	// The recovery codes and the last accepted step go only now: a removal that
+	// stops earlier leaves an account that still needs them. A failure here
+	// leaves records no account reads, and the removal stands.
+	if let Err(error) =
+		may_block(|| store.forget_second_factor(name, reserved.id, factor_secret.as_deref()))
+	{
+		tracing::warn!(%error, "the second-factor records of a removed account could not be removed");
+	}
 	// The row is gone, so the removal stands whatever this walk meets: a
 	// failure is logged and reported, and the entries it did not reach stay
 	// queued under the name.
@@ -561,6 +574,9 @@ fn check_stores(data_dir: &Path) -> Result<(), StoreError> {
 	crate::evidence::policy::load(&crate::evidence::service::root_of(data_dir))
 		.map_err(StoreError::Io)?;
 	crate::evidence::bindings::load(data_dir).map_err(StoreError::Io)?;
+	super::FactorLedger::new(data_dir)
+		.check()
+		.map_err(StoreError::Io)?;
 	Ok(())
 }
 

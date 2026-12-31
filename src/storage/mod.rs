@@ -104,6 +104,31 @@ pub(crate) fn write_secret(path: &std::path::Path, bytes: &[u8]) -> std::io::Res
 	write_with_mode(path, bytes, 0o600)
 }
 
+#[cfg(test)]
+thread_local! {
+	/// When set, the next [`write_with_mode`] on this thread fails after its
+	/// bytes are staged and before the rename, as a crash there would.
+	pub(crate) static FAIL_NEXT_RENAME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+thread_local! {
+	/// When set to a file name, the next write of a file of that name on this
+	/// thread fails to sync its directory, after the rename.
+	pub(crate) static FAIL_DIR_SYNC_OF: std::cell::Cell<Option<&'static str>> =
+		const { std::cell::Cell::new(None) };
+}
+
+/// The write is in place under its name and could not be made durable.
+#[derive(Debug, thiserror::Error)]
+#[error("the change is written and in force, but may not survive a power failure: {0}")]
+struct NotSynced(std::io::Error);
+
+/// Whether a failed write had already put the new content in place.
+pub(crate) fn renamed(error: &std::io::Error) -> bool {
+	error.get_ref().is_some_and(|inner| inner.is::<NotSynced>())
+}
+
 /// Atomically write `bytes` to `path` with the file mode the caller names.
 ///
 /// The same shape as [`write_secret`], for the files that are not secrets: a
@@ -146,6 +171,14 @@ pub(crate) fn write_with_mode(
 				use std::os::unix::fs::PermissionsExt;
 				file.set_permissions(std::fs::Permissions::from_mode(mode))?;
 			}
+			#[cfg(test)]
+			{
+				if FAIL_NEXT_RENAME.with(|fail| fail.replace(false)) {
+					return Err(std::io::Error::other(
+						"the injected failure before the rename",
+					));
+				}
+			}
 			drop(file);
 			std::fs::rename(&tmp, path)
 		});
@@ -155,8 +188,18 @@ pub(crate) fn write_with_mode(
 	}
 	// `fsync(2)` the parent directory so the rename survives a power
 	// failure that hits the file but not the dirent write.
-	std::fs::File::open(parent).and_then(|dir| dir.sync_all())?;
-	Ok(())
+	let synced = std::fs::File::open(parent).and_then(|dir| dir.sync_all());
+	#[cfg(test)]
+	let synced = synced.and(FAIL_DIR_SYNC_OF.with(|fail| {
+		if fail.get() != Some(name) {
+			return Ok(());
+		}
+		fail.set(None);
+		Err(std::io::Error::other(
+			"the injected failure after the rename",
+		))
+	}));
+	synced.map_err(|error| std::io::Error::new(error.kind(), NotSynced(error)))
 }
 
 /// Load a 32-byte per-instance key stored under `data_dir`/`name`, generating and

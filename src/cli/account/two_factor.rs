@@ -1,4 +1,5 @@
-//! Handlers for `epistle account 2fa show|disable <account>`.
+//! Handlers for `epistle account 2fa show|disable <account>`; `enroll` and
+//! `recovery regenerate` are in the submodules.
 //!
 //! Lives in a sibling so the umbrella `src/cli/account/mod.rs` stays under the
 //! per-file code-line budget. The store already exposes
@@ -14,6 +15,12 @@ use crate::directory_store::StoreError;
 
 use crate::cli::prompt;
 use crate::cli::style;
+
+mod enroll;
+mod recovery;
+
+pub(crate) use enroll::two_factor_enroll;
+pub(crate) use recovery::{commit_recovery_regenerate, two_factor_recovery_regenerate};
 
 /// Print whether `name` has a TOTP secret enrolled. Reads the in-memory
 /// mirror of the dynamic store; the file watcher keeps that mirror
@@ -44,23 +51,61 @@ pub(crate) fn two_factor_disable(
 	out: &mut dyn std::io::Write,
 	json: bool,
 ) -> ExitCode {
+	two_factor_disable_with(store, name, out, json, |question| {
+		prompt::confirm_destructive("account 2fa disable", question, yes)
+	})
+}
+
+/// [`two_factor_disable`] with the answer supplied by `confirm`. The account
+/// is identified before the question is asked and the secret is cleared only
+/// on that same account: a name re-created while the answer is pending is
+/// left alone.
+pub(crate) fn two_factor_disable_with(
+	store: &crate::directory_store::AccountStore,
+	name: &str,
+	out: &mut dyn std::io::Write,
+	json: bool,
+	confirm: impl FnOnce(&str) -> Result<(), ExitCode>,
+) -> ExitCode {
+	let Some(holder) = store.holder_of(name) else {
+		return crate::cli::exit::refused(format_args!("no such account: {name}"));
+	};
 	let question = format!(
 		"Remove TOTP secret for {name}? After this, the password is the only factor. [y/N]"
 	);
-	if let Err(code) = prompt::confirm_destructive("account 2fa disable", &question, yes) {
+	if let Err(code) = confirm(&question) {
 		return code;
 	}
-	match store.set_totp(name, None) {
+	// Asked before the secret goes.
+	let records_stay = store.factor_secret_unreadable(name);
+	match store.set_totp_if(name, None, |current| holder.is(current)) {
 		Ok(()) => {
+			crate::api::audit::log_privilege_change_by_command(
+				crate::api::audit::AuditEvent::TotpDisabled,
+				name,
+			);
+
 			let mut report = crate::cli::json_out::Report::new(out, json);
 			report.line("2fa disabled");
-			let fields = serde_json::json!({ "account": name, "enrolled": false });
+			let mut fields = serde_json::json!({ "account": name, "enrolled": false });
+			if records_stay {
+				report.line(
+					"warning: the stored secret cannot be opened, so any recovery codes \
+					 of it stay in second_factor.toml",
+				);
+				fields["records_removed"] = serde_json::Value::Bool(false);
+			}
 			report.change("2fa disable", true, fields, None)
 		}
 		Err(error) => {
 			let code = crate::cli::exit::for_store_error(&error);
 			match error {
-				StoreError::NotFound(_) => style::error(format_args!("no such account: {name}")),
+				StoreError::NotFound(_) if store.is_static(name) => {
+					style::error(format_args!("no such account: {name}"))
+				}
+				StoreError::NotFound(_) => style::error(format_args!(
+					"no such account, or it changed while the disable was confirmed: {name}; nothing was changed"
+				)),
 				other => style::error(format_args!("account {name}: {other}")),
 			}
 			code

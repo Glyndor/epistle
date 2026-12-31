@@ -30,16 +30,30 @@ pub(super) const CLEARED: &[Cleared] = &[
 	},
 	Cleared {
 		store: "accounts.toml",
+		// `mutate_store`, `second_factor` and `set_totp` name the file only in
+		// the error they give when it cannot be parsed; they read the same
+		// rows the removal clears.
 		modules: &[
 			"cli/backup",
 			"cli/local",
 			"directory_store",
 			"directory_store/file_watcher",
+			"directory_store/mutate_store",
 			"directory_store/on_disk",
+			"directory_store/second_factor",
+			"directory_store/set_totp",
 		],
 		proof: (
 			"directory_store/removal/tests/base.rs",
 			"recreating_the_name_starts_from_an_empty_mailbox",
+		),
+	},
+	Cleared {
+		store: "second_factor.toml",
+		modules: &["directory_store/second_factor"],
+		proof: (
+			"directory_store/removal/tests/second_factor.rs",
+			"removing_an_account_drops_the_records_of_its_second_factor",
 		),
 	},
 	Cleared {

@@ -52,7 +52,7 @@ pub(super) use actions::{
 };
 pub use args::{
 	AddressArgs, AddressSubcommand, CatchAllArgs, CatchAllSubcommand, ForwardArgs,
-	ForwardSubcommand, TwoFactorArgs, TwoFactorSubcommand,
+	ForwardSubcommand, RecoverySubcommand, TwoFactorArgs, TwoFactorSubcommand,
 };
 use dispatch::{dispatch_catch_all, dispatch_forward, dispatch_two_factor};
 #[allow(unused_imports)]
@@ -68,7 +68,10 @@ use store_access::{init_log_id, open_store};
 pub(super) use store_access::{prepare, prepare_show};
 pub use subcommand::Subcommand;
 #[allow(unused_imports)]
-pub(super) use two_factor::{two_factor_disable, two_factor_show};
+pub(super) use two_factor::{
+	commit_recovery_regenerate, two_factor_disable, two_factor_disable_with, two_factor_enroll,
+	two_factor_recovery_regenerate, two_factor_show,
+};
 /// Run one of the four list commands on a dynamic account.
 fn rule_list(
 	config_path: &Path,

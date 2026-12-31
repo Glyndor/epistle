@@ -11,4 +11,5 @@ pub(super) mod keys;
 mod oauth;
 pub(super) mod queue_and_names;
 mod reservation;
+mod second_factor;
 mod unreadable;

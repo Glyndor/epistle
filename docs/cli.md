@@ -34,7 +34,7 @@ forward). Policy refusals exited `2` before they had their own code.
 | `account` | `list`, `show`, `add`, `remove`, `purge-trace`, `password`, `enable`, `disable`, `sign-out`, `address add\|remove`, `quota`, `protocols`, `set`, `save-sent`, `allow-from`, `allow-to`, `deny-from`, `deny-to`, `rules clear`, `find-log-id` | `accounts`, `account-add`, `account-remove` |
 | `account forward` | `list`, `add`, `remove` | |
 | `account catch-all` | `list`, `add`, `remove` | |
-| `account 2fa` | `show`, `disable` | |
+| `account 2fa` | `show`, `enroll`, `recovery regenerate`, `disable` | |
 | `app-password` | `list`, `create`, `rotate`, `rename`, `revoke` | `app-passwords`, `app-password-create`, `app-password-revoke` |
 | `api-key` | `list`, `create`, `set`, `revoke`, `rotate` | `api-keys`, `api-key-create`, `api-key-revoke` |
 | `suppression` | `list`, `show`, `add`, `remove`, `tenant list\|remove`, `export`, `import` | `suppression`, `suppression --remove ADDR` |
@@ -160,6 +160,7 @@ a static one with the hint to edit the config file. `relay add
 a terminal. Echo comes back when the read ends, Ctrl-C included.
 
 **Destructive commands.** `account remove`, `account purge-trace`, `account 2fa disable`,
+`account 2fa recovery regenerate`,
 `app-password revoke`, `app-password rotate`, `relay disable`, `api-key revoke`, `archive purge`, `domain remove`, `domain disable`, `domain alias remove`,
 `alias remove`, `masked remove`, `queue remove`, `dns publish`, `dns publish --undo`,
 `dns lockdown`, `dns lockdown --undo`, `dkim cleanup`, `learning reset`,
@@ -367,6 +368,7 @@ after 5 s. `--config` defaults to `/etc/epistle/mail.toml`.
 | `warmup` | one finding per receiver group (cap, sent today, deferred and bounced share, verdict, next cap, waiting); also `off` when the warm-up is not running | a group's verdict is `very_bad`; the warm-up is off while the address looks new and 200 or more recipients went out today or are queued (see [warm-up](operations/warmup.md)); the warm-up files cannot be read | |
 | `deliverability` | every sender panel is enrolled (the list in `[deliverability] enrolled`) | one finding per panel the operator has not enrolled in, for a provider the server has delivered mail to (`[deliverability] remind = false` turns it off): the panel, what it is and where it lives (see [sender panels](operations/providers.md)) | |
 | `argon2` | always: it shows the argon2id cost configured in `[auth]` for new password hashes (memory, iterations, parallelism; a running server takes it when it starts); informational | | |
+| `second_factor` | no account has two recovery codes or fewer left | one finding per account low on recovery codes, and one for `second_factor.toml` when it cannot be read; accounts of an external directory are not listed | |
 
 The `boot` area reads, without starting or changing anything, what the next
 reboot depends on, as `glyndor-epistle`. Each item is `ok`, `warn` or `fail`
@@ -2306,6 +2308,8 @@ Only `epistle init` turns one into the other: it derives the name from the addre
 | `epistle account forward list\|add\|remove N [ADDR]` | Also send the account's mail to `ADDR`. Refuses the account's own addresses, an invalid address, and any forward while neither `srs_secret` nor an `[[srs_domain]]` is set (without SRS the copy fails SPF at the next hop). |
 | `epistle account catch-all list\|add\|remove N [DOMAIN]` | Deliver mail for unknown users of `DOMAIN` to the account. `DOMAIN` must be a configured domain (not an alias) that no other account catches. |
 | `epistle account 2fa show N [--json]` | Whether a TOTP secret is enrolled (never the secret). |
+| `epistle account 2fa enroll N` | Print the `otpauth://` URI, ask for the first code and only then put the factor in force, in place of any other. Prints ten recovery codes, once. With `--json` the URI goes to stderr. Without a terminal the code is read from stdin. |
+| `epistle account 2fa recovery regenerate N [--yes\|-y]` | Replace the recovery codes and print the new ones, once. Asks first. Of two replacements at once the later one is in force, and the codes the other printed do not work. |
 | `epistle account 2fa disable N [--yes\|-y]` | Remove the TOTP secret; the password alone signs in again. Asks first. |
 | `epistle app-password list [--account N] [--json]` | App passwords (label, expiry as an RFC 3339 UTC instant, IP restriction), never the secret. `--json` keeps the epoch second. |
 | `epistle app-password create N LABEL [--expires-at EPOCH] [--ip-cidr CIDR] [--save-sent on\|off] [--class CLASS]` | Create an IMAP/SMTP app password; prints it once. The label is 1 to 64 characters without control characters. `--class` (`transactional`, `marketing` or `personal`) is the [mail class](evidence.md) granted to mail sent with this credential. `--save-sent` overrides the account-wide setting for this credential (`on` opts the credential in even if the account is off; `off` opts it out even if the account is on). Dynamic accounts only. |

@@ -127,6 +127,8 @@ pub struct Directory {
 	scram: HashMap<String, super::scram::ScramStored>,
 	/// Base32 TOTP secret per account name, for two-factor auth (RFC 6238).
 	totp: HashMap<String, String>,
+	/// The accepted time steps and recovery codes of the second factors.
+	factors: Option<crate::directory_store::FactorLedger>,
 	/// Account names administratively disabled (kept on disk, cannot
 	/// authenticate). SCIM `active: false` lands here.
 	disabled: HashSet<String>,
@@ -260,6 +262,7 @@ impl Directory {
 			alias_rules: HashMap::new(),
 			scram: HashMap::new(),
 			totp: HashMap::new(),
+			factors: None,
 			disabled: HashSet::new(),
 			credential_reset: HashSet::new(),
 			account_quotas: HashMap::new(),

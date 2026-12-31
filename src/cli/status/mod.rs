@@ -28,6 +28,7 @@ mod ports;
 mod queue_area;
 mod report;
 mod resources_area;
+mod second_factor_area;
 mod spool_area;
 mod storage_keys_area;
 mod subid_area;
@@ -105,6 +106,9 @@ pub enum CheckArea {
 	Deliverability,
 	/// The argon2id cost new password hashes are written with. Informational.
 	Argon2,
+	/// Accounts low on recovery codes. Only warns.
+	#[value(name = "second_factor")]
+	SecondFactor,
 }
 
 impl CheckArea {
@@ -130,6 +134,7 @@ impl CheckArea {
 		CheckArea::Evidence,
 		CheckArea::Deliverability,
 		CheckArea::Argon2,
+		CheckArea::SecondFactor,
 	];
 
 	/// The name used on the command line and as the JSON key.
@@ -155,6 +160,7 @@ impl CheckArea {
 			CheckArea::Evidence => "evidence",
 			CheckArea::Deliverability => "deliverability",
 			CheckArea::Argon2 => "argon2",
+			CheckArea::SecondFactor => "second_factor",
 		}
 	}
 }
@@ -529,6 +535,7 @@ async fn check_area(area: CheckArea, ctx: &Ctx) -> AreaReport {
 		CheckArea::Evidence => evidence_area::check(ctx).await,
 		CheckArea::Deliverability => deliverability_area::check(ctx).await,
 		CheckArea::Argon2 => argon2_area::check(ctx).await,
+		CheckArea::SecondFactor => second_factor_area::check(ctx).await,
 	}
 }
 

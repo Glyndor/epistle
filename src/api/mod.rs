@@ -8,7 +8,7 @@ mod account_bound;
 mod account_removal;
 mod account_view;
 pub mod api_keys;
-mod audit;
+pub(crate) mod audit;
 mod authorization;
 mod error;
 pub mod events;
@@ -27,7 +27,7 @@ pub mod v1;
 pub use api_keys::{ApiKey, ApiKeySet, ApiKeySetSnapshot, ApiKeyStore};
 pub(crate) use audit::log_privilege_change_by_command;
 pub use audit::{
-	AuditEvent, log_auth_attempt, log_auth_busy, log_privilege_change, log_send_limited,
+	AuditEvent, Busy, log_auth_attempt, log_auth_busy, log_privilege_change, log_send_limited,
 };
 pub use authorization::{Credential, Principal};
 pub use events::EventLimits;

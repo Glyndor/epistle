@@ -41,13 +41,20 @@ fn accounts_file(dir: &std::path::Path) -> String {
 
 /// Whether `alice` authenticates with her password followed by the current
 /// code for `secret`, through a store freshly opened from disk.
-fn totp_login_works(dir: &std::path::Path, crypto: &MessageCrypto, secret: &str) -> bool {
+/// `later` seconds are added to the time of the code: a code serves once, so a
+/// second sign-in needs one of a later step.
+fn totp_login_works(
+	dir: &std::path::Path,
+	crypto: &MessageCrypto,
+	secret: &str,
+	later: u64,
+) -> bool {
 	let bytes = crate::totp::decode_base32_secret(secret).expect("base32");
 	let now = std::time::SystemTime::now()
 		.duration_since(std::time::UNIX_EPOCH)
 		.expect("clock")
 		.as_secs();
-	let code = crate::totp::totp(&bytes, now);
+	let code = crate::totp::totp(&bytes, now + later);
 	let directory = open(dir, crypto).handle().current();
 	let with_code = format!("{}{code:06}", fixture_password());
 	let accepted = directory.authenticate("alice", &with_code, Protocol::Imap);
@@ -79,7 +86,7 @@ fn with_a_key_the_file_never_holds_the_base32_secret() {
 		"the stored secret must be the self-describing encrypted form"
 	);
 	assert!(
-		totp_login_works(dir.path(), &crypto, &secret),
+		totp_login_works(dir.path(), &crypto, &secret, 0),
 		"TOTP must still verify against the decrypted secret"
 	);
 }
@@ -97,7 +104,7 @@ fn a_legacy_cleartext_secret_still_verifies_and_is_sealed_on_the_next_write() {
 
 	let crypto = MessageCrypto::for_test(&fixtures::bytes::<32>());
 	assert!(
-		totp_login_works(dir.path(), &crypto, &secret),
+		totp_login_works(dir.path(), &crypto, &secret, 0),
 		"a cleartext secret must keep working once encryption is on"
 	);
 
@@ -111,7 +118,7 @@ fn a_legacy_cleartext_secret_still_verifies_and_is_sealed_on_the_next_write() {
 		"the next write must replace the cleartext secret"
 	);
 	assert!(file.contains("totp_secret = \"enc:v1:"));
-	assert!(totp_login_works(dir.path(), &crypto, &secret));
+	assert!(totp_login_works(dir.path(), &crypto, &secret, 30));
 }
 
 #[test]
@@ -127,7 +134,7 @@ fn without_a_key_the_secret_is_stored_as_before() {
 		accounts_file(dir.path()).contains(&format!("totp_secret = \"{secret}\"")),
 		"without at-rest encryption the secret keeps its cleartext form"
 	);
-	assert!(totp_login_works(dir.path(), &crypto, &secret));
+	assert!(totp_login_works(dir.path(), &crypto, &secret, 0));
 }
 
 #[test]

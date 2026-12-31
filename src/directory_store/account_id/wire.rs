@@ -99,7 +99,7 @@ impl AccountStore {
 		let Ok(id) = raw.parse::<AccountId>() else {
 			return Ok(WireTarget::Name(raw.to_string()));
 		};
-		match (self.holder_of(id), self.has_account_named(raw)) {
+		match (self.holder_name_of(id), self.has_account_named(raw)) {
 			(Some(name), false) => Ok(WireTarget::Id { name, id }),
 			(None, true) => Ok(WireTarget::Name(raw.to_string())),
 			(None, false) => Err(WireRefusal::Unknown),
@@ -110,7 +110,7 @@ impl AccountStore {
 	}
 
 	/// The name of the live account that holds `id`.
-	fn holder_of(&self, id: AccountId) -> Option<String> {
+	fn holder_name_of(&self, id: AccountId) -> Option<String> {
 		let fixed = self
 			.static_ids
 			.read()

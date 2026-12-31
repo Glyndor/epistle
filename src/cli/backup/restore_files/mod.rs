@@ -571,6 +571,10 @@ pub(super) fn is_private_key_path(relative: &Path) -> bool {
 	}
 	// The global account store holds every account's credentials, not just the
 	// ones living under `accounts/`, so the root file needs the floor too.
+	// Recovery-code hashes of the second factors.
+	if path_str == crate::directory_store::SECOND_FACTOR_FILE {
+		return true;
+	}
 	if path_str == "accounts.toml" {
 		return true;
 	}
