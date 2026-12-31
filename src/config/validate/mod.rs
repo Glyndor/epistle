@@ -88,6 +88,7 @@ impl Config {
 		self.validate_oauth()?;
 		self.bans.validate().map_err(ConfigError::Invalid)?;
 		self.updates.validate().map_err(ConfigError::Invalid)?;
+		self.backup.validate().map_err(ConfigError::Invalid)?;
 		self.validate_auth()?;
 		self.validate_ldap()?;
 		self.validate_antispam_llm()?;

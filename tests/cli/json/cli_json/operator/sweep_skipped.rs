@@ -8,6 +8,10 @@ const ALIAS_LISTS: &str = "edits the lists of a multi-target alias, which the sw
 /// cannot run on a bare temporary setup.
 pub(crate) const SKIPPED: &[(&str, &str)] = &[
 	(
+		"backup verify",
+		"reads an archive on stdin; src/cli/backup/sealed/tests",
+	),
+	(
 		"account purge-trace",
 		"takes the store exclusively and deletes what a removed account left; src/cli/account/purge_trace/tests.rs",
 	),

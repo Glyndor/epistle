@@ -43,9 +43,12 @@ macro_rules! mail_data_commands {
 			/// Write a consistent backup snapshot (gzip tar) to stdout: the filesystem
 			/// mail store plus a pg_dump when a database is configured.
 			Backup {
-				/// Path to the configuration file.
-				#[arg(long, value_name = "FILE", default_value = DEFAULT_CONFIG)]
+				/// Path to the configuration file; accepted before or after the action.
+				#[arg(long, value_name = "FILE", global = true, default_value = DEFAULT_CONFIG)]
 				config: PathBuf,
+				/// Backup action. Without one, the archive is written.
+				#[command(subcommand)]
+				action: Option<backup::BackupCli>,
 			},
 			/// Restore a backup tar.gz read from stdin.
 			///
@@ -61,6 +64,10 @@ macro_rules! mail_data_commands {
 				/// Path to the configuration file.
 				#[arg(long, value_name = "FILE", default_value = DEFAULT_CONFIG)]
 				config: PathBuf,
+				/// The private identity of an encrypted archive. It has to be
+				/// readable by the account the restore runs as.
+				#[arg(long, value_name = "FILE")]
+				identity: Option<PathBuf>,
 				/// Allow overwriting a non-empty data dir or restoring while the
 				/// mail service is running. Without this flag, the restore
 				/// refuses so a stray command cannot destroy live data.

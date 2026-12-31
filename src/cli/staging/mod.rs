@@ -14,6 +14,7 @@ mod copy;
 mod output;
 mod shown;
 mod stat;
+mod sweep;
 pub(crate) mod table;
 
 use std::ffi::OsString;
@@ -90,6 +91,7 @@ impl Stage {
 			// SAFETY: geteuid takes no arguments and cannot fail.
 			root: unsafe { libc::geteuid() },
 		};
+		sweep::remove_orphans(home, stage.root);
 		let found = table::find(args, table);
 		if found.is_empty() {
 			return Ok(stage);
@@ -166,8 +168,7 @@ impl Drop for Stage {
 		let Some(dir) = self.dir.take() else {
 			return;
 		};
-		let removed = copy::clear(&dir.handle)
-			.and_then(|()| fs::remove_dir(copy::under(&dir.home, &dir.name)));
+		let removed = sweep::remove_marked(&dir.home, &dir.name, &dir.handle);
 		if let Err(error) = removed {
 			crate::cli::style::warn(format_args!(
 				"could not remove the staging directory {}: {error}",
@@ -223,8 +224,25 @@ fn shown_parent(path: &Path) -> PathBuf {
 /// A new private directory in `home`, made and owned by this process and
 /// opened before anything goes in. The account owns `home` and could swap
 /// the new name for a directory of its own: [`copy::make_dir`] accepts only
-/// a directory this process owns.
+/// a directory this process owns. The directory is locked before anything
+/// is copied into it, so a sweep ([`sweep::remove_orphans`]) cannot take it
+/// from under the run; one that is gone by the time it is locked is made
+/// again, once.
 fn create(home: &Path) -> io::Result<StageDir> {
+	for _ in 0..2 {
+		if let Some(dir) = create_locked(home)? {
+			return Ok(dir);
+		}
+	}
+	Err(io::Error::other(format!(
+		"the staging directory in {} was removed as it was made",
+		home.display()
+	)))
+}
+
+/// One attempt at [`create`]; `None` when the new directory was removed
+/// before it could be locked.
+fn create_locked(home: &Path) -> io::Result<Option<StageDir>> {
 	let token = crate::cli::util::generate_secret()
 		.ok_or_else(|| io::Error::other("no randomness for the staging directory name"))?;
 	let name = PathBuf::from(format!(".epistle-staging-{}", &token[..16]));
@@ -241,12 +259,19 @@ fn create(home: &Path) -> io::Result<StageDir> {
 		.open(home)
 		.map_err(creating)?;
 	let handle = copy::make_dir(&home, &name).map_err(creating)?;
-	Ok(StageDir {
+	sweep::lock(&handle).map_err(creating)?;
+	if !sweep::is_same(&home, &name, &handle).map_err(creating)? {
+		return Ok(None);
+	}
+	// Before anything in the directory is handed to the account, so the
+	// marker is this process's and no name the account chose can carry it.
+	sweep::mark(&handle, &token[..16]).map_err(creating)?;
+	Ok(Some(StageDir {
 		path,
 		home,
 		name,
 		handle,
-	})
+	}))
 }
 
 /// Copy one input into `slot`, or reserve the name an output is written

@@ -14,7 +14,10 @@
 //! never more than the bound, so a small archive of a nearly empty data
 //! directory restores whatever its ratio.
 
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::io::{self, Read};
+use std::rc::Rc;
 
 /// How many times its compressed size an archive without a recorded size may expand.
 pub(super) const MAX_RATIO: u64 = 100;
@@ -82,6 +85,88 @@ impl<R: Read> Read for Capped<R> {
 		let read = self.inner.read(&mut buf[..max])?;
 		self.consumed += read as u64;
 		Ok(read)
+	}
+}
+
+/// An archive stream that can be read ahead of what is being decompressed, to
+/// learn whether enough of it follows to allow for what came out.
+pub(super) struct Ahead<R> {
+	inner: R,
+	queue: VecDeque<u8>,
+	seen: u64,
+}
+
+/// The handle both the decompression and its ratio read [`Ahead`] through.
+pub(super) struct Shared<R>(pub(super) Rc<RefCell<Ahead<R>>>);
+
+impl<R: Read> Shared<R> {
+	pub(super) fn new(inner: R) -> Self {
+		Self(Rc::new(RefCell::new(Ahead {
+			inner,
+			queue: VecDeque::new(),
+			seen: 0,
+		})))
+	}
+}
+
+impl<R: Read> Read for Shared<R> {
+	fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+		let mut ahead = self.0.borrow_mut();
+		if !ahead.queue.is_empty() {
+			return ahead.queue.read(buf);
+		}
+		let taken = ahead.inner.read(buf)?;
+		ahead.seen += taken as u64;
+		Ok(taken)
+	}
+}
+
+/// Holds what `inner` produces to [`expansion_limit`] of the whole length of
+/// the archive, the rule a restore applies to an archive that records no size.
+/// The length of a stream is not known before it ends, so it is read ahead
+/// only as far as the output so far needs, and the output is refused when the
+/// archive ends short of that. What is read ahead is kept, at most one part in
+/// [`MAX_RATIO`] of the output.
+pub(super) struct Ratio<D, R> {
+	pub(super) inner: D,
+	archive: Rc<RefCell<Ahead<R>>>,
+	out: u64,
+	bound: u64,
+	/// Cleared for an archive that records its size, which is held to that.
+	pub(super) on: Rc<Cell<bool>>,
+}
+
+impl<D: Read, R: Read> Ratio<D, R> {
+	pub(super) fn new(inner: D, archive: Rc<RefCell<Ahead<R>>>, bound: u64) -> Self {
+		Self {
+			inner,
+			archive,
+			out: 0,
+			bound,
+			on: Rc::new(Cell::new(true)),
+		}
+	}
+}
+
+impl<D: Read, R: Read> Read for Ratio<D, R> {
+	fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+		let taken = self.inner.read(buf)?;
+		self.out += taken as u64;
+		while self.on.get() {
+			let mut ahead = self.archive.borrow_mut();
+			let limit = expansion_limit(ahead.seen, self.bound);
+			if self.out <= limit {
+				break;
+			}
+			let mut more = Vec::new();
+			(&mut ahead.inner).take(1 << 16).read_to_end(&mut more)?;
+			if more.is_empty() || self.out > self.bound {
+				return Err(over_limit(limit));
+			}
+			ahead.seen += more.len() as u64;
+			ahead.queue.extend(more);
+		}
+		Ok(taken)
 	}
 }
 

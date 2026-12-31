@@ -335,15 +335,20 @@ pub(crate) fn open_beneath(dir: &File, rel: &Path, source: Source) -> io::Result
 	Err(io::Error::from(io::ErrorKind::InvalidInput))
 }
 
-/// Remove everything inside the directory open as `dir`. Each entry is
-/// looked at through its own descriptor; a link is unlinked, never
-/// followed, and `rmdir` and `unlink` act on the name, not on a target.
-pub(crate) fn clear(dir: &File) -> io::Result<()> {
+/// Remove everything inside the directory open as `dir`, except the entry
+/// named `keep` directly inside it, if any. Each entry is looked at through
+/// its own descriptor; a link is unlinked, never followed, and `rmdir` and
+/// `unlink` act on the name, not on a target.
+pub(crate) fn clear(dir: &File, keep: Option<&str>) -> io::Result<()> {
 	for entry in fs::read_dir(under(dir, ""))? {
-		let path = under(dir, entry?.file_name());
+		let name = entry?.file_name();
+		if keep.is_some_and(|keep| std::ffi::OsStr::new(keep) == name.as_os_str()) {
+			continue;
+		}
+		let path = under(dir, &name);
 		let node = open_node(&path, &path)?;
 		if node.meta.is_dir() {
-			clear(&node.dir()?)?;
+			clear(&node.dir()?, None)?;
 			fs::remove_dir(&path)?;
 		} else {
 			fs::remove_file(&path)?;

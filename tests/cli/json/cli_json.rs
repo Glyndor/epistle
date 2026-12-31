@@ -29,6 +29,9 @@ mod evidence;
 #[path = "cli_json/operator/stack.rs"]
 mod stack;
 
+#[path = "cli_json/backup/sealed.rs"]
+mod backup_sealed;
+
 #[path = "cli_json/operator/top_level.rs"]
 mod top_level;
 

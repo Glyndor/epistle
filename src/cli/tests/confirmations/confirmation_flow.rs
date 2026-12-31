@@ -426,6 +426,7 @@ fn restore_refuses_a_piped_run_or_a_no_before_reading_the_archive() {
 			(false, false, false),
 			None,
 			false,
+			None,
 		)
 	};
 	let piped = scripted(false, None, "y\n", restore);
@@ -456,6 +457,7 @@ fn restore_yes_or_a_y_answer_never_stands_in_for_force() {
 			(false, false, true),
 			None,
 			false,
+			None,
 		)
 	};
 	let flag = scripted(false, None, &archive, restore);
@@ -473,6 +475,7 @@ fn restore_yes_or_a_y_answer_never_stands_in_for_force() {
 			(false, false, false),
 			None,
 			false,
+			None,
 		)
 	};
 	let answered = scripted(true, None, &typed, restore);

@@ -21,6 +21,14 @@ impl Command {
 				action: super::evidence::EvidenceCli::Check { .. },
 				..
 			} => false,
+			// A new key pair and a check of an archive on stdin touch nothing
+			// of the server, and use files only the caller may be able to
+			// read or write.
+			Command::Backup {
+				action:
+					Some(super::backup::BackupCli::Keygen { .. } | super::backup::BackupCli::Verify { .. }),
+				..
+			} => false,
 			// The rotation writes the stores and the configuration; the
 			// listing (`--dry-run`) writes nothing.
 			Command::Rotate {

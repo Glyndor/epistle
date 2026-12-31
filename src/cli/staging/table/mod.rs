@@ -17,6 +17,16 @@ use clap::CommandFactory;
 /// bigger file is not one the command would read whole anyway.
 pub(crate) const FILE_LIMIT: u64 = 16 * 1024 * 1024;
 
+/// A backup recipient file: the reader in `backup/sealed/keys.rs` takes at
+/// most the base64 of the 1216 key bytes (32 X25519 and 1184 ML-KEM) plus
+/// 4 KiB of comment lines, so a bigger file is one it refuses anyway.
+pub(crate) const RECIPIENT_LIMIT: u64 = 1216u64.div_ceil(3) * 4 + 4096;
+
+/// A backup identity file: the reader in `backup/sealed/keys.rs` takes at
+/// most the base64 of the 3616 key bytes (32 X25519, 2400 and 1184 ML-KEM)
+/// plus 4 KiB of comment lines.
+pub(crate) const IDENTITY_LIMIT: u64 = 3616u64.div_ceil(3) * 4 + 4096;
+
 /// A Mox configuration directory: two configuration files of at most 16 MiB
 /// each and the DKIM keys beside them (64 KiB each at most).
 pub(crate) const CONFIG_DIR_LIMIT: u64 = 64 * 1024 * 1024;
@@ -151,6 +161,22 @@ pub(crate) const STAGED: &[Staged] = &[
 			secret: false,
 		},
 	},
+	Staged {
+		command: &["backup", "create"],
+		arg: "encrypt_to",
+		kind: Kind::ReadFile {
+			limit: RECIPIENT_LIMIT,
+			secret: false,
+		},
+	},
+	Staged {
+		command: &["restore"],
+		arg: "identity",
+		kind: Kind::ReadFile {
+			limit: IDENTITY_LIMIT,
+			secret: true,
+		},
+	},
 ];
 
 /// Path arguments of delegated commands that are deliberately not staged
@@ -176,6 +202,18 @@ pub(crate) const NOT_STAGED: &[(Option<&[&str]>, &str, &str)] = &[
 		"keys",
 		"the check never runs as the service account: whoever runs it reads the \
 		 key file where it is",
+	),
+	(
+		Some(&["backup", "keygen"]),
+		"out",
+		"keygen never runs as the service account: whoever runs it writes the key \
+		 file where they ask",
+	),
+	(
+		Some(&["backup", "verify"]),
+		"identity",
+		"verify never runs as the service account: whoever runs it reads the \
+		 archive and the key where they are",
 	),
 	(
 		Some(&["evidence", "timestamp", "enable"]),

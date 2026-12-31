@@ -169,6 +169,7 @@ impl std::fmt::Debug for Config {
 			.field("limit_scopes", &self.limit_scopes)
 			.field("privileges", &self.privileges)
 			.field("storage", &self.storage)
+			.field("backup", &self.backup)
 			.field("queue", &self.queue)
 			.field("auth", &self.auth)
 			.field("alerts", &self.alerts)

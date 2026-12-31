@@ -12,13 +12,14 @@ use super::term::live;
 use super::util::{dkim_keygen, oauth_keygen, storage_keygen, token_hash};
 use crate::cli::{
 	Cli, Command, account, alias, antispam, api_keys, app::passwords as app_passwords, archive,
-	attachments, autoconfig, autodiscover, backup, ban, dkim, dns_records, domain, evidence, init,
+	attachments, autoconfig, autodiscover, ban, dkim, dns_records, domain, evidence, init,
 	learning, local, mobileconfig, probe, report::abuse as report_abuse, reports, serve, srv,
 	stack, status, style, verify::dns as verify_dns,
 };
 use crate::config::Config;
 
 mod access_ops;
+mod backup_ops;
 mod delivery_ops;
 mod mailbox_data;
 mod restore;
@@ -104,9 +105,7 @@ impl Cli {
 				maildir,
 				json,
 			} => mailbox_data::import(&config, account, maildir, json),
-			Command::Backup { config } => with_config(&config, |config| {
-				backup::run(config, &mut std::io::stdout().lock(), &mut style::stderr())
-			}),
+			Command::Backup { config, action } => backup_ops::backup(&config, action),
 			Command::Restore {
 				config,
 				force,
@@ -114,7 +113,8 @@ impl Cli {
 				yes,
 				max_size,
 				json,
-			} => dispatch_restore(config, (force, dry_run, yes), max_size, json),
+				identity,
+			} => dispatch_restore(config, (force, dry_run, yes), max_size, json, identity),
 			Command::Verify { config, json } => mailbox_data::verify(&config, json),
 			Command::VerifyDns { config, json } => with_config(&config, |config| {
 				verify_dns::run(config, json, &mut std::io::stdout().lock())

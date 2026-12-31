@@ -342,3 +342,59 @@ fn the_file_of_a_suppression_import_is_staged_as_a_read() {
 		}
 	);
 }
+
+#[test]
+fn the_identity_of_a_restore_is_staged_as_a_secret_read() {
+	let found = find(
+		&args(&["restore", "--identity", "/root/identity.key"]),
+		STAGED,
+	);
+	assert_eq!(found.len(), 1, "{found:?}");
+	assert_eq!(
+		found[0].value,
+		std::path::PathBuf::from("/root/identity.key")
+	);
+	assert_eq!(
+		found[0].kind,
+		Kind::ReadFile {
+			limit: IDENTITY_LIMIT,
+			secret: true
+		}
+	);
+}
+
+#[test]
+fn the_identity_limit_holds_the_identity_keygen_writes() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let path = dir.path().join("identity.key");
+	let mut out = Vec::new();
+	assert_eq!(
+		crate::cli::backup::keygen(&path, false, &mut out),
+		std::process::ExitCode::SUCCESS
+	);
+	let len = std::fs::metadata(&path).expect("identity file").len();
+	assert!(
+		len <= IDENTITY_LIMIT,
+		"{len} bytes > IDENTITY_LIMIT {IDENTITY_LIMIT}"
+	);
+}
+
+#[test]
+fn the_recipient_of_a_backup_create_is_staged_as_a_read() {
+	let found = find(
+		&args(&["backup", "create", "--encrypt-to", "/root/recipient.pub"]),
+		STAGED,
+	);
+	assert_eq!(found.len(), 1, "{found:?}");
+	assert_eq!(
+		found[0].value,
+		std::path::PathBuf::from("/root/recipient.pub")
+	);
+	assert_eq!(
+		found[0].kind,
+		Kind::ReadFile {
+			limit: RECIPIENT_LIMIT,
+			secret: false
+		}
+	);
+}

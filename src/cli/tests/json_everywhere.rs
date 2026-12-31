@@ -36,7 +36,7 @@ const JSON_EXEMPT: &[(&str, &str)] = &[
 		"epistle export",
 		"stdout is the mbox stream, or nothing with --maildir",
 	),
-	("epistle backup", "stdout is the gzip tar archive"),
+	("epistle backup create", "stdout is the gzip tar archive"),
 	(
 		"epistle report-abuse",
 		"stdout is the RFC 5965 report message to send",
@@ -54,6 +54,12 @@ const JSON_EXEMPT: &[(&str, &str)] = &[
 		"stdout is the Autodiscover XML document to host",
 	),
 ];
+
+/// Commands that run on their own and take no `--json`, with the reason.
+const JSON_EXEMPT_GROUPS: &[(&str, &str)] = &[(
+	"epistle backup",
+	"alone it writes the archive on stdout, as `backup create` does",
+)];
 
 /// Hidden leaves that are not a user interface: the package's upgrade
 /// hooks and a step the CLI re-runs as the service account. They print no
@@ -163,6 +169,7 @@ fn every_command_with_a_default_action_takes_json() {
 	}
 	let missing: Vec<&String> = groups
 		.iter()
+		.filter(|(path, _)| !JSON_EXEMPT_GROUPS.iter().any(|(exempt, _)| exempt == path))
 		.filter(|(_, command)| {
 			!command
 				.get_arguments()

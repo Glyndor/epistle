@@ -10,6 +10,10 @@
 //! credentials of the archive, so the operator deletes the `.epistle-restore-*`
 //! files in that directory, or in [`STAGING_DIR`], by hand. The backup leaves
 //! [`STAGING_DIR`] out of the archive.
+//!
+//! An encrypted archive is copied as it came and opened each time it is read
+//! back, so the copy holds nothing in the clear. Each chunk is authenticated
+//! again on the way, so a copy that was changed is refused.
 
 use std::fs::{DirBuilder, File};
 use std::io::{self, BufReader, Read};
@@ -18,6 +22,7 @@ use std::path::{Path, PathBuf};
 
 use super::gunzip::expansion_limit;
 use super::restore_files::create_temp;
+use super::sealed::{Identity, Opened, open};
 use super::tar_format::Reader;
 
 /// The folder inside `data_dir` that holds the copy of the archive when the
@@ -46,14 +51,16 @@ impl Drop for Staged {
 }
 
 impl Staged {
-	/// A reader over the archive from its first byte. An archive that records
+	/// A reader over the archive from its first byte, opened with `identity`
+	/// when it is encrypted. An archive that records
 	/// no size is held to [`expansion_limit`] of its length, and no record may
 	/// go past `bound`.
 	pub(super) fn reader(
 		&self,
+		identity: Option<&Identity>,
 		bound: u64,
-	) -> io::Result<Reader<flate2::bufread::GzDecoder<BufReader<File>>>> {
-		let file = File::open(&self.path)?;
+	) -> io::Result<Reader<flate2::bufread::GzDecoder<BufReader<Opened<File>>>>> {
+		let file = open(File::open(&self.path)?, identity)?;
 		// The bufread decoder reads through this buffer and not one of its own,
 		// so what follows the gzip member is still in it once the member ends.
 		Ok(Reader::new(

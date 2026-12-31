@@ -21,6 +21,7 @@ mod arc;
 mod attachments;
 mod auth;
 mod auth_settings;
+mod backup;
 mod bans;
 mod boot;
 mod bounds;
@@ -93,6 +94,7 @@ pub use attachments::{
 	normalise_extension, valid_extension, valid_mime_pattern,
 };
 pub use auth::Auth;
+pub use backup::Backup;
 pub use bans::Bans;
 pub use boot::Boot;
 pub use calendar::Calendar;
