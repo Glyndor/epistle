@@ -362,3 +362,79 @@ async fn a_new_lesson_records_the_present_tokeniser() {
 	assert_eq!(rows[0].1, 2);
 	store.forget_scope(&account).await.expect("cleanup");
 }
+
+/// A row under the digest of the legacy reading that the present tokeniser
+/// wrote is the lesson of another message.
+#[tokio::test]
+async fn a_present_row_under_the_legacy_digest_is_another_message() {
+	let Some((pool, store)) = connect().await else {
+		return;
+	};
+	for verdict in [true, false] {
+		let account = fresh_account();
+		assert_eq!(
+			store
+				.learn(&account, WIDE_AS_LEGACY, true)
+				.await
+				.expect("other"),
+			LearnOutcome::Learned
+		);
+		assert_eq!(
+			store.learn(&account, WIDE, verdict).await.expect("wide"),
+			LearnOutcome::Learned
+		);
+		assert_eq!(rows_of(&pool, &account).await.len(), 2);
+		store.forget_scope(&account).await.expect("cleanup");
+	}
+}
+
+#[tokio::test]
+async fn a_present_row_under_the_legacy_digest_leaves_the_row_cap_in_force() {
+	let Some((pool, store)) = connect().await else {
+		return;
+	};
+	let account = fresh_account();
+	store
+		.learn(&account, WIDE_AS_LEGACY, true)
+		.await
+		.expect("other");
+	let (_, _, rows) = token_sums(&pool, &account).await;
+	let capped = store.with_learn_limits(LearnLimits {
+		token_rows: rows,
+		..LearnLimits::default()
+	});
+	assert_eq!(
+		capped.learn(&account, WIDE, true).await.expect("wide"),
+		LearnOutcome::Refused
+	);
+	capped.forget_scope(&account).await.expect("cleanup");
+}
+
+/// Taking a verdict back writes again the rows of its tokens that are gone,
+/// and those count against the cap as any new row does.
+#[tokio::test]
+async fn a_new_verdict_that_would_add_rows_past_the_cap_is_refused() {
+	let Some((pool, store)) = connect().await else {
+		return;
+	};
+	let account = fresh_account();
+	store.learn(&account, SPAM, true).await.expect("spam");
+	let (_, _, rows) = token_sums(&pool, &account).await;
+	sqlx::query(
+		"DELETE FROM bayes_token WHERE scope = $1 AND token = \
+		 (SELECT token FROM bayes_token WHERE scope = $1 LIMIT 1)",
+	)
+	.bind(&account)
+	.execute(&pool)
+	.await
+	.expect("one row gone");
+	let capped = store.with_learn_limits(LearnLimits {
+		token_rows: rows,
+		..LearnLimits::default()
+	});
+	assert_eq!(
+		capped.learn(&account, SPAM, false).await.expect("ham"),
+		LearnOutcome::Refused
+	);
+	capped.forget_scope(&account).await.expect("cleanup");
+}

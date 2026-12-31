@@ -261,12 +261,15 @@ impl BayesStore {
 			token_rows,
 		};
 		// The current digest first, then the legacy one: a message learned
-		// before the tokeniser changed is the same message.
+		// before the tokeniser changed is the same message. Only a row of
+		// that tokeniser was made with the legacy digest of its message.
 		let mut found = reading.digest;
 		let mut held = held_row(&mut tx, scope, found).await?;
 		if held.is_none() && reading.legacy_digest != reading.digest {
 			found = reading.legacy_digest;
-			held = held_row(&mut tx, scope, found).await?;
+			held = held_row(&mut tx, scope, found)
+				.await?
+				.filter(|&(_, _, version)| version == 1);
 		}
 		let outcome = match held {
 			Some((held_spam, _, _)) if held_spam == spam => {
@@ -347,6 +350,12 @@ impl BayesStore {
 				bump(tx, scope, Counter::Throttled).await?;
 				return Ok(LearnOutcome::Throttled);
 			}
+			// A token whose row is gone gets one again, under the cap.
+			let new_rows = rows_missing(tx, scope, &back).await?;
+			if new_rows > 0 && account.token_rows.saturating_add(new_rows) > limits.token_rows {
+				bump(tx, scope, Counter::Refused).await?;
+				return Ok(LearnOutcome::Refused);
+			}
 			adjust(tx, scope, &back, ham, spam_delta, account.account_id).await?;
 			sqlx::query(
 				"UPDATE bayes_learned SET spam = $3, account_id = COALESCE($4, account_id), learned_at = now() WHERE scope = $1 AND digest = $2",
@@ -357,7 +366,7 @@ impl BayesStore {
 			.bind(account.account_id)
 			.execute(&mut **tx)
 			.await?;
-			spend(tx, scope, 0, counted).await?;
+			spend(tx, scope, new_rows, counted).await?;
 			bump(tx, scope, Counter::Relearned { spam }).await?;
 			return Ok(LearnOutcome::Relearned);
 		}

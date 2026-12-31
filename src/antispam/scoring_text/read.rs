@@ -10,15 +10,19 @@
 //! decoded.
 
 use mail_parser::{HeaderValue, MessageParser};
+use unicode_normalization::UnicodeNormalization;
 
 use super::{Reading, Window};
-use crate::antispam::bayes::segment::{for_each_token, is_word};
+use crate::antispam::bayes::segment::{for_each_token, is_mark, is_unspaced, is_word, last_piece};
 
-/// Longest run of word characters that is cut into tokens, in bytes. A longer
-/// one is dropped whole, as a run of Latin letters longer than a token always
-/// was; a run of a script without spaces is cut in pairs of characters, so the
-/// bound is only what the reading spends on one run.
+/// Most of a run of word characters that is held at once, in bytes. A longer
+/// run of a script without spaces is cut into tokens as it goes; a longer word
+/// of a spaced script is dropped, which does not clip the reading.
 const MAX_RUN: usize = 4096;
+
+/// Most combining marks kept after one character. Those past it are left out as
+/// they are read, so they take no room in a run.
+const MAX_MARKS: usize = 8;
 
 /// Feed a decoded part to `window`: as UTF-8, and, when it is not plain UTF-8
 /// text or a charset it declares says UTF-16, under each of the other readings
@@ -134,8 +138,11 @@ impl Reading for Current {
 		accented_only: bool,
 	) {
 		let mut run = String::new();
-		let mut too_long = false;
+		// Inside a word that was dropped for its length.
+		let mut skipping = false;
 		let mut accented = false;
+		// Combining marks since the last character that is not one.
+		let mut marks = 0;
 		for c in chars.chain(std::iter::once(' ')) {
 			if is_invisible(c) {
 				// It joins the two halves of a word that the UTF-8 reading splits,
@@ -144,28 +151,73 @@ impl Reading for Current {
 				continue;
 			}
 			if is_word(c) {
-				if !too_long {
-					if run.len() + c.len_utf8() > MAX_RUN {
-						too_long = true;
-						run.clear();
-					} else {
-						run.push(c);
-					}
-				}
 				accented |= !c.is_ascii();
+				// NFKC makes a combining mark of the halfwidth sound marks.
+				let mark = is_mark(c) || matches!(c, '\u{ff9e}' | '\u{ff9f}');
+				marks = if mark { marks + 1 } else { 0 };
+				if marks > MAX_MARKS {
+					continue;
+				}
+				if !skipping && run.len() + c.len_utf8() > MAX_RUN {
+					skipping = !make_room(window, &mut run, accented || !accented_only);
+				}
+				skipping &= !is_unspaced(c) || is_mark(c);
+				if !skipping {
+					run.push(c);
+				}
 				continue;
 			}
-			if !too_long && !run.is_empty() && (accented || !accented_only) {
-				for_each_token(&run, |token| {
-					window.push_token(&token);
-					true
-				});
+			if !run.is_empty() && (accented || !accented_only) {
+				feed(window, &run);
 			}
 			run.clear();
-			too_long = false;
+			skipping = false;
 			accented = false;
+			marks = 0;
 		}
 	}
+}
+
+/// Feed the tokens of `text` to `window`.
+fn feed(window: &mut Window<Current>, text: &str) {
+	for_each_token(text, |token| {
+		window.push_token(&token);
+		true
+	});
+}
+
+/// Make room in a run that is at its bound: what no later character can change
+/// is cut into tokens now, if the run is one that is `read`, and the rest stays
+/// in `run`. Of a script without spaces the last two characters stay, with their
+/// marks, so that the pair across the seam is taken once. `false` if the rest is
+/// still too long to hold and is dropped. `window` is told if it is of a script
+/// without spaces; a word that long is no token, so dropping it loses none.
+fn make_room(window: &mut Window<Current>, run: &mut String, read: bool) -> bool {
+	let normal: String = run.nfkc().collect();
+	let (piece, unspaced) = last_piece(&normal);
+	let (mut done, mut keep) = (piece, piece);
+	if unspaced {
+		let mut bases = normal[piece..]
+			.char_indices()
+			.rev()
+			.filter(|&(_, c)| !is_mark(c))
+			.map(|(at, _)| piece + at);
+		// With fewer than three there is no pair to take yet.
+		if let (Some(last), Some(before), Some(_)) = (bases.next(), bases.next(), bases.next()) {
+			(done, keep) = (last, before);
+		}
+	}
+	if read {
+		feed(window, &normal[..done]);
+	}
+	run.clear();
+	// Half of the bound, so that each time there is as much again to read.
+	if normal.len() - keep <= MAX_RUN / 2 {
+		run.push_str(&normal[keep..]);
+		return true;
+	}
+	window.cut |= read && unspaced;
+	false
 }
 
 /// Whether `c` takes no room on the screen and is no break between words: a

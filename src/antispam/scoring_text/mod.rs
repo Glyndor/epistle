@@ -69,8 +69,10 @@ pub struct ScoringText {
 	/// The tokens, separated by spaces; when the message did not fit, the
 	/// first half, a newline and the last half.
 	pub text: String,
-	/// The message had more text than fits in the window, and the middle was
-	/// left out.
+	/// Text that could have given tokens was not read: the middle of a message
+	/// with more than the window holds, what the walk could not decode, or the
+	/// rest of a cut run of a script without spaces. A word too long to be a
+	/// token is not such text.
 	pub clipped: bool,
 	/// The reduction failed, so nothing of the message was read. Nothing is
 	/// learned from such a message: it has no words to count.
@@ -268,6 +270,8 @@ struct Window<R: Reading> {
 	tail: String,
 	/// Tokens were dropped from the front of the tail.
 	dropped: bool,
+	/// The rest of a cut run of a script without spaces was dropped.
+	cut: bool,
 	_reading: PhantomData<R>,
 }
 
@@ -339,7 +343,7 @@ impl<R: Reading> Window<R> {
 			self.head.push_str(&self.tail);
 			return ScoringText {
 				text: self.head,
-				clipped: false,
+				clipped: self.cut,
 				unread: false,
 			};
 		}

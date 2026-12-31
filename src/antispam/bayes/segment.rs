@@ -5,7 +5,9 @@
 //! that belong to them, which stay with the character before them. A run is
 //! cut again where its script changes between scripts that put spaces between
 //! words and scripts that do not. A run of a spaced script is one token when it
-//! is 2 to 30 bytes long, as it always was. A run of a script without spaces
+//! is 2 to 30 bytes long, as it always was; a combining mark that NFKC leaves
+//! over a letter of it, making no letter of its own, is taken out before the
+//! word is measured. A run of a script without spaces
 //! (Han, Hiragana, Katakana, Thai, Lao, Khmer, Myanmar) gives its overlapping
 //! pairs of characters, each of 30 bytes at most; a single Han character is a
 //! token of its own, a single character of another of those scripts is none.
@@ -100,7 +102,8 @@ fn is_han(c: char) -> bool {
 	in_ranges(c, HAN)
 }
 
-fn is_unspaced(c: char) -> bool {
+/// Whether `c` belongs to a script that puts no spaces between words.
+pub(crate) fn is_unspaced(c: char) -> bool {
 	is_han(c) || in_ranges(c, KANA) || in_ranges(c, SOUTH_EAST_ASIAN)
 }
 
@@ -134,7 +137,8 @@ pub(crate) fn for_each_token(text: &str, mut emit: impl FnMut(String) -> bool) {
 	for run in normal.split(|c: char| !is_word(c)) {
 		let more = each_script_run(run, &mut |class, part| match class {
 			Class::Spaced => {
-				!(MIN_TOKEN_LEN..=MAX_TOKEN_LEN).contains(&part.len()) || emit(part.to_string())
+				let word: String = part.chars().filter(|&c| !is_mark(c)).collect();
+				!(MIN_TOKEN_LEN..=MAX_TOKEN_LEN).contains(&word.len()) || emit(word)
 			}
 			Class::Unspaced => unspaced(part, &mut emit),
 		});
@@ -142,6 +146,22 @@ pub(crate) fn for_each_token(text: &str, mut emit: impl FnMut(String) -> bool) {
 			return;
 		}
 	}
+}
+
+/// Where the last piece of one script class of `run` starts, and whether it is
+/// of a script without spaces.
+pub(crate) fn last_piece(run: &str) -> (usize, bool) {
+	let from = run
+		.char_indices()
+		.rev()
+		.find(|&(_, c)| !is_word(c))
+		.map_or(0, |(at, c)| at + c.len_utf8());
+	let mut last = (run.len(), false);
+	each_script_run(&run[from..], &mut |class, part| {
+		last = (run.len() - part.len(), class == Class::Unspaced);
+		true
+	});
+	last
 }
 
 /// Calls `f` with each piece of `run` that one script class covers, in order.

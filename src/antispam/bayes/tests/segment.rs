@@ -82,3 +82,22 @@ fn latin_text_gives_the_tokens_of_version_one() {
 		assert_eq!(tokenize(text), tokenize_v1(text), "{text}");
 	}
 }
+
+#[test]
+fn a_mark_that_makes_no_accented_letter_is_left_out_of_a_spaced_word() {
+	let struck: String = "viagra".chars().flat_map(|c| [c, '\u{336}']).collect();
+	assert_eq!(tokenize(&struck), ["viagra"]);
+	let over: String = "ganhe".chars().flat_map(|c| [c, '\u{20d2}']).collect();
+	assert_eq!(tokenize(&over), ["ganhe"]);
+}
+
+#[test]
+fn the_length_of_a_spaced_word_is_measured_without_those_marks() {
+	let struck: String = "a"
+		.repeat(30)
+		.chars()
+		.flat_map(|c| [c, '\u{336}'])
+		.collect();
+	assert_eq!(tokenize(&struck), ["a".repeat(30)]);
+	assert!(tokenize("a\u{336}").is_empty());
+}
