@@ -77,6 +77,7 @@ fn no_pass_that_writes_under_the_data_directory_starts_before_the_drop() {
 		".spawn(crate::directory_store::reload_status::POLL_INTERVAL)",
 		"background::spawn(",
 		"background::start_before_mail(",
+		"background::start_alarms(",
 	] {
 		let at = SERVE
 			.find(call)

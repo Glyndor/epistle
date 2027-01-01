@@ -3495,6 +3495,7 @@ max_message_size = 10485760               # below the server's, at least 65536
 | `max_app_passwords_per_account` | App passwords of one account. Checked by `epistle app-password create`. | unlimited |
 | `max_sessions_per_account` | OAuth refresh-token families of one account, the sessions that survive a restart. | 50 |
 | `sessions_when_full` | `end_oldest` (the family that expires first is ended to make room) or `refuse` (the grant is answered `access_denied` with the reason). The most specific scope that sets it wins. | `end_oldest` |
+| `calendar_email_alarms` | Whether an event's `ACTION:EMAIL` or `DISPLAY` alarm is sent by email to the owner of the calendar, up to 200 a day for one account. `false` in any scope in reach wins; a narrower `true` under a wider `false` is refused. See [known limits](limits.md#known-limits-of-calendar-alarms). | `false` |
 
 **Resolution.** The scopes in reach are the server, the tenant that owns the
 domain, the domain and the account, widest first, and the strictest number of

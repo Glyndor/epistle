@@ -421,3 +421,41 @@ in an event or in the `VTIMEZONE` it needs, are refused with `403` when the
 event can reach the range asked for, never answered as free. Zone expansion,
 exceptions and overrides count against `caldav-freebusy-items`.
 
+## Known limits of calendar alarms
+
+An alarm more than an hour late, counted from the time the alarm is due, is not
+sent: after the server was down, the
+reminders that came due while it was down are never mailed. Repetitions given
+with `RDATE` are not followed, and a change made with `RANGE=THISANDFUTURE` on a
+recurrence is not applied to the occurrences after it; only the `RRULE`,
+`EXDATE` and `RECURRENCE-ID` overrides of an event are.
+
+A reminder is sent at least once. It can go out twice when the account is given
+to a new holder while its delivery is under way, or after a crash between the
+delivery and the record of it. Two alarms of one event whose triggers mean the
+same, such as `-PT900S` and `-PT15M`, are one, and a trigger rewritten in
+another form is not sent again.
+
+An event whose `UID` is longer than 1024 octets has no alarms, and an alarm
+whose `TRIGGER` line is longer than 256 octets is not sent. The log says so
+once.
+
+A recurring event is looked ahead as far as its earliest trigger reaches, up to
+53 weeks: a trigger longer than that does not come due for a later occurrence.
+Rules of `DAILY` or longer periods are followed. Of an event that repeats
+`SECONDLY`, `MINUTELY` or `HOURLY` only the first occurrence has its alarms. A
+rule with `COUNT` that selects days (`BYDAY`, `BYMONTHDAY`, `BYMONTH`) is walked
+from its first occurrence, within 100,000 steps per scan: a series too old for
+that is not followed to today. Both are logged once a day for each event. A
+delivery the server refuses is tried again at the next scan, for as long as the
+alarm is less than an hour late, and does not count against the daily limit.
+The day of the 200 is the UTC day, and a clock moved back does not start the
+count again. The count of the day is kept with the record of what was sent, so it holds
+across a restart. If that record does not parse, a new one is started: the
+alarms already due are not sent, and the count starts again. Only the first 20
+alarms of an event are read. While the record cannot be written (full disk,
+folder not writable) at most one more email goes out and nothing after it until
+a write works.
+The `Subject` of the email keeps the first 200 characters of the event's title,
+with `…` when it was cut. The body keeps at most the first 4 KB of the title,
+also ending in `…` when it was cut.

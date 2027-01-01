@@ -113,6 +113,10 @@ pub struct Caps {
 	/// Whether an account at its session cap ends its oldest session or
 	/// refuses the new one. The most specific scope that sets it wins.
 	pub sessions_when_full: Option<SessionsWhenFull>,
+	/// Whether an event's alarm with `ACTION:EMAIL` (or `DISPLAY`) is sent by
+	/// email to the calendar's owner, once per occurrence. Absent is `false`;
+	/// a narrower `true` under a wider `false` is refused at load.
+	pub calendar_email_alarms: Option<bool>,
 }
 
 impl Caps {

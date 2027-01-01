@@ -186,6 +186,14 @@ pub(super) const CLEARED: &[Cleared] = &[
 		),
 	},
 	Cleared {
+		store: "alarms-sent.json",
+		modules: &["webdav/alarms"],
+		proof: (
+			"directory_store/removal/tests/base.rs",
+			"removing_an_account_deletes_its_mailbox_directory",
+		),
+	},
+	Cleared {
 		store: "blobs/ (partition and shared pool, on disk or in a bucket)",
 		modules: &[],
 		proof: (

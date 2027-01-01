@@ -29,6 +29,7 @@ use axum::routing::any;
 
 use crate::directory_store::DirectoryHandle;
 
+pub(crate) mod alarms;
 pub mod auth;
 pub mod bounds;
 pub mod caldav;
