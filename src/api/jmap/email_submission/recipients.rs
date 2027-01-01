@@ -69,6 +69,7 @@ fn too_many(count: usize, max: usize) -> Refusal {
 	Refusal {
 		kind: "tooManyRecipients",
 		description: Some(format!("too many recipients ({count} > {max})")),
+		property: None,
 	}
 }
 

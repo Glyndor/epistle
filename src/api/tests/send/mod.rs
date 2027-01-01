@@ -12,11 +12,13 @@ pub(super) mod send_envelope;
 pub(super) mod send_envelope_reach;
 pub(super) mod send_envelope_reach_jmap;
 pub(super) mod send_identification;
+pub(in crate::api::tests) mod send_malformed;
 pub(super) mod send_message_id;
 pub(super) mod send_names;
 pub(super) mod send_names_jmap;
 pub(super) mod send_principal;
 mod send_unknown_fields;
+pub(in crate::api::tests) mod send_unknown_recipient;
 pub(super) use class::send_class;
 
 pub(super) mod rich;

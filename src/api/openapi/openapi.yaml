@@ -5117,7 +5117,7 @@ components:
               description: |-
                 Stable, for programs. One of `unauthenticated` (401),
                 `forbidden`, `forbidden_from`, `sending_off` and
-                `recipient_not_allowed` (403), `not_found` (404), `invalid_input` (400), `conflict`, `already_sent` and `limit_reached`
+                `recipient_not_allowed` (403), `not_found` (404), `invalid_input` and `unknown_recipient` (400), `conflict`, `already_sent` and `limit_reached`
                 (409), `message_too_large`
                 and `scan_too_large` (413), `virus_detected`,
                 `attachment_refused`, `too_many_header_fields` and

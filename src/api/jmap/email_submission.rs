@@ -9,6 +9,7 @@ use crate::api::new_recipients::CapRefusal;
 
 use crate::smtp::directory::sender_field::{SenderRefusal, owned_sender_addresses};
 use crate::smtp::trace::ensure_submission_headers;
+use crate::util::address_reason::list::Malformed;
 
 mod recipients;
 
@@ -84,6 +85,7 @@ fn submit_email(
 		return Err(Refusal {
 			kind: "forbiddenToSend",
 			description: Some("sending is turned off for this account".to_string()),
+			property: None,
 		});
 	}
 	let email_id = submission
@@ -100,6 +102,7 @@ fn submit_email(
 	crate::smtp::identification::reject_ambiguous_headers(&raw).map_err(|refusal| Refusal {
 		kind: "forbiddenToSend",
 		description: Some(refusal.message().to_string()),
+		property: None,
 	})?;
 	let headers = String::from_utf8_lossy(&raw);
 	let envelope = submission.get("envelope");
@@ -122,6 +125,15 @@ fn submit_email(
 			.unwrap_or_default(),
 	};
 	let recipients = recipients::named(envelope, &headers, state.max_recipients())?;
+	// A recipient that does not parse is refused here, with every such
+	// address as the client wrote it (bounded), before any budget is charged,
+	// any evidence is kept or any message is held or stored. The REST route
+	// applies the same check.
+	if let Some(malformed) =
+		crate::util::address_reason::list::Malformed::of(recipients.iter().map(String::as_str))
+	{
+		return Err(Refusal::not_valid_addresses(&malformed));
+	}
 	// The envelope is made of lowercase addresses whatever case the client or
 	// the stored headers spelled; the headers themselves are never rewritten.
 	let mail_from = crate::util::address::normalize(&mail_from);
@@ -185,6 +197,7 @@ fn submit_email(
 					description: Some(
 						"epistle:class must be transactional, marketing or personal".into(),
 					),
+					property: None,
 				})?,
 		),
 	};
@@ -202,6 +215,7 @@ fn submit_email(
 			description: Some(format!(
 				"recipient_not_allowed: sending to {recipient} is not allowed for this account"
 			)),
+			property: None,
 		});
 	}
 	let mut queued = crate::smtp::session::AcceptedMessage {
@@ -238,11 +252,13 @@ fn submit_email(
 			"forbiddenToSend"
 		},
 		description: Some(refusal.message().to_string()),
+		property: None,
 	})?;
 	if queued.recipients.is_empty() {
 		return Err(Refusal {
 			kind: "forbiddenToSend",
 			description: Some("every recipient is on the suppression list".into()),
+			property: None,
 		});
 	}
 	let crate::smtp::session::AcceptedMessage {
@@ -262,12 +278,14 @@ fn submit_email(
 		return Err(Refusal {
 			kind: "tooLarge",
 			description: Some(reached.to_string()),
+			property: None,
 		});
 	}
 	if crate::api::quota::over_recipient_size_cap(state, &recipients, stamped.len() as u64) {
 		return Err(Refusal {
 			kind: "tooLarge",
 			description: Some("the message is over the size limit of a recipient".into()),
+			property: None,
 		});
 	}
 	// Submission rate limits: the per-account limit and every tenant of
@@ -300,6 +318,7 @@ fn submit_email(
 			return Err(Refusal {
 				kind: "serverUnavailable",
 				description: Some("the new-recipient limit cannot be checked right now".into()),
+				property: None,
 			});
 		}
 	}
@@ -358,30 +377,39 @@ fn submit_email(
 				crate::smtp::sink::SinkError::VirusDetected(signature) => Refusal {
 					kind: "forbiddenToSend",
 					description: Some(format!("message rejected: virus detected ({signature})")),
+					property: None,
 				},
 				crate::smtp::sink::SinkError::AttachmentRefused(reasons) => Refusal {
 					kind: "forbiddenToSend",
 					description: Some(format!("attachment type not accepted ({reasons})")),
+					property: None,
 				},
-				crate::smtp::sink::SinkError::Unavailable(_)
-				| crate::smtp::sink::SinkError::Gone(_) => "serverFail".into(),
+				// RFC 8621 section 7.5: the recipient does not exist here.
+				crate::smtp::sink::SinkError::Gone(recipient) => {
+					Refusal::invalid_recipients(&recipient)
+				}
+				crate::smtp::sink::SinkError::Unavailable(_) => "serverFail".into(),
 				crate::smtp::sink::SinkError::ScanTooLarge => Refusal {
 					kind: "forbiddenToSend",
 					description: Some("message too large for the content scan".into()),
+					property: None,
 				},
 				crate::smtp::sink::SinkError::TooManyHeaderFields => Refusal {
 					kind: "forbiddenToSend",
 					description: Some("message has too many header fields".into()),
+					property: None,
 				},
 				crate::smtp::sink::SinkError::ScanUnavailable => Refusal {
 					kind: "serverFail",
 					description: Some("content scan unavailable, try again later".into()),
+					property: None,
 				},
 				crate::smtp::sink::SinkError::EvidenceUnavailable(_) => Refusal {
 					kind: "serverUnavailable",
 					description: Some(
 						"transactional mail cannot be recorded as evidence right now".into(),
 					),
+					property: None,
 				},
 			});
 		}
@@ -429,6 +457,7 @@ fn rate_limited() -> Refusal {
 	Refusal {
 		kind: "rateLimit",
 		description: Some(crate::smtp::submission_budget::RATE_LIMITED.to_string()),
+		property: None,
 	}
 }
 
@@ -437,6 +466,9 @@ fn rate_limited() -> Refusal {
 struct Refusal {
 	kind: &'static str,
 	description: Option<String>,
+	/// A property the refusal carries beside its type, as RFC 8621 section
+	/// 7.5 gives `invalidRecipients` its list of addresses.
+	property: Option<(&'static str, Value)>,
 }
 
 impl From<&'static str> for Refusal {
@@ -444,15 +476,45 @@ impl From<&'static str> for Refusal {
 		Refusal {
 			kind,
 			description: None,
+			property: None,
 		}
 	}
 }
 
 impl Refusal {
-	fn to_json(&self) -> Value {
-		match &self.description {
-			Some(description) => json!({ "type": self.kind, "description": description }),
-			None => json!({ "type": self.kind }),
+	/// `invalidRecipients` with the one address the client wrote.
+	fn invalid_recipients(recipient: &str) -> Self {
+		Refusal {
+			kind: "invalidRecipients",
+			description: Some(format!(
+				"{} does not exist on this server.",
+				crate::util::address_reason::list::escape(recipient)
+			)),
+			property: Some(("invalidRecipients", json!([recipient]))),
 		}
 	}
+
+	/// `invalidRecipients` with the addresses of the envelope that do not
+	/// parse, in the order the client gave them, bounded by [`Malformed`].
+	fn not_valid_addresses(malformed: &Malformed) -> Self {
+		Refusal {
+			kind: "invalidRecipients",
+			description: Some(format!("not a valid address: {}.", malformed.line())),
+			property: Some(("invalidRecipients", json!(malformed.named()))),
+		}
+	}
+
+	fn to_json(&self) -> Value {
+		let mut out = match &self.description {
+			Some(description) => json!({ "type": self.kind, "description": description }),
+			None => json!({ "type": self.kind }),
+		};
+		if let Some((name, value)) = &self.property {
+			out[*name] = value.clone();
+		}
+		out
+	}
 }
+
+#[cfg(test)]
+mod tests;

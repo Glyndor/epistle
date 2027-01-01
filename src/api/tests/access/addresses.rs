@@ -61,7 +61,7 @@ async fn send_names_the_rule_a_recipient_breaks() {
 	assert_eq!(status, StatusCode::BAD_REQUEST);
 	assert_eq!(
 		body["error"]["message"],
-		"Invalid recipient address: consecutive dots in the local part."
+		"Invalid recipient address: a..b@elsewhere.example: consecutive dots in the local part."
 	);
 }
 

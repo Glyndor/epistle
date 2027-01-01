@@ -103,11 +103,14 @@ impl Directory {
 	}
 
 	/// The error for a local recipient that no longer resolves: gone for
-	/// good, unless it is only switched off.
-	pub fn unresolved(&self, address: &Address, what: String) -> crate::smtp::sink::SinkError {
+	/// good, unless it is only switched off. `recipient` is the address the
+	/// client wrote; a gone one carries it as it is.
+	pub fn unresolved(&self, address: &Address, recipient: String) -> crate::smtp::sink::SinkError {
 		match self.is_paused(address) {
-			true => crate::smtp::sink::SinkError::Unavailable(what),
-			false => crate::smtp::sink::SinkError::Gone(what),
+			true => crate::smtp::sink::SinkError::Unavailable(format!(
+				"recipient {recipient} is switched off for now"
+			)),
+			false => crate::smtp::sink::SinkError::Gone(recipient),
 		}
 	}
 

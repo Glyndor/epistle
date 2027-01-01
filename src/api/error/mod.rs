@@ -221,6 +221,21 @@ impl ApiError {
 		}
 	}
 
+	/// `400` for a local recipient that does not exist on this server. The
+	/// code is stable, for programs; the message names the recipient the
+	/// client itself wrote.
+	pub fn unknown_recipient(recipient: &str) -> Self {
+		ApiError {
+			status: StatusCode::BAD_REQUEST,
+			code: "unknown_recipient",
+			message: format!(
+				"{} does not exist on this server.",
+				crate::util::address_reason::list::escape(recipient)
+			),
+			..Default::default()
+		}
+	}
+
 	/// `403` for an account-bound API key on a route outside its account
 	/// surface.
 	pub fn account_bound_route() -> Self {
