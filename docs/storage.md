@@ -204,9 +204,10 @@ guide describes both.
 The SQL and LDAP directories belong to their operator, so epistle cannot give
 the identifier when the account is created. It gives it the first time a load
 of the directory lists the name, and keeps it in `data_dir/account-ids-external.toml`.
-That file has the shape of the registry (an `[[account]]` entry per live
-account, with `source` set to `sql` or `ldap`, and a `[[tombstone]]` per retired
-identifier) and its own lock, and it is separate from `account-ids.toml` so
+That file has the shape of the registry (an entry per live account, under
+`[[account]]`, or under `[[holder]]` while the folders are under
+`accounts/by-id`, with `source` set to `sql` or `ldap`, and a `[[tombstone]]`
+per retired identifier) and its own lock, and it is separate from `account-ids.toml` so
 that a release that does not know these sources never has to read them. It is
 written, atomically and at `0600`, only when a load changes it.
 
@@ -301,6 +302,17 @@ refused, because nothing would link its mail to an account.
 without that step leaves a release that refuses the links, and so cannot read
 or deliver into the moved mailboxes; no mail is lost, and starting the newer
 release again or running the rollback restores access.
+
+While the folders are under `accounts/by-id`, the registry files
+(`account-ids.toml`, and `account-ids-external.toml` if it exists) are written
+in a form that release 0.19.2 and earlier refuse to parse: the accounts are
+listed under `[[holder]]`, and `account` is a note, not a list. Such a release
+starts, says that it cannot assign account identifiers, serves no moved
+mailbox and changes none of them. Do not remove `account-ids.toml` in that
+state, although the message of that release offers it: removing it gives every
+account a new identifier when the newer release starts again. Run
+`epistle stack rollback` to put the folders back and the files in the form
+that release reads.
 
 ### Identifier in the records
 

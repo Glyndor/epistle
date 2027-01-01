@@ -236,7 +236,7 @@ impl AccountStore {
 		edit(
 			&path,
 			|text| {
-				toml::from_str::<Registry>(text).map_err(|_| {
+				Registry::parse(text).ok_or_else(|| {
 					std::io::Error::new(
 						std::io::ErrorKind::InvalidData,
 						format!(
@@ -246,11 +246,7 @@ impl AccountStore {
 					)
 				})
 			},
-			|state| {
-				toml::to_string_pretty(state).map_err(|error| {
-					std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string())
-				})
-			},
+			|state| state.render(registry::form_for(&path)?),
 			Registry::default,
 			|state: &mut Registry| -> std::io::Result<()> {
 				settled = apply(state, source, names, &now).ids;

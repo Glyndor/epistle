@@ -230,13 +230,27 @@ fn adopt_within(
 			names.push((name, *id));
 		}
 	}
+	// The registry goes first: an older release that starts now refuses it, and
+	// so gives no folder away. A failure here moves nothing.
+	let pending = !names.is_empty();
+	held::hold_before_move(data_dir, pending, wait)?;
 	let mut moved = 0;
 	for (name, id) in names {
-		if !prepare_container(&root)? {
-			tracing::warn!(
-				"accounts/by-id holds data that is not the account folders, or is the folder of an account; the folders stay under the account names"
-			);
-			break;
+		match prepare_container(&root) {
+			Ok(true) => {}
+			Ok(false) => {
+				tracing::warn!(
+					"accounts/by-id holds data that is not the account folders, or is the folder of an account; the folders stay under the account names"
+				);
+				break;
+			}
+			Err(error) => {
+				if moved == 0 {
+					// Nothing moved: the files go back to the form the container allows.
+					let _ = held::settle(data_dir, wait);
+				}
+				return Err(error);
+			}
 		}
 		let lock = crate::smtp::quota::delivery_lock_for(data_dir, &name);
 		let Some(_held) = window.hold(&lock) else {
@@ -254,6 +268,9 @@ fn adopt_within(
 				"the account folder could not be moved; it stays under the account name"
 			),
 		}
+	}
+	if pending && moved == 0 {
+		held::settle(data_dir, wait)?;
 	}
 	Ok(moved)
 }
@@ -399,6 +416,8 @@ pub(crate) fn give_back_within(data_dir: &Path, wait: Duration) -> io::Result<us
 	relink_recorded_within(data_dir, &mut Window::each(wait))?;
 	aside::redeliver(data_dir, &mut || false)?;
 	let Some(root) = accounts_dir(data_dir)? else {
+		// No folder is moved here: the old form is the right one.
+		held::release(data_dir, wait)?;
 		return Ok(0);
 	};
 	let mut links = Vec::new();
@@ -457,6 +476,10 @@ pub(crate) fn give_back_within(data_dir: &Path, wait: Duration) -> io::Result<us
 			fs::remove_file(container.join(CONTAINER_MARK))?;
 			fs::remove_dir(&container)?;
 		}
+	}
+	// Only when every folder is back: a folder that stayed moved keeps the held form.
+	if failed.is_none() {
+		held::release(data_dir, wait)?;
 	}
 	failed.map_or(Ok(moved), Err)
 }
@@ -539,6 +562,7 @@ mod aside;
 mod container;
 mod foreign;
 mod handover;
+mod held;
 mod holding;
 mod left;
 mod names;
