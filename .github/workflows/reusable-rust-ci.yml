@@ -379,8 +379,8 @@ jobs:
     needs: lint
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.lint.result != 'failure') && inputs.run-tests && inputs.coverage-threshold > 0 }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
-    # Measured 2026-10-30: the slowest of four green runs took 36 min.
-    timeout-minutes: 75
+    # Measured 2026-12-31: green runs took 38 to 63 min, and two were cut at 75.
+    timeout-minutes: 120
     # The coverage comes from the llvm-cov instrumentation, not from the debug
     # information: the counters are in the instrumented binary, so the report is
     # the same without it. Without the debug information and without the

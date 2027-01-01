@@ -227,7 +227,7 @@
      }
     }
    ],
-   "timeout-minutes": 75
+   "timeout-minutes": 120
   },
   "doc": {
    "defaults": {
