@@ -466,7 +466,11 @@ fn usage_bytes(
 		if !counted.insert(name.clone()) {
 			continue;
 		}
-		total = total.saturating_add(jmap::account_usage_bytes(data_dir, &name, crypto));
+		let partition = crate::storage::BlobAccount::new_with_id(&name, store.account_id(&name));
+		total = total.saturating_add(match partition {
+			Some(partition) => jmap::account_usage_of(data_dir, &partition, crypto),
+			None => jmap::account_usage_bytes(data_dir, &name, crypto),
+		});
 	}
 	total
 }

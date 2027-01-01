@@ -20,7 +20,7 @@ use crate::storage::blob_usage::{FIRST_LISTING_WAIT, correct, forget, is_listed,
 const LISTING_AGE: Duration = Duration::from_secs(24 * 3600);
 
 /// The partition of `name`, with the identifier the account holds.
-fn partition(state: &ApiState, name: &str) -> Option<BlobAccount> {
+pub(super) fn partition(state: &ApiState, name: &str) -> Option<BlobAccount> {
 	BlobAccount::new_with_id(name, state.store().account_id(name))
 }
 

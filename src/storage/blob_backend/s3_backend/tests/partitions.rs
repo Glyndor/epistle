@@ -339,3 +339,241 @@ async fn an_operation_of_several_slow_requests_ends_within_one_budget() {
 		"{read:?}"
 	);
 }
+
+/// An account with no identifier yet cannot show that a claimed partition is
+/// its own: it neither reads, writes, lists nor purges it.
+#[tokio::test]
+async fn a_claimed_partition_is_refused_to_an_account_without_identifier() {
+	let (backend, state) = mock().await;
+	let blob_id = id("0056abab");
+	let owner =
+		crate::storage::BlobAccount::new_with_id("alice", Some(AccountId::new())).expect("alice");
+	let unidentified = crate::storage::BlobAccount::new("alice").expect("alice");
+	backend
+		.put(&owner, blob_id, "", b"mine")
+		.await
+		.expect("put");
+	let before = state.lock().unwrap().objects.len();
+
+	let read = backend.get(&unidentified, blob_id, "").await;
+	assert_eq!(read.expect("get"), None);
+	let written = backend.put(&unidentified, id("0057abab"), "", b"new").await;
+	assert!(written.is_err(), "{written:?}");
+	let listed = backend.account_blobs(&unidentified).await.expect("listing");
+	assert!(listed.is_empty(), "{listed:?}");
+	backend
+		.delete(&unidentified, blob_id, "")
+		.await
+		.expect("delete");
+	let removed = backend.purge_account(&unidentified).await.expect("purge");
+	assert_eq!(removed, 0);
+
+	assert_eq!(state.lock().unwrap().objects.len(), before);
+}
+
+/// A partition with no marker is served to an account with no identifier.
+#[tokio::test]
+async fn an_unmarked_partition_serves_an_account_without_identifier() {
+	let (backend, state) = mock().await;
+	let blob_id = id("0058abab");
+	let unidentified = crate::storage::BlobAccount::new("alice").expect("alice");
+
+	backend
+		.put(&unidentified, blob_id, "", b"mine")
+		.await
+		.expect("put");
+	let read = backend.get(&unidentified, blob_id, "").await;
+	assert_eq!(read.expect("get"), Some(b"mine".to_vec()));
+	let listed = backend.account_blobs(&unidentified).await.expect("listing");
+	assert_eq!(listed.len(), 1);
+	let removed = backend.purge_account(&unidentified).await.expect("purge");
+	assert_eq!(removed, 1);
+	assert!(state.lock().unwrap().objects.is_empty());
+}
+
+/// The payload of a former holder that is still being written when the
+/// partition goes to another account is taken back once it lands: the put
+/// is refused and nothing of the former holder stays in the bucket.
+#[tokio::test]
+async fn a_payload_the_former_holder_lands_after_the_handover_is_taken_back() {
+	let (backend, bucket) = mock().await;
+	let backend = Arc::new(backend);
+	let former = AccountId::new();
+	let new_holder = AccountId::new();
+	let old = crate::storage::BlobAccount::new_with_id("alice", Some(former)).expect("alice");
+	let new = crate::storage::BlobAccount::new_with_id("alice", Some(new_holder)).expect("alice");
+	plant_marker(&backend, &old, format!("{former}\n").into_bytes()).await;
+	let gate = Arc::new(tokio::sync::Semaphore::new(0));
+	bucket.lock().unwrap().put_gate = Some(Arc::clone(&gate));
+
+	let put = tokio::spawn({
+		let backend = Arc::clone(&backend);
+		async move {
+			crate::storage::BlobBackend::put(
+				backend.as_ref(),
+				&old,
+				uuid::Uuid::now_v7(),
+				"",
+				b"former payload",
+			)
+			.await
+		}
+	});
+	for _ in 0..200 {
+		if bucket.lock().unwrap().puts_waiting > 0 {
+			break;
+		}
+		tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+	}
+	// The payload is still held at the bucket: the partition goes to the new
+	// holder now, and the former holder's payload is not stored yet.
+	let replaced = S3Backend::replace_marker(&backend.inner, &new, former).await;
+	assert!(replaced.expect("replace"));
+	gate.add_permits(1);
+
+	let result = put.await.expect("join");
+	assert!(result.is_err(), "the former holder's payload is refused");
+	let standing = S3Backend::partition_id(&backend.inner, &new).await;
+	assert_eq!(standing.expect("marker"), Some(new_holder));
+	let stored = bucket
+		.lock()
+		.unwrap()
+		.objects
+		.keys()
+		.filter(|key| !key.ends_with("/account.id"))
+		.count();
+	assert_eq!(stored, 0, "no payload of the former holder stays");
+}
+
+/// A former holder's payload lands while the pass hands its partition to the
+/// new holder: the pass takes the marker back, so the blob stays with the
+/// former holder and the new holder reads nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_former_holder_put_ending_during_the_handover_leaves_the_marker_of_the_former_holder() {
+	let (backend, _bucket) = mock().await;
+	let backend = Arc::new(backend);
+	let former = AccountId::new();
+	let new_holder = AccountId::new();
+	let old = crate::storage::BlobAccount::new_with_id("alice", Some(former)).expect("alice");
+	let new = crate::storage::BlobAccount::new_with_id("alice", Some(new_holder)).expect("alice");
+	let id = uuid::Uuid::now_v7();
+	plant_marker(&backend, &old, format!("{former}\n").into_bytes()).await;
+	let mut paused = crate::pause::hold("blob_marker_checked", &backend.inner.endpoint);
+	let pass = tokio::spawn({
+		let backend = Arc::clone(&backend);
+		async move {
+			backend
+				.fill_account_ids(&[("alice".to_string(), new_holder)])
+				.await
+		}
+	});
+	assert!(paused.reached().await, "the pass reached its marker check");
+
+	crate::storage::BlobBackend::put(&*backend, &old, id, "", b"former payload")
+		.await
+		.expect("the former holder's put ends");
+	drop(paused);
+
+	let written = pass.await.expect("join").expect("pass");
+	assert_eq!(written, 0, "the pass takes its replacement back");
+	assert_eq!(
+		S3Backend::partition_id(&backend.inner, &old)
+			.await
+			.expect("marker"),
+		Some(former)
+	);
+	let read = crate::storage::BlobBackend::get(&*backend, &new, id, "")
+		.await
+		.expect("read");
+	assert!(read.is_none(), "the new holder cannot read the blob");
+}
+
+/// While the pass is held between its fresh marker and its look, the new
+/// holder's put is refused; once the pass ends, the marker is the new
+/// holder's and its next put lands.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_holder_put_while_the_marker_is_replaced_is_refused_and_a_later_one_lands() {
+	let (backend, _bucket) = mock().await;
+	let backend = Arc::new(backend);
+	let former = AccountId::new();
+	let new_holder = AccountId::new();
+	let old = crate::storage::BlobAccount::new_with_id("alice", Some(former)).expect("alice");
+	let new = crate::storage::BlobAccount::new_with_id("alice", Some(new_holder)).expect("alice");
+	plant_marker(&backend, &old, format!("{former}\n").into_bytes()).await;
+	let mut paused = crate::pause::hold("blob_marker_replaced", &backend.inner.endpoint);
+	let pass = tokio::spawn({
+		let backend = Arc::clone(&backend);
+		async move {
+			backend
+				.fill_account_ids(&[("alice".to_string(), new_holder)])
+				.await
+		}
+	});
+	assert!(paused.reached().await, "the pass reached the replacement");
+
+	let refused =
+		crate::storage::BlobBackend::put(&*backend, &new, uuid::Uuid::now_v7(), "", b"new").await;
+	assert!(refused.is_err(), "the new holder's put is refused");
+	drop(paused);
+
+	assert_eq!(pass.await.expect("join").expect("pass"), 1);
+	let standing = S3Backend::partition_id(&backend.inner, &new).await;
+	assert_eq!(standing.expect("marker"), Some(new_holder));
+	let id = uuid::Uuid::now_v7();
+	crate::storage::BlobBackend::put(&*backend, &new, id, "", b"new payload")
+		.await
+		.expect("the second put lands");
+	let read = crate::storage::BlobBackend::get(&*backend, &new, id, "")
+		.await
+		.expect("read");
+	assert_eq!(read, Some(b"new payload".to_vec()));
+}
+
+/// A stop after the first step of a replacement leaves a marker that nobody
+/// holds and no payload: the next pass gives the partition to the account.
+#[tokio::test]
+async fn a_pass_after_a_stop_in_the_replacement_gives_the_partition_to_the_account() {
+	let (backend, _bucket) = mock().await;
+	let former = AccountId::new();
+	let new_holder = AccountId::new();
+	let old = crate::storage::BlobAccount::new_with_id("alice", Some(former)).expect("alice");
+	let new = crate::storage::BlobAccount::new_with_id("alice", Some(new_holder)).expect("alice");
+	plant_marker(
+		&backend,
+		&old,
+		format!("{}\n", AccountId::new()).into_bytes(),
+	)
+	.await;
+
+	let written = backend
+		.fill_account_ids(&[("alice".to_string(), new_holder)])
+		.await
+		.expect("pass");
+	assert_eq!(written, 1, "the next pass finishes the handover");
+	let standing = S3Backend::partition_id(&backend.inner, &new).await;
+	assert_eq!(standing.expect("marker"), Some(new_holder));
+}
+
+/// A look that fails after the fresh marker is written gives the retired
+/// marker back, and the replacement answers the error.
+#[tokio::test]
+async fn a_replacement_whose_look_fails_gives_the_retired_marker_back() {
+	let (backend, bucket) = mock().await;
+	let former = AccountId::new();
+	let new_holder = AccountId::new();
+	let old = crate::storage::BlobAccount::new_with_id("alice", Some(former)).expect("alice");
+	let new = crate::storage::BlobAccount::new_with_id("alice", Some(new_holder)).expect("alice");
+	plant_marker(&backend, &old, format!("{former}\n").into_bytes()).await;
+
+	bucket.lock().unwrap().fail_listing = true;
+	let result = S3Backend::replace_marker(&backend.inner, &new, former).await;
+	bucket.lock().unwrap().fail_listing = false;
+
+	assert!(result.is_err(), "the look fails");
+	let standing = S3Backend::partition_id(&backend.inner, &old).await;
+	assert_eq!(
+		standing.expect("marker"),
+		Some(former),
+		"the retired marker is back"
+	);
+}

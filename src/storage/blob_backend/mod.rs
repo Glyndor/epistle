@@ -29,11 +29,14 @@ pub use s3_backend::S3Backend;
 #[cfg(test)]
 pub(crate) use s3_backend::limits::Limits as S3Limits;
 
+use std::collections::BTreeSet;
 use std::pin::Pin;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use uuid::Uuid;
 
 use crate::directory_store::AccountId;
+use crate::storage::lock::FileLock;
 
 /// Type-erased future returned by every [`BlobBackend`] method. Mirrors the
 /// pattern [`crate::dns::provider`] uses for DNS providers: object-safe,
@@ -126,14 +129,15 @@ pub(crate) fn parse_marker(bytes: &[u8]) -> Result<AccountId, &'static str> {
 /// the account's name and stays it: the identifier travels beside the name,
 /// so no blob moves and no file under the data directory changes shape. A
 /// partition that records another identifier belongs to another account and
-/// is neither read nor written.
+/// is neither read nor written, and neither is one that records an identifier
+/// while the account has none to compare it with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlobAccount(String, Option<crate::directory_store::AccountId>);
 
 impl BlobAccount {
 	/// Validate `name` as an account partition, `None` when it is not one
-	/// plain path component. The partition belongs to whoever holds the name:
-	/// the identifier is not known here.
+	/// plain path component. The identifier is not known here, so only a
+	/// partition that records none is the account's.
 	pub fn new(name: &str) -> Option<Self> {
 		Self::new_with_id(name, None)
 	}
@@ -155,6 +159,39 @@ impl BlobAccount {
 	pub fn id(&self) -> Option<crate::directory_store::AccountId> {
 		self.1
 	}
+
+	/// Say in the log that the account was refused a partition that records an
+	/// identifier because it has none to compare with it, so that an operator
+	/// can see why the identifiers were not assigned. It is a warning once for
+	/// each account, and a debug line after that.
+	pub(crate) fn log_refused_without_id(&self) {
+		let account = crate::log_id::account(self.as_str());
+		if first_refusal(self.as_str()) {
+			tracing::warn!(
+				%account,
+				"blob partition refused: it records an account identifier and this \
+				 account has none yet; check why the identifiers were not assigned"
+			);
+		} else {
+			tracing::debug!(%account, "blob partition refused again: no identifier yet");
+		}
+	}
+}
+
+/// The most accounts remembered as already warned about.
+const REFUSED_MAX: usize = 4096;
+
+/// The accounts already warned about.
+static REFUSED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// Record that `name` was reported as refused, and return whether this is the
+/// first time.
+fn first_refusal(name: &str) -> bool {
+	let mut refused = REFUSED.lock().unwrap_or_else(PoisonError::into_inner);
+	if refused.len() >= REFUSED_MAX && !refused.contains(name) {
+		let _ = refused.pop_first();
+	}
+	refused.insert(name.to_string())
 }
 
 /// What callers can do with a blob store. The methods that reach the store are
@@ -210,6 +247,27 @@ pub trait BlobBackend: Send + Sync {
 			))
 		})
 	}
+	/// Remove the marker of the partition of `account`, and its empty
+	/// directories, when the marker records the identifier of `account` and
+	/// no payload is left. Another marker, any payload, and any error of the
+	/// look removes nothing. Never removes blobs.
+	fn release_empty(&self, _account: &BlobAccount) -> BoxFuture<'_, ()> {
+		Box::pin(async { Ok(()) })
+	}
+	/// `purge_account` with `guard` held until the purge has ended. A backend
+	/// whose purge runs on a thread that cannot be cancelled moves the guard
+	/// into that thread, so the guard outlives a caller that gives up. The
+	/// default holds it in the future, which ends with the caller.
+	fn purge_account_guarded<'a>(
+		&'a self,
+		account: &'a BlobAccount,
+		guard: Arc<FileLock>,
+	) -> BoxFuture<'a, u64> {
+		Box::pin(async move {
+			let _guard = guard;
+			self.purge_account(account).await
+		})
+	}
 	/// Record the identifier of the account that holds each name now in the
 	/// blobs of the shared pool and in the partitions that have none yet. A
 	/// record that already names an identifier is never overwritten, and a
@@ -233,6 +291,9 @@ pub trait BlobBackend: Send + Sync {
 	/// Tell the ownership pass that the accounts it gets are not every
 	/// account: it then replaces no marker.
 	fn keep_markers(&self) {}
+	/// What the ownership pass asks before it replaces a marker. Without it,
+	/// the accounts the pass was given have the only say.
+	fn confirm_retired(&self, _check: std::sync::Arc<RetiredCheck>) {}
 	/// Whether the blobs live outside the data directory, so that their size
 	/// cannot be read from the local folders and is kept in a ledger.
 	fn keeps_remotely(&self) -> bool {
@@ -294,6 +355,20 @@ impl Drop for OwnershipFill {
 	}
 }
 
+/// Whether, at the moment of the call, no account holds `retired` and `name`
+/// still holds `present`.
+pub type RetiredCheck = dyn Fn(&str, AccountId, AccountId) -> bool + Send + Sync;
+
+/// Ask `check` about the marker of `account` that records `retired`. Without
+/// one, the accounts the pass was given have already answered.
+fn confirmed(check: Option<&RetiredCheck>, account: &BlobAccount, retired: AccountId) -> bool {
+	check.is_none_or(|check| {
+		account
+			.id()
+			.is_some_and(|present| check(account.as_str(), retired, present))
+	})
+}
+
 /// The line an ownership pass leaves for a partition whose marker names
 /// another identifier than that of the present holder of its name, and that
 /// it does not replace.
@@ -320,12 +395,14 @@ fn warn_skipped(skipped: u64) {
 /// again. The log names no object, only counts, kinds of failure and, for a
 /// partition that records another account, the pseudonym of its name.
 /// `whole` says that `accounts` are every account: without it no marker is
-/// replaced.
+/// replaced. `check` is asked before each replacement, since accounts can be
+/// created while the pass runs.
 pub fn spawn_ownership_fill(
 	data_dir: &std::path::Path,
 	cfg: Option<&crate::config::BlobBackendConfig>,
 	accounts: Vec<(String, AccountId)>,
 	whole: bool,
+	check: std::sync::Arc<RetiredCheck>,
 ) -> Option<OwnershipFill> {
 	let backend = match build(data_dir, cfg) {
 		Ok(backend) => backend,
@@ -340,6 +417,7 @@ pub fn spawn_ownership_fill(
 	if !whole {
 		backend.keep_markers();
 	}
+	backend.confirm_retired(check);
 	let filling = std::sync::Arc::clone(&backend);
 	let task = tokio::spawn(async move {
 		match filling.fill_account_ids(&accounts).await {

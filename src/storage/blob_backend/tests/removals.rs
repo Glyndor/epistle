@@ -231,3 +231,135 @@ async fn a_read_and_a_removal_under_a_foreign_marker_walk_nothing() {
 	assert_eq!(read.expect("get"), None);
 	removal.expect("delete");
 }
+
+/// With the only blocking thread taken, a call whose file work runs off the
+/// runtime waits while the timer fires; one that ran on the worker would not.
+#[test]
+fn a_slow_store_does_not_stop_the_runtime() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let backend = FsBackend::new(dir.path().to_path_buf());
+	let alice = holder(AccountId::new());
+	let id = Uuid::now_v7();
+	let runtime = tokio::runtime::Builder::new_current_thread()
+		.enable_all()
+		.max_blocking_threads(1)
+		.build()
+		.expect("runtime");
+	let wait = Duration::from_millis(100);
+
+	runtime.block_on(async {
+		let (release, held) = std::sync::mpsc::channel::<()>();
+		let blocker = tokio::task::spawn_blocking(move || held.recv());
+		let mut put = backend.put(&alice, id, "", b"p");
+		let early = tokio::time::timeout(wait, &mut put).await;
+		assert!(early.is_err(), "put ran on the worker");
+		let mut get = backend.get(&alice, id, "");
+		let early = tokio::time::timeout(wait, &mut get).await;
+		assert!(early.is_err(), "get ran on the worker");
+		let mut delete = backend.delete(&alice, id, "");
+		let early = tokio::time::timeout(wait, &mut delete).await;
+		assert!(early.is_err(), "delete ran on the worker");
+		release.send(()).expect("release");
+		blocker.await.expect("join").expect("released");
+		put.await.expect("put");
+		assert_eq!(get.await.expect("get"), Some(b"p".to_vec()));
+		delete.await.expect("delete");
+	});
+}
+
+#[tokio::test]
+async fn a_marker_of_an_account_created_during_the_pass_is_kept() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let backend = FsBackend::new(dir.path().to_path_buf());
+	let id = Uuid::now_v7();
+	let created = AccountId::new();
+	backend
+		.put(&holder(created), id, "", b"p")
+		.await
+		.expect("put");
+	backend
+		.delete(&holder(created), id, "")
+		.await
+		.expect("delete");
+	// Not in the accounts the pass is given; there by the time it asks.
+	backend.confirm_retired(std::sync::Arc::new(move |_, retired, _| retired != created));
+	let present = AccountId::new();
+
+	assert_eq!(next_start(&backend, present).await, 0);
+
+	let refused = backend.put(&holder(present), id, "", b"q").await;
+	assert!(refused.is_err(), "{refused:?}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_payload_that_is_not_a_regular_file_is_not_opened() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let backend = FsBackend::new(dir.path().to_path_buf());
+	let alice = holder(AccountId::new());
+	let id = Uuid::now_v7();
+	backend.put(&alice, id, "", b"p").await.expect("put");
+	let payload = blob_path::account_path(dir.path(), &alice, id, "").expect("path");
+	std::fs::remove_file(&payload).expect("remove");
+	std::os::unix::fs::symlink("/dev/null", &payload).expect("symlink");
+
+	let refused = backend.get(&alice, id, "").await;
+
+	assert!(refused.is_err(), "{refused:?}");
+}
+
+#[test]
+fn a_slow_purge_and_listing_do_not_stop_the_runtime() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let backend = FsBackend::new(dir.path().to_path_buf());
+	let alice = holder(AccountId::new());
+	let id = Uuid::now_v7();
+	let runtime = tokio::runtime::Builder::new_current_thread()
+		.enable_all()
+		.max_blocking_threads(1)
+		.build()
+		.expect("runtime");
+	let wait = Duration::from_millis(100);
+
+	runtime.block_on(async {
+		backend.put(&alice, id, "", b"p").await.expect("put");
+		let (release, held) = std::sync::mpsc::channel::<()>();
+		let blocker = tokio::task::spawn_blocking(move || held.recv());
+		let mut list = backend.list();
+		let early = tokio::time::timeout(wait, &mut list).await;
+		assert!(early.is_err(), "list ran on the worker");
+		let mut purge = backend.purge_account(&alice);
+		let early = tokio::time::timeout(wait, &mut purge).await;
+		assert!(early.is_err(), "purge_account ran on the worker");
+		release.send(()).expect("release");
+		blocker.await.expect("join").expect("released");
+		assert_eq!(list.await.expect("list"), [id]);
+		assert_eq!(purge.await.expect("purge"), 1);
+	});
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_fifo_at_the_payload_path_is_refused_without_waiting() {
+	use std::os::unix::ffi::OsStrExt;
+
+	let dir = tempfile::tempdir().expect("tempdir");
+	let backend = FsBackend::new(dir.path().to_path_buf());
+	let alice = holder(AccountId::new());
+	let id = Uuid::now_v7();
+	backend.put(&alice, id, "", b"p").await.expect("put");
+	let payload = blob_path::account_path(dir.path(), &alice, id, "").expect("path");
+	std::fs::remove_file(&payload).expect("remove");
+	let path = std::ffi::CString::new(payload.as_os_str().as_bytes()).expect("path");
+	// SAFETY: `path` is a NUL-terminated string that outlives the call.
+	assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+
+	let answer = tokio::time::timeout(Duration::from_secs(5), backend.get(&alice, id, "")).await;
+
+	// A read left waiting on the FIFO is let go, so that a failure ends.
+	if answer.is_err() {
+		drop(std::fs::OpenOptions::new().write(true).open(&payload));
+	}
+	let refused = answer.expect("get waited on the FIFO");
+	assert!(refused.is_err(), "{refused:?}");
+}

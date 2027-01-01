@@ -2,10 +2,12 @@ pub use super::*;
 
 pub(super) mod addressing;
 pub(super) mod base;
+mod identity;
 mod listing;
 pub(super) mod ownership;
 pub(super) mod partitions;
 pub(super) mod purge_encoded_name;
+mod release;
 mod removals;
 mod upload_faults;
 mod usage;

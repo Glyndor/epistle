@@ -201,3 +201,18 @@ async fn a_shared_blob_recorded_for_another_identifier_is_not_purged() {
 	assert_eq!(purged.expect("purge"), 0);
 	assert_eq!(state.lock().unwrap().objects.len(), 3);
 }
+
+#[tokio::test]
+async fn a_marker_of_an_account_created_during_the_pass_is_kept() {
+	let (backend, state) = mock().await;
+	let created = AccountId::new();
+	let marker = "accounts/alice/account.id".to_string();
+	plant(&backend, marker.clone(), format!("{created}\n").as_bytes()).await;
+	// Not in the accounts the pass is given; there by the time it asks.
+	backend.confirm_retired(std::sync::Arc::new(move |_, retired, _| retired != created));
+
+	assert_eq!(next_start(&backend, AccountId::new()).await, 0);
+
+	let standing = state.lock().unwrap().objects[&marker].bytes.clone();
+	assert_eq!(standing, format!("{created}\n").into_bytes());
+}

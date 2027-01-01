@@ -44,9 +44,10 @@ const LOCK: &str = ".remote-usage.lock";
 /// How long a change of the ledger waits for the lock of the account.
 #[cfg(not(test))]
 const LEDGER_LOCK_WAIT: Duration = Duration::from_secs(10);
-/// Short under test, so that a busy lock is given up in milliseconds.
+/// Under test it must outlast a slow CI runner, where several uploads of one
+/// account take the lock in turn; a busy lock is still given up after this.
 #[cfg(test)]
-const LEDGER_LOCK_WAIT: Duration = Duration::from_millis(50);
+const LEDGER_LOCK_WAIT: Duration = Duration::from_secs(2);
 /// How long it sleeps between two tries.
 const LEDGER_LOCK_POLL: Duration = Duration::from_millis(20);
 

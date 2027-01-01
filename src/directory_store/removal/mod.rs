@@ -42,6 +42,7 @@
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -415,7 +416,7 @@ pub async fn remove_account_on(
 			"the blob store cannot be listed; the account was not removed: {error}"
 		)))
 	})?;
-	let _running = store.running_removal(name)?;
+	let running = Arc::new(store.running_removal(name)?);
 	// Refuses an unsettled name before anything of it is destroyed.
 	link_of_another(data_dir, name, None).map_err(StoreError::Io)?;
 	let reserved = store.reserve_removal(name, data_dir, authorize)?;
@@ -475,7 +476,7 @@ pub async fn remove_account_on(
 	// it is.
 	if let Some(partition) = crate::storage::BlobAccount::new_with_id(name, reserved.id) {
 		blobs
-			.purge_account(&partition)
+			.purge_account_guarded(&partition, Arc::clone(&running))
 			.await
 			.map_err(|error| match error {
 				crate::storage::BlobError::Io(error) => StoreError::Io(error),

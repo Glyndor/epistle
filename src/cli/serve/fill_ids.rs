@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use crate::config::Config;
 use crate::directory_store::{AccountStore, StoreError};
-use crate::storage::blob_backend::OwnershipFill;
+use crate::storage::blob_backend::{OwnershipFill, RetiredCheck};
 use crate::storage::{DeliveryLog, FsSpool, MessageCrypto};
 
 /// Fill the records of every store, off the async runtime: the passes take
@@ -54,7 +54,17 @@ pub(super) async fn run(
 		config.storage.as_ref().and_then(|s| s.blobs.as_ref()),
 		store.accounts_with_ids(),
 		store.ids_complete(),
+		retired_check(store),
 	)
+}
+
+/// Asks the accounts as they are now whether a partition marker is left over:
+/// no account holds `retired` and `name` is still the account `present`.
+fn retired_check(store: &Arc<AccountStore>) -> Arc<RetiredCheck> {
+	let store = Arc::clone(store);
+	Arc::new(move |name, retired, present| {
+		store.account_id(name) == Some(present) && !store.holds_id(retired) && store.ids_complete()
+	})
 }
 
 /// The app passwords, the API keys and the masked addresses.
@@ -216,6 +226,43 @@ mod tests {
 			"this is [not toml",
 			"the store that cannot be read is left as it is"
 		);
+	}
+
+	#[test]
+	fn an_account_created_after_the_snapshot_is_not_retired() {
+		let dir = tempfile::tempdir().expect("tempdir");
+		let store = Arc::new(store_with_account(dir.path()));
+		let present = store.account_id("fillbob").expect("identifier");
+		let snapshot = store.accounts_with_ids();
+		let check = retired_check(&store);
+		assert!(check(
+			"fillbob",
+			crate::directory_store::AccountId::new(),
+			present
+		));
+		store
+			.add(DynamicAccount {
+				name: "fillcarol".to_string(),
+				addresses: vec!["fillcarol@example.org".to_string()],
+				password_hash: "$argon2id$stub".to_string(),
+				..DynamicAccount::default()
+			})
+			.expect("add");
+		let created = store.account_id("fillcarol").expect("identifier");
+		assert!(snapshot.iter().all(|(_, id)| *id != created));
+
+		assert!(store.holds_id(created));
+		assert!(!check("fillbob", created, present));
+		assert!(!check(
+			"fillbob",
+			crate::directory_store::AccountId::new(),
+			created
+		));
+		store.remove("fillcarol").expect("remove");
+		assert!(!store.holds_id(created));
+		assert!(check("fillbob", created, present));
+		store.note_ids_incomplete();
+		assert!(!check("fillbob", created, present));
 	}
 
 	#[test]

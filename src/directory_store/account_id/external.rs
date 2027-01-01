@@ -70,6 +70,23 @@ impl ExternalIds {
 		found.next().is_none().then_some(first)
 	}
 
+	/// Whether a directory account that `shadowed` does not hide holds `id`.
+	/// An LDAP name that the SQL directory lists too is hidden by it.
+	pub(in crate::directory_store) fn holds(
+		&self,
+		id: AccountId,
+		shadowed: impl Fn(&str) -> bool,
+	) -> bool {
+		let ldap = self
+			.ldap
+			.iter()
+			.filter(|(name, _)| !self.sql.contains_key(*name));
+		self.sql
+			.iter()
+			.chain(ldap)
+			.any(|(name, held)| *held == id && !shadowed(name))
+	}
+
 	/// Every name with its identifier, the LDAP directory's first so that a
 	/// collector that keeps the last one keeps the SQL directory's.
 	pub(in crate::directory_store) fn all(&self) -> impl Iterator<Item = (String, AccountId)> + '_ {

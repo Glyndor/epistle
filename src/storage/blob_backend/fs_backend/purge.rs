@@ -51,6 +51,7 @@ fn partition(data_dir: &Path, account: &BlobAccount) -> std::io::Result<u64> {
 		Err(error) => return Err(error),
 	}
 	let payloads = blob_path::walk_account(data_dir, account).len() as u64;
+	crate::pause::at("blob_purge_checked", &data_dir.display().to_string());
 	std::fs::remove_dir_all(&dir)?;
 	Ok(payloads)
 }

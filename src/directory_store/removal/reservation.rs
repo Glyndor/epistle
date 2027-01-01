@@ -138,6 +138,18 @@ impl AccountStore {
 		})
 	}
 
+	/// Reserve the removal of `name` and leave it reserved, as a removal that
+	/// has not ended does. Only for the tests of the upload path, which need
+	/// the account to be going while a write of it waits.
+	#[cfg(test)]
+	pub(crate) fn reserve_removal_for_tests(
+		&self,
+		name: &str,
+		data_dir: &Path,
+	) -> Result<(), StoreError> {
+		self.reserve_removal(name, data_dir, |_| true).map(|_| ())
+	}
+
 	/// Remove the account the removal named `token` holds, and its
 	/// reservation, in one write.
 	pub(super) fn remove_reserved(&self, name: &str, token: &str) -> Result<(), StoreError> {

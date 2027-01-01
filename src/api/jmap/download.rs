@@ -40,12 +40,16 @@ pub async fn download(
 		Some(part_id) => objects::mime::part_blob(&bytes, part_id),
 		None => Some((DEFAULT_BLOB_TYPE.to_owned(), bytes)),
 	});
+	// The partition carries the identifier the account holds now. A name that
+	// is not a valid partition has no uploaded blobs.
+	let partition = super::remote_usage::partition(&state, &account);
 	let blob = if stored_message.is_some() {
 		stored_message
-	} else if let Some(bytes) =
-		blobs::read_blob(state.blob_backend(), &account, &blob_id, state.crypto()).await
+	} else if let Some(partition) = &partition
+		&& let Some(bytes) =
+			blobs::read_blob(state.blob_backend(), partition, &blob_id, state.crypto()).await
 	{
-		let content_type = blobs::read_blob_type(state.blob_backend(), &account, &blob_id)
+		let content_type = blobs::read_blob_type(state.blob_backend(), partition, &blob_id)
 			.await
 			.unwrap_or_else(|| DEFAULT_BLOB_TYPE.to_owned());
 		Some((content_type, bytes))

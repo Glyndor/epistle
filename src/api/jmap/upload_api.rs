@@ -6,6 +6,7 @@ use crate::storage::blob_usage::Charge;
 use crate::storage::{BlobAccount, BlobBackend, BlobError};
 
 /// The account a blob route was asked for, as the request first found it.
+#[derive(Clone)]
 pub(super) struct Reached {
 	/// The name of the account, which the blobs are kept under.
 	pub(super) name: String,
@@ -24,6 +25,24 @@ fn account_not_found() -> Box<axum::response::Response> {
 		"notFound",
 		"account not found",
 	))
+}
+
+/// Whether the accounts file stayed locked past the bounded wait, as opposed
+/// to a file that cannot be read or parsed.
+fn lock_busy(error: &crate::directory_store::StoreError) -> bool {
+	matches!(
+		error,
+		crate::directory_store::StoreError::Io(io) if crate::storage::lock::is_busy(io)
+	)
+}
+
+/// Why an upload is refused after its write. `Gone`: the account is gone or
+/// going, 404, and its partition may be released. `Busy`: its accounts stayed
+/// locked past the bounded wait, 500; the account may be alive, so its marker
+/// stays. Both carry the answer to give.
+enum Refusal {
+	Gone(Box<axum::response::Response>),
+	Busy(Box<axum::response::Response>),
 }
 
 /// The account `raw` names in the URL of a blob route, by its identifier or,
@@ -85,6 +104,44 @@ pub(super) fn recheck(
 	} else {
 		Err(account_not_found())
 	}
+}
+
+/// Whether the account `partition` was made for is still the one stored under
+/// its name, not under removal, or the refusal to give instead. A removal
+/// reserves the account before it purges, and the account stays listed until
+/// the removal ends: the removal's mark is asked for here, and the identifier
+/// the name holds now.
+fn stored_still(state: &ApiState, named: &Reached, id: Option<AccountId>) -> Result<(), Refusal> {
+	// Three answers. The account is gone or going: 404. The accounts file
+	// stays locked past the bounded wait: 500, since the account may be alive
+	// and the client tries again; this upload's blob is removed. The accounts
+	// cannot be read or parsed: the blob is kept. A credential that changed is
+	// not a reason to refuse.
+	let store = state.store();
+	let held = match store.hold_accounts_bounded() {
+		Ok(held) => held,
+		Err(error) if lock_busy(&error) => {
+			tracing::warn!(%error, "the accounts are busy after an upload; the upload is refused");
+			return Err(Refusal::Busy(Box::new(jmap_error(
+				StatusCode::INTERNAL_SERVER_ERROR,
+				"serverFail",
+				"cannot store blob",
+			))));
+		}
+		Err(error) => {
+			tracing::warn!(%error, "cannot read the accounts after an upload; the blob is kept");
+			return Ok(());
+		}
+	};
+	let gone = held.removal_pending(&named.name)
+		|| match id {
+			Some(id) => store.account_id(&named.name) != Some(id),
+			None => !store.account_known(&named.name),
+		};
+	if gone {
+		return Err(Refusal::Gone(account_not_found()));
+	}
+	Ok(())
 }
 
 /// `POST /jmap/upload/{accountId}` (RFC 8620 §6.1): store an uploaded blob and
@@ -193,7 +250,12 @@ pub async fn upload(
 		Some(limit) => {
 			// Reserve, then read the usage, in that order: see `reserve`.
 			let reservation = crate::smtp::quota::reserve(state.data_dir(), &account, size);
-			let usage = blobs::account_usage_bytes(state.data_dir(), &account, state.crypto());
+			let usage = match super::remote_usage::partition(&state, &account) {
+				Some(partition) => {
+					blobs::account_usage_of(state.data_dir(), &partition, state.crypto())
+				}
+				None => blobs::account_usage_bytes(state.data_dir(), &account, state.crypto()),
+			};
 			if usage.saturating_add(reservation.reserved()) > limit {
 				return (
 					StatusCode::INSUFFICIENT_STORAGE,
@@ -305,6 +367,14 @@ pub async fn upload(
 	} else {
 		None
 	};
+	// Asked again once the payload is written, in the task that writes it, so
+	// that a removal which reserved the account while the write waited is seen
+	// whether or not the client is still there.
+	let still = {
+		let (state, named) = (state.clone(), named.clone());
+		let id = partition.id();
+		move || stored_still(&state, &named, id)
+	};
 	let write = write_blob(
 		std::sync::Arc::clone(backend),
 		partition,
@@ -312,22 +382,26 @@ pub async fn upload(
 		stored,
 		content_type.clone(),
 		charge,
+		still,
 		// Released when the write ends, not when the request does.
 		(reservation, tenant_reservation, slot),
 	);
-	// A remote write goes on in its own task when the client goes away, so
-	// that what is charged is what the store was given.
-	let written = if remote {
-		tokio::spawn(write).await.unwrap_or(false)
-	} else {
-		write.await
-	};
-	if !written {
-		return jmap_error(
-			StatusCode::INTERNAL_SERVER_ERROR,
-			"serverFail",
-			"cannot store blob",
-		);
+	// The write goes on in its own task when the client goes away, for both
+	// backends: a local write runs on a blocking thread that cannot be
+	// cancelled, so its reservations and its slot must outlive the request.
+	// A remote write is what the charge above follows, so that what is
+	// charged is what the store was given.
+	// A panicked task answers as a failed write.
+	match tokio::spawn(write).await.unwrap_or(Ok(false)) {
+		Ok(true) => {}
+		Ok(false) => {
+			return jmap_error(
+				StatusCode::INTERNAL_SERVER_ERROR,
+				"serverFail",
+				"cannot store blob",
+			);
+		}
+		Err(refused) => return *refused,
 	}
 	(
 		StatusCode::OK,
@@ -347,6 +421,15 @@ pub async fn upload(
 /// A failed remote write removes what may have reached the store, since the
 /// client is not told the id. The blob stays charged when that removal fails
 /// too, until the next listing of the account.
+///
+/// Write the payload, its type and its owner, then ask whether the account is
+/// still there (`still`), written or not: when `still` refuses, the refusal is
+/// returned, whether or not the write worked. A refusal removes only the blob
+/// written here. It never purges the partition: a purge removes every blob of
+/// the partition, and a refusal does not say that the blobs of the account are
+/// gone, only that this upload must not stay. The marker goes only through
+/// `release_empty`, for a gone account, when no payload is left.
+#[allow(clippy::too_many_arguments)]
 async fn write_blob<H: Send + 'static>(
 	backend: std::sync::Arc<dyn BlobBackend>,
 	partition: BlobAccount,
@@ -354,8 +437,9 @@ async fn write_blob<H: Send + 'static>(
 	payload: Vec<u8>,
 	content_type: String,
 	charge: Option<Charge>,
+	still: impl FnOnce() -> Result<(), Refusal> + Send + 'static,
 	held: H,
-) -> bool {
+) -> Result<bool, Box<axum::response::Response>> {
 	let put = backend.put(&partition, id, "", &payload).await;
 	// The store refused the write, so it kept nothing. Any other failure may
 	// have stored part of the payload, which is removed below when it can be.
@@ -368,6 +452,39 @@ async fn write_blob<H: Send + 'static>(
 		&& blobs::write_blob_owner(&backend, id, &partition)
 			.await
 			.is_ok();
+	let refusal = still().err();
+	if let Some(refusal) = refusal {
+		// This path never purges. A refusal says that the account is gone or
+		// going, or that its accounts are busy, and nothing else: the blobs the
+		// partition still holds may belong to a live account, or to the removal
+		// that is still to run.
+		// Only the blob written here is removed. The marker goes with it only
+		// for a gone account, and only when no payload is left: `release_empty`
+		// checks that itself. A busy account may be alive, so its marker stays.
+		let (response, gone) = match refusal {
+			Refusal::Gone(response) => (response, true),
+			Refusal::Busy(response) => (response, false),
+		};
+		let removed_blob = removed(&backend, &partition, id).await;
+		if gone
+			&& removed_blob
+			&& let Err(error) = backend.release_empty(&partition).await
+		{
+			tracing::warn!(%error, "cannot release the empty partition of a removed account");
+		}
+		if let Some(charge) = charge {
+			let outcome = if removed_blob {
+				charge.discard().await
+			} else {
+				charge.settle().await
+			};
+			if let Err(error) = outcome {
+				tracing::warn!(%error, "cannot update the usage ledger; the next listing settles the blob");
+			}
+		}
+		drop(held);
+		return Err(response);
+	}
 	if let Some(charge) = charge {
 		// A failed update leaves the intent in the ledger: the blob stays
 		// counted until a listing settles it.
@@ -381,7 +498,7 @@ async fn write_blob<H: Send + 'static>(
 		}
 	}
 	drop(held);
-	written
+	Ok(written)
 }
 
 /// Delete the payload and the sidecars of a blob, and say whether none is left.

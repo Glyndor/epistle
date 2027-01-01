@@ -76,7 +76,7 @@ use dispatcher::{ResolveError, Resolver};
 
 #[cfg(test)]
 pub(crate) use blobs::LISTED_FAILURES;
-pub use blobs::{account_usage_bytes, backfill_blob_ownership, reclaim_blobs};
+pub use blobs::{account_usage_bytes, account_usage_of, backfill_blob_ownership, reclaim_blobs};
 pub(crate) use remote_usage::upkeep as upkeep_remote_blobs;
 
 #[cfg(test)]

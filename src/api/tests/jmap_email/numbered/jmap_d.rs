@@ -122,6 +122,104 @@ pub(in super::super::super) async fn get_raw(
 	(status, content_type, bytes.to_vec())
 }
 
+/// The dynamic account `alice`, which the store gives an identifier when added.
+fn alice_account() -> crate::directory_store::DynamicAccount {
+	crate::directory_store::DynamicAccount {
+		name: "alice".to_string(),
+		addresses: vec!["alice@example.org".to_string()],
+		password_hash: "$argon2id$stub".to_string(),
+		..crate::directory_store::DynamicAccount::default()
+	}
+}
+
+/// A server whose only account is the dynamic `alice`. No identifier is
+/// published in the log map: the store alone holds the identifier.
+fn state_with_dynamic_alice(
+	dir: &std::path::Path,
+) -> (
+	crate::api::ApiState,
+	Arc<crate::directory_store::AccountStore>,
+) {
+	let store = Arc::new(
+		crate::directory_store::AccountStore::open(
+			dir,
+			vec!["example.org".to_string()],
+			std::collections::HashMap::new(),
+			Vec::new(),
+		)
+		.expect("open store"),
+	);
+	store.add(alice_account()).expect("add alice");
+	let state = crate::api::ApiState::new(
+		&crate::smtp::auth::tests::base::hash(TOKEN.as_str()),
+		dir.to_path_buf(),
+		vec!["example.org".to_string()],
+		store.clone(),
+		FsSpool::open(dir).expect("open spool"),
+	)
+	.with_directory(store.handle());
+	(state, store)
+}
+
+/// On a server whose log map is empty, alice reads her uploaded blob by
+/// identifier and by name. A blob of an account removed and made again under
+/// her name is not served, by either.
+#[tokio::test]
+async fn alice_reads_her_blob_without_a_log_map_and_not_after_a_recreation() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let (state, store) = state_with_dynamic_alice(dir.path());
+	let app = router(state.clone());
+	let payload = b"alice only, no log map";
+
+	let (status, body) = post_raw(
+		&app,
+		"/jmap/upload/alice",
+		Some(TOKEN.as_str()),
+		Some("text/plain"),
+		payload,
+	)
+	.await;
+	assert_eq!(status, StatusCode::OK, "{body}");
+	let blob_id = body["blobId"].as_str().expect("blobId").to_string();
+	let first = store
+		.account_id("alice")
+		.expect("alice holds an identifier")
+		.to_string();
+
+	for account in ["alice", first.as_str()] {
+		let (status, _, got) = get_raw(
+			&app,
+			&format!("/jmap/download/{account}/{blob_id}/x"),
+			Some(TOKEN.as_str()),
+		)
+		.await;
+		assert_eq!(status, StatusCode::OK, "alice reads by {account}");
+		assert_eq!(got, payload, "downloaded bytes by {account}");
+	}
+
+	store.remove("alice").expect("remove alice");
+	crate::directory_store::trace::purge(dir.path(), "alice").expect("purge the trace of alice");
+	store.add(alice_account()).expect("make alice again");
+	let second = store
+		.account_id("alice")
+		.expect("the new alice holds an identifier")
+		.to_string();
+	assert_ne!(second, first, "the new alice holds another identifier");
+	for account in ["alice", second.as_str()] {
+		let (status, _, _) = get_raw(
+			&app,
+			&format!("/jmap/download/{account}/{blob_id}/x"),
+			Some(TOKEN.as_str()),
+		)
+		.await;
+		assert_eq!(
+			status,
+			StatusCode::NOT_FOUND,
+			"the blob of the removed alice is served to the new one by {account}"
+		);
+	}
+}
+
 /// ACCEPTANCE — account A uploads a blob and downloads it back successfully.
 /// Pairs with the rejection test `bob_cannot_download_alice_blob` below.
 #[tokio::test]
@@ -159,7 +257,10 @@ async fn alice_uploads_then_downloads_her_own_blob() {
 	// The `.owner` sidecar carries the uploader's account name — this is what
 	// the per-account gate reads, so verifying it here makes the control
 	// explicit instead of relying on the test "just happening to work".
-	let owner = super::super::super::jmap::read_blob_owner(state.blob_backend(), "alice", &blob_id)
+	let alice =
+		crate::storage::BlobAccount::new_with_id("alice", state.store().account_id("alice"))
+			.expect("alice is a valid partition");
+	let owner = super::super::super::jmap::read_blob_owner(state.blob_backend(), &alice, &blob_id)
 		.await
 		.expect("upload must write the owner sidecar");
 	assert_eq!(
