@@ -145,8 +145,13 @@ pub enum SearchError {
 	/// The account already holds the most records an index may hold.
 	#[error("search index is full")]
 	Full,
-	/// The key or the stable identifier the index needs is not available.
-	#[error("no key or identifier for the search index")]
+	/// The account has no identifier yet (its directory appeared while the
+	/// server ran). It is a wait, not a fault: another change gives it one.
+	#[error("the account has no identifier yet")]
+	NoIdentifier,
+	/// No encryption key is loaded for the account's search index: a fault of
+	/// the configuration, which lasts until the key is loaded.
+	#[error("no encryption key is loaded for the search index")]
 	NoKey,
 	/// A segment does not open or parse. The caller scans.
 	#[error("search index is damaged")]
@@ -233,13 +238,20 @@ impl Keying {
 	/// The keying of `root`: the key its writes use and its stable identifier.
 	///
 	/// # Errors
-	/// [`SearchError::NoKey`] when the account has no identifier or no key.
+	/// [`SearchError::NoIdentifier`] when the account has no identifier file
+	/// yet, [`SearchError::Io`] when the file is there but holds no identifier,
+	/// and [`SearchError::NoKey`] when no key is loaded.
 	pub(crate) fn for_account(
 		root: &AccountRoot,
 		crypto: &MessageCrypto,
 	) -> Result<Self, SearchError> {
-		let id = crate::directory_store::marker_id(root.data_dir(), root.name())
-			.ok_or(SearchError::NoKey)?;
+		let Some(id) = crate::directory_store::marker_id(root.data_dir(), root.name()) else {
+			return Err(if Self::identifier_file_present(root) {
+				SearchError::Io(std::io::Error::other("identifier file is unreadable"))
+			} else {
+				SearchError::NoIdentifier
+			});
+		};
 		Self::build(crypto, root.name(), id.to_string())
 	}
 
@@ -251,6 +263,18 @@ impl Keying {
 		binding: &str,
 	) -> Result<Self, SearchError> {
 		Self::build(crypto, account, binding.to_string())
+	}
+
+	/// Whether the identifier file exists. `marker_id` answers no identifier
+	/// both for a missing file and for one that cannot be read, so the two are
+	/// told apart here. An error other than "not found" counts as present.
+	fn identifier_file_present(root: &AccountRoot) -> bool {
+		root.file("account.id").map_or(true, |path| {
+			std::fs::symlink_metadata(path).map_or_else(
+				|error| error.kind() != std::io::ErrorKind::NotFound,
+				|_| true,
+			)
+		})
 	}
 
 	fn build(crypto: &MessageCrypto, account: &str, binding: String) -> Result<Self, SearchError> {

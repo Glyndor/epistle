@@ -31,6 +31,64 @@ const PER_SECOND: usize = 200;
 const COMPACT_EVERY: Duration = Duration::from_secs(30 * 60);
 /// How often an account that needs a rebuild is reported.
 const REPORT_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+/// How often an account waiting for its identifier is noted, at debug level.
+const WAIT_NOTE_EVERY: Duration = Duration::from_secs(60 * 60);
+/// How often a fault is told again while it stays the same text.
+const FAULT_EVERY: Duration = Duration::from_secs(60 * 60);
+
+/// When the loop last told each account of a fault, and of a wait for its
+/// identifier. A fault is told when its text changes, and otherwise once per
+/// [`FAULT_EVERY`], until the account works again; a wait is noted once per
+/// [`WAIT_NOTE_EVERY`].
+#[derive(Default)]
+pub(super) struct Told {
+	failed: std::collections::HashMap<String, (Instant, String)>,
+	waiting: std::collections::HashMap<String, Instant>,
+}
+
+impl Told {
+	/// `account` worked in its last pass: a fault it has next is told at once.
+	pub(super) fn worked(&mut self, account: &str) {
+		self.failed.remove(account);
+	}
+
+	/// Tells one pass of `account` that failed with `error`.
+	pub(super) fn fault(&mut self, account: &str, error: &SearchError) {
+		let name = crate::log_id::account(account);
+		if matches!(error, SearchError::NoIdentifier) {
+			if self
+				.waiting
+				.get(account)
+				.is_none_or(|at| at.elapsed() >= WAIT_NOTE_EVERY)
+			{
+				self.waiting.insert(account.to_string(), Instant::now());
+				tracing::debug!(
+					event = "search.waiting",
+					account = %name,
+					"the search index waits for the account's identifier"
+				);
+			}
+			return;
+		}
+		let text = error.to_string();
+		let now = Instant::now();
+		if due(self.failed.get(account), &text, now) {
+			self.failed.insert(account.to_string(), (now, text.clone()));
+			tracing::warn!(
+				event = "search.index_failed",
+				account = %name,
+				"the search index could not be updated: {text}"
+			);
+		}
+	}
+}
+
+/// Whether a fault with `text` is told at `now`, given the last one told for
+/// its account: a different text is told at once, the same one after
+/// [`FAULT_EVERY`].
+pub(super) fn due(last: Option<&(Instant, String)>, text: &str, now: Instant) -> bool {
+	last.is_none_or(|(at, was)| was != text || now.duration_since(*at) >= FAULT_EVERY)
+}
 
 /// Start the indexer. It stops when `drain` starts.
 pub fn spawn(drain: Arc<Drain>, data_dir: PathBuf, crypto: MessageCrypto) {
@@ -42,6 +100,7 @@ pub fn spawn(drain: Arc<Drain>, data_dir: PathBuf, crypto: MessageCrypto) {
 pub async fn run(drain: Arc<Drain>, data_dir: PathBuf, crypto: MessageCrypto) {
 	let mut compacted: std::collections::HashMap<String, Instant> = Default::default();
 	let mut reported: std::collections::HashMap<String, Instant> = Default::default();
+	let mut told = Told::default();
 	let mut pace = Pace::default();
 	loop {
 		tokio::select! {
@@ -90,6 +149,8 @@ pub async fn run(drain: Arc<Drain>, data_dir: PathBuf, crypto: MessageCrypto) {
 			pace = returned;
 			match outcome {
 				Ok(Ok(report)) => {
+					// The account works again: a new fault is told at once.
+					told.worked(&account);
 					if due {
 						compacted.insert(account.clone(), Instant::now());
 					}
@@ -114,11 +175,7 @@ pub async fn run(drain: Arc<Drain>, data_dir: PathBuf, crypto: MessageCrypto) {
 						);
 					}
 				}
-				Ok(Err(error)) => tracing::warn!(
-					event = "search.index_failed",
-					account = %crate::log_id::account(&account),
-					"the search index could not be updated: {error}"
-				),
+				Ok(Err(error)) => told.fault(&account, &error),
 				Err(_) => {}
 			}
 		}
@@ -198,6 +255,9 @@ fn pass(
 	stop: &dyn Fn() -> bool,
 ) -> Result<Report, SearchError> {
 	let path: &Path = root.as_path();
+	// An account with no identifier yet waits, and a missing key stops the pass:
+	// either way nothing is taken from its queue or its rebuild.
+	super::Keying::for_account(root, crypto)?;
 	if !super::rebuild::pending(path)
 		&& (super::needs_rebuild(path) || !super::rebuild::is_built(path))
 	{

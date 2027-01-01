@@ -106,7 +106,7 @@ fn list_accounts_keeps_only_alice() {
 }
 
 #[test]
-fn an_account_without_identifier_gives_nokey_and_writes_no_segment() {
+fn an_account_without_identifier_gives_no_identifier_and_writes_no_segment() {
 	let dir = tempfile::tempdir().expect("tempdir");
 	let data = dir.path().to_path_buf();
 	mailbox::ensure_defaults(&data, ACCOUNT).expect("defaults");
@@ -118,7 +118,7 @@ fn an_account_without_identifier_gives_nokey_and_writes_no_segment() {
 	};
 	assert!(matches!(
 		write(&root, &crypto(), &[entry]),
-		Err(SearchError::NoKey)
+		Err(SearchError::NoIdentifier)
 	));
 	let written = segments::list(root.as_path()).unwrap_or_default();
 	assert!(written.is_empty(), "no segment is written");

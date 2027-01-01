@@ -292,6 +292,12 @@ impl MessageCrypto {
 		Self::build(keys, true, false)
 	}
 
+	/// Encryption on, with no key loaded. For tests of a missing key.
+	#[cfg(test)]
+	pub fn for_test_keyless() -> Self {
+		Self::build(Keyring::default(), true, false)
+	}
+
 	/// Whether new writes are encrypted.
 	pub fn enabled(&self) -> bool {
 		self.inner.enabled
