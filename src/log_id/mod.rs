@@ -286,8 +286,13 @@ pub fn init(data_dir: &Path) -> std::io::Result<()> {
 	if let Some(installed) = PROCESS.get() {
 		return installed.create();
 	}
-	let pseudonymizer = Pseudonymizer::open(data_dir)?;
-	let _ = PROCESS.set(pseudonymizer);
+	let opened = Pseudonymizer::open(data_dir);
+	// Unit tests share this process, and each one's data directory is deleted
+	// when it ends: the process key must not be tied to whichever installed
+	// first. The directory is still opened, so its error is returned as before.
+	#[cfg(test)]
+	let opened = opened.map(|_| Pseudonymizer::with_key(random_key()));
+	let _ = PROCESS.set(opened?);
 	Ok(())
 }
 
@@ -299,6 +304,13 @@ pub fn init_for_command(data_dir: &Path) -> std::io::Result<()> {
 		return Ok(());
 	}
 	let (pseudonymizer, opened) = Pseudonymizer::for_command_or_unreadable(data_dir);
+	// As in `init`: a unit test process keeps a key that is not tied to the
+	// directory, whatever the directory's key is.
+	#[cfg(test)]
+	let pseudonymizer = {
+		drop(pseudonymizer);
+		Pseudonymizer::with_key(random_key())
+	};
 	let _ = PROCESS.set(pseudonymizer);
 	opened
 }
