@@ -26,13 +26,11 @@ fn refused_deliveries_leave_the_day_count_and_the_alarm_is_sent_once() {
 	due_event(&root);
 	let now = at("20300101T094500Z");
 	for _ in 0..=PER_DAY {
-		scan_account(&root, "a_refused", now, OWNER, false, &|_| {
-			Err("no".to_string())
-		});
+		scan_account(&root, "a_refused", now, OWNER, &|_| Err("no".to_string()));
 	}
 	let sent = sink();
-	scan(&root, "a_refused", "20300101T094600Z", false, &sent);
-	scan(&root, "a_refused", "20300101T094700Z", false, &sent);
+	scan(&root, "a_refused", "20300101T094600Z", &sent);
+	scan(&root, "a_refused", "20300101T094700Z", &sent);
 	assert_eq!(sent.borrow().len(), 1);
 	assert_eq!(keys(&root), 1);
 }
@@ -50,12 +48,11 @@ fn an_email_that_cannot_be_written_takes_nothing_of_the_day_count() {
 			"a_unwritable",
 			at("20300101T094500Z"),
 			"owner\n@example.org",
-			false,
 			&super::deliver_into(&sent),
 		);
 	}
 	assert!(sent.borrow().is_empty());
-	scan(&root, "a_unwritable", "20300101T094600Z", false, &sent);
+	scan(&root, "a_unwritable", "20300101T094600Z", &sent);
 	assert_eq!(sent.borrow().len(), 1);
 }
 
@@ -72,7 +69,7 @@ fn an_attendee_named_inside_the_alarm_is_not_written_to() {
 		),
 	);
 	let sent = sink();
-	scan(&root, "a_alarm_attendee", "20300101T094500Z", true, &sent);
+	scan(&root, "a_alarm_attendee", "20300101T094500Z", &sent);
 	let sent = sent.into_inner();
 	assert_eq!(sent.len(), 1);
 	assert_eq!(sent[0].recipients, [OWNER]);
@@ -110,7 +107,7 @@ fn control_characters_of_a_summary_become_spaces() {
 			&event("one", "20300101T100000Z", None, "TRIGGER:-PT15M").replace("Standup", summary),
 		);
 		let sent = sink();
-		scan(&root, name, "20300101T094500Z", false, &sent);
+		scan(&root, name, "20300101T094500Z", &sent);
 		let sent = texts(sent.into_inner());
 		assert_eq!(sent.len(), 1, "{name}");
 		assert!(sent[0].contains(subject), "{}", sent[0]);
@@ -137,7 +134,7 @@ fn the_earliest_due_of_more_alarms_than_a_day_sends_is_among_them() {
 	ics.push_str("END:VCALENDAR\r\n");
 	put(&root, "many.ics", &ics);
 	let sent = sink();
-	scan(&root, "a_earliest", "20300101T094500Z", false, &sent);
+	scan(&root, "a_earliest", "20300101T094500Z", &sent);
 	let sent = texts(sent.into_inner());
 	assert_eq!(sent.len(), PER_DAY);
 	assert!(
@@ -169,7 +166,6 @@ fn an_event_repeated_each_minute_sends_one_email_in_45_scans() {
 			"a_minutely",
 			start + minute * 60,
 			OWNER,
-			false,
 			&super::deliver_into(&sent),
 		);
 	}
@@ -188,7 +184,7 @@ fn a_long_title_is_cut_in_the_subject_and_whole_in_the_body() {
 			&event("one", "20300101T100000Z", None, "TRIGGER:-PT15M").replace("Standup", &title),
 		);
 		let sent = sink();
-		scan(&root, name, "20300101T094500Z", false, &sent);
+		scan(&root, name, "20300101T094500Z", &sent);
 		let sent = sent.into_inner();
 		assert_eq!(sent.len(), 1, "{name}");
 		let longest = sent[0]
@@ -225,7 +221,7 @@ fn a_link_to_an_object_outside_the_account_is_not_read() {
 	std::os::unix::fs::symlink(&outside, root.join("dav").join("calendar").join("x.ics"))
 		.expect("symlink");
 	let sent = sink();
-	scan(&root, "a_link", "20300101T095500Z", false, &sent);
+	scan(&root, "a_link", "20300101T095500Z", &sent);
 	assert!(sent.borrow().is_empty());
 }
 
@@ -246,7 +242,7 @@ fn an_object_over_the_cap_is_skipped_and_the_next_one_is_sent() {
 		&event("small", "20300101T100000Z", None, "TRIGGER:-PT15M"),
 	);
 	let sent = sink();
-	scan(&root, "a_large", "20300101T095500Z", false, &sent);
+	scan(&root, "a_large", "20300101T095500Z", &sent);
 	assert_eq!(sent.borrow().len(), 1);
 }
 
@@ -288,7 +284,7 @@ fn a_uid_or_trigger_too_long_has_no_alarm() {
 			&event("good", "20300101T100000Z", None, "TRIGGER:-PT15M"),
 		);
 		let sent = sink();
-		scan(&root, name, "20300101T095000Z", false, &sent);
+		scan(&root, name, "20300101T095000Z", &sent);
 		assert_eq!(sent.borrow().len(), expected, "{name}");
 	}
 }
@@ -303,14 +299,14 @@ fn a_trigger_rewritten_or_repeated_in_another_form_sends_one_email() {
 	};
 	let sent = sink();
 	write("TRIGGER:-PT900S");
-	scan(&root, "d_meaning", "20300101T094500Z", false, &sent);
+	scan(&root, "d_meaning", "20300101T094500Z", &sent);
 	write("TRIGGER:-PT15M");
-	scan(&root, "d_meaning", "20300101T094600Z", false, &sent);
+	scan(&root, "d_meaning", "20300101T094600Z", &sent);
 	assert_eq!(sent.borrow().len(), 1);
 	// Two alarms of one event with the same meaning.
 	let both = "TRIGGER:-PT600S\r\nEND:VALARM\r\nBEGIN:VALARM\r\n\
 	            ACTION:EMAIL\r\nTRIGGER:-PT10M";
 	write(both);
-	scan(&root, "d_meaning", "20300101T095000Z", false, &sent);
+	scan(&root, "d_meaning", "20300101T095000Z", &sent);
 	assert_eq!(sent.borrow().len(), 2);
 }

@@ -27,11 +27,11 @@ fn a_cancelled_override_silences_only_its_own_occurrence() {
 	);
 	put(&root, "cancelled-day.ics", ics);
 	let sent = sink();
-	scan(&root, "a_override", "20300101T094500Z", true, &sent);
+	scan(&root, "a_override", "20300101T094500Z", &sent);
 	assert_eq!(sent.borrow().len(), 1);
-	scan(&root, "a_override", "20300102T094500Z", false, &sent);
+	scan(&root, "a_override", "20300102T094500Z", &sent);
 	assert_eq!(sent.borrow().len(), 1);
-	scan(&root, "a_override", "20300103T094500Z", false, &sent);
+	scan(&root, "a_override", "20300103T094500Z", &sent);
 	assert_eq!(sent.borrow().len(), 2);
 }
 
@@ -66,11 +66,11 @@ fn an_excluded_zoned_occurrence_is_not_sent_and_the_others_are() {
 	);
 	put(&root, "zoned-excluded.ics", &ics);
 	let sent = sink();
-	scan(&root, "a_zoned_excluded", "20260326T084500Z", true, &sent);
+	scan(&root, "a_zoned_excluded", "20260326T084500Z", &sent);
 	assert_eq!(sent.borrow().len(), 1);
-	scan(&root, "a_zoned_excluded", "20260327T084500Z", false, &sent);
+	scan(&root, "a_zoned_excluded", "20260327T084500Z", &sent);
 	assert_eq!(sent.borrow().len(), 1);
-	scan(&root, "a_zoned_excluded", "20260328T084500Z", false, &sent);
+	scan(&root, "a_zoned_excluded", "20260328T084500Z", &sent);
 	assert_eq!(sent.borrow().len(), 2);
 }
 
@@ -101,9 +101,9 @@ fn an_override_in_another_file_moves_the_series_occurrence() {
 		),
 	);
 	let sent = sink();
-	scan(&root, "a_moved", "20300102T094500Z", false, &sent);
+	scan(&root, "a_moved", "20300102T094500Z", &sent);
 	assert!(sent.borrow().is_empty());
-	scan(&root, "a_moved", "20300102T124500Z", false, &sent);
+	scan(&root, "a_moved", "20300102T124500Z", &sent);
 	assert_eq!(sent.borrow().len(), 1);
 }
 
@@ -140,7 +140,7 @@ fn an_until_in_utc_keeps_the_last_occurrence_east_of_utc() {
 		&daily_until(Some("Europe/Madrid"), "20260103T090000Z"),
 	);
 	let sent = sink();
-	scan(&root, "a_until_madrid", "20260103T084500Z", true, &sent);
+	scan(&root, "a_until_madrid", "20260103T084500Z", &sent);
 	assert_eq!(sent.borrow().len(), 1);
 }
 
@@ -155,7 +155,7 @@ fn an_until_in_utc_gains_no_occurrence_west_of_utc() {
 		&daily_until(Some("America/Bogota"), "20260103T120000Z"),
 	);
 	let sent = sink();
-	scan(&root, "a_until_bogota", "20260103T144500Z", true, &sent);
+	scan(&root, "a_until_bogota", "20260103T144500Z", &sent);
 	assert!(sent.borrow().is_empty());
 }
 
@@ -169,7 +169,7 @@ fn a_date_until_includes_its_whole_day_in_the_zone() {
 		&daily_until(Some("Europe/Madrid"), "20260103"),
 	);
 	let sent = sink();
-	scan(&root, "a_until_date", "20260103T084500Z", true, &sent);
+	scan(&root, "a_until_date", "20260103T084500Z", &sent);
 	assert_eq!(sent.borrow().len(), 1);
 }
 
@@ -179,7 +179,7 @@ fn a_floating_until_is_read_as_written() {
 	let root = account(data.path(), "a_until_floating");
 	put(&root, "floating.ics", &daily_until(None, "20260103T100000"));
 	let sent = sink();
-	scan(&root, "a_until_floating", "20260103T094500Z", true, &sent);
+	scan(&root, "a_until_floating", "20260103T094500Z", &sent);
 	assert_eq!(sent.borrow().len(), 1);
 }
 
@@ -198,7 +198,7 @@ fn a_daily_series_started_in_2000_alarms_its_occurrence_in_2030() {
 		),
 	);
 	let sent = sink();
-	scan(&root, "a_daily_2000", "20300101T094500Z", false, &sent);
+	scan(&root, "a_daily_2000", "20300101T094500Z", &sent);
 	assert_eq!(sent.borrow().len(), 1);
 }
 
@@ -222,13 +222,13 @@ fn a_date_only_override_silences_the_occurrence_of_its_day_and_sends_its_own() {
 	);
 	put(&root, "date-moved.ics", ics);
 	let sent = sink();
-	scan(&root, "a_date_override", "20300101T094500Z", true, &sent);
+	scan(&root, "a_date_override", "20300101T094500Z", &sent);
 	assert_eq!(sent.borrow().len(), 1);
 	// The replaced occurrence of the second day is not sent at its time.
-	scan(&root, "a_date_override", "20300102T094500Z", false, &sent);
+	scan(&root, "a_date_override", "20300102T094500Z", &sent);
 	assert_eq!(sent.borrow().len(), 1);
 	// The moved occurrence sends its own alarm at 12:45.
-	scan(&root, "a_date_override", "20300102T124500Z", false, &sent);
+	scan(&root, "a_date_override", "20300102T124500Z", &sent);
 	assert_eq!(sent.borrow().len(), 2);
 }
 
@@ -244,12 +244,12 @@ fn a_trigger_longer_than_a_week_reaches_each_occurrence_once() {
 	);
 	put(&root, "monthly.ics", &ics);
 	let sent = sink();
-	scan(&root, "a_long_lead", "20300201T100000Z", true, &sent);
+	scan(&root, "a_long_lead", "20300201T100000Z", &sent);
 	assert_eq!(sent.borrow().len(), 1);
 	// The look after a restart sends nothing that went out before it.
-	scan(&root, "a_long_lead", "20300201T100100Z", true, &sent);
+	scan(&root, "a_long_lead", "20300201T100100Z", &sent);
 	assert_eq!(sent.borrow().len(), 1);
-	scan(&root, "a_long_lead", "20300301T100000Z", false, &sent);
+	scan(&root, "a_long_lead", "20300301T100000Z", &sent);
 	assert_eq!(sent.borrow().len(), 2);
 }
 
@@ -263,10 +263,10 @@ fn an_alarm_that_cannot_be_due_again_is_forgotten() {
 		&event("one", "20300101T100000Z", None, "TRIGGER:-PT15M"),
 	);
 	let sent = sink();
-	scan(&root, "a_forgotten", "20300101T094500Z", true, &sent);
-	scan(&root, "a_forgotten", "20300101T104500Z", false, &sent);
+	scan(&root, "a_forgotten", "20300101T094500Z", &sent);
+	scan(&root, "a_forgotten", "20300101T104500Z", &sent);
 	assert_eq!(keys(&root), 1);
-	scan(&root, "a_forgotten", "20300101T104501Z", false, &sent);
+	scan(&root, "a_forgotten", "20300101T104501Z", &sent);
 	assert_eq!(keys(&root), 0);
 	assert_eq!(sent.borrow().len(), 1);
 }
@@ -281,13 +281,13 @@ fn a_state_written_without_limits_sends_nothing_again() {
 		&event("one", "20300101T100000Z", None, "TRIGGER:-PT15M"),
 	);
 	let sent = sink();
-	scan(&root, "a_no_limits", "20300101T094500Z", true, &sent);
+	scan(&root, "a_no_limits", "20300101T094500Z", &sent);
 	let path = state_path(&root);
 	let written = fs::read(&path).expect("state");
 	let mut state: serde_json::Value = serde_json::from_slice(&written).expect("json");
 	state.as_object_mut().expect("object").remove("until");
 	fs::write(&path, state.to_string()).expect("state");
-	scan(&root, "a_no_limits", "20300101T095000Z", true, &sent);
+	scan(&root, "a_no_limits", "20300101T095000Z", &sent);
 	assert_eq!(sent.borrow().len(), 1);
 	assert_eq!(keys(&root), 1);
 }
@@ -308,7 +308,7 @@ fn a_series_with_a_count_begun_long_ago_is_still_sent() {
 		),
 	);
 	let sent = sink();
-	scan(&root, "a_old_count", "20300101T100000Z", false, &sent);
+	scan(&root, "a_old_count", "20300101T100000Z", &sent);
 	assert_eq!(sent.borrow().len(), 1);
 }
 
@@ -327,7 +327,7 @@ fn around_a_clock_change(name: &str, first: &str, instants: [&str; 3]) {
 		let due = at(instant);
 		for now in [due - 60, due, due + 60, due + 3600] {
 			let before = sent.borrow().len();
-			scan_account(&root, name, now, OWNER, false, &deliver_into(&sent));
+			scan_account(&root, name, now, OWNER, &deliver_into(&sent));
 			let new = sent.borrow().len() - before;
 			assert_eq!(new, usize::from(now == due), "{instant} at {}", now - due);
 		}

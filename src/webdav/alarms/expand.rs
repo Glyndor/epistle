@@ -11,7 +11,8 @@ const WALK: usize = rrule::DEFAULT_BUDGET;
 /// The start of each occurrence of `event` that matters at `now`, as instant
 /// and wall-clock time. The flag is `true` when some are missing: the rule
 /// repeats more often than daily or does not read, or the walk ran out of steps.
-pub(super) fn occurrences(event: &Event, now: i64) -> (Vec<(i64, i64)>, bool) {
+/// The steps are taken from `left`, what the account has left in this scan.
+pub(super) fn occurrences(event: &Event, now: i64, left: &mut usize) -> (Vec<(i64, i64)>, bool) {
 	let rule = event.rrule.as_deref().and_then(rrule::parse_rule);
 	let (starts, short) = match rule {
 		None => (vec![(event.start, event.wall)], event.rrule.is_some()),
@@ -25,13 +26,22 @@ pub(super) fn occurrences(event: &Event, now: i64) -> (Vec<(i64, i64)>, bool) {
 				let until = rule.until.or_else(|| rrule::until_of(text));
 				rule.until = crate::webdav::series::local_until(text, until, false, zone);
 			}
-			let (walls, short) = rrule::expand_bounded(
+			let allowed = WALK.min(*left);
+			let mut walk = allowed;
+			let (walls, short) = rrule::expand_shared(
 				event.wall,
 				Some(&rule),
 				now - LATE - DAY - window::lag(event),
 				now + AHEAD.max(window::lead(event)) + DAY,
-				WALK,
+				&mut walk,
 			);
+			// A walk stops before a period it cannot pay for and leaves the rest,
+			// so a series cut short by what the account had left spends it all.
+			*left = if short && allowed < WALK {
+				0
+			} else {
+				*left - (allowed - walk)
+			};
 			let starts = walls
 				.into_iter()
 				.map(|wall| match &event.zone {
@@ -64,7 +74,7 @@ mod tests {
 		let now = rrule::parse_datetime("20300101T100000Z").expect("a UTC time");
 		let floating = std::sync::Arc::new(crate::webdav::tz::Zone::Utc);
 		let parsed = parse(&[ics], &floating, now);
-		occurrences(&parsed[0][0], now).1
+		occurrences(&parsed[0][0], now, &mut { usize::MAX }).1
 	}
 
 	#[test]

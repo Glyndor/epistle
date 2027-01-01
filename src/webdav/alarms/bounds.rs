@@ -28,12 +28,23 @@ pub(super) fn kept_summary(summary: &str) -> String {
 	format!("{}…", &summary[..end])
 }
 
+/// The overridden occurrences one scan of an account keeps; the ones after them
+/// are not applied to their series.
+pub(super) const MAX_MOVED: usize = 100_000;
+
 /// The unknown time zone identifiers kept to log each once. One met after the
 /// table is full is not logged.
 const MAX_UNKNOWN_ZONES: usize = 256;
 
 /// The characters of an identifier that are kept.
 const MAX_ZONE_CHARS: usize = 128;
+
+/// The text the log shows of the unknown identifier `tzid`: cut, and escaped
+/// since whoever wrote the event chose it.
+pub(super) fn shown_zone(tzid: &str) -> String {
+	let cut: String = tzid.chars().take(MAX_ZONE_CHARS).collect();
+	cut.escape_debug().to_string()
+}
 
 static UNKNOWN_ZONES: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
@@ -113,6 +124,14 @@ pub(super) fn first_unwritable(account: &str, key: &str) -> bool {
 	})
 }
 
+/// Whether it is to be logged that `account` went over the limits of its
+/// recurrences on `day`.
+pub(super) fn first_out_of_work(account: &str, day: i64) -> bool {
+	static SEEN: Mutex<BTreeSet<(i64, String)>> = Mutex::new(BTreeSet::new());
+	SEEN.lock()
+		.is_ok_and(|mut seen| remember_series(&mut seen, account, day))
+}
+
 /// Whether the daily cap of `account` is to be logged on the day `day`.
 pub(super) fn first_over_cap(account: &str, day: i64) -> bool {
 	static SEEN: Mutex<BTreeSet<(i64, String)>> = Mutex::new(BTreeSet::new());
@@ -165,7 +184,7 @@ mod tests {
 	use super::super::{Moved, State, due, parse};
 	use super::{
 		MAX_ALARMS, MAX_LOGGED, MAX_SUMMARY_OCTETS, MAX_UNKNOWN_ZONES, MAX_ZONE_CHARS, PER_DAY,
-		Queue, kept_summary, remember, remember_series,
+		Queue, kept_summary, remember, remember_series, shown_zone,
 	};
 
 	#[test]
@@ -200,6 +219,16 @@ mod tests {
 	}
 
 	#[test]
+	fn an_unknown_zone_is_shown_cut_and_escaped() {
+		let tzid = format!("a\n\u{1b}{}", "z".repeat(MAX_ZONE_CHARS * 2));
+		let shown = shown_zone(&tzid);
+		assert_eq!(
+			shown,
+			format!("a\\n\\u{{1b}}{}", "z".repeat(MAX_ZONE_CHARS - 3))
+		);
+	}
+
+	#[test]
 	fn a_scan_queues_each_alarm_once_and_no_more_than_a_day_sends() {
 		let alarm = "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:PT0S\r\nEND:VALARM\r\n";
 		let event = |uid: usize| {
@@ -223,8 +252,9 @@ mod tests {
 			&parsed,
 			&State::default(),
 			now,
-			false,
 			&Moved::new(),
+			&mut { usize::MAX },
+			&std::sync::atomic::AtomicBool::new(false),
 			&mut queue,
 		);
 		assert_eq!(queue.send.len(), PER_DAY);

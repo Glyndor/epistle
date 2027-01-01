@@ -21,7 +21,7 @@ fn a_symlinked_collection_under_dav_is_not_read() {
 	.expect("object");
 	std::os::unix::fs::symlink(&outside, root.join("dav").join("linked")).expect("symlink");
 	let sent = sink();
-	scan(&root, "a_link", "20300101T095500Z", false, &sent);
+	scan(&root, "a_link", "20300101T095500Z", &sent);
 	assert!(sent.borrow().is_empty());
 }
 
@@ -43,7 +43,7 @@ fn the_same_uid_in_two_collections_is_sent_once() {
 	)
 	.expect("object");
 	let sent = sink();
-	scan(&root, "a_twin", "20300101T095500Z", false, &sent);
+	scan(&root, "a_twin", "20300101T095500Z", &sent);
 	assert_eq!(sent.borrow().len(), 1);
 	assert_eq!(keys(&root), 1);
 }
@@ -63,7 +63,7 @@ fn a_symlinked_calendar_collection_is_not_read() {
 	fs::remove_dir(&calendar).expect("calendar");
 	std::os::unix::fs::symlink(&outside, &calendar).expect("symlink");
 	let sent = sink();
-	scan(&root, "a_calendar_link", "20300101T095500Z", false, &sent);
+	scan(&root, "a_calendar_link", "20300101T095500Z", &sent);
 	assert!(sent.borrow().is_empty());
 	assert_eq!(keys(&root), 0);
 }
@@ -106,12 +106,12 @@ fn an_override_in_another_collection_silences_the_series_occurrence() {
 	let root = account(data.path(), "a_split");
 	series_and_work(&root, &override_ics(""));
 	let sent = sink();
-	scan(&root, "a_split", "20300102T094500Z", false, &sent);
+	scan(&root, "a_split", "20300102T094500Z", &sent);
 	assert!(
 		sent.borrow().is_empty(),
 		"the occurrence moved by the override must not be sent at its old time"
 	);
-	scan(&root, "a_split", "20300102T124500Z", false, &sent);
+	scan(&root, "a_split", "20300102T124500Z", &sent);
 	assert_eq!(sent.borrow().len(), 1);
 }
 
@@ -123,8 +123,8 @@ fn a_cancelled_override_in_another_collection_silences_the_occurrence() {
 	let root = account(data.path(), "a_split_cancelled");
 	series_and_work(&root, &override_ics("STATUS:CANCELLED\r\n"));
 	let sent = sink();
-	scan(&root, "a_split_cancelled", "20300102T094500Z", false, &sent);
-	scan(&root, "a_split_cancelled", "20300102T124500Z", false, &sent);
+	scan(&root, "a_split_cancelled", "20300102T094500Z", &sent);
+	scan(&root, "a_split_cancelled", "20300102T124500Z", &sent);
 	assert!(sent.borrow().is_empty());
 }
 
@@ -152,14 +152,14 @@ fn a_symlinked_dav_is_not_read() {
 	.expect("object");
 	std::os::unix::fs::symlink(&outside, root.join("dav")).expect("symlink");
 	let sent = sink();
-	scan(&root, "a_dav_link", "20300101T095500Z", false, &sent);
+	scan(&root, "a_dav_link", "20300101T095500Z", &sent);
 	assert!(sent.borrow().is_empty());
 }
 
 /// One scan of `root` at `now`, returning how many alarms it sent.
 fn scan_count(root: &Path, name: &str, now: &str) -> usize {
 	let sent = sink();
-	scan(root, name, now, false, &sent);
+	scan(root, name, now, &sent);
 	sent.borrow().len()
 }
 
