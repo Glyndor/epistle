@@ -4,6 +4,7 @@
 
 use super::*;
 
+use std::cell::Cell;
 use std::fs;
 use std::time::{Duration, Instant};
 
@@ -278,4 +279,116 @@ fn a_message_both_removed_and_pending_stays_a_candidate() {
 	let hits = query::text_candidates(&root, &crypto(), &[WORD]);
 	let hits = hits.expect("a built index answers");
 	assert!(hits.contains(&id), "{hits:?}");
+}
+
+#[test]
+fn a_rebuild_with_no_budget_owes_the_job_and_a_later_pass_finishes_it() {
+	let (_dir, data) = data_dir();
+	let root = account_root(&data);
+	set_enabled(true);
+	for _ in 0..3 {
+		append(&data, "INBOX", WORD);
+	}
+	rebuild::request(root.as_path()).expect("request");
+	assert!(!rebuild::run(&data, &root, &crypto(), 0).expect("empty pass"));
+	assert_eq!(
+		rebuild::uncovered(root.as_path()).expect("uncovered").len(),
+		3
+	);
+	assert!(rebuild::pending(root.as_path()), "the job is still owed");
+	assert!(rebuild::run(&data, &root, &crypto(), 10).expect("next pass"));
+	assert!(
+		rebuild::uncovered(root.as_path())
+			.expect("uncovered")
+			.is_empty()
+	);
+}
+
+#[test]
+fn a_compaction_stopped_after_its_first_segment_keeps_the_marker_and_the_hits() {
+	let (_dir, data) = data_dir();
+	let root = account_root(&data);
+	ready_index(&root);
+	let id = |n: u128| Uuid::from_u128(n);
+	// Three segments of 1000 records each: the first two each hold a record
+	// of id 1 and of id 1001 that a newer record supersedes.
+	let mut first = vec![Entry::Indexed {
+		id: id(1),
+		text: "zanzibar",
+	}];
+	first.extend((2..=1000).map(|n| Entry::Indexed {
+		id: id(n),
+		text: "filler",
+	}));
+	let mut second = vec![
+		Entry::Indexed {
+			id: id(1),
+			text: "zanzibar",
+		},
+		Entry::Indexed {
+			id: id(1001),
+			text: "zanzibar",
+		},
+	];
+	second.extend((1002..2000).map(|n| Entry::Indexed {
+		id: id(n),
+		text: "filler",
+	}));
+	let third = [Entry::Indexed {
+		id: id(1001),
+		text: "zanzibar",
+	}];
+	for batch in [&first[..], &second[..], &third[..]] {
+		write(&root, &crypto(), batch).expect("write");
+	}
+	segments::put_marker(root.as_path(), segments::COMPACT_DUE).expect("due");
+	let before = query::text_candidates(&root, &crypto(), &["zanzibar"]).expect("hits");
+	assert!(before.contains(&id(1)) && before.contains(&id(1001)));
+
+	// The stop closure is asked before each of the three segments in the
+	// first pass (calls 1 to 3) and before each segment of the second pass
+	// (calls 4 and 5): the fifth ask answers yes, after one segment is rewritten.
+	let asked = Cell::new(0usize);
+	let stop = || {
+		asked.set(asked.get() + 1);
+		asked.get() >= 5
+	};
+	let keying = Keying::for_account(&root, &crypto()).expect("keying");
+	let rewritten = segments::compact(root.as_path(), &keying, &crypto(), &stop).expect("compact");
+	assert_eq!(rewritten, 1);
+	assert!(segments::marker_exists(
+		root.as_path(),
+		segments::COMPACT_DUE
+	));
+	let after = query::text_candidates(&root, &crypto(), &["zanzibar"]).expect("hits");
+	assert_eq!(after, before);
+}
+
+#[test]
+fn a_torn_last_segment_then_a_write_needs_a_rebuild_before_candidates_answer() {
+	let (_dir, data) = data_dir();
+	let root = account_root(&data);
+	set_enabled(true);
+	let ids = [append(&data, "INBOX", WORD), append(&data, "INBOX", WORD)];
+	indexer::drain_account(&data, ACCOUNT, &crypto(), false).expect("index");
+	let segment = segments::dir(root.as_path()).join("segment-00000000.seg");
+	let bytes = fs::read(&segment).expect("segment");
+	fs::write(&segment, &bytes[..bytes.len() - 5]).expect("tear");
+	// segments.rs open_last marks a torn last segment for a rebuild and the
+	// write starts a new segment, so the write itself is Ok.
+	write(
+		&root,
+		&crypto(),
+		&[Entry::Indexed {
+			id: ids[1],
+			text: WORD,
+		}],
+	)
+	.expect("the write starts a new segment after the torn one");
+	assert!(needs_rebuild(root.as_path()));
+	assert!(query::text_candidates(&root, &crypto(), &[WORD]).is_none());
+	rebuild::request(root.as_path()).expect("request");
+	assert!(rebuild::run(&data, &root, &crypto(), usize::MAX).expect("rebuild"));
+	let hits = query::text_candidates(&root, &crypto(), &[WORD]).expect("hits");
+	assert!(hits.contains(&ids[0]) && hits.contains(&ids[1]));
 }
