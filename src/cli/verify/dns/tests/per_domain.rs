@@ -14,6 +14,7 @@ struct StubDns {
 	mx: HashMap<String, Vec<String>>,
 	addresses: HashMap<String, Vec<IpAddr>>,
 	ptr: HashMap<IpAddr, Vec<String>>,
+	cname: HashMap<String, Vec<String>>,
 }
 
 impl DnsLookup for StubDns {
@@ -45,30 +46,59 @@ impl DnsLookup for StubDns {
 		let v = self.ptr.get(&ip).cloned().unwrap_or_default();
 		Box::pin(async move { Ok(v) })
 	}
+	fn values(
+		&self,
+		name: &str,
+		kind: &crate::dns::provider::RecordKind,
+	) -> Pin<Box<dyn Future<Output = Result<Vec<String>, DnsFailure>> + Send + '_>> {
+		// Only the CNAMEs the fixture publishes are answered; a name without
+		// one gets no records, which is what a healthy zone returns.
+		let answer = matches!(kind, crate::dns::provider::RecordKind::Cname);
+		let v = if answer {
+			self.cname.get(name).cloned().unwrap_or_default()
+		} else {
+			return Box::pin(async { Err(DnsFailure::Temporary) });
+		};
+		Box::pin(async move { Ok(v) })
+	}
 }
 
-fn config_with_override(default_sel: &str, override_domain: &str, override_sel: &str) -> Config {
+fn config_with_override(
+	dir: &std::path::Path,
+	default_sel: &str,
+	override_domain: &str,
+	override_sel: &str,
+) -> Config {
 	let toml = format!(
 		r#"
 hostname = "mail.example.org"
-data_dir = "/var/lib/mail"
+data_dir = {dir:?}
 domains = ["example.org", "example.net"]
 
 [dkim]
 selector = "{default_sel}"
-key_file = "/etc/mail/dkim.pem"
+key_file = {:?}
 
 [[dkim.domain]]
 name = "{override_domain}"
 selector = "{override_sel}"
-key_file = "/etc/mail/override.pem"
+key_file = {:?}
 "#,
+		dir.join("default.pem"),
+		dir.join("override.pem"),
 	);
 	toml::from_str(&toml).expect("config")
 }
 
 #[tokio::test]
 async fn per_domain_override_uses_its_own_selector() {
+	// Real ed25519 keys: the expected p= of each selector is the public key
+	// of the key file that selector signs with.
+	let dir = tempfile::tempdir().expect("tempdir");
+	let (default_pem, default_record) = crate::dkim::generate_key().expect("key");
+	let (override_pem, override_record) = crate::dkim::generate_key().expect("key");
+	std::fs::write(dir.path().join("default.pem"), default_pem).expect("write key");
+	std::fs::write(dir.path().join("override.pem"), override_pem).expect("write key");
 	let mut dns = StubDns::default();
 	// The hostname and every domain have published records; only the
 	// DKIM selectors differ per domain to exercise the override.
@@ -82,11 +112,11 @@ async fn per_domain_override_uses_its_own_selector() {
 	);
 	dns.txt.insert(
 		"per-sel._domainkey.example.org".into(),
-		vec!["v=DKIM1; k=ed25519; p=AAAA".into()],
+		vec![override_record.clone()],
 	);
 	dns.txt.insert(
 		"default-sel._domainkey.example.net".into(),
-		vec!["v=DKIM1; k=ed25519; p=BBBB".into()],
+		vec![default_record.clone()],
 	);
 	dns.txt
 		.insert("example.org".into(), vec!["v=spf1 mx -all".into()]);
@@ -108,11 +138,21 @@ async fn per_domain_override_uses_its_own_selector() {
 		"_smtp._tls.example.net".into(),
 		vec!["v=TLSRPTv1; rua=mailto:postmaster@example.net".into()],
 	);
+	// Every full-role domain publishes the MTA-STS policy host as a CNAME to
+	// the hostname (see dns::records), so the fixture must publish it too.
+	dns.cname.insert(
+		"mta-sts.example.org".into(),
+		vec!["mail.example.org".into()],
+	);
+	dns.cname.insert(
+		"mta-sts.example.net".into(),
+		vec!["mail.example.org".into()],
+	);
 	dns.mx
 		.insert("example.org".into(), vec!["mail.example.org".into()]);
 	dns.mx
 		.insert("example.net".into(), vec!["mail.example.org".into()]);
-	let config = config_with_override("default-sel", "example.org", "per-sel");
+	let config = config_with_override(dir.path(), "default-sel", "example.org", "per-sel");
 	let mut out = Vec::new();
 	let code = report(
 		&config.domains,
@@ -128,22 +168,24 @@ async fn per_domain_override_uses_its_own_selector() {
 	let text = String::from_utf8_lossy(&out);
 	// The per-domain override at example.org means the report
 	// must NOT mention the default selector for that domain.
+	let default_line = format!("DKIM default-sel \u{2014} {default_record}");
+	let override_line = format!("DKIM per-sel \u{2014} {override_record}");
 	assert!(
-		!text.contains("DKIM default-sel \u{2014} v=DKIM1; k=ed25519; p=AAAA"),
+		!text.contains(&format!("DKIM default-sel \u{2014} {override_record}")),
 		"example.org must not be checked against the default selector, got: {text}"
 	);
 	// And it must mention the override selector for that domain.
 	assert!(
-		text.contains("DKIM per-sel \u{2014} v=DKIM1; k=ed25519; p=AAAA"),
+		text.contains(&override_line),
 		"example.org must be checked against the override selector, got: {text}"
 	);
 	// The other domain keeps the default.
 	assert!(
-		text.contains("DKIM default-sel \u{2014} v=DKIM1; k=ed25519; p=BBBB"),
+		text.contains(&default_line),
 		"example.net keeps the default selector, got: {text}"
 	);
 	assert!(
-		!text.contains("DKIM per-sel \u{2014} v=DKIM1; k=ed25519; p=BBBB"),
+		!text.contains(&format!("DKIM per-sel \u{2014} {default_record}")),
 		"example.net must not see the override selector, got: {text}"
 	);
 	assert_eq!(

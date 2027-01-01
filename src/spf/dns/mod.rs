@@ -6,7 +6,9 @@ use std::pin::Pin;
 use hickory_resolver::config::{ProtocolConfig, ResolveHosts, ResolverConfig, ResolverOpts};
 
 use crate::dane::rrset::TlsaRrset;
+use crate::dns::provider::RecordKind;
 
+pub(crate) mod failure;
 mod tlsa_log;
 
 #[cfg(test)]
@@ -96,7 +98,8 @@ pub struct SrvRecord {
 }
 
 type LookupResult<T> = Result<T, DnsFailure>;
-type Lookup<'a, T> = Pin<Box<dyn Future<Output = LookupResult<T>> + Send + 'a>>;
+/// The answer of one lookup, which may be pending.
+pub type Lookup<'a, T> = Pin<Box<dyn Future<Output = LookupResult<T>> + Send + 'a>>;
 
 /// The queries the mail evaluation needs, behind a trait so the tests can
 /// answer them without a network. A name that does not exist returns an
@@ -133,6 +136,15 @@ pub trait DnsLookup: Send + Sync {
 	/// support never enables DANE enforcement.
 	fn tlsa(&self, _name: &str) -> Lookup<'_, TlsaRrset> {
 		Box::pin(async { Ok(TlsaRrset::Absent) })
+	}
+	/// The records of `name` of a type none of the other queries returns
+	/// (`CNAME`, `CAA` or `TLSA`), each in presentation form, whatever their
+	/// DNSSEC status: a report of what is published, not an input to a
+	/// delivery decision.
+	///
+	/// The default implementation fails, like [`DnsLookup::srv`].
+	fn values(&self, _name: &str, _kind: &RecordKind) -> Lookup<'_, Vec<String>> {
+		Box::pin(async { Err(DnsFailure::Temporary) })
 	}
 	/// PTR (reverse DNS) records for an IP address: every name the address
 	/// points at, in lower case without a trailing dot. A reverse lookup that
@@ -216,7 +228,10 @@ impl SystemDns {
 			Err(NetError::Dns(DnsError::Nsec { proof, .. })) if denial_is_empty(proof) => {
 				Ok(Vec::new())
 			}
-			Err(_) => Err(DnsFailure::Temporary),
+			Err(error) => {
+				failure::note(failure::classify(&error));
+				Err(DnsFailure::Temporary)
+			}
 		}
 	}
 }
@@ -294,7 +309,10 @@ impl DnsLookup for SystemDns {
 				Err(NetError::Dns(DnsError::Nsec { proof, .. })) if denial_is_empty(proof) => {
 					Ok(Vec::new())
 				}
-				Err(_) => Err(DnsFailure::Temporary),
+				Err(error) => {
+					failure::note(failure::classify(&error));
+					Err(DnsFailure::Temporary)
+				}
 			}
 		})
 	}
@@ -328,6 +346,33 @@ impl DnsLookup for SystemDns {
 						port: srv.port,
 						target: canonical_target(&srv.target),
 					}),
+					_ => None,
+				})
+				.collect())
+		})
+	}
+
+	fn values(&self, name: &str, kind: &RecordKind) -> Lookup<'_, Vec<String>> {
+		let name = name.to_string();
+		let kind = kind.clone();
+		Box::pin(async move {
+			use hickory_resolver::proto::rr::{RData, RecordType};
+			let record_type = match kind {
+				RecordKind::Cname => RecordType::CNAME,
+				RecordKind::Caa => RecordType::CAA,
+				RecordKind::Tlsa => RecordType::TLSA,
+				_ => return Err(DnsFailure::Temporary),
+			};
+			let records = self.lookup(&name, record_type).await?;
+			Ok(records
+				.iter()
+				.filter(|data| data.record_type() == record_type)
+				.filter_map(|data| match data {
+					RData::CNAME(cname) => {
+						Some(cname.0.to_utf8().trim_end_matches('.').to_ascii_lowercase())
+					}
+					RData::CAA(caa) => Some(caa.to_string()),
+					RData::TLSA(tlsa) => Some(tlsa.to_string()),
 					_ => None,
 				})
 				.collect())
@@ -412,7 +457,10 @@ impl DnsLookup for SystemDns {
 					})
 					.collect()),
 				Err(NetError::Dns(DnsError::NoRecordsFound(_))) => Ok(Vec::new()),
-				Err(_) => Err(DnsFailure::Temporary),
+				Err(error) => {
+					failure::note(failure::classify(&error));
+					Err(DnsFailure::Temporary)
+				}
 			}
 		})
 	}

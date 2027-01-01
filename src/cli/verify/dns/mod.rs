@@ -8,8 +8,9 @@ use anstyle::Style;
 use crate::cli::term::live::{Steps, quiet};
 use crate::cli::{term, term::Decor};
 use crate::config::Config;
+use crate::dns::verify::{DomainPlan, Finding, HostPlan, Report};
 use crate::spf::{DnsLookup, SystemDns};
-use crate::{dns, dns::Status};
+use crate::{dns, dns::Outcome, dns::Status};
 
 /// Run the DNS check against the system resolver.
 pub(in crate::cli) fn run(config: &Config, json: bool, out: &mut impl std::io::Write) -> ExitCode {
@@ -82,10 +83,15 @@ pub(in crate::cli) fn emit_single_signature_warning(
 
 pub(in crate::cli) use crate::dns::verify::{dkim_default_selectors, dkim_selectors_for};
 
+/// The exit code of a run that saw nothing wrong and could not check
+/// everything.
+const UNKNOWN: u8 = 3;
+
 /// Check the hostname's addresses and their reverse DNS first, then every
-/// domain. The exit code is failure if any expected record is missing (lookup
-/// errors are inconclusive, not failures). Each check rewrites the progress
-/// line on stderr so a long run does not look stuck.
+/// domain. The exit code is `0` when every record was verified, `1` when one
+/// is missing or wrong and [`UNKNOWN`] when none is but a lookup failed. Each
+/// check rewrites the progress line on stderr so a long run does not look
+/// stuck.
 ///
 /// The selector list for each domain is looked up through `config`:
 /// `[dkim.domain]` overrides replace the default, every other hosted
@@ -103,11 +109,11 @@ async fn report(
 ) -> ExitCode {
 	let decor = crate::cli::term::stdout(json);
 	let mut groups: Vec<serde_json::Value> = Vec::new();
-	let mut print_group = |out: &mut _, name: &str, checks: &[dns::Check], separator, decor| {
+	let mut print_group = |out: &mut _, report: &Report, separator, decor| {
 		if json {
-			groups.push(group_json(name, checks));
+			groups.push(report.json());
 		} else {
-			print_group(out, name, checks, separator, decor);
+			print_group(out, &report.name, &report.checks, separator, decor);
 		}
 	};
 	let labels: Vec<&str> = std::iter::once(hostname)
@@ -115,55 +121,76 @@ async fn report(
 		.collect();
 	let mut steps = Steps::start(&labels, false);
 	steps.begin(hostname);
-	let host_checks = crate::dns::verify::host_group(hostname, public_ipv4, public_ipv6, dns)
+	// The plans read the signing keys and the certificate from disk.
+	let planned = {
+		let (config, hostname, domains) = (config.clone(), hostname.to_string(), domains.to_vec());
+		tokio::task::spawn_blocking(move || {
+			let host = HostPlan::of(&config, &hostname, public_ipv4, public_ipv6);
+			let plans: Vec<_> = domains
+				.iter()
+				.map(|domain| DomainPlan::of(&config, &hostname, domain))
+				.collect();
+			(host, plans)
+		})
 		.await
-		.checks;
+	};
+	let (host_plan, plans) = match planned {
+		Ok(planned) => planned,
+		Err(error) => {
+			crate::cli::style::error(format_args!("{error}"));
+			return ExitCode::FAILURE;
+		}
+	};
+	let host = crate::dns::verify::check_host_plan(&host_plan, dns).await;
 	steps.clear();
-	let mut all_ok = dns::all_ok(&host_checks);
-	print_group(out, hostname, &host_checks, ":", decor);
+	let mut outcome = Outcome::of(host.checks.iter().map(|finding| &finding.check));
+	print_group(out, &host, ":", decor);
 	let mut done = 0;
-	for _ in &host_checks {
+	for _ in &host.checks {
 		done += 1;
 		if !steps.is_live() {
 			progress.tick(done);
 		}
 	}
-	for domain in domains {
+	for (domain, plan) in domains.iter().zip(plans) {
 		steps.begin(domain);
-		let checks = match crate::dns::verify::domain_group(config, hostname, domain, dns).await {
-			Ok(group) => group.checks,
+		let plan = match plan {
+			Ok(plan) => plan,
 			Err(error) => {
 				crate::cli::style::error(format_args!("{error}"));
 				return ExitCode::FAILURE;
 			}
 		};
+		let report = crate::dns::verify::check_domain_plan(&plan, dns).await;
 		steps.clear();
-		print_group(out, domain, &checks, " \u{2014}", decor);
-		for _ in &checks {
+		print_group(out, &report, " \u{2014}", decor);
+		for _ in &report.checks {
 			done += 1;
 			if !steps.is_live() {
 				progress.tick(done);
 			}
 		}
-		all_ok &= dns::all_ok(&checks);
+		outcome = outcome.and(Outcome::of(
+			report.checks.iter().map(|finding| &finding.check),
+		));
 	}
-	let summary = if all_ok {
-		format!("verified {done} records across {} domains", domains.len())
-	} else {
-		"DNS drift detected".to_string()
+	let summary = match outcome {
+		Outcome::Ok => format!("verified {done} records across {} domains", domains.len()),
+		Outcome::Drift => "DNS drift detected".to_string(),
+		Outcome::Unknown => "nothing wrong seen, but some records could not be checked".to_string(),
 	};
 	if steps.is_live() {
-		steps.conclude(all_ok, &summary);
+		steps.conclude(outcome == Outcome::Ok, &summary);
 	} else {
 		progress.finish(&summary);
 	}
-	let code = if all_ok {
-		ExitCode::SUCCESS
-	} else {
-		ExitCode::FAILURE
+	let code = match outcome {
+		Outcome::Ok => ExitCode::SUCCESS,
+		Outcome::Drift => ExitCode::FAILURE,
+		Outcome::Unknown => ExitCode::from(UNKNOWN),
 	};
 	if json {
-		let result = serde_json::json!({ "ok": all_ok, "groups": groups });
+		let result = crate::dns::verify::result_json(outcome, &groups);
 		if crate::cli::json_out::print(out, &result) != ExitCode::SUCCESS {
 			return ExitCode::FAILURE;
 		}
@@ -171,26 +198,18 @@ async fn report(
 	code
 }
 
-/// One group of checks as the `--json` result lists it.
-fn group_json(name: &str, checks: &[dns::Check]) -> serde_json::Value {
-	crate::dns::verify::Group {
-		name: name.to_string(),
-		checks: checks.to_vec(),
-	}
-	.json()
-}
-
 /// Write one group (`name:` and a line per record) in one go, with any
 /// spinner row erased first so the group starts on a clean line.
 fn print_group(
 	out: &mut impl std::io::Write,
 	name: &str,
-	checks: &[dns::Check],
+	checks: &[Finding],
 	separator: &str,
 	decor: Option<Decor>,
 ) {
 	let mut text = format!("{}\n", group(name, decor));
-	for check in checks {
+	for finding in checks {
+		let check = &finding.check;
 		let record = match decor {
 			Some(decor) => line(check, separator, decor),
 			None => format!(
@@ -202,8 +221,36 @@ fn print_group(
 		};
 		text.push_str(&record);
 		text.push('\n');
+		if check.status != Status::Ok {
+			text.push_str(&evidence(finding));
+		}
 	}
 	let _ = quiet(|| out.write_all(text.as_bytes()));
+}
+
+/// The value to publish and the answers, under a record that is not `ok`.
+/// Each value stays whole on its line, whatever the width, so it can be
+/// copied into the zone.
+fn evidence(finding: &Finding) -> String {
+	let mut lines = String::new();
+	if let Some(expected) = &finding.expected {
+		lines.push_str(&format!("      expected: {}\n", term::sanitize(expected)));
+	}
+	match &finding.found {
+		Some(values) if values.is_empty() => lines.push_str("      found: nothing\n"),
+		Some(values) => {
+			for value in values {
+				lines.push_str(&format!("      found: {}\n", term::sanitize(value)));
+			}
+		}
+		// No answer to show: a failed lookup says so, and a record that was
+		// not looked up has no `found` line.
+		None if finding.check.status == Status::LookupError => {
+			lines.push_str("      found: lookup failed\n");
+		}
+		None => {}
+	}
+	lines
 }
 
 /// The `name:` line that opens a group, bold on a terminal.

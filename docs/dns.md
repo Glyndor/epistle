@@ -93,6 +93,25 @@ automatic mode the publisher then retires, through its ledger, the records it
 had written for the groups the new role leaves out, and never a record it did
 not write. `epistle domain list` and `domain show` name the role.
 
+## Checking what is published
+
+`epistle verify-dns` looks up every record `epistle dns-records` prints, plus the
+reverse DNS of the mail host, and shows under each record that is not `ok` the
+value to publish and what DNS answers. A record of a skipped group or of a
+group the domain's role omits is `skipped`. The `p=` of each DKIM record is
+compared with the key that signs, as `epistle status` does, so the record of an
+earlier key is reported.
+
+With `--json`, each domain and the mail host carry `ready`, which looks only at
+the records mail depends on (MX, SPF, DKIM, DMARC, the addresses and PTR): a
+missing CAA or SRV record fails the command and leaves `ready` as it is. The
+fields are listed in [DNS in the API guide](api.md#dns).
+
+A TLSA record is compared with what the name publishes; whether the zone's
+signatures validate is what `[dns_publish] dane` asserts, not what this command
+proves. A CNAME is expected as a CNAME: a zone that publishes addresses at
+that name instead is reported as missing it.
+
 ## The essential four
 
 These decide whether your mail is delivered at all.
@@ -100,6 +119,43 @@ These decide whether your mail is delivered at all.
 ### MX + host record
 `MX` points the domain at the mail host; the host needs its own `A`/`AAAA`.
 Multiple domains can share one mail host (and one PTR) — only the MX differs.
+
+### Behind an inbound gateway
+When another host receives the mail first and relays it here, list it per
+domain:
+
+```toml
+[mx_expected]
+"example.org" = ["gw.example.net"]
+```
+
+`verify-dns`, `status`, `dns-records` and `dns publish` then use those
+exchangers instead of the mail host. `dns publish` writes one MX value in a
+set: with several exchangers it reports a conflict for you to add them by hand.
+The SPF record of such a domain is `v=spf1 a:mail.example.org mx -all`: `mx`
+reaches the gateway, so `a:` authorises the mail host's own addresses. A record
+published without it is reported as drift.
+The MTA-STS policy still names the mail host, so a sender that enforces it
+refuses the gateway: leave MTA-STS out (`[dns_publish] skip = ["mta-sts"]`) or
+serve a policy that names the gateway.
+
+### What `verify-dns` reports
+`verify-dns` ends with one of three results, in the exit code and in the
+`result` of `--json`:
+
+| Result | Exit code | Meaning |
+|---|---|---|
+| `ok` | 0 | everything was verified |
+| `drift` | 1 | a record is missing or wrong |
+| `unknown` | 3 | nothing wrong was seen, and a check could not be made |
+
+A failed lookup says why: `timeout`, `server failure`, `refused` or
+`DNSSEC bogus`. The SPF record of a domain that sends is evaluated for each
+public address of the server, through every `include:` and `redirect=`, and is
+`missing` with the result when one does not pass. A DKIM key record needs no
+`v=` tag; an empty `p=` is a revoked key. DMARC, MTA-STS and TLS-RPT are
+checked for one record of their version, not for its content: a DMARC policy
+weaker than the one `dns-records` prints is `ok`, as in `epistle status`.
 
 ### Reverse DNS (PTR) — set this, it is often forgotten
 One `PTR` per **IP**, pointing to the mail hostname (`mail.example.org`), and it
@@ -109,7 +165,10 @@ cannot be automated by a DNS-provider integration — set it by hand.
 
 `epistle verify-dns` checks the PTR for every address the hostname is supposed
 to answer on (the configured `public_ipv4` / `public_ipv6`, or whatever the
-hostname resolves to when neither is set). The three failure lines mean three
+hostname resolves to when neither is set). A resolved address that is not
+public, as split DNS behind NAT answers, is reported as `skipped`, and with no
+public address at all the SPF record cannot be evaluated, so the result is
+`unknown`: set `public_ipv4` or `public_ipv6`. The three failure lines mean three
 different things and point at three different fixes:
 
 - `MISS PTR <ip>: no reverse record; ask the provider of this IP to point it

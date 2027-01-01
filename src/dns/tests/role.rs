@@ -18,6 +18,7 @@ fn zone(spf: &str, mx: &str) -> FakeDns {
 	let mut dns = FakeDns::default();
 	dns.mx.insert("example.org".into(), vec![mx.into()]);
 	dns.txt.insert("example.org".into(), vec![spf.into()]);
+	dns.host_address();
 	dns
 }
 

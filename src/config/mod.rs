@@ -46,6 +46,7 @@ mod load;
 mod log_format;
 mod metrics_settings;
 mod mta_sts;
+mod mx_expected;
 mod oauth;
 mod oauth_lifetimes;
 mod oauth_pair;

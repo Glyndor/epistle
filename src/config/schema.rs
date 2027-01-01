@@ -38,6 +38,12 @@ pub struct Config {
 	/// is delivered as `user@target`.
 	#[serde(default)]
 	pub domain_aliases: std::collections::HashMap<String, String>,
+	/// The exchangers the MX of a domain names instead of the hostname, by
+	/// domain: the inbound gateway in front of this server. A domain with no
+	/// entry, or an empty one, has the hostname. `verify-dns` expects them,
+	/// and `dns-records` and `dns publish` write them.
+	#[serde(default)]
+	pub mx_expected: std::collections::HashMap<String, Vec<String>>,
 	/// Entries of `domains` that are switched off: the domain stays
 	/// configured (accounts, mailboxes and DKIM keys are kept), but mail for
 	/// it is rejected like mail for an unknown user and no account may send

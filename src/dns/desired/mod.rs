@@ -96,6 +96,8 @@ pub fn for_domains(config: &Config, domains: &[String]) -> Result<Desired, Vec<S
 		),
 		&config.roles(),
 	);
+	// A domain behind an inbound gateway has its exchangers as MX.
+	records::apply_expected_mx(&mut records, config);
 	// The TXT records the operator supplies (a domain verification token,
 	// for instance) are wanted like the ones epistle derives: they are
 	// printed by `epistle dns-records`, published by `epistle dns publish`

@@ -1,11 +1,17 @@
 //! What the routes answer: the records of the configuration, and the checks
 //! the resolver's answers give.
 
+use std::net::IpAddr;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
 
 use super::fixture::*;
+use crate::dns::provider::RecordKind;
+use crate::spf::{DnsFailure, DnsLookup};
+
+type Lookup<'a, T> = Pin<Box<dyn Future<Output = Result<T, DnsFailure>> + Send + 'a>>;
 
 fn kinds(body: &serde_json::Value) -> Vec<(String, String)> {
 	body["records"]
@@ -67,6 +73,21 @@ async fn an_unreadable_key_makes_the_list_incomplete_without_naming_the_file() {
 	assert_eq!(ordinary["complete"], true);
 }
 
+/// A key the server cannot read is not an error of the check, and the answer
+/// does not name the file or its folder.
+#[tokio::test]
+async fn a_check_with_an_unreadable_key_does_not_name_the_file() {
+	let world = world_with(
+		"[dkim]\nselector = 'ed1'\nkey_file = '/nonexistent/dir/dkim-secret-name.pem'\n",
+		Arc::new(Recording::default()),
+	);
+	let (status, body) = get(&world, "/api/v1/dns/verify", READER).await;
+	assert_eq!(status, StatusCode::OK, "{body}");
+	assert_eq!(body["ok"], false);
+	assert!(!body.to_string().contains("dkim-secret-name"), "{body}");
+	assert!(!body.to_string().contains("/nonexistent"), "{body}");
+}
+
 /// With nothing published, the checks find records missing: the route reports
 /// drift as an answer, not as an error.
 #[tokio::test]
@@ -116,4 +137,114 @@ async fn naming_a_domain_checks_that_domain_alone() {
 	assert_eq!(status, StatusCode::OK, "{body}");
 	assert_eq!(body["groups"].as_array().unwrap().len(), 1);
 	assert!(dns.names().iter().all(|name| name.ends_with("c.example")));
+}
+
+/// The route compares the published DKIM key with the one that signs.
+#[tokio::test]
+async fn a_published_key_that_does_not_sign_is_reported_by_the_route() {
+	let dir = tempfile::tempdir().expect("directory");
+	let (pem, _) = crate::dkim::generate_key().expect("key");
+	let (_, stale) = crate::dkim::generate_key().expect("key");
+	let key = dir.path().join("dkim.pem");
+	std::fs::write(&key, pem).expect("write key");
+	let dns = Arc::new(Recording {
+		txt: [("ed1._domainkey.a.example".to_string(), vec![stale])].into(),
+		..Default::default()
+	});
+	let world = world_with(
+		&format!("[dkim]\nselector = 'ed1'\nkey_file = {key:?}\n"),
+		dns,
+	);
+	let (status, body) = get(&world, "/api/v1/dns/verify?domain=a.example", READER).await;
+	assert_eq!(status, StatusCode::OK, "{body}");
+	let check = body["groups"][0]["checks"]
+		.as_array()
+		.expect("checks")
+		.iter()
+		.find(|check| check["kind"] == "DKIM ed1")
+		.expect("DKIM");
+	assert_eq!(check["status"], "missing", "{check}");
+}
+
+/// Evaluating an SPF record asks for the names it holds, which the tenant
+/// chooses: for a confined key the record is only looked for.
+#[tokio::test]
+async fn a_confined_check_does_not_follow_the_spf_record() {
+	for record in ["v=spf1 mx -all", "v=spf1 include:internal.corp -all"] {
+		let dns = Arc::new(Recording {
+			txt: [("a.example".to_string(), vec![record.to_string()])].into(),
+			..Default::default()
+		});
+		let world = world_with("", dns.clone());
+		let (status, body) = get(&world, "/api/v1/dns/verify", CONFINED).await;
+		assert_eq!(status, StatusCode::OK, "{body}");
+		let group = &body["groups"][0];
+		let check = group["checks"]
+			.as_array()
+			.expect("checks")
+			.iter()
+			.find(|check| check["kind"] == "SPF")
+			.expect("SPF");
+		assert_eq!(check["status"], "error", "{record}: {check}");
+		let detail = check["detail"].as_str().expect("detail");
+		assert!(detail.contains("not evaluated for this key"), "{detail}");
+		for name in dns.names() {
+			assert!(
+				(name == "a.example" || name.ends_with(".a.example")) && name != HOST,
+				"{record}: the resolver was asked about {name}"
+			);
+		}
+	}
+}
+
+/// A resolver where `autoconfig.a.example` has an address and no CNAME.
+struct Flattened(Arc<Recording>);
+
+impl DnsLookup for Flattened {
+	fn txt(&self, name: &str) -> Lookup<'_, Vec<String>> {
+		self.0.txt(name)
+	}
+	fn mx(&self, name: &str) -> Lookup<'_, Vec<String>> {
+		self.0.mx(name)
+	}
+	fn ptr(&self, ip: IpAddr) -> Lookup<'_, Vec<String>> {
+		self.0.ptr(ip)
+	}
+	fn addresses(&self, name: &str) -> Lookup<'_, Vec<IpAddr>> {
+		let asked = self.0.addresses(name);
+		if name != "autoconfig.a.example" {
+			return asked;
+		}
+		Box::pin(async { Ok(vec![IpAddr::from([192, 0, 2, 10])]) })
+	}
+	fn values(&self, name: &str, _: &RecordKind) -> Lookup<'_, Vec<String>> {
+		self.0.asked.lock().expect("asked").push(name.to_string());
+		Box::pin(async { Ok(Vec::new()) })
+	}
+}
+
+/// The CNAME target is the mail host: for a confined key it is not resolved
+/// to compare an address found in place of the CNAME.
+#[tokio::test]
+async fn a_confined_check_does_not_resolve_a_cname_target() {
+	let dns = Arc::new(Recording::default());
+	let mut world = world_with("[[listeners]]\nkind = 'autoconfig'\n", dns.clone());
+	world.state = world
+		.state
+		.with_dns_lookup(Arc::new(Flattened(dns.clone())));
+	let (status, body) = get(&world, "/api/v1/dns/verify", CONFINED).await;
+	assert_eq!(status, StatusCode::OK, "{body}");
+	assert!(
+		body.to_string()
+			.contains("not a CNAME; not compared for this key"),
+		"{body}"
+	);
+	let asked = dns.names();
+	assert!(asked.iter().any(|name| name == "autoconfig.a.example"));
+	for name in &asked {
+		assert!(
+			(name == "a.example" || name.ends_with(".a.example")) && name != HOST,
+			"the resolver was asked about {name}"
+		);
+	}
 }

@@ -14,6 +14,7 @@ use super::{Ctx, NET_TIMEOUT};
 use crate::config::Config;
 use crate::dns::provider::DnsProvider;
 use crate::dns::{self, Check, Status};
+use crate::spf::failure::{self, FailureClass};
 use crate::spf::{DnsFailure, DnsLookup, SystemDns};
 
 type Lookup<'a, T> = std::pin::Pin<Box<dyn Future<Output = Result<T, DnsFailure>> + Send + 'a>>;
@@ -67,9 +68,9 @@ async fn evaluate(config: &Config, dns: &dyn DnsLookup) -> AreaReport {
 		let selectors = crate::cli::verify::dns::dkim_selectors_for(config, domain)
 			.unwrap_or_else(|_| default_selectors.clone());
 		records.extend(
-			dns::check_domain_for_role(
+			dns::check_domain_for_server(
 				domain,
-				&config.hostname,
+				&dns::Server::configured(config, &config.hostname, domain),
 				&selectors,
 				config.domain_role(domain),
 				dns,
@@ -91,7 +92,13 @@ async fn evaluate(config: &Config, dns: &dyn DnsLookup) -> AreaReport {
 	let ok = count(&records, &Status::Ok);
 	let missing = count(&records, &Status::Missing);
 	let inconclusive = count(&records, &Status::LookupError);
-	let skipped = count(&records, &Status::Skipped);
+	// A reverse name left unchecked behind NAT is skipped too, but not by the
+	// configuration.
+	let (behind_nat, configured): (Vec<Check>, Vec<Check>) = records
+		.iter()
+		.cloned()
+		.partition(|check| check.status == Status::Skipped && check.kind.starts_with("PTR "));
+	let skipped = count(&configured, &Status::Skipped);
 
 	let mut mismatches = 0;
 	for domain in &config.domains {
@@ -152,10 +159,16 @@ async fn evaluate(config: &Config, dns: &dyn DnsLookup) -> AreaReport {
 		"inconclusive",
 	));
 	summary.push_str(&named(
-		&records,
+		&configured,
 		&Status::Skipped,
 		skipped,
 		"skipped by configuration",
+	));
+	summary.push_str(&named(
+		&behind_nat,
+		&Status::Skipped,
+		behind_nat.len(),
+		"not checked behind NAT",
 	));
 	for (count, what) in [
 		(mismatches, "DKIM key mismatch"),
@@ -346,7 +359,10 @@ impl<D: DnsLookup> DnsLookup for TimeoutDns<D> {
 async fn bounded<T>(query: Lookup<'_, T>) -> Result<T, DnsFailure> {
 	tokio::time::timeout(NET_TIMEOUT, query)
 		.await
-		.unwrap_or(Err(DnsFailure::Temporary))
+		.unwrap_or_else(|_| {
+			failure::note(FailureClass::Timeout);
+			Err(DnsFailure::Temporary)
+		})
 }
 
 #[cfg(test)]

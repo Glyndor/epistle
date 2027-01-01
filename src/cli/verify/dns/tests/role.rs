@@ -12,7 +12,7 @@ fn core_only() -> FakeDns {
 	dns.mx
 		.insert("example.org".into(), vec!["mail.example.org".into()]);
 	dns.txt
-		.insert("example.org".into(), vec!["v=spf1 -all".into()]);
+		.insert("example.org".into(), vec!["v=spf1 mx -all".into()]);
 	dns.txt
 		.insert("_dmarc.example.org".into(), vec!["v=DMARC1; p=none".into()]);
 	dns.addresses.insert(
