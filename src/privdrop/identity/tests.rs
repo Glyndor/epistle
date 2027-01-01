@@ -8,6 +8,12 @@ struct Recorded {
 	asked: RefCell<Vec<u32>>,
 	/// Whether root can still be had, as before the drop.
 	root: bool,
+	group: Cell<u32>,
+	groups: RefCell<Vec<u32>>,
+	refuses_groups: bool,
+	keeps_group: bool,
+	/// Every change, in the order it was made.
+	steps: RefCell<Vec<String>>,
 }
 
 impl Recorded {
@@ -16,13 +22,32 @@ impl Recorded {
 			now: Cell::new(65534),
 			asked: RefCell::default(),
 			root: true,
+			group: Cell::new(65534),
+			groups: RefCell::default(),
+			refuses_groups: false,
+			keeps_group: false,
+			steps: RefCell::default(),
 		}
+	}
+
+	/// A thread of a root process, with groups of its own.
+	fn root() -> Self {
+		let identity = Self::service();
+		identity.now.set(0);
+		identity.group.set(0);
+		identity.groups.replace(vec![0, 4]);
+		identity
+	}
+
+	fn step(&self, step: impl Into<String>) {
+		self.steps.borrow_mut().push(step.into());
 	}
 }
 
 impl Identity for Recorded {
 	fn ask(&self, uid: u32) {
 		self.asked.borrow_mut().push(uid);
+		self.step(format!("user {uid}"));
 		if uid != 0 || self.root {
 			self.now.set(uid);
 		}
@@ -30,6 +55,30 @@ impl Identity for Recorded {
 
 	fn current(&self) -> u32 {
 		self.now.get()
+	}
+
+	fn ask_group(&self, gid: u32) {
+		self.step(format!("group {gid}"));
+		if !self.keeps_group {
+			self.group.set(gid);
+		}
+	}
+
+	fn current_group(&self) -> u32 {
+		self.group.get()
+	}
+
+	fn groups(&self) -> io::Result<Vec<u32>> {
+		Ok(self.groups.borrow().clone())
+	}
+
+	fn set_groups(&self, groups: &[u32]) -> io::Result<()> {
+		self.step(format!("groups {groups:?}"));
+		if self.refuses_groups {
+			return Err(denied());
+		}
+		self.groups.replace(groups.to_vec());
+		Ok(())
 	}
 }
 
@@ -164,6 +213,16 @@ fn an_identity_that_cannot_be_given_back_ends_the_process() {
 		fn current(&self) -> u32 {
 			0
 		}
+		fn ask_group(&self, _: u32) {}
+		fn current_group(&self) -> u32 {
+			0
+		}
+		fn groups(&self) -> std::io::Result<Vec<u32>> {
+			Ok(Vec::new())
+		}
+		fn set_groups(&self, _: &[u32]) -> std::io::Result<()> {
+			Ok(())
+		}
 	}
 	thread_local! {
 		static LOST: Cell<bool> = const { Cell::new(false) };
@@ -183,4 +242,103 @@ fn a_process_that_cannot_be_root_any_more_takes_nothing() {
 	};
 	assert!(AsRoot::take(&identity, 65534).is_none());
 	assert_eq!(identity.current(), 65534);
+}
+
+const AS_OWNER_AND_BACK: [&str; 7] = [
+	"groups [990]",
+	"group 990",
+	"user 991",
+	"work",
+	"user 0",
+	"group 0",
+	"groups [0, 4]",
+];
+
+#[test]
+fn work_as_an_owner_takes_its_group_then_its_user_and_gives_both_back() {
+	let identity = Recorded::root();
+
+	let done = as_owner(
+		&identity,
+		991,
+		990,
+		|| panic!("lost"),
+		|| {
+			identity.step("work");
+			7
+		},
+	);
+
+	assert_eq!(done.expect("work"), 7);
+	assert_eq!(*identity.steps.borrow(), AS_OWNER_AND_BACK);
+}
+
+#[test]
+fn a_panic_of_the_work_still_gives_the_identity_back() {
+	let identity = Recorded::root();
+
+	let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+		as_owner(
+			&identity,
+			991,
+			990,
+			|| {},
+			|| {
+				identity.step("work");
+				panic!("the work fails");
+			},
+		)
+	}));
+
+	assert!(done.is_err());
+	assert_eq!(*identity.steps.borrow(), AS_OWNER_AND_BACK);
+}
+
+#[test]
+fn without_root_or_for_a_root_owner_the_work_takes_no_identity() {
+	for (identity, owner) in [(Recorded::service(), 991), (Recorded::root(), 0)] {
+		let done = as_owner(&identity, owner, owner, || panic!("lost"), || 7);
+
+		assert_eq!(done.expect("work"), 7);
+		assert!(identity.steps.borrow().is_empty());
+	}
+}
+
+#[test]
+fn refused_groups_change_nothing_and_run_no_work() {
+	let identity = Recorded {
+		refuses_groups: true,
+		..Recorded::root()
+	};
+
+	let done = as_owner(&identity, 991, 990, || panic!("lost"), || panic!("work"));
+
+	done.expect_err("refused");
+	assert_eq!(*identity.steps.borrow(), ["groups [990]"]);
+	assert_eq!((identity.current(), identity.current_group()), (0, 0));
+	assert_eq!(*identity.groups.borrow(), [0, 4]);
+}
+
+#[test]
+fn a_group_that_does_not_change_runs_no_work_and_gives_everything_back() {
+	let identity = Recorded {
+		keeps_group: true,
+		..Recorded::root()
+	};
+
+	let done = as_owner(&identity, 991, 990, || panic!("lost"), || panic!("work"));
+
+	done.expect_err("unchanged");
+	assert_eq!(
+		*identity.steps.borrow(),
+		[
+			"groups [990]",
+			"group 990",
+			"user 0",
+			"group 0",
+			"groups [0, 4]"
+		]
+	);
+	assert_eq!((identity.current(), identity.current_group()), (0, 0));
+	assert_eq!(*identity.groups.borrow(), [0, 4]);
 }
