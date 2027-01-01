@@ -481,6 +481,7 @@ async fn serve(
 	let acme_renewal = tls_tasks.start();
 	// Before the queue worker and the listeners: nothing moves mail meanwhile.
 	background::start_before_mail(releaser, &config, &drain, &crypto);
+	tasks::spawn_account_markers(Arc::clone(&account_store), Arc::clone(&drain));
 	queue::spawn_queue_worker(
 		&config,
 		crypto.clone(),

@@ -39,6 +39,7 @@ pub(super) fn serve_http(
 #[cfg(test)]
 mod tests;
 
+mod account_markers;
 mod alerts;
 mod bans;
 mod directory;
@@ -47,6 +48,7 @@ mod oauth;
 mod own_ip_blocklist;
 mod sweeps;
 
+pub(super) use account_markers::spawn_account_markers;
 pub(in crate::cli) use alerts::single_signature_dkim_warning;
 pub(super) use alerts::{build_arc_sealer, log_single_signature_dkim_warning, spawn_alert_engine};
 #[cfg(test)]
