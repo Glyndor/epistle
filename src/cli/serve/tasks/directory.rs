@@ -74,18 +74,30 @@ pub(in crate::cli) async fn connect_database(
 	}
 }
 
-/// Load the SQL directory accounts into the store once, then spawn an hourly
-/// refresh task. A no-op unless `[database] directory = true` and a reputation
-/// pool is present. The initial load fails closed (a fatal startup error) so the
-/// server never runs with a silently empty SQL directory; later refresh failures
-/// keep the previously loaded accounts. Account precedence (static and dynamic
-/// over SQL) is handled by [`crate::directory_store::AccountStore`].
-pub(in crate::cli::serve) async fn spawn_sql_directory(
+/// The pool the SQL directory is read through, when `[database] directory = true`
+/// and a reputation pool is present.
+fn sql_directory_pool<'a>(
+	config: &Config,
+	pool: &'a Option<sqlx::PgPool>,
+) -> Option<&'a sqlx::PgPool> {
+	match (config.database.as_ref().map(|db| db.directory), pool) {
+		(Some(true), Some(pool)) => Some(pool),
+		_ => None,
+	}
+}
+
+/// Load the SQL directory accounts into the store once, before the lease is
+/// settled: the folder pass needs their identifiers. It runs under the shared
+/// lease the start took. The initial load fails closed (a fatal startup error)
+/// so the server never runs with a silently empty SQL directory. A no-op unless
+/// `[database] directory = true` and a reputation pool is present. The refresh
+/// is [`spawn_sql_refresh`], started after the settle.
+pub(in crate::cli::serve) async fn load_sql_directory(
 	config: &Config,
 	pool: &Option<sqlx::PgPool>,
 	store: Arc<crate::directory_store::AccountStore>,
 ) -> std::io::Result<()> {
-	let (Some(true), Some(pool)) = (config.database.as_ref().map(|db| db.directory), pool) else {
+	let Some(pool) = sql_directory_pool(config, pool) else {
 		return Ok(());
 	};
 	let accounts = crate::directory_store::load_sql_accounts(pool)
@@ -93,6 +105,22 @@ pub(in crate::cli::serve) async fn spawn_sql_directory(
 		.map_err(|error| std::io::Error::other(format!("sql directory load: {error}")))?;
 	tracing::info!(count = accounts.len(), "loaded SQL directory accounts");
 	store.set_sql_accounts(accounts);
+	Ok(())
+}
+
+/// Spawn the hourly refresh of the SQL directory. Started only after the lease is
+/// settled: a refresh writes the external identifier registry, and during the
+/// settle the lease is given up for an instant. Later refresh failures keep the
+/// previously loaded accounts. Account precedence (static and dynamic over SQL)
+/// is handled by [`crate::directory_store::AccountStore`].
+pub(in crate::cli::serve) fn spawn_sql_refresh(
+	config: &Config,
+	pool: &Option<sqlx::PgPool>,
+	store: Arc<crate::directory_store::AccountStore>,
+) {
+	let Some(pool) = sql_directory_pool(config, pool) else {
+		return;
+	};
 	let pool = pool.clone();
 	tokio::spawn(async move {
 		let mut ticker = tokio::time::interval(std::time::Duration::from_secs(3600));
@@ -105,7 +133,6 @@ pub(in crate::cli::serve) async fn spawn_sql_directory(
 			}
 		}
 	});
-	Ok(())
 }
 
 /// Build the live LDAP authenticator from `[ldap]`, or `None` when no section is
@@ -120,37 +147,51 @@ pub(in crate::cli::serve) fn build_ldap_authenticator(
 		.map(|ldap| Arc::new(crate::directory_store::LdapAuthenticator::new(ldap)))
 }
 
-/// Load+refresh the LDAP resolution accounts into the store. A no-op unless an
-/// `[ldap]` section is present. The initial resolution load fails closed (a fatal
-/// startup error) so the server never runs with a silently empty LDAP directory;
-/// later refreshes keep the previous set. Account precedence (static/dynamic/SQL
-/// over LDAP) is handled by [`crate::directory_store::AccountStore`].
-pub(in crate::cli::serve) async fn spawn_ldap_directory(
+/// Load the LDAP resolution accounts into the store once, before the lease is
+/// settled: the folder pass needs their identifiers. It runs under the shared
+/// lease the start took. A no-op unless an `[ldap]` section is present. The
+/// initial resolution load fails closed (a fatal startup error) so the server
+/// never runs with a silently empty LDAP directory. The refresh is
+/// [`spawn_ldap_refresh`], started after the settle.
+pub(in crate::cli::serve) async fn load_ldap_directory(
 	config: &Config,
 	store: Arc<crate::directory_store::AccountStore>,
 ) -> std::io::Result<()> {
 	let Some(ldap) = config.ldap.clone() else {
 		return Ok(());
 	};
-	let initial = load_ldap_blocking(ldap.clone())
+	let initial = load_ldap_blocking(ldap)
 		.await
 		.map_err(|error| std::io::Error::other(format!("ldap directory load: {error}")))?;
 	tracing::info!(count = initial.len(), "loaded LDAP directory accounts");
 	store.set_ldap_accounts(initial);
+	Ok(())
+}
+
+/// Spawn the periodic refresh of the LDAP resolution accounts. Started only after
+/// the lease is settled: a refresh writes the external identifier registry, and
+/// during the settle the lease is given up for an instant. Later refreshes keep
+/// the previous set. Account precedence (static/dynamic/SQL over LDAP) is handled
+/// by [`crate::directory_store::AccountStore`].
+pub(in crate::cli::serve) fn spawn_ldap_refresh(
+	config: &Config,
+	store: Arc<crate::directory_store::AccountStore>,
+) {
+	let Some(ldap) = config.ldap.clone() else {
+		return;
+	};
 	let refresh = std::time::Duration::from_secs(ldap.refresh_secs);
-	let task_store = Arc::clone(&store);
 	tokio::spawn(async move {
 		let mut ticker = tokio::time::interval(refresh);
 		ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 		loop {
 			ticker.tick().await;
 			match load_ldap_blocking(ldap.clone()).await {
-				Ok(accounts) => task_store.set_ldap_accounts(accounts),
+				Ok(accounts) => store.set_ldap_accounts(accounts),
 				Err(error) => tracing::warn!(%error, "ldap directory refresh failed"),
 			}
 		}
 	});
-	Ok(())
 }
 
 /// Run the blocking LDAP resolution search on a blocking thread so the async

@@ -316,3 +316,48 @@ fn an_interrupted_call_is_made_again_and_another_error_is_not() {
 	let refused = uninterrupted(|| Err(Error::from(ErrorKind::WouldBlock))).expect_err("refused");
 	assert_eq!(refused.kind(), ErrorKind::WouldBlock);
 }
+
+#[test]
+fn a_lease_is_taken_back_once_the_exclusive_holder_lets_go() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let lease = FileLock::store_shared(dir.path()).expect("lease");
+	let other = FileLock::store_shared(dir.path()).expect("other");
+	lease
+		.own_store()
+		.expect_err("refused beside the other reader");
+	// The refused conversion left this lease with no lock: the other reader
+	// converts, and the lease must wait for it to let go.
+	other.own_store().expect("the other converts");
+	let holder = thread::spawn(move || {
+		thread::sleep(Duration::from_millis(200));
+		drop(other);
+	});
+
+	lease
+		.share_store_within(Duration::from_secs(5))
+		.expect("taken back once the holder lets go");
+	holder.join().expect("holder");
+	assert!(
+		FileLock::store_exclusive(dir.path()).is_err(),
+		"shared again"
+	);
+}
+
+#[test]
+fn a_taken_back_lease_gives_up_with_store_in_use_at_its_bound() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let lease = FileLock::store_shared(dir.path()).expect("lease");
+	let other = FileLock::store_shared(dir.path()).expect("other");
+	lease
+		.own_store()
+		.expect_err("refused beside the other reader");
+	other
+		.own_store()
+		.expect("the other converts and never lets go");
+
+	let error = lease
+		.share_store_within(Duration::from_millis(300))
+		.expect_err("the holder never lets go");
+	assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+	assert!(error.to_string().contains("store is in use"), "{error}");
+}
