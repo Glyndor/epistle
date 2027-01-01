@@ -227,3 +227,31 @@ fn mail_waiting_for_the_warm_up_cap_is_not_stuck() {
 		)
 	);
 }
+
+#[test]
+fn a_relay_that_refuses_auth_is_a_warning() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let id = enqueue(dir.path(), 60, 1, 0);
+	let spool = crate::storage::FsSpool::open(dir.path()).expect("spool");
+	spool
+		.update_envelope(id, |envelope| {
+			let mut state = envelope.recipient_state("bob@example.net");
+			state.throttled = 1;
+			state.auth_relay = Some("smtp.example.net:587".into());
+			state.last_error = Some("relay authentication failed: 535 5.7.8 no".into());
+			envelope.set_recipient_state("bob@example.net", state);
+		})
+		.expect("refused");
+
+	let report = evaluate(dir.path(), None, NOW);
+
+	assert_eq!(report.status, Level::Warn, "{report:?}");
+	assert!(
+		report.detail.ends_with("smtp.example.net:587 refuses AUTH"),
+		"{report:?}"
+	);
+	assert!(report.items.iter().any(|item| {
+		item.name == "relay smtp.example.net:587"
+			&& item.detail == "relay authentication failed: 535 5.7.8 no"
+	}));
+}

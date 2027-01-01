@@ -47,7 +47,7 @@ impl ProviderCause {
 /// Yahoo's TSS04 is an explicit machine marker, never a prose match; it only
 /// applies to a temporary reply, including Yahoo replies without enhanced status.
 pub fn provider_cause(reason: &str) -> Option<ProviderCause> {
-	let (code, text) = reason.split_once(' ')?;
+	let (code, text) = crate::queue::client::reply_of(reason).split_once(' ')?;
 	let code: u16 = code.parse().ok()?;
 	if (400..500).contains(&code)
 		&& text

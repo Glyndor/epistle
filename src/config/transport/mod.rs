@@ -201,6 +201,25 @@ impl Transport {
 		))
 	}
 
+	/// The name the queue holds this relay under after it refused `AUTH`:
+	/// the smarthost and, for a rule that matches part of the mail, what it
+	/// matches, so that rules with accounts of their own on one smarthost are
+	/// held apart.
+	pub fn hold_name(&self) -> String {
+		let mut name = format!(
+			"{}:{}",
+			self.host.as_deref().unwrap_or_default(),
+			self.port.unwrap_or(0)
+		);
+		if let Some(account) = &self.account {
+			name = format!("{name} account={account}");
+		}
+		if let Some(domain) = &self.domain {
+			name = format!("{name} domain={domain}");
+		}
+		name
+	}
+
 	/// Validate the fields of a rule belong together: a rule matches by account
 	/// or by domain, not both; a `relay` rule has a host and port, and AUTH is
 	/// only used over STARTTLS (credentials never cross plaintext); and the

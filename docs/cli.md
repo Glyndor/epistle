@@ -730,7 +730,9 @@ and `list` print `enabled` (`list` marks a rule that is off).
 `test` connects to the smarthost (through `--socks-proxy` when set), sends EHLO,
 upgrades with STARTTLS (or, with `tls = "implicit"`, starts with the TLS
 handshake and prints a `TLS` step) and authenticates when configured, then QUITs. It never
-starts a mail transaction and gives up after 10 seconds. All commands accept
+starts a mail transaction and gives up after 10 seconds. When `AUTH` is refused it
+prints the relay's own text, which the queue and its reports never keep; the user
+name is blanked, and a reply that repeats the password keeps only its codes. All commands accept
 `--dry-run` (print the diff, write nothing) and `--config FILE`.
 
 ## DNS provider (`epistle dns provider`)
@@ -2590,8 +2592,8 @@ decides whether to attempt it.
 | `epistle queue retry <id>\|--all` | Make the next attempt happen now, skipping the backoff. The attempt count is kept, and a held entry stays held. |
 | `epistle queue hold <id>\|--all` | Never attempt the entry until it is released. |
 | `epistle queue release <id>\|--all` | Let a held entry be attempted again. |
-| `epistle queue destinations [--json]` | The recipient domains and exchanger hosts on hold because they asked to slow down, as the spool shows them: until when (an RFC 3339 UTC instant), after how many deferrals in a row, and the reply. `epistle queue list` names them too. |
-| `epistle queue release-destination <domain>\|<host>\|--all` | Make every recipient waiting for that hold due at once, its run of deferrals forgotten; the running worker picks it up at its next scan. |
+| `epistle queue destinations [--json]` | The recipient domains and exchanger hosts on hold because they asked to slow down, and the relays on hold because they refused `AUTH` (`relay host:port`, followed by what the rule matches), as the spool shows them: until when (an RFC 3339 UTC instant), after how many deferrals in a row, and the reply. `epistle queue list` names them too. |
+| `epistle queue release-destination <domain>\|<host>\|<relay>\|--all` | Make every recipient waiting for that hold due at once, its run of deferrals forgotten; the running worker picks it up at its next scan. |
 | `epistle queue undo list [--json]` | The messages the send delay (`[queue.undo_send]`) still holds, before anything is delivered: id, sending account and seconds left. Never prints the message. |
 | `epistle queue undo cancel <id>` | Cancel a held message so nothing of it is ever delivered. A message already handed on is refused; use `queue remove` on its queue entry. |
 | `epistle queue remove <id> [--yes\|-y]` | Delete an entry without delivering or bouncing it (same as `DELETE /api/v1/queue/{id}`). Asks first; `--yes` skips the question. |

@@ -21,6 +21,7 @@ mod evidence;
 mod observe;
 mod provider;
 mod refusal;
+mod relay;
 mod report_failures;
 mod reports;
 mod scheduler;
@@ -97,6 +98,8 @@ pub struct Worker {
 	/// the four known providers, independent of spool size.
 	provider_pause_secs: u64,
 	provider_connections: provider::Connections,
+	/// The relays a session is finding out about after a refused `AUTH`.
+	relay_probes: relay::Probes,
 	/// The longest one delivery attempt to one domain may take.
 	attempt_limit: Duration,
 	/// The destinations on hold, as the spool shows them: rebuilt from the
@@ -144,6 +147,7 @@ impl Worker {
 			backoff_steps: super::backoff::DEFAULT_STEPS.to_vec(),
 			provider_pause_secs: super::backoff::DEFAULT_PROVIDER_PAUSE_SECS,
 			provider_connections: Default::default(),
+			relay_probes: Default::default(),
 			attempt_limit: super::timeouts::ATTEMPT,
 			holds: Default::default(),
 			warmup: None,
@@ -442,6 +446,14 @@ impl Worker {
 				}
 				state.end_cap_wait(now);
 				state.remote = conversation.remote.clone();
+				let relay = conversation.auth_relay.as_ref();
+				let relay = relay.map(|relay| relay.as_str().to_string());
+				// A count earned elsewhere does not carry into a relay's hold.
+				if conversation.held_until.is_some() && relay.is_some() && state.auth_relay != relay
+				{
+					state.throttled = 0;
+				}
+				state.auth_relay = relay;
 				match result {
 					// Left for another transaction: due again now, and not
 					// an attempt that failed.

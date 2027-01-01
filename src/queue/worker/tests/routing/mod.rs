@@ -5,6 +5,8 @@ pub(super) mod local_reasons;
 pub(super) mod next_mx;
 pub(super) mod policy_matrix;
 pub(super) mod provider;
+pub(super) mod relay_refusal;
+pub(super) mod relay_requiretls;
 pub(super) mod requiretls;
 pub(super) mod sts_discovery;
 pub(super) mod tls_required;

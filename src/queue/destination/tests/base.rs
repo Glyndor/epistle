@@ -40,3 +40,17 @@ fn a_domain_and_an_exchanger_of_the_same_name_are_two_destinations() {
 	assert_eq!(domain.as_str(), exchanger.as_str());
 	assert_ne!(domain, exchanger);
 }
+
+#[test]
+fn a_relay_folds_the_case_of_its_server_only() {
+	let upper = Destination::relay("SMTP.Example.net:587 account=Ann");
+	assert_eq!(upper.as_str(), "smtp.example.net:587 account=Ann");
+	assert_ne!(
+		upper,
+		Destination::relay("smtp.example.net:587 account=ann")
+	);
+	assert_eq!(
+		Destination::relay("smtp.example.net.:587 account=bob.").as_str(),
+		"smtp.example.net:587 account=bob."
+	);
+}

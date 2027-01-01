@@ -2,7 +2,8 @@
 //!
 //! Walks the same handshake `deliver` performs before it starts a mail
 //! transaction (greeting, EHLO, STARTTLS or implicit TLS, AUTH) and stops
-//! with QUIT, so no envelope or message is ever sent.
+//! with QUIT, so no envelope or message is ever sent. The error is for the
+//! terminal of who asked: it is not stored.
 
 use tokio::io::{AsyncRead, AsyncWrite};
 
@@ -111,11 +112,13 @@ async fn finish(
 				"relay AUTH requires STARTTLS".into(),
 			));
 		}
-		use base64::Engine;
-		let token =
-			base64::engine::general_purpose::STANDARD.encode(format!("\0{username}\0{password}"));
-		conn.command(&format!("AUTH PLAIN {token}"), 235, Phase::Command)
-			.await?;
+		let token = super::step::plain_token(username, password);
+		match super::step::send_auth(&mut conn, &token).await? {
+			(235, _) => {}
+			(code, raw) => {
+				return Err(redact::refusal(code, &raw, &token, username, password));
+			}
+		}
 		steps.push("AUTH");
 	}
 	// The server may drop the connection right after QUIT; the probe already
@@ -124,6 +127,8 @@ async fn finish(
 	steps.push("QUIT");
 	Ok(())
 }
+
+mod redact;
 
 #[cfg(test)]
 mod tests;
