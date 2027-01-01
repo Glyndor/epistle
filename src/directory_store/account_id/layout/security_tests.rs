@@ -256,14 +256,14 @@ fn linked_messages_of_a_set_aside_folder_are_neither_read_nor_moved() {
 
 #[test]
 fn the_owner_of_the_tree_is_that_of_accounts_unless_it_is_root() {
-	for (accounts, account, expected) in [
+	for (tree, folder, expected) in [
 		((990, "accounts"), (991, "account"), "accounts"),
 		((990, "accounts"), (0, "account"), "accounts"),
 		((0, "accounts"), (991, "account"), "account"),
 		((0, "accounts"), (0, "account"), "accounts"),
 	] {
-		let owner = aside::owner_of_the_tree(&accounts, Some(&account), |of| of.0);
-		assert_eq!(owner.1, expected, "{accounts:?} {account:?}");
+		let owner = aside::owner_of_the_tree(&tree, Some(&folder), |of| of.0);
+		assert_eq!(owner.1, expected, "{} {}", tree.0, folder.0);
 	}
 	let alone = (0, "accounts");
 	assert_eq!(aside::owner_of_the_tree(&alone, None, |of| of.0), &alone);
