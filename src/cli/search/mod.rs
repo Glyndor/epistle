@@ -9,6 +9,7 @@ use clap::Subcommand;
 use serde_json::{Value, json};
 
 use crate::cli::json_out::Report;
+use crate::directory_store::account_layout::command_root;
 use crate::search::{SearchError, rebuild};
 use crate::storage::MessageCrypto;
 use crate::util::path_component::AccountName;
@@ -61,14 +62,26 @@ pub fn run(
 ) -> ExitCode {
 	match action {
 		Action::Status { account, json } => {
+			let named = account.is_some();
 			let accounts = match account {
 				Some(name) => vec![name],
 				None => crate::search::indexer::list_accounts(data_dir),
 			};
 			let mut rows = Vec::new();
+			let mut refused = false;
 			for account in &accounts {
-				let Ok(root) = root_of(data_dir, account) else {
-					return fail(out, &format!("unknown account {account}"));
+				let root = match root_of(data_dir, account) {
+					Ok(root) => root,
+					Err(_) if named => {
+						return fail(out, &format!("unknown account {account}"));
+					}
+					// In the listing a refused account gets a row with its reason
+					// and the others are still listed; the exit code then fails.
+					Err(error) => {
+						refused = true;
+						rows.push(json!({"account": account, "error": error.to_string()}));
+						continue;
+					}
 				};
 				// No identifier yet: the account waits for it and is not damaged.
 				// A missing key is a fault of the configuration, not of the index:
@@ -108,6 +121,15 @@ pub fn run(
 				let _ = writeln!(out, "{}", Value::Array(rows));
 			} else {
 				for row in &rows {
+					if row["messages"].is_null() {
+						let _ = writeln!(
+							out,
+							"{}: cannot be used: {}",
+							row["account"].as_str().unwrap_or_default(),
+							row["error"].as_str().unwrap_or_default(),
+						);
+						continue;
+					}
 					let waiting = match row["waiting"].as_bool() {
 						Some(true) => ", waiting for the account's identifier",
 						_ => "",
@@ -133,7 +155,11 @@ pub fn run(
 					);
 				}
 			}
-			ExitCode::SUCCESS
+			if refused {
+				ExitCode::FAILURE
+			} else {
+				ExitCode::SUCCESS
+			}
 		}
 		Action::Rebuild { account, json } => {
 			if !enabled {
@@ -205,9 +231,10 @@ fn root_of(
 	data_dir: &Path,
 	name: &str,
 ) -> std::io::Result<crate::util::path_component::AccountRoot> {
-	let root = AccountName::new(name)
-		.map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error.to_string()))?
-		.root(data_dir)?;
+	let account = AccountName::new(name).map_err(|error| {
+		std::io::Error::new(std::io::ErrorKind::InvalidInput, error.to_string())
+	})?;
+	let root = command_root(data_dir, &account)?;
 	if root.as_path().is_dir() {
 		Ok(root)
 	} else {

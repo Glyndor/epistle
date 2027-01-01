@@ -315,3 +315,183 @@ fn backup_fails_when_pg_dump_binary_is_missing() {
 
 #[allow(unused_imports)]
 use super::super::helpers;
+
+/// Run a whole restore of one account into `data_dir` and return the mode of
+/// `data_dir` after it.
+fn restore_mode_of_target(data_dir: &std::path::Path) -> u32 {
+	use std::os::unix::fs::PermissionsExt;
+	let archive = build_archive_with_database_sql(None);
+	let toml = format!(
+		"hostname = \"mail.example.org\"\ndata_dir = \"{}\"\n",
+		data_dir.display()
+	);
+	let config: Config = toml::from_str(&toml).expect("config");
+	let mut out = Vec::new();
+	let mut status = Vec::new();
+	assert_eq!(
+		run_restore(&config, &archive, true, false, &mut out, &mut status),
+		ExitCode::SUCCESS,
+		"{}",
+		String::from_utf8_lossy(&status)
+	);
+	std::fs::metadata(data_dir)
+		.expect("target")
+		.permissions()
+		.mode()
+		& 0o777
+}
+
+#[test]
+fn a_missing_restore_target_is_made_owner_only_whatever_the_umask() {
+	// Holds under the usual umask (022 or 002): the lock makes the directory
+	// with 0700, which no umask that leaves the owner bits alone widens.
+	let dir = tempfile::tempdir().expect("tempdir");
+	let data_dir = dir.path().join("data");
+	assert_eq!(restore_mode_of_target(&data_dir), 0o700);
+}
+
+#[test]
+fn an_existing_restore_target_keeps_its_mode() {
+	use std::os::unix::fs::PermissionsExt;
+	let dir = tempfile::tempdir().expect("tempdir");
+	let data_dir = dir.path().join("data");
+	std::fs::create_dir_all(&data_dir).expect("data dir");
+	std::fs::set_permissions(&data_dir, std::fs::Permissions::from_mode(0o750)).expect("chmod");
+	assert_eq!(restore_mode_of_target(&data_dir), 0o750);
+}
+
+/// The archive of `src`: every regular file of the data directory, except the
+/// account links (an archive holds no links) and the folders outside `by-id`.
+fn archive_of(src: &std::path::Path) -> Vec<u8> {
+	fn walk(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<(String, u32, Vec<u8>)>) {
+		for entry in std::fs::read_dir(dir).expect("read dir") {
+			let path = entry.expect("entry").path();
+			let rel = path
+				.strip_prefix(root)
+				.expect("under root")
+				.to_string_lossy()
+				.to_string();
+			let kind = std::fs::symlink_metadata(&path).expect("metadata");
+			if kind.file_type().is_symlink() {
+				continue;
+			}
+			if kind.is_dir() {
+				walk(root, &path, out);
+			} else if rel.starts_with("accounts/") && !rel.starts_with("accounts/by-id/") {
+				continue;
+			} else {
+				out.push((
+					format!("data/{rel}"),
+					0o644,
+					std::fs::read(&path).expect("read"),
+				));
+			}
+		}
+	}
+	let mut entries = Vec::new();
+	walk(src, src, &mut entries);
+	tar_gz(&entries).expect("tar_gz")
+}
+
+/// The data of one account `alice` as a source store: its identifier and the
+/// archive of the data directory.
+fn archive_with_alice() -> (String, Vec<u8>) {
+	use crate::directory_store::{AccountStore, DynamicAccount};
+	let src = tempfile::tempdir().expect("tempdir");
+	let src_data = src.path().join("data");
+	std::fs::create_dir_all(&src_data).expect("data dir");
+	let store = AccountStore::open(
+		&src_data,
+		vec!["example.org".to_string()],
+		std::collections::HashMap::new(),
+		Vec::new(),
+	)
+	.expect("open");
+	store
+		.add(DynamicAccount {
+			name: "alice".to_string(),
+			addresses: vec!["alice@example.org".to_string()],
+			password_hash: "$argon2id$stub".to_string(),
+			..Default::default()
+		})
+		.expect("add alice");
+	let id = store.accounts_with_ids()[0].1.to_string();
+	drop(store);
+	let folder = src_data.join("accounts/by-id").join(&id);
+	std::fs::create_dir_all(folder.join("new")).expect("folder");
+	std::fs::write(src_data.join("accounts/by-id/.by-id"), "").expect("mark");
+	std::fs::write(folder.join(".account-name"), "alice\n").expect("name record");
+	std::fs::write(folder.join("new/m1.eml"), b"Subject: hi\r\n\r\nbody").expect("mail");
+	(id, archive_of(&src_data))
+}
+
+/// Run a restore of `archive` into `target` and return its exit code and its
+/// status text.
+fn restore_into(target: &std::path::Path, archive: &[u8]) -> (ExitCode, String) {
+	let toml = format!(
+		"hostname = \"mail.example.org\"\ndata_dir = \"{}\"\n",
+		target.display()
+	);
+	let config: Config = toml::from_str(&toml).expect("config");
+	let mut out = Vec::new();
+	let mut status = Vec::new();
+	let code = run_restore(&config, archive, true, false, &mut out, &mut status);
+	(code, String::from_utf8_lossy(&status).to_string())
+}
+
+#[test]
+fn a_restore_whose_account_folder_cannot_be_linked_fails_and_names_the_folder() {
+	let (id, archive) = archive_with_alice();
+	// The target holds a regular file where the link of `alice` belongs: the
+	// relink does not replace it.
+	let dir = tempfile::tempdir().expect("tempdir");
+	let target = dir.path().join("target");
+	std::fs::create_dir_all(target.join("accounts")).expect("accounts");
+	std::fs::write(target.join("accounts/alice"), b"not a link").expect("obstacle");
+	let (code, status) = restore_into(&target, &archive);
+	assert_eq!(code, ExitCode::FAILURE, "{status}");
+	assert!(status.contains(&id), "{status}");
+	assert!(status.contains("the files are restored"), "{status}");
+	assert!(
+		target
+			.join("accounts/by-id")
+			.join(&id)
+			.join("new/m1.eml")
+			.is_file(),
+		"the files are restored"
+	);
+}
+
+#[test]
+fn a_restore_leaves_a_stray_folder_of_the_target_alone() {
+	let (_id, archive) = archive_with_alice();
+	let dir = tempfile::tempdir().expect("tempdir");
+	let target = dir.path().join("target");
+	// A folder already in the target that the archive does not hold, with no link.
+	let stray = target
+		.join("accounts/by-id")
+		.join(crate::directory_store::AccountId::new().to_string());
+	std::fs::create_dir_all(stray.join("new")).expect("stray");
+	std::fs::write(stray.join("new/old.eml"), b"Subject: old\r\n\r\nbody").expect("mail");
+	let (code, status) = restore_into(&target, &archive);
+	assert_eq!(code, ExitCode::SUCCESS, "{status}");
+	assert!(
+		stray.join("new/old.eml").is_file(),
+		"the stray folder is kept"
+	);
+}
+
+#[test]
+fn a_normal_restore_into_an_empty_target_links_the_account_and_exits_zero() {
+	let (id, archive) = archive_with_alice();
+	let dir = tempfile::tempdir().expect("tempdir");
+	let target = dir.path().join("target");
+	let (code, status) = restore_into(&target, &archive);
+	assert_eq!(code, ExitCode::SUCCESS, "{status}");
+	let link = target.join("accounts/alice");
+	assert!(link.is_symlink(), "accounts/alice is a link");
+	assert_eq!(
+		std::fs::read_link(&link).expect("link"),
+		std::path::PathBuf::from("by-id").join(&id)
+	);
+}

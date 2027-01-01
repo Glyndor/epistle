@@ -23,6 +23,7 @@ mod inventory;
 pub mod journal;
 
 pub use inventory::Inventory;
+pub(crate) use inventory::detached_with_content;
 
 pub use journal::{Direction, Journal};
 

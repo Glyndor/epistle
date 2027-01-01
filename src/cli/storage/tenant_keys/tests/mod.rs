@@ -1,6 +1,7 @@
 pub use super::*;
 
 pub(super) mod base;
+mod detached;
 mod exclusion;
 mod resume_safety;
 

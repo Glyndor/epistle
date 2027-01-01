@@ -19,7 +19,8 @@ use std::thread;
 use std::time::Duration;
 
 use super::super::lock::{
-	FileLock, flock_exclusive_blocking, flock_exclusive_nonblocking, open_lock_file,
+	FileLock, create_data_dir, flock_exclusive_blocking, flock_exclusive_nonblocking,
+	open_lock_file,
 };
 
 /// `try_acquire` on a free path hands back the lock; dropping the guard
@@ -315,4 +316,89 @@ fn an_interrupted_call_is_made_again_and_another_error_is_not() {
 
 	let refused = uninterrupted(|| Err(Error::from(ErrorKind::WouldBlock))).expect_err("refused");
 	assert_eq!(refused.kind(), ErrorKind::WouldBlock);
+}
+
+/// A regular file where the data directory should be is an error, and the file
+/// is left as it is: it is not taken for a directory.
+#[test]
+fn create_data_dir_refuses_a_regular_file_at_its_path() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let path = dir.path().join("data");
+	std::fs::write(&path, b"not a directory").expect("file");
+	let error = create_data_dir(&path).expect_err("a file is not a data directory");
+	assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists, "{error}");
+	assert_eq!(std::fs::read(&path).expect("file kept"), b"not a directory");
+}
+
+/// A dangling link where the data directory should be is an error, and nothing
+/// is created behind it.
+#[test]
+fn create_data_dir_refuses_a_dangling_link_at_its_path() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let path = dir.path().join("data");
+	let target = dir.path().join("missing");
+	std::os::unix::fs::symlink(&target, &path).expect("link");
+	assert!(
+		create_data_dir(&path).is_err(),
+		"a dangling link is refused"
+	);
+	assert!(!target.exists(), "nothing was created behind the link");
+}
+
+/// The mode bits of `path`, without the file type.
+fn mode_of(path: &std::path::Path) -> u32 {
+	use std::os::unix::fs::PermissionsExt;
+	std::fs::metadata(path)
+		.expect("metadata")
+		.permissions()
+		.mode()
+		& 0o777
+}
+
+/// A missing chain of parents is made, and the data directory is owner-only.
+#[test]
+fn create_data_dir_makes_missing_parents_and_an_owner_only_data_dir() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let data = dir.path().join("tmp/a/b/data");
+	create_data_dir(&data).expect("created");
+	assert!(dir.path().join("tmp/a").is_dir(), "parent a exists");
+	assert!(dir.path().join("tmp/a/b").is_dir(), "parent b exists");
+	assert_eq!(mode_of(&data), 0o700);
+}
+
+/// An existing directory keeps its mode, also when reached through a symlink,
+/// and the link stays a link.
+#[test]
+fn create_data_dir_keeps_the_mode_of_an_existing_directory_and_of_a_link_to_it() {
+	use std::os::unix::fs::PermissionsExt;
+	let dir = tempfile::tempdir().expect("tempdir");
+	let real = dir.path().join("real");
+	std::fs::create_dir(&real).expect("real");
+	std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o755)).expect("mode");
+	create_data_dir(&real).expect("existing directory");
+	assert_eq!(mode_of(&real), 0o755);
+
+	let link = dir.path().join("link");
+	std::os::unix::fs::symlink(&real, &link).expect("link");
+	create_data_dir(&link).expect("link to a directory");
+	assert_eq!(mode_of(&real), 0o755);
+	assert!(
+		std::fs::symlink_metadata(&link)
+			.expect("meta")
+			.file_type()
+			.is_symlink(),
+		"the link stays a link"
+	);
+}
+
+/// The store lock over a missing path takes the lock, makes the directory
+/// owner-only and the lock file 0600.
+#[test]
+fn the_store_lock_over_a_missing_path_makes_an_owner_only_directory_and_lock_file() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let data = dir.path().join("data");
+	let guard = lock::FileLock::store_exclusive(&data).expect("lock taken");
+	assert_eq!(mode_of(&data), 0o700);
+	assert_eq!(mode_of(&data.join(".store.lock")), 0o600);
+	drop(guard);
 }

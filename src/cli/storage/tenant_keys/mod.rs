@@ -2,7 +2,7 @@
 //! each account's tenant, or back under the server key.
 
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Subcommand;
@@ -153,6 +153,18 @@ fn fail(status: &mut impl Write, error: impl std::fmt::Display) -> ExitCode {
 	ExitCode::FAILURE
 }
 
+/// Why a run stops: the folders that hold mail no link leads to, and the way out.
+fn detached_refusal(found: &[PathBuf]) -> String {
+	let names: Vec<String> = found
+		.iter()
+		.map(|path| path.display().to_string())
+		.collect();
+	format!(
+		"these folders hold messages or blobs and no account link leads to them, or they are set aside: {}; start the server once so that it hands them in, or move them away by hand",
+		names.join(", ")
+	)
+}
+
 /// Why a run must not start, or `None`.
 fn refusal(
 	crypto: &MessageCrypto,
@@ -207,6 +219,13 @@ fn migrate_locked(
 	let mut progress = unfinished.unwrap_or_else(|| Journal::new(options.direction));
 	if let Err(error) = crate::directory_store::account_layout::hold_recorded(data_dir) {
 		return fail(status, error);
+	}
+	// Before anything is rewritten, also on a run taken up from the journal: the
+	// inventory does not list these folders, so their mail would keep the old key.
+	match rekey::detached_with_content(data_dir) {
+		Ok(found) if found.is_empty() => {}
+		Ok(found) => return fail(status, detached_refusal(&found)),
+		Err(error) => return fail(status, error),
 	}
 	let inventory = match rekey::Inventory::load(data_dir) {
 		Ok(inventory) => inventory,

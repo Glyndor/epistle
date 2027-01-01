@@ -80,6 +80,31 @@ pub(crate) fn create_private(path: &Path) -> std::io::Result<()> {
 		.map(drop)
 }
 
+/// Create the data directory `data_dir` when it is not there: missing parents
+/// as before, the directory itself owner-only (0700, whatever the umask). A
+/// directory that is there keeps its mode.
+pub(crate) fn create_data_dir(data_dir: &Path) -> std::io::Result<()> {
+	use std::os::unix::fs::DirBuilderExt;
+	if std::fs::metadata(data_dir).is_ok_and(|meta| meta.is_dir()) {
+		return Ok(());
+	}
+	if let Some(parent) = data_dir.parent() {
+		std::fs::create_dir_all(parent)?;
+	}
+	// A regular file or a dangling link is there: `create` fails with EEXIST and
+	// that error is returned, so the caller never takes the path for a directory.
+	match std::fs::DirBuilder::new().mode(0o700).create(data_dir) {
+		Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+			if std::fs::metadata(data_dir).is_ok_and(|meta| meta.is_dir()) {
+				Ok(())
+			} else {
+				Err(error)
+			}
+		}
+		other => other,
+	}
+}
+
 /// Open (creating if absent) the lock file at `path`. The file is
 /// closed when the last `File` that wraps it drops; the kernel releases
 /// the flock at that point.
@@ -293,7 +318,7 @@ impl FileLock {
 
 	fn store(data_dir: &Path, mode: libc::c_int) -> std::io::Result<Self> {
 		use std::os::unix::fs::OpenOptionsExt;
-		std::fs::create_dir_all(data_dir)?;
+		create_data_dir(data_dir)?;
 		// Never unlink or replace this file: the inode is the exclusion boundary.
 		let file = OpenOptions::new()
 			.create(true)
