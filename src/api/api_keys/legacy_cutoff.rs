@@ -10,7 +10,7 @@
 /// opens both management and mail; until then the server only warns. Change
 /// it here to move the date. The refusal is not implemented yet: no code
 /// outside the tests calls [`refused_at`], so no release refuses anything today.
-pub const LEGACY_SCOPES_REFUSED_FROM: &str = "0.20.0";
+pub const LEGACY_SCOPES_REFUSED_FROM: &str = "0.22.0";
 
 /// The warning for the key labelled `label`, which opens both management and
 /// mail: what it does, the command that splits it and when the old names stop.
