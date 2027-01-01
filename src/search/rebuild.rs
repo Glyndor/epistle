@@ -130,6 +130,12 @@ pub fn too_large(root: &Path) -> bool {
 	segments::marker_exists(root, TOO_LARGE)
 }
 
+/// Whether the account holds index files, whatever the key.
+#[must_use]
+pub fn has_segments(root: &Path) -> bool {
+	segments::list(root).is_ok_and(|numbers| !numbers.is_empty())
+}
+
 /// The final state of an account that does not fit: no index, no job and no
 /// queue, so no words of its mail are kept, until a rebuild is asked for.
 pub(super) fn give_up(root: &Path) -> Result<(), SearchError> {

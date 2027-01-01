@@ -669,7 +669,7 @@ lists and writes nothing. See
 ## `epistle search`
 
 ```text
-epistle search status [ACCOUNT] [--json]   per account: enabled, messages, behind, indexed, partial, needs_rebuild, damaged
+epistle search status [ACCOUNT] [--json]   per account: enabled, messages, behind, indexed, partial, needs_rebuild, damaged, too_large, waiting, error
 epistle search rebuild ACCOUNT [--json]   ask for a rebuild now; the background pass runs it
 epistle search on ACCOUNT [--json]        keep the index for the account; a rebuild follows
 epistle search off ACCOUNT [--json]       stop keeping it and remove its index files
@@ -688,6 +688,9 @@ built, so the command is a tool, not a requirement. The index is kept only with
 by a pending rebuild. The disk check lists each account that has an index folder,
 with its size in bytes and its state: `off`, `rebuilding`, `needs rebuild`,
 `ready` or `not built`.
+
+`waiting` is `true` for an account whose identifier is not written yet (its directory appeared while the server ran): the index waits for it and the row is not `damaged`.
+`error` is the reason an account cannot be used, as text (`null` otherwise): a missing encryption key is not `damaged` and not `waiting`, because it stays until the key is loaded. With `waiting` or `error` set, `messages` counts only what could be read: 0 does not mean that the account has no mail.
 
 ## Audit log (`epistle audit`)
 

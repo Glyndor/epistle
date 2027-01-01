@@ -1,4 +1,5 @@
 mod pace;
+mod waiting;
 
 use super::*;
 

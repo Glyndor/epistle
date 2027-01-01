@@ -70,12 +70,25 @@ pub fn run(
 				let Ok(root) = root_of(data_dir, account) else {
 					return fail(out, &format!("unknown account {account}"));
 				};
-				let report = match rebuild::inspect(&root, crypto) {
-					Ok(report) => report,
-					Err(_) => rebuild::Inspection {
-						damaged: true,
-						..rebuild::Inspection::default()
-					},
+				// No identifier yet: the account waits for it and is not damaged.
+				// A missing key is a fault of the configuration, not of the index:
+				// it is not damaged either, and `error` says why it cannot be used.
+				let (report, waiting, error) = match rebuild::inspect(&root, crypto) {
+					Ok(report) => {
+						let error = report.damaged.then(|| SearchError::Damaged.to_string());
+						(report, false, error)
+					}
+					Err(SearchError::NoIdentifier) => (unopened(root.as_path(), false), true, None),
+					Err(error @ SearchError::NoKey) => (
+						unopened(root.as_path(), false),
+						false,
+						Some(error.to_string()),
+					),
+					Err(error) => (
+						unopened(root.as_path(), true),
+						false,
+						Some(error.to_string()),
+					),
 				};
 				rows.push(json!({
 					"account": account,
@@ -87,15 +100,25 @@ pub fn run(
 					"needs_rebuild": report.needs_rebuild,
 					"damaged": report.damaged,
 					"too_large": report.too_large,
+					"waiting": waiting,
+					"error": error,
 				}));
 			}
 			if json {
 				let _ = writeln!(out, "{}", Value::Array(rows));
 			} else {
 				for row in &rows {
+					let waiting = match row["waiting"].as_bool() {
+						Some(true) => ", waiting for the account's identifier",
+						_ => "",
+					};
+					let cannot = match row["error"].as_str() {
+						Some(text) => format!(", cannot be used: {text}"),
+						None => String::new(),
+					};
 					let _ = writeln!(
 						out,
-						"{}: enabled {}, messages {}, behind {}, indexed {}, partial {}, needs_rebuild {}, damaged {}, too_large {}",
+						"{}: enabled {}, messages {}, behind {}, indexed {}, partial {}, needs_rebuild {}, damaged {}, too_large {}{}{}",
 						row["account"].as_str().unwrap_or_default(),
 						row["enabled"],
 						row["messages"],
@@ -105,6 +128,8 @@ pub fn run(
 						row["needs_rebuild"],
 						row["damaged"],
 						row["too_large"],
+						waiting,
+						cannot,
 					);
 				}
 			}
@@ -159,6 +184,18 @@ fn switch(data_dir: &Path, account: &str, on: bool, json: bool, out: &mut impl W
 			)
 		}
 		Err(error) => fail(out, &error.to_string()),
+	}
+}
+
+/// The inspection of an account whose index cannot be opened: no message is
+/// counted, but whether index files exist and whether the account is too large
+/// are still told, and `damaged` as the caller found it.
+fn unopened(root: &Path, damaged: bool) -> rebuild::Inspection {
+	rebuild::Inspection {
+		indexed: rebuild::has_segments(root),
+		too_large: rebuild::too_large(root),
+		damaged,
+		..rebuild::Inspection::default()
 	}
 }
 
