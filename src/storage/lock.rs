@@ -254,12 +254,12 @@ impl FileLock {
 	/// Hold shared store access for the lifetime of a server or offline writer.
 	/// Migration takes the exclusive counterpart before reading its journal.
 	pub(crate) fn store_shared(data_dir: &Path) -> std::io::Result<Self> {
-		Self::store(data_dir, libc::LOCK_SH)
+		Self::store(data_dir, libc::LOCK_SH, std::time::Duration::ZERO)
 	}
 
 	/// Exclude every server, offline writer and competing migration.
 	pub(crate) fn store_exclusive(data_dir: &Path) -> std::io::Result<Self> {
-		Self::store(data_dir, libc::LOCK_EX)
+		Self::store(data_dir, libc::LOCK_EX, std::time::Duration::ZERO)
 	}
 
 	/// Try to turn a shared store lease into an exclusive one. A refusal may
@@ -280,6 +280,25 @@ impl FileLock {
 			})
 	}
 
+	/// Share the store lock again, waiting at most `wait` for another process
+	/// that holds it exclusively. `WouldBlock` at the deadline is the error of a
+	/// store in use; any other error is returned at once.
+	pub(crate) fn share_store_within(&self, wait: std::time::Duration) -> std::io::Result<()> {
+		let deadline = std::time::Instant::now() + wait;
+		loop {
+			match self.reflock(libc::LOCK_SH) {
+				Ok(()) => return Ok(()),
+				Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+					if std::time::Instant::now() >= deadline {
+						return Err(store_in_use());
+					}
+					std::thread::sleep(BOUNDED_POLL);
+				}
+				Err(error) => return Err(error),
+			}
+		}
+	}
+
 	/// Convert the lease to `mode` without waiting.
 	fn reflock(&self, mode: libc::c_int) -> std::io::Result<()> {
 		uninterrupted(|| {
@@ -291,7 +310,20 @@ impl FileLock {
 		})
 	}
 
-	fn store(data_dir: &Path, mode: libc::c_int) -> std::io::Result<Self> {
+	/// Take the store shared, waiting at most `wait` for a holder that has it
+	/// exclusively. Used by a server start only.
+	pub(crate) fn store_shared_within(
+		data_dir: &Path,
+		wait: std::time::Duration,
+	) -> std::io::Result<Self> {
+		Self::store(data_dir, libc::LOCK_SH, wait)
+	}
+
+	fn store(
+		data_dir: &Path,
+		mode: libc::c_int,
+		wait: std::time::Duration,
+	) -> std::io::Result<Self> {
 		use std::os::unix::fs::OpenOptionsExt;
 		std::fs::create_dir_all(data_dir)?;
 		// Never unlink or replace this file: the inode is the exclusion boundary.
@@ -303,6 +335,7 @@ impl FileLock {
 			.mode(0o600)
 			.custom_flags(libc::O_NOFOLLOW)
 			.open(data_dir.join(".store.lock"))?;
+		let deadline = std::time::Instant::now() + wait;
 		loop {
 			if unsafe { libc::flock(file.as_raw_fd(), mode | libc::LOCK_NB) } == 0 {
 				return Ok(Self {
@@ -315,7 +348,10 @@ impl FileLock {
 			match error.kind() {
 				std::io::ErrorKind::Interrupted => continue,
 				std::io::ErrorKind::WouldBlock => {
-					return Err(store_in_use());
+					if std::time::Instant::now() >= deadline {
+						return Err(store_in_use());
+					}
+					std::thread::sleep(BOUNDED_POLL);
 				}
 				_ => return Err(error),
 			}

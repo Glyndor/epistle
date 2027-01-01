@@ -145,8 +145,8 @@ async fn serve(
 		),
 	)?;
 	let bayes = tasks::open_bayes(&config, &reputation_pool, &crypto, &metrics)?;
-	tasks::spawn_sql_directory(&config, &reputation_pool, Arc::clone(&account_store)).await?;
-	tasks::spawn_ldap_directory(&config, Arc::clone(&account_store)).await?;
+	tasks::load_sql_directory(&config, &reputation_pool, Arc::clone(&account_store)).await?;
+	tasks::load_ldap_directory(&config, Arc::clone(&account_store)).await?;
 	if let Some(pool) = &reputation_pool {
 		crate::db::account_ids::backfill(pool, &config.data_dir)
 			.await
@@ -453,6 +453,10 @@ async fn serve(
 	crate::clock::check_drift(&metrics);
 	// The folders every request reads are settled before a listener serves.
 	lease.settle(&config.data_dir, &account_store).await?;
+	// The directory refreshes write the external identifier registry, so they
+	// start only once the lease is settled.
+	tasks::spawn_sql_refresh(&config, &reputation_pool, Arc::clone(&account_store));
+	tasks::spawn_ldap_refresh(&config, Arc::clone(&account_store));
 	// Every pass that writes under the data directory starts from here on.
 	let _fill = fill_ids::run(&config, &account_store, &crypto).await;
 	let watcher =

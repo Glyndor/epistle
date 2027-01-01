@@ -158,3 +158,27 @@ fn the_dnsbl_probe_is_prepared_before_the_drop_and_started_after_it() {
 		"the own IP check is spawned from one place only"
 	);
 }
+
+#[test]
+fn the_directory_loads_are_made_before_the_settle_and_the_refreshes_after_it() {
+	let settle_at = SERVE
+		.find("lease.settle(")
+		.expect("serve settles the lease");
+	for call in ["tasks::load_sql_directory(", "tasks::load_ldap_directory("] {
+		let at = SERVE
+			.find(call)
+			.unwrap_or_else(|| panic!("serve calls {call}"));
+		assert!(
+			at < settle_at,
+			"{call} runs after the settle: the folder pass needs the directory identifiers"
+		);
+	}
+	// A refresh writes the external identifier registry, and the settle gives the
+	// lease up for an instant: the refreshes start only once it is settled.
+	for call in ["tasks::spawn_sql_refresh(", "tasks::spawn_ldap_refresh("] {
+		let at = SERVE
+			.find(call)
+			.unwrap_or_else(|| panic!("serve calls {call}"));
+		assert!(at > settle_at, "{call} starts before the lease is settled");
+	}
+}
