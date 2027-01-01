@@ -1,7 +1,11 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
+use tokio_rustls::TlsAcceptor;
+use tokio_rustls::rustls::ServerConfig;
+use tokio_rustls::rustls::pki_types::PrivateKeyDer;
 
 use super::super::probe::run_within;
 use super::*;
@@ -40,6 +44,41 @@ fn smarthost() -> (u16, std::thread::JoinHandle<Vec<String>>) {
 				write.write_all(reply).await.unwrap();
 			}
 			seen
+		})
+	});
+	(port, handle)
+}
+
+/// A smarthost that speaks TLS from the first byte with a certificate that no
+/// root signs. Returns what it heard once the handshake succeeded.
+fn tls_smarthost() -> (u16, std::thread::JoinHandle<Vec<String>>) {
+	let runtime = tokio::runtime::Builder::new_current_thread()
+		.enable_all()
+		.build()
+		.unwrap();
+	let listener = runtime.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
+	let port = listener.local_addr().unwrap().port();
+	let certified = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string()]).unwrap();
+	crate::tls::ensure_crypto_provider();
+	let server_config = ServerConfig::builder()
+		.with_no_client_auth()
+		.with_single_cert(
+			vec![certified.cert.der().clone()],
+			PrivateKeyDer::try_from(certified.signing_key.serialize_der()).unwrap(),
+		)
+		.unwrap();
+	let acceptor = TlsAcceptor::from(Arc::new(server_config));
+	let handle = std::thread::spawn(move || {
+		runtime.block_on(async {
+			let (stream, _) = listener.accept().await.unwrap();
+			let mut heard = Vec::new();
+			if let Ok(tls) = acceptor.accept(stream).await {
+				let mut lines = BufReader::new(tls).lines();
+				while let Ok(Some(line)) = lines.next_line().await {
+					heard.push(line);
+				}
+			}
+			heard
 		})
 	});
 	(port, handle)
@@ -161,4 +200,30 @@ fn test_of_an_implicit_tls_rule_starts_with_the_handshake() {
 		"{error}"
 	);
 	assert_eq!(String::from_utf8(out).unwrap(), "ok\tconnect\n");
+}
+
+#[test]
+fn test_of_an_implicit_relay_with_an_untrusted_certificate_stops_at_the_handshake() {
+	let (port, server) = tls_smarthost();
+	let (_dir, _file, config) = config(port, "tls = 'implicit'\nusername = 'u'\npassword = 'p'\n");
+	let mut out = Vec::new();
+	let error = run_within(
+		&config,
+		&Target::default(),
+		Duration::from_secs(5),
+		&mut out,
+		&mut Vec::new(),
+	)
+	.unwrap_err();
+	assert!(
+		error.as_ref().starts_with(&format!(
+			"relay test failed for 127.0.0.1:{port}: TLS handshake failed"
+		)),
+		"{error}"
+	);
+	assert_eq!(String::from_utf8(out).unwrap(), "ok\tconnect\n");
+	assert!(
+		server.join().unwrap().is_empty(),
+		"nothing is sent once the handshake fails"
+	);
 }

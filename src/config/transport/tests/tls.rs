@@ -80,3 +80,27 @@ fn only_the_crossed_port_pairings_are_warned_about() {
 		}
 	}
 }
+
+/// The error of a relay rule whose `tls` value is not a mode.
+fn refused(tls: &str) -> String {
+	match toml::from_str::<Transport>(&format!(
+		"kind = \"relay\"\nhost = \"smtp.example.net\"\nport = 25\ntls = \"{tls}\"\n"
+	)) {
+		Ok(_) => panic!("the value {tls} is accepted"),
+		Err(error) => error.to_string(),
+	}
+}
+
+#[test]
+fn a_tls_mode_in_another_case_is_refused_naming_the_value() {
+	assert!(
+		refused("Implicit").contains("Implicit"),
+		"{}",
+		refused("Implicit")
+	);
+}
+
+#[test]
+fn an_ssl_tls_mode_is_refused_naming_the_value() {
+	assert!(refused("ssl").contains("ssl"), "{}", refused("ssl"));
+}
