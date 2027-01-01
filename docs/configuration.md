@@ -1531,12 +1531,13 @@ secret = "…"                       # signs only acme's events
   addresses its name resolves to judged too, and a private destination only
   with that webhook's own `allow_private_webhooks = true` (it does not carry
   over to the other webhooks).
-- The file is refused when a tenant webhook has no `domains` to receive for, when
+- The file is refused when a tenant that has a webhook lists no `domains`, when
   two webhooks (a tenant's and another's, or the default) share a `secret`, or
   when its URL breaks the rules above.
-- Each event is posted once, with no retry and no queue, so nothing is shared
-  between webhooks that one tenant's slow or failing receiver could hold up
-  for another.
+- A failed delivery is retried as [the API guide](api.md#webhooks) says, at most
+  four attempts for an event. The first attempts and the waiting retries of a
+  tenant have their own limits, so one tenant's slow or failing receiver does
+  not hold up another's.
 
 ### `[antispam_llm]`
 LLM-assisted screening for the **uncertain band** — the slice of mail where the
