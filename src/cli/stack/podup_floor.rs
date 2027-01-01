@@ -6,12 +6,12 @@ use std::process::{Command, ExitCode};
 use super::exit_code_from_status;
 
 /// The `podup` version this build requires at minimum. Mirrors the
-/// `podup (>= 6.0.0)` dependency in `debian/control`; a test reads
+/// `podup (>= 8.6.1)` dependency in `debian/control`; a test reads
 /// the control file and asserts the two are equal so the floor cannot
 /// drift away from the package relationship. podup 6.0.0 is the first
 /// release that requires Podman 6.2.0, which `debian/control` declares
 /// as well.
-pub(super) const PODUP_FLOOR: &str = "6.0.0";
+pub(super) const PODUP_FLOOR: &str = "8.6.1";
 
 /// Spawn `podup --version`, parse the `vMAJOR.MINOR.PATCH` it prints,
 /// and refuse to run any subcommand below [`PODUP_FLOOR`]. The error

@@ -24,7 +24,7 @@ fn shim_merged(log: &std::path::Path, version: &str, merged: &str) -> String {
 		"#!/bin/sh\n\
 		 printf '%s\\n' \"$*\" >> {log}\n\
 		 case \"$*\" in\n\
-		 \t--version) printf '\\npodup version v6.0.0\\n\\n' ;;\n\
+		 \t--version) printf '\\npodup version v8.6.1\\n\\n' ;;\n\
 		 \t*' restart '*) echo >> {log}.starts ;;\n\
 		 \t*' exec '*) echo 'epistle {version}' ;;\n\
 		 \t*' ps '*) touch {log}.starts; printf '[{{\"Service\":\"mail\",\"State\":\"running\",\"Health\":\"healthy\",\"ExitCode\":0,\"Image\":\"x\",\"StartedAt\":%s}}]' \"$(($(wc -l < {log}.starts)))\" ;;\n\

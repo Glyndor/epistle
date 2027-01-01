@@ -17,7 +17,7 @@ Packager:       Glyndor <noreply@glyndor.net>
 # What the channel lets this package require. The .deb also depends on
 # wireguard-tools, which the channel does not admit as a requirement yet.
 Requires:       podman >= 6.2.0
-Requires:       podup >= 6.0.0
+Requires:       podup >= 8.6.1
 Requires:       systemd
 AutoReqProv:    no
 

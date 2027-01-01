@@ -27,8 +27,8 @@ export ACCOUNT_AT_INSTALL=required
 transaction() {
 	pacman "$@" --noconfirm --disable-sandbox >/tmp/pacman.log 2>&1 || { cat /tmp/pacman.log >&2; return 1; }
 }
-package_install() { transaction -U --assume-installed podup=6.0.0 "/pkg/$NAME"; }
-package_upgrade() { transaction -U --assume-installed podup=6.0.0 "/upgrade/$UPGRADE"; }
+package_install() { transaction -U --assume-installed podup=8.6.1 "/pkg/$NAME"; }
+package_upgrade() { transaction -U --assume-installed podup=8.6.1 "/upgrade/$UPGRADE"; }
 package_remove() { transaction -R epistle; }
 package_installed_version() { pacman -Q epistle | awk '{ print $2 }'; }
 package_verify() { pacman -Qkk epistle | tail -1 | grep -q ' 0 altered files'; }
