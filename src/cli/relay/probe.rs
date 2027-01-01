@@ -51,8 +51,9 @@ pub(super) fn run_within(
 	let mut steps = Vec::new();
 	let result = runtime.block_on(async {
 		tokio::time::timeout(limit, async {
-			let stream =
-				crate::queue::relay_connect(&host, port, rule.socks_proxy.as_deref()).await?;
+			let proxy = rule.socks_proxy.as_deref();
+			let family = config.queue.address_family;
+			let stream = crate::queue::relay_connect(&host, port, proxy, family).await?;
 			match rule.tls_mode() {
 				RelayTls::Implicit => {
 					probe_implicit(stream, &host, &config.hostname, auth, &mut steps).await

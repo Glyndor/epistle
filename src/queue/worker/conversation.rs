@@ -8,8 +8,10 @@ use crate::queue::backoff::Hold;
 use crate::queue::client::{DeliveryError, RecipientResult};
 use crate::queue::destination::Destination;
 use crate::queue::limits::MAX_EXCHANGERS;
+use crate::queue::resolver::trail::{self, Trail};
 use crate::queue::tls_outcome::{STS_POLICY_FETCH_ERROR, TlsOutcome};
 use crate::storage::SpoolEntry;
+use crate::storage::delivery_log::AddressAttempt;
 use crate::tlsrpt::sessions::Attempt;
 
 /// What one conversation decided for the recipients it carried.
@@ -41,6 +43,8 @@ pub(super) struct Conversation {
 	/// before `AUTH` was answered. It waits the same step once more, from
 	/// now, with its count and its reply.
 	pub(super) kept_hold: Option<Hold>,
+	/// The addresses tried, for the delivery log.
+	pub(super) addresses: Vec<AddressAttempt>,
 }
 
 impl Conversation {
@@ -103,6 +107,7 @@ impl Conversation {
 			answered: Vec::new(),
 			auth_relay: None,
 			kept_hold: None,
+			addresses: Vec::new(),
 		}
 	}
 }
@@ -124,11 +129,14 @@ impl Worker {
 		let limit = self.attempt_limit;
 		let sent = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
 		let probing = Probing::default();
-		let talk = self.route(entry, domain, recipients, &sent, &probing);
-		tokio::pin!(talk);
+		let addresses = Trail::default();
+		let mut talk = Box::pin(trail::keeping(
+			std::sync::Arc::clone(&addresses),
+			self.route(entry, domain, recipients, &sent, &probing),
+		));
 		let mut conversation = match tokio::time::timeout(limit, &mut talk).await {
 			Ok(conversation) => conversation,
-			Err(_) if sent.load(std::sync::atomic::Ordering::SeqCst) => talk.await,
+			Err(_) if sent.load(std::sync::atomic::Ordering::SeqCst) => (&mut talk).await,
 			Err(_) => Conversation::all(
 				recipients,
 				None,
@@ -138,7 +146,14 @@ impl Worker {
 				)),
 			),
 		};
+		// A conversation cut by the limit records, as it is dropped, the
+		// address it was still waiting for.
+		drop(talk);
 		self.settle_probe(&probing, &mut conversation);
+		let mut tried = addresses
+			.lock()
+			.unwrap_or_else(|poisoned| poisoned.into_inner());
+		conversation.addresses = std::mem::take(&mut *tried);
 		conversation
 	}
 

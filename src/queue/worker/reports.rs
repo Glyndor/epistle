@@ -8,6 +8,7 @@ use crate::queue::bounce::ReportRecipient;
 use crate::queue::client::DeliveryError;
 use crate::queue::reply::{FailureClass, classify_reason};
 use crate::smtp::trace::header_values;
+use crate::storage::delivery_log::AddressAttempt;
 use crate::storage::{DeliveryOutcome, DeliveryRecord, RecipientStatus, SpoolEntry};
 
 /// Extract the `Message-ID:` header from a spooled message, when one
@@ -52,7 +53,7 @@ impl Worker {
 		envelope: &crate::storage::Envelope,
 		recipient: &str,
 		outcome: DeliveryOutcome,
-		remote: Option<&str>,
+		(remote, addresses): (Option<&str>, &[AddressAttempt]),
 		reply: Option<&str>,
 		attempt: u32,
 	) {
@@ -74,7 +75,7 @@ impl Worker {
 			extra: envelope.extra.clone(),
 			class: envelope.class,
 		};
-		if let Err(error) = log.append_stamped(&record, envelope.account_id) {
+		if let Err(error) = log.append_reached(&record, envelope.account_id, addresses) {
 			tracing::warn!(id = %envelope.id, %error, "delivery log write failed");
 		}
 	}
@@ -165,7 +166,7 @@ impl Worker {
 					envelope,
 					recipient,
 					DeliveryOutcome::Suppressed,
-					None,
+					(None, &[]),
 					Some("recipient is on the suppression list"),
 					0,
 				);
@@ -217,7 +218,7 @@ impl Worker {
 						&entry.envelope,
 						recipient,
 						DeliveryOutcome::Delivered,
-						Some(remote),
+						(Some(remote), &conversation.addresses),
 						Some(&Self::bounded_reply(
 							conversation.facts.reply.as_deref().unwrap_or("250 OK"),
 						)),
@@ -243,7 +244,7 @@ impl Worker {
 							&entry.envelope,
 							recipient,
 							DeliveryOutcome::Deferred,
-							Some(remote),
+							(Some(remote), &conversation.addresses),
 							Some(&Self::bounded_reply(reason)),
 							attempts.saturating_add(1),
 						);
@@ -278,7 +279,7 @@ impl Worker {
 						&entry.envelope,
 						recipient,
 						DeliveryOutcome::Failed,
-						Some(remote),
+						(Some(remote), &conversation.addresses),
 						Some(&Self::bounded_reply(reason)),
 						attempt_of(entry, recipient),
 					);
@@ -491,7 +492,7 @@ impl Worker {
 				&envelope,
 				recipient,
 				DeliveryOutcome::Failed,
-				state.remote.as_deref(),
+				(state.remote.as_deref(), &[]),
 				Some(&Self::bounded_reply(reason)),
 				state.attempts,
 			);

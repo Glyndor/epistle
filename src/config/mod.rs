@@ -123,7 +123,7 @@ pub use oauth_lifetimes::DEFAULT_ACCESS_TTL_SECS;
 pub use otel::Otel;
 pub use own_ip_blocklist::OwnIpBlocklist;
 pub use privileges::Privileges;
-pub use queue::{OutboundTls, Queue, SuppressionScope};
+pub use queue::{AddressFamily, OutboundTls, Queue, SuppressionScope};
 pub use reports::Reports;
 pub use scanner::{Antispam, ClamdOnError, ClamdOnFound};
 pub use schema::Config;

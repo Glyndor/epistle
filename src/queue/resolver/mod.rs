@@ -3,13 +3,18 @@
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 
-use crate::config::{non_global_ipv4_reason, non_global_ipv6_reason};
+use crate::config::{AddressFamily, non_global_ipv4_reason, non_global_ipv6_reason};
 use crate::mtasts::Policy;
 
 use super::client::DeliveryError;
 use super::limits::{MAX_ADDRESSES, MAX_EXCHANGERS};
 use super::local_failure::LocalFailure;
 use super::timeouts;
+
+mod order;
+use order::FamilyExcluded;
+pub(super) use order::arrange;
+pub(crate) mod trail;
 
 /// Whether an exchanger, by host name, is on hold.
 pub type Held<'a> = dyn Fn(&str) -> bool + Sync + 'a;
@@ -190,6 +195,8 @@ pub trait Connector: Send + Sync {
 /// Real connector: system resolver for MX records, TCP to port 25.
 pub struct MxConnector {
 	resolver: hickory_resolver::TokioResolver,
+	/// The address families to connect over (`[queue] address_family`).
+	family: AddressFamily,
 }
 
 impl MxConnector {
@@ -199,7 +206,14 @@ impl MxConnector {
 	pub fn from_system() -> std::io::Result<Self> {
 		Ok(MxConnector {
 			resolver: crate::spf::system_resolver()?,
+			family: AddressFamily::default(),
 		})
+	}
+
+	/// Connect over these address families, and try them in this order.
+	pub fn with_address_family(mut self, family: AddressFamily) -> Self {
+		self.family = family;
+		self
 	}
 
 	/// MX hostnames in preference order; implicit MX (the domain itself,
@@ -344,6 +358,7 @@ impl Connector for MxConnector {
 		let domain = domain.to_string();
 		let policy = policy.cloned();
 		let tried = tried.to_vec();
+		let family = self.family;
 		Box::pin(async move {
 			let (hosts, mx) = self.exchangers(&domain).await?;
 			let hosts = candidates(&domain, hosts, policy.as_ref(), &tried)?;
@@ -354,7 +369,7 @@ impl Connector for MxConnector {
 					if on_hold {
 						return Ok(None);
 					}
-					open_exchanger(&host).await.map(Some)
+					open_exchanger(&host, family).await.map(Some)
 				}
 			})
 			.await?;
@@ -414,8 +429,12 @@ pub(crate) fn candidates(
 /// request against this host or its network. Those are never connected to.
 /// A destination on a private network is named by a `relay` transport,
 /// which does not come through here.
-pub(crate) async fn open_exchanger(host: &str) -> std::io::Result<TcpStream> {
+pub(crate) async fn open_exchanger(
+	host: &str,
+	family: AddressFamily,
+) -> std::io::Result<TcpStream> {
 	let addresses = global_addresses(tokio::net::lookup_host((host, 25)).await?.collect())?;
+	let addresses = arrange(family, addresses)?;
 	connect_any(&addresses, TcpStream::connect).await
 }
 
@@ -439,11 +458,12 @@ pub(crate) fn global_addresses(
 	Ok(addresses)
 }
 
-/// Open a connection to the first of `addresses` (one exchanger's) that
-/// answers, trying at most [`MAX_ADDRESSES`] of them, each for an equal
-/// share of [`timeouts::CONNECT`]: the exchanger's whole connect stays
-/// within that limit however many addresses it publishes, and one address
-/// that never answers does not use up the time of the next.
+/// Open a connection to the first of `addresses` (one server's) that
+/// answers, in their order, at most [`MAX_ADDRESSES`] of them.
+/// [`timeouts::CONNECT`] is the time of the whole connect. Each address gets
+/// what is left of it, halved while another address waits, so one that never
+/// answers leaves time for the next; one that refuses at once uses up almost
+/// none. The error is that of the last address tried.
 pub(crate) async fn connect_any<S, F, Fut>(
 	addresses: &[std::net::SocketAddr],
 	mut open: F,
@@ -452,20 +472,39 @@ where
 	F: FnMut(std::net::SocketAddr) -> Fut,
 	Fut: Future<Output = std::io::Result<S>>,
 {
-	let tried = addresses.len().clamp(1, MAX_ADDRESSES);
-	let share = timeouts::CONNECT / u32::try_from(tried).unwrap_or(1);
+	let addresses = &addresses[..addresses.len().min(MAX_ADDRESSES)];
+	let deadline = tokio::time::Instant::now() + timeouts::CONNECT;
 	let mut last = std::io::Error::new(std::io::ErrorKind::NotFound, "no address to connect to");
-	for address in addresses.iter().take(MAX_ADDRESSES) {
+	for (index, address) in addresses.iter().enumerate() {
+		let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+		if left.is_zero() {
+			break;
+		}
+		let share = left / if index + 1 < addresses.len() { 2 } else { 1 };
+		let attempt = trail::Attempt::on(address.ip());
 		last = match tokio::time::timeout(share, open(*address)).await {
-			Ok(Ok(stream)) => return Ok(stream),
+			Ok(Ok(stream)) => {
+				attempt.ended(None);
+				return Ok(stream);
+			}
 			Ok(Err(error)) => error,
 			Err(_) => std::io::Error::new(
 				std::io::ErrorKind::TimedOut,
 				format!("{address} did not answer within {}s", share.as_secs()),
 			),
 		};
+		attempt.ended(Some(last.to_string()));
 	}
 	Err(last)
+}
+
+/// What a failed connect to an exchanger is, for the reason the sender and
+/// the operator read.
+fn failure_of(error: &std::io::Error) -> LocalFailure {
+	match error.get_ref() {
+		Some(inner) if inner.is::<FamilyExcluded>() => LocalFailure::FamilyExcluded,
+		_ => LocalFailure::Unreachable,
+	}
 }
 
 /// Open a connection to the first of `hosts` that answers, in order, giving
@@ -484,7 +523,7 @@ where
 	for host in hosts {
 		last_error = match tokio::time::timeout(timeouts::CONNECT, open(host)).await {
 			Ok(Ok(stream)) => return Ok((host.clone(), stream)),
-			Ok(Err(error)) => LocalFailure::Unreachable.transient(host, &error.to_string()),
+			Ok(Err(error)) => failure_of(&error).transient(host, &error.to_string()),
 			Err(_) => LocalFailure::Unreachable.transient(
 				host,
 				&format!("timed out after {}s", timeouts::CONNECT.as_secs()),

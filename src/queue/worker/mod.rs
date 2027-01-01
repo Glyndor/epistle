@@ -66,6 +66,8 @@ pub struct Worker {
 	/// STARTTLS authentication mode for unmandated, non-DANE delivery. Defaults
 	/// to strict PKIX (the secure default); see [`crate::config::OutboundTls`].
 	outbound_tls: crate::config::OutboundTls,
+	/// The address families a relay is reached over (`[queue] address_family`).
+	address_family: crate::config::AddressFamily,
 	/// Data directory whose TLS-RPT journal records each direct delivery's TLS
 	/// outcome. `None` records nothing (sending reports is turned off).
 	tlsrpt_dir: Option<std::path::PathBuf>,
@@ -135,6 +137,7 @@ impl Worker {
 			transports: Vec::new(),
 			dane_dns: None,
 			outbound_tls: crate::config::OutboundTls::default(),
+			address_family: Default::default(),
 			tlsrpt_dir: None,
 			schedule: super::RetrySchedule::default(),
 			jitter: super::schedule::random_factor,
@@ -154,6 +157,13 @@ impl Worker {
 			auto_submitted: true,
 			auto_response_suppress: true,
 		}
+	}
+
+	/// Reach relays over these address families. Exchangers are reached by
+	/// the connector, which is given the same setting.
+	pub fn with_address_family(mut self, family: crate::config::AddressFamily) -> Self {
+		self.address_family = family;
+		self
 	}
 
 	/// Control Exchange auto-response suppression on failure and delay notices.

@@ -14,6 +14,9 @@ use serde::Deserialize;
 use crate::queue::limits::GroupLimit;
 use crate::queue::warmup::Group;
 
+mod family;
+pub use family::AddressFamily;
+
 /// How outbound STARTTLS authenticates the recipient MX certificate when TLS is
 /// neither mandated (MTA-STS enforce / REQUIRETLS) nor authenticated by DANE.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -52,6 +55,10 @@ pub struct Queue {
 	/// Defaults to [`OutboundTls::Strict`].
 	#[serde(default)]
 	pub outbound_tls: OutboundTls,
+	/// Which IP address families delivery connects over, and which first.
+	/// Defaults to [`AddressFamily::Any`].
+	#[serde(default)]
+	pub address_family: AddressFamily,
 	/// Record the TLS outcome of each delivery and send the daily TLS-RPT
 	/// report (RFC 8460) to every recipient domain that asks for one.
 	/// Defaults to `true`.
@@ -148,6 +155,7 @@ impl Default for Queue {
 	fn default() -> Self {
 		Queue {
 			outbound_tls: OutboundTls::default(),
+			address_family: AddressFamily::default(),
 			tlsrpt_reports: default_tlsrpt_reports(),
 			dmarc_reports: default_dmarc_reports(),
 			dmarc_report_from: None,
