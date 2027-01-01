@@ -226,3 +226,58 @@ fn an_identifier_symlink_to_a_missing_file_is_an_io_fault_not_a_wait() {
 		result.err()
 	);
 }
+
+#[test]
+fn an_identifier_of_zero_bytes_is_an_io_fault_not_a_wait() {
+	set_enabled(true);
+	let (_dir, data) = data_dir();
+	// A write cut short leaves the identifier file empty.
+	fs::write(marker(&data), b"").expect("empty identifier");
+	let root = account_root(&data);
+	let result = Keying::for_account(&root, &crypto());
+	assert!(
+		matches!(result, Err(SearchError::Io(_))),
+		"{:?}",
+		result.err()
+	);
+}
+
+/// The name and bytes of every file under `dir`, sorted by name.
+fn files_under(dir: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+	let mut found = Vec::new();
+	for entry in fs::read_dir(dir).expect("index folder") {
+		let path = entry.expect("entry").path();
+		if path.is_dir() {
+			found.extend(files_under(&path));
+		} else {
+			let bytes = fs::read(&path).expect("file");
+			found.push((path, bytes));
+		}
+	}
+	found.sort();
+	found
+}
+
+#[test]
+fn a_pending_rebuild_is_kept_and_the_index_is_untouched_without_a_key() {
+	set_enabled(true);
+	let (_dir, data) = data_dir();
+	append(&data, "INBOX", "seedword");
+	indexer::drain_account(&data, ACCOUNT, &crypto(), false).expect("first pass");
+	append(&data, "INBOX", WORD);
+	let root = account_root(&data);
+	rebuild::request(root.as_path()).expect("rebuild requested");
+	let before = files_under(&segments::dir(root.as_path()));
+	assert!(!before.is_empty(), "the index has files");
+
+	let keyless = MessageCrypto::for_test_keyless();
+	let result = indexer::drain_account(&data, ACCOUNT, &keyless, false);
+	assert!(
+		matches!(result, Err(SearchError::NoKey)),
+		"{:?}",
+		result.err()
+	);
+
+	assert!(rebuild::pending(root.as_path()));
+	assert_eq!(files_under(&segments::dir(root.as_path())), before);
+}
