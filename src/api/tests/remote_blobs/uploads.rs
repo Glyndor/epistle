@@ -99,3 +99,34 @@ async fn an_upload_the_client_leaves_gives_back_its_reservation_and_its_slot() {
 		assert_eq!(upload.await.expect("task"), StatusCode::OK);
 	}
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_upload_that_cannot_be_recorded_in_the_ledger_stores_nothing() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let store = remote(true, true);
+	let app = router(state(dir.path(), Arc::clone(&store), QUOTA));
+	let (status, body) = upload(&app, 10).await;
+	assert_eq!(status, StatusCode::OK, "{body}");
+	let stored = store.stored();
+	let known = known_bytes(dir.path(), &alice());
+	let lock = crate::api::jmap::blob_path::account_dir(dir.path(), &alice())
+		.expect("account dir")
+		.join(".remote-usage.lock");
+	let held = crate::storage::lock::FileLock::acquire(&lock).expect("hold the ledger lock");
+
+	let (status, body) = upload(&app, 1000).await;
+
+	drop(held);
+	assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+	assert_eq!(
+		body["type"], "urn:ietf:params:jmap:error:serverFail",
+		"{body}"
+	);
+	assert_eq!(body["detail"], "cannot store blob", "{body}");
+	assert_eq!(store.stored(), stored, "no object is written");
+	assert_eq!(
+		known_bytes(dir.path(), &alice()),
+		known,
+		"no intent is left"
+	);
+}

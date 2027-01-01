@@ -33,6 +33,8 @@ use std::pin::Pin;
 
 use uuid::Uuid;
 
+use crate::directory_store::AccountId;
+
 /// Type-erased future returned by every [`BlobBackend`] method. Mirrors the
 /// pattern [`crate::dns::provider`] uses for DNS providers: object-safe,
 /// `Send + Sync`, and the lifetime of the borrow lets the implementation
@@ -75,6 +77,40 @@ pub struct RemoteBlob {
 
 /// The longest marker read: an identifier, a newline, and room to spare.
 pub(crate) const MAX_MARKER: u64 = 128;
+
+/// The longest `.owner` record compared: it holds an account name, which is one
+/// directory name and so far shorter.
+pub(crate) const MAX_OWNER: u64 = 1024;
+
+/// The most a record stored under `name`, a key or a file name, is compared
+/// against: `.owner`, `.owner-id` and the partition marker. `None` for every
+/// other object. A reader takes one byte more than this, so that a longer
+/// record is still told apart, and nothing past it.
+pub(crate) fn record_cap(name: &str) -> Option<u64> {
+	use crate::api::jmap::blob_path::{OWNER_ID_SUFFIX, PARTITION_ID};
+	if name.ends_with(".owner") {
+		Some(MAX_OWNER)
+	} else if name.ends_with(OWNER_ID_SUFFIX) || name.ends_with(PARTITION_ID) {
+		Some(MAX_MARKER)
+	} else {
+		None
+	}
+}
+
+/// Read the identifier of a marker or of an owner sidecar from its bytes: an
+/// identifier, optionally followed by a newline, at most [`MAX_MARKER`] bytes.
+/// Both backends read their markers through this, so they refuse the same
+/// things: a text that is not UTF-8, a longer one, and one that does not hold
+/// an identifier.
+pub(crate) fn parse_marker(bytes: &[u8]) -> Result<AccountId, &'static str> {
+	if bytes.len() as u64 > MAX_MARKER {
+		return Err("the marker is longer than a marker");
+	}
+	let text = std::str::from_utf8(bytes).map_err(|_| "the marker is not text")?;
+	text.trim()
+		.parse::<AccountId>()
+		.map_err(|_| "the marker records no account identifier")
+}
 
 /// The account partition a blob lives in.
 ///
@@ -174,6 +210,29 @@ pub trait BlobBackend: Send + Sync {
 			))
 		})
 	}
+	/// Record the identifier of the account that holds each name now in the
+	/// blobs of the shared pool and in the partitions that have none yet. A
+	/// record that already names an identifier is never overwritten, and a
+	/// second run after a complete one writes nothing. Returns the number of
+	/// records written.
+	///
+	/// The default refuses, so a backend that does not record identifiers is
+	/// not taken for one that did.
+	fn fill_account_ids<'a>(&'a self, _accounts: &'a [(String, AccountId)]) -> BoxFuture<'a, u64> {
+		Box::pin(async {
+			Err(BlobError::Io(std::io::Error::new(
+				std::io::ErrorKind::Unsupported,
+				"this blob backend cannot record account identifiers",
+			)))
+		})
+	}
+	/// Ask a running ownership pass to end. A pass that waits on the network
+	/// ends with its task; one that runs off the runtime looks for this.
+	fn stop_passes(&self) {}
+
+	/// Tell the ownership pass that the accounts it gets are not every
+	/// account: it then replaces no marker.
+	fn keep_markers(&self) {}
 	/// Whether the blobs live outside the data directory, so that their size
 	/// cannot be read from the local folders and is kept in a ledger.
 	fn keeps_remotely(&self) -> bool {
@@ -219,6 +278,86 @@ pub fn build(
 			Ok(std::sync::Arc::new(backend))
 		}
 	}
+}
+
+/// The ownership pass in the background. Dropping it stops the pass, so the
+/// server holds it for as long as it serves.
+pub struct OwnershipFill {
+	backend: std::sync::Arc<dyn BlobBackend>,
+	task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for OwnershipFill {
+	fn drop(&mut self) {
+		self.backend.stop_passes();
+		self.task.abort();
+	}
+}
+
+/// The line an ownership pass leaves for a partition whose marker names
+/// another identifier than that of the present holder of its name, and that
+/// it does not replace.
+fn warn_kept(account: &BlobAccount) {
+	tracing::warn!(
+		partition = %crate::log_id::account(account.as_str()),
+		"a blob partition records another account; the present holder of the name cannot read it or upload into it"
+	);
+}
+
+/// The one line an ownership pass leaves for the entries it went past.
+fn warn_skipped(skipped: u64) {
+	if skipped > 0 {
+		tracing::warn!(
+			skipped,
+			"blob ownership entries could not be recorded; they are tried again at the next start"
+		);
+	}
+}
+
+/// Start the ownership fill of the configured store in the background, after
+/// the listeners are up. It never delays or prevents the start: a store that
+/// cannot be opened, or a fill that fails, is logged and the next start tries
+/// again. The log names no object, only counts, kinds of failure and, for a
+/// partition that records another account, the pseudonym of its name.
+/// `whole` says that `accounts` are every account: without it no marker is
+/// replaced.
+pub fn spawn_ownership_fill(
+	data_dir: &std::path::Path,
+	cfg: Option<&crate::config::BlobBackendConfig>,
+	accounts: Vec<(String, AccountId)>,
+	whole: bool,
+) -> Option<OwnershipFill> {
+	let backend = match build(data_dir, cfg) {
+		Ok(backend) => backend,
+		Err(error) => {
+			tracing::error!(
+				reason = %error.kind(),
+				"the blob store could not be opened for the ownership pass; it runs again at the next start"
+			);
+			return None;
+		}
+	};
+	if !whole {
+		backend.keep_markers();
+	}
+	let filling = std::sync::Arc::clone(&backend);
+	let task = tokio::spawn(async move {
+		match filling.fill_account_ids(&accounts).await {
+			Ok(filled) => tracing::info!(filled, "blob ownership records written"),
+			Err(error) => {
+				let reason = match &error {
+					BlobError::Io(error) => error.kind().to_string(),
+					BlobError::Auth => "authentication failed".to_string(),
+					BlobError::Remote(_) => "the store could not be read or written".to_string(),
+				};
+				tracing::error!(
+					reason = %reason,
+					"the blob ownership pass stopped; it runs again at the next start"
+				);
+			}
+		}
+	});
+	Some(OwnershipFill { backend, task })
 }
 
 #[cfg(test)]

@@ -29,12 +29,23 @@ pub(super) async fn put_object(
 	let stored = stored_key(&headers, &bucket, &key);
 	s.last_headers = headers.clone();
 	s.last_method = "PUT".to_string();
+	s.calls.push(("PUT".to_string(), stored.clone()));
 	s.objects.insert(
 		stored,
 		StoredObject {
 			bytes: body.to_vec(),
 		},
 	);
+	if key.ends_with(".owner-id") {
+		for gone in std::mem::take(&mut s.gone_with_owner_id) {
+			s.objects.remove(&gone);
+		}
+	}
+	if marker {
+		for gone in std::mem::take(&mut s.gone_with_marker) {
+			s.objects.remove(&gone);
+		}
+	}
 	if s.fail_put && !marker {
 		return StatusCode::INTERNAL_SERVER_ERROR;
 	}

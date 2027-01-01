@@ -2,6 +2,7 @@
 //! length, stall, redirect or page forever in ways a real server never would.
 
 use super::super::{DEADLINE, Peer};
+use crate::api::jmap::blob_path::{OWNER_ID_SUFFIX, PARTITION_ID, SUFFIXES};
 use crate::storage::S3Backend;
 use crate::storage::blob_backend::S3Limits as Limits;
 use std::sync::{
@@ -54,20 +55,31 @@ fn page(keys: usize, request: usize, token: Option<String>) -> Vec<u8> {
 	xml.into_bytes()
 }
 
-async fn read_request(tcp: &mut BufReader<TcpStream>) -> bool {
+/// The request line of the next request, once its headers are read.
+async fn read_request(tcp: &mut BufReader<TcpStream>) -> Option<String> {
 	let mut line = String::new();
-	let mut first = true;
+	let mut first = None;
 	loop {
 		line.clear();
 		match tcp.read_line(&mut line).await {
-			Ok(0) | Err(_) => return false,
+			Ok(0) | Err(_) => return None,
 			Ok(read) => assert!(read <= 8192, "bounded fake request"),
 		}
 		if line == "\r\n" {
-			return !first;
+			return first;
 		}
-		first = false;
+		first.get_or_insert_with(|| line.clone());
 	}
+}
+
+/// Whether the request asks for one of the records kept beside the payloads:
+/// who owns a blob, or which account a partition belongs to.
+fn asks_for_a_record(request: &str) -> bool {
+	let target = request.split_whitespace().nth(1).unwrap_or_default();
+	let path = target.split('?').next().unwrap_or_default();
+	path.ends_with(SUFFIXES[3])
+		|| path.ends_with(OWNER_ID_SUFFIX)
+		|| path.rsplit('/').next() == Some(PARTITION_ID)
 }
 
 async fn serve(
@@ -76,7 +88,19 @@ async fn serve(
 	requests: Arc<AtomicUsize>,
 	url: String,
 ) {
-	while read_request(&mut tcp).await {
+	while let Some(request) = read_request(&mut tcp).await {
+		if asks_for_a_record(&request) {
+			let body = "<Error><Code>NoSuchKey</Code></Error>";
+			let answer = format!(
+				"HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\n\r\n{body}",
+				body.len()
+			);
+			tcp.get_mut()
+				.write_all(answer.as_bytes())
+				.await
+				.expect("no record");
+			continue;
+		}
 		let number = requests.fetch_add(1, Ordering::SeqCst) + 1;
 		let out = tcp.get_mut();
 		match script {
@@ -142,7 +166,8 @@ async fn serve(
 }
 
 /// A backend pointed at the scripted endpoint, the number of requests the
-/// endpoint has received, and the endpoint's own handle.
+/// script has answered, and the endpoint's own handle. A record is never
+/// there and is not counted.
 pub(super) async fn start(script: Script, limits: Limits) -> (S3Backend, Arc<AtomicUsize>, Peer) {
 	let listener = TcpListener::bind("127.0.0.1:0")
 		.await

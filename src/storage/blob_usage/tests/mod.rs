@@ -1,15 +1,19 @@
+mod upload_locks;
+
 use std::future::Future;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use uuid::Uuid;
 
 use super::refresh::{has_turn, listed_within};
 use super::{
 	Charge, LEDGER_LOCK_WAIT, LOCK, accounts_with_ledger, apply, begin, is_listed, known_bytes,
-	record,
+	read, record,
 };
 use crate::api::jmap::blob_path;
 use crate::storage::lock::FileLock;
@@ -112,13 +116,21 @@ fn an_older_listing_does_not_replace_a_newer_one() {
 }
 
 #[test]
-fn a_charge_is_added_when_dropped_and_not_when_discarded() {
+fn a_charge_is_counted_when_settled_and_not_when_discarded() {
 	let dir = tempfile::tempdir().expect("tempdir");
+	let rt = runtime(1);
 
-	Charge::new(dir.path(), &alice(), Uuid::now_v7(), 30, true).discard();
+	let charge = rt
+		.block_on(Charge::new(dir.path(), &alice(), Uuid::now_v7(), 30, true).intend())
+		.expect("intend");
+	assert_eq!(known_bytes(dir.path(), &alice()), 30);
+	rt.block_on(charge.discard()).expect("discard");
 	assert_eq!(known_bytes(dir.path(), &alice()), 0);
 
-	drop(Charge::new(dir.path(), &alice(), Uuid::now_v7(), 30, true));
+	let charge = rt
+		.block_on(Charge::new(dir.path(), &alice(), Uuid::now_v7(), 30, true).intend())
+		.expect("intend");
+	rt.block_on(charge.settle()).expect("settle");
 	assert_eq!(known_bytes(dir.path(), &alice()), 30);
 	assert!(
 		!is_listed(dir.path(), &alice()),
@@ -131,12 +143,15 @@ fn a_charge_is_added_when_dropped_and_not_when_discarded() {
 #[test]
 fn a_blob_listed_before_its_write_ends_is_counted_once() {
 	let dir = tempfile::tempdir().expect("tempdir");
+	let rt = runtime(1);
 	let written = blob(30);
-	let charge = Charge::new(dir.path(), &alice(), written.id, 30, true);
+	let charge = rt
+		.block_on(Charge::new(dir.path(), &alice(), written.id, 30, true).intend())
+		.expect("intend");
 	let listing = begin(dir.path(), &alice()).expect("begin");
 	apply(dir.path(), &alice(), &listing, &[written, blob(7)]).expect("apply");
 
-	drop(charge);
+	rt.block_on(charge.settle()).expect("settle");
 
 	assert_eq!(known_bytes(dir.path(), &alice()), 37);
 }
@@ -144,13 +159,125 @@ fn a_blob_listed_before_its_write_ends_is_counted_once() {
 #[test]
 fn a_charge_without_a_limit_adds_only_to_a_ledger_that_exists() {
 	let dir = tempfile::tempdir().expect("tempdir");
+	let rt = runtime(1);
 
-	drop(Charge::new(dir.path(), &alice(), Uuid::now_v7(), 30, false));
+	let charge = rt
+		.block_on(Charge::new(dir.path(), &alice(), Uuid::now_v7(), 30, false).intend())
+		.expect("intend");
+	rt.block_on(charge.settle()).expect("settle");
 	assert!(accounts_with_ledger(dir.path()).is_empty());
 
 	record(dir.path(), &alice(), Uuid::now_v7(), 5).expect("record");
-	drop(Charge::new(dir.path(), &alice(), Uuid::now_v7(), 30, false));
+	let charge = rt
+		.block_on(Charge::new(dir.path(), &alice(), Uuid::now_v7(), 30, false).intend())
+		.expect("intend");
+	rt.block_on(charge.settle()).expect("settle");
 	assert_eq!(known_bytes(dir.path(), &alice()), 35);
+}
+
+/// A listing shows a settled charge with fewer bytes than it was charged with:
+/// the charge stands, and the blob is counted once.
+#[test]
+fn a_blob_listed_with_fewer_bytes_than_its_charge_keeps_the_charge_and_is_counted_once() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let rt = runtime(1);
+	let id = Uuid::now_v7();
+	let charge = rt
+		.block_on(Charge::new(dir.path(), &alice(), id, 50, true).intend())
+		.expect("intend");
+	let listing = begin(dir.path(), &alice()).expect("begin");
+	rt.block_on(charge.settle()).expect("settle");
+
+	let shown = RemoteBlob {
+		id,
+		bytes: 7,
+		modified: None,
+	};
+	apply(dir.path(), &alice(), &listing, &[shown]).expect("apply");
+
+	assert_eq!(known_bytes(dir.path(), &alice()), 50);
+	assert_eq!(read(dir.path(), &alice()).expect("ledger").blobs, 1);
+}
+
+/// Two listings that overlap, both begun before a charge is settled, do not
+/// reduce the charge when they are applied.
+#[test]
+fn two_overlapping_listings_do_not_reduce_a_settled_charge() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let rt = runtime(1);
+	let id = Uuid::now_v7();
+	let charge = rt
+		.block_on(Charge::new(dir.path(), &alice(), id, 50, true).intend())
+		.expect("intend");
+	let first = begin(dir.path(), &alice()).expect("begin");
+	let second = begin(dir.path(), &alice()).expect("begin");
+	rt.block_on(charge.settle()).expect("settle");
+
+	let shown = RemoteBlob {
+		id,
+		bytes: 7,
+		modified: None,
+	};
+	apply(dir.path(), &alice(), &first, &[shown]).expect("apply");
+	apply(dir.path(), &alice(), &second, &[]).expect("apply");
+
+	assert_eq!(known_bytes(dir.path(), &alice()), 50);
+}
+
+/// A settlement that cannot be recorded leaves the charge counted, and the next
+/// listing that shows the blob settles it at the charged size.
+#[test]
+fn a_failed_settlement_keeps_the_charge_counted_until_a_listing_settles_it() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let rt = runtime(1);
+	let id = Uuid::now_v7();
+	let charge = rt
+		.block_on(Charge::new(dir.path(), &alice(), id, 50, true).intend())
+		.expect("intend");
+	let (release, holder) = hold_ledger_lock(dir.path());
+
+	let settled = rt.block_on(charge.settle());
+	assert!(settled.is_err(), "the busy lock fails the settlement");
+	assert_eq!(known_bytes(dir.path(), &alice()), 50);
+
+	let _ = release.send(());
+	holder.join().expect("holder");
+	let listing = begin(dir.path(), &alice()).expect("begin");
+	let shown = RemoteBlob {
+		id,
+		bytes: 50,
+		modified: None,
+	};
+	apply(dir.path(), &alice(), &listing, &[shown]).expect("apply");
+
+	assert_eq!(known_bytes(dir.path(), &alice()), 50);
+	assert_eq!(read(dir.path(), &alice()).expect("ledger").blobs, 1);
+}
+
+/// A process that ends between the write and the settlement leaves the intent
+/// in the ledger; the next start's listing counts the blob once.
+#[test]
+fn a_blob_written_before_the_process_ended_is_counted_once_at_the_next_start() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let rt = runtime(1);
+	let id = Uuid::now_v7();
+	let charge = rt
+		.block_on(Charge::new(dir.path(), &alice(), id, 50, true).intend())
+		.expect("intend");
+	// The write ends and the process stops before the settlement: only the
+	// drop of the charge is left, as the end of the process would leave it.
+	drop(charge);
+
+	let listing = begin(dir.path(), &alice()).expect("begin");
+	let shown = RemoteBlob {
+		id,
+		bytes: 50,
+		modified: None,
+	};
+	apply(dir.path(), &alice(), &listing, &[shown]).expect("apply");
+
+	assert_eq!(known_bytes(dir.path(), &alice()), 50);
+	assert_eq!(read(dir.path(), &alice()).expect("ledger").blobs, 1);
 }
 
 #[test]
@@ -260,4 +387,158 @@ fn a_blob_added_during_a_listing_and_then_shown_by_it_is_counted_once() {
 	apply(dir.path(), &alice(), &listing, &[shown]).expect("apply");
 
 	assert_eq!(known_bytes(dir.path(), &alice()), 50);
+}
+
+const ROLE: &str = "EPISTLE_BLOB_USAGE_ROLE";
+const DIR: &str = "EPISTLE_BLOB_USAGE_DIR";
+const ID: &str = "EPISTLE_BLOB_USAGE_ID";
+const INTENDED: &str = "intended";
+const SETTLE: &str = "settle";
+
+/// The data directory and blob of a writing child process, when this process
+/// was started as the child of the test named `role`.
+fn writer_role(role: &str) -> Option<(PathBuf, Uuid)> {
+	if std::env::var(ROLE).ok()? != role {
+		return None;
+	}
+	let dir = PathBuf::from(std::env::var_os(DIR)?);
+	let id = Uuid::parse_str(&std::env::var(ID).ok()?).ok()?;
+	Some((dir, id))
+}
+
+/// The writing side of a blob, in another process: record the intent, mark
+/// it, wait until the parent has looked at the ledger, then settle the write.
+fn act_as_writer(dir: &Path, id: Uuid) {
+	let rt = runtime(1);
+	let charge = rt
+		.block_on(Charge::new(dir, &alice(), id, 50, true).intend())
+		.expect("intend");
+	std::fs::write(dir.join(INTENDED), b"").expect("marker");
+	wait_for(&dir.join(SETTLE));
+	rt.block_on(charge.settle()).expect("settle");
+}
+
+/// Start the writing side in another process and wait until its intent is
+/// recorded.
+fn start_writer(role: &str, dir: &Path, id: Uuid) -> Child {
+	let child = Command::new(std::env::current_exe().expect("test binary"))
+		.args(["--exact", &format!("storage::blob_usage::tests::{role}")])
+		.env(ROLE, role)
+		.env(DIR, dir)
+		.env(ID, id.to_string())
+		.stdout(Stdio::null())
+		.stderr(Stdio::null())
+		.spawn()
+		.expect("spawn the writer");
+	wait_for(&dir.join(INTENDED));
+	child
+}
+
+/// Let the writing side settle its write and check that it succeeded.
+fn finish_writer(dir: &Path, mut child: Child) {
+	std::fs::write(dir.join(SETTLE), b"").expect("marker");
+	assert!(
+		child.wait().expect("writer exit").success(),
+		"the writer failed"
+	);
+}
+
+fn wait_for(path: &Path) {
+	let start = Instant::now();
+	while !path.exists() {
+		assert!(
+			start.elapsed() < Duration::from_secs(30),
+			"timed out waiting for {}",
+			path.display()
+		);
+		std::thread::sleep(Duration::from_millis(10));
+	}
+}
+
+/// The listing of this process sees only part of a blob that another process
+/// is writing; the blob stays counted at its charged size, once.
+#[test]
+fn a_partial_listing_of_another_processes_write_is_counted_once() {
+	const NAME: &str = "a_partial_listing_of_another_processes_write_is_counted_once";
+	if let Some((dir, id)) = writer_role(NAME) {
+		act_as_writer(&dir, id);
+		return;
+	}
+	let dir = tempfile::tempdir().expect("tempdir");
+	let id = Uuid::now_v7();
+	let writer = start_writer(NAME, dir.path(), id);
+
+	let listing = begin(dir.path(), &alice()).expect("begin");
+	let partial = RemoteBlob {
+		id,
+		bytes: 20,
+		modified: None,
+	};
+	apply(dir.path(), &alice(), &listing, &[partial]).expect("apply");
+	assert_eq!(known_bytes(dir.path(), &alice()), 50);
+
+	finish_writer(dir.path(), writer);
+	assert_eq!(known_bytes(dir.path(), &alice()), 50);
+	assert_eq!(read(dir.path(), &alice()).expect("ledger").blobs, 1);
+}
+
+/// A listing that does not show the blob of another process's write, which is
+/// still being written, keeps the intent of that write.
+#[test]
+fn a_listing_without_the_payload_keeps_the_intent_of_another_processes_write() {
+	const NAME: &str = "a_listing_without_the_payload_keeps_the_intent_of_another_processes_write";
+	if let Some((dir, id)) = writer_role(NAME) {
+		act_as_writer(&dir, id);
+		return;
+	}
+	let dir = tempfile::tempdir().expect("tempdir");
+	let id = Uuid::now_v7();
+	let writer = start_writer(NAME, dir.path(), id);
+
+	let listing = begin(dir.path(), &alice()).expect("begin");
+	apply(dir.path(), &alice(), &listing, &[]).expect("apply");
+	assert_eq!(known_bytes(dir.path(), &alice()), 50);
+
+	finish_writer(dir.path(), writer);
+	assert_eq!(known_bytes(dir.path(), &alice()), 50);
+	assert_eq!(read(dir.path(), &alice()).expect("ledger").blobs, 1);
+}
+
+#[test]
+fn a_settled_or_discarded_upload_leaves_no_lock_file() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let rt = runtime(1);
+	let account_dir = blob_path::account_dir(dir.path(), &alice()).expect("account dir");
+
+	let settled = Uuid::now_v7();
+	let charge = rt
+		.block_on(Charge::new(dir.path(), &alice(), settled, 30, true).intend())
+		.expect("intend");
+	assert!(super::uploads::path(&account_dir, settled).exists());
+	rt.block_on(charge.settle()).expect("settle");
+	assert!(!super::uploads::path(&account_dir, settled).exists());
+
+	let discarded = Uuid::now_v7();
+	let charge = rt
+		.block_on(Charge::new(dir.path(), &alice(), discarded, 30, true).intend())
+		.expect("intend");
+	rt.block_on(charge.discard()).expect("discard");
+	assert!(!super::uploads::path(&account_dir, discarded).exists());
+}
+
+#[test]
+fn a_lock_a_crash_left_is_unlinked_by_the_next_listing() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let rt = runtime(1);
+	let account_dir = blob_path::account_dir(dir.path(), &alice()).expect("account dir");
+
+	let id = Uuid::now_v7();
+	let charge = rt
+		.block_on(Charge::new(dir.path(), &alice(), id, 30, true).intend())
+		.expect("intend");
+	drop(charge);
+	assert!(super::uploads::path(&account_dir, id).exists());
+
+	begin(dir.path(), &alice()).expect("listing");
+	assert!(!super::uploads::path(&account_dir, id).exists());
 }

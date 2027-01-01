@@ -18,7 +18,8 @@ pub(crate) struct Limits {
 	/// Longest silence while waiting for the response or between body reads.
 	pub(crate) read: Duration,
 	/// Wall-clock time for a whole request, body included. It is what stops a
-	/// peer that sends just often enough to beat `read`.
+	/// peer that sends just often enough to beat `read`. A whole `get`, `put`
+	/// or `delete` gets the same, see [`within`].
 	pub(crate) total: Duration,
 	/// Most bytes accepted as one object body.
 	pub(crate) object: u64,
@@ -59,6 +60,18 @@ impl Limits {
 	}
 }
 
+/// Run one whole `get`, `put` or `delete`, of however many requests, within
+/// `total`: an endpoint that stalls each of them costs one budget, not one
+/// per request.
+pub(crate) async fn within<T>(
+	total: Duration,
+	operation: impl std::future::Future<Output = Result<T, BlobError>>,
+) -> Result<T, BlobError> {
+	tokio::time::timeout(total, operation)
+		.await
+		.map_err(|_| BlobError::Remote("the store did not answer in time".to_string()))?
+}
+
 /// Read a response body, refusing one over `cap` bytes. The declared length is
 /// checked before any byte is read, and the bytes actually received are
 /// counted as they arrive, so a peer that lies about its length or sends no
@@ -82,6 +95,24 @@ pub(crate) async fn read_capped(
 			return Err(over_limit(cap));
 		}
 		body.extend_from_slice(&chunk);
+	}
+	Ok(body)
+}
+
+/// The first `len` bytes of the body of `response`; the rest is not read.
+pub(crate) async fn read_prefix(
+	mut response: reqwest::Response,
+	len: u64,
+) -> Result<Vec<u8>, BlobError> {
+	let mut body = Vec::new();
+	while (body.len() as u64) < len
+		&& let Some(chunk) = response
+			.chunk()
+			.await
+			.map_err(|error| BlobError::Remote(error.to_string()))?
+	{
+		let left = usize::try_from(len - body.len() as u64).unwrap_or(usize::MAX);
+		body.extend_from_slice(&chunk[..chunk.len().min(left)]);
 	}
 	Ok(body)
 }

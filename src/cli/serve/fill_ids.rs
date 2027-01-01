@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use crate::config::Config;
 use crate::directory_store::{AccountStore, StoreError};
+use crate::storage::blob_backend::OwnershipFill;
 use crate::storage::{DeliveryLog, FsSpool, MessageCrypto};
 
 /// Fill the records of every store, off the async runtime: the passes take
@@ -22,8 +23,14 @@ use crate::storage::{DeliveryLog, FsSpool, MessageCrypto};
 /// The credentials are filled before this returns, because the API keys are
 /// read from their file right after. The queue, the vacation settings and the
 /// delivery log are filled in the background: they are read one record at a
-/// time, under their own locks, and the delivery log can take a while.
-pub(super) async fn run(config: &Config, store: &Arc<AccountStore>, crypto: &MessageCrypto) {
+/// time, under their own locks, and the delivery log can take a while. So is
+/// the identifier of the holder of each stored blob; a failure is logged there.
+/// What is returned stops that last pass when it is dropped.
+pub(super) async fn run(
+	config: &Config,
+	store: &Arc<AccountStore>,
+	crypto: &MessageCrypto,
+) -> Option<OwnershipFill> {
 	let credentials = {
 		let store = Arc::clone(store);
 		let data_dir = config.data_dir.clone();
@@ -42,6 +49,12 @@ pub(super) async fn run(config: &Config, store: &Arc<AccountStore>, crypto: &Mes
 		move || fill_records(&store, &data_dir, log_days, crypto)
 	};
 	drop(tokio::task::spawn_blocking(records));
+	crate::storage::blob_backend::spawn_ownership_fill(
+		&config.data_dir,
+		config.storage.as_ref().and_then(|s| s.blobs.as_ref()),
+		store.accounts_with_ids(),
+		store.ids_complete(),
+	)
 }
 
 /// The app passwords, the API keys and the masked addresses.

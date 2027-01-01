@@ -81,6 +81,23 @@ impl AccountStore {
 		crate::log_id::load_ids(ids);
 	}
 
+	/// Record that some account may be missing from
+	/// [`Self::accounts_with_ids`]: an identifier could not be assigned or
+	/// recorded, or a load of a directory came back short. It stays recorded
+	/// while the process runs.
+	pub fn note_ids_incomplete(&self) {
+		self.ids_incomplete
+			.store(true, std::sync::atomic::Ordering::Relaxed);
+	}
+
+	/// Whether nothing recorded that an account may be missing from
+	/// [`Self::accounts_with_ids`].
+	pub fn ids_complete(&self) -> bool {
+		!self
+			.ids_incomplete
+			.load(std::sync::atomic::Ordering::Relaxed)
+	}
+
 	/// Every account that holds an identifier now, by name: the static, the
 	/// dynamic and the ones the SQL and LDAP directories list. A name that
 	/// two sources hold appears once, with the identifier of the one that wins

@@ -47,10 +47,13 @@ fn log_account_ids(store: &AccountStore) {
 			"account identifiers updated"
 		),
 		Ok(_) => {}
-		Err(error) => tracing::error!(
-			%error,
-			"cannot assign the account identifiers; accounts cannot be created or removed until account-ids.toml is repaired or removed"
-		),
+		Err(error) => {
+			store.note_ids_incomplete();
+			tracing::error!(
+				%error,
+				"cannot assign the account identifiers; accounts cannot be created or removed until account-ids.toml is repaired or removed"
+			);
+		}
 	}
 }
 

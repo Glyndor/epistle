@@ -48,10 +48,12 @@ fn get_measured(script: Script) -> (Result<Option<Vec<u8>>, BlobError>, usize) {
 		.expect("runtime");
 	crate::sieve::test_peak_bytes(|| {
 		runtime.block_on(async {
-			let (backend, _requests, _peer) = start(script, limits()).await;
-			tokio::time::timeout(DEADLINE, backend.get(&account(), id(), ""))
+			let (backend, requests, _peer) = start(script, limits()).await;
+			let result = tokio::time::timeout(DEADLINE, backend.get(&account(), id(), ""))
 				.await
-				.expect("GetObject deadline")
+				.expect("GetObject deadline");
+			assert_eq!(requests.load(Ordering::SeqCst), 1, "payload not asked for");
+			result
 		})
 	})
 }
@@ -110,12 +112,13 @@ async fn endpoint_that_never_answers_times_out() {
 
 #[tokio::test]
 async fn body_trickled_to_beat_the_read_timeout_is_cut_by_the_total_one() {
-	let (backend, _requests, _peer) = start(Script::Trickle, limits()).await;
+	let (backend, requests, _peer) = start(Script::Trickle, limits()).await;
 	let started = Instant::now();
 	let result = tokio::time::timeout(DEADLINE, backend.get(&account(), id(), ""))
 		.await
 		.expect("GetObject exceeded the deadline");
 	refusal(result);
+	assert_eq!(requests.load(Ordering::SeqCst), 1);
 	assert!(started.elapsed() < DEADLINE);
 }
 
@@ -172,7 +175,7 @@ async fn listing_that_never_ends_is_cut_at_the_page_cap() {
 
 #[tokio::test]
 async fn listing_with_more_objects_than_the_cap_is_refused() {
-	let (backend, _requests, _peer) = start(
+	let (backend, requests, _peer) = start(
 		Script::Pages {
 			keys: 2,
 			same_token: false,
@@ -185,6 +188,7 @@ async fn listing_with_more_objects_than_the_cap_is_refused() {
 		.await
 		.expect("listing exceeded the deadline");
 	assert!(refusal(result).contains("more than 3 objects"));
+	assert_eq!(requests.load(Ordering::SeqCst), 2);
 }
 
 /// Positive control for the three listing refusals: pages that end inside

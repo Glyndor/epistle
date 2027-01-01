@@ -173,6 +173,8 @@ pub struct AccountStore {
 	/// Set by [`AccountStore::assign_account_ids`], so a store a command or a
 	/// test opens never writes the registry of the external directories.
 	keeps_external_ids: std::sync::atomic::AtomicBool,
+	/// Set when [`AccountStore::accounts_with_ids`] may lack an account.
+	ids_incomplete: std::sync::atomic::AtomicBool,
 	/// Accounts loaded from the SQL directory backend, refreshed periodically.
 	/// Static config and dynamic accounts take precedence over these on a name
 	/// or address conflict.

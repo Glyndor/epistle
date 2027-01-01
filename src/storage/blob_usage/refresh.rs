@@ -97,7 +97,7 @@ async fn delete(
 	account: &BlobAccount,
 	id: uuid::Uuid,
 ) -> Result<(), BlobError> {
-	for suffix in ["", ".type", ".owner"] {
+	for suffix in crate::api::jmap::blob_path::SUFFIXES {
 		backend.delete(account, id, suffix).await?;
 	}
 	Ok(())

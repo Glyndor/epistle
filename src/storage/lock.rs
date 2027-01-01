@@ -354,7 +354,9 @@ pub const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 #[cfg(test)]
 pub const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// How long [`FileLock::acquire_bounded`] waits for a lock another holder keeps.
+/// How long [`FileLock::acquire_bounded`] waits for a lock another holder keeps,
+/// and an upload for the sibling lock of its blob: short, so that a busy lock
+/// answers within one second.
 pub const BOUNDED_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// The pause between two attempts of [`FileLock::acquire_within`].

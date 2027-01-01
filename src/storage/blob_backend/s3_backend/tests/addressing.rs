@@ -191,6 +191,74 @@ async fn a_purged_accounts_shared_copy_under_the_bucket_name_is_not_read() {
 	assert_eq!(backend.get(&alice, blob_id, "").await.expect("get"), None);
 }
 
+/// The purge of one account leaves the copy another account stored under the
+/// bucket name, though the same id is owned by the purged account at the root;
+/// the other account's purge then removes that copy.
+#[tokio::test]
+async fn a_purge_of_one_account_keeps_the_copy_another_account_stored_under_the_bucket_name() {
+	let (backend, state) = mock().await;
+	let blob_id = id("001faabb");
+	let alice = account("alice");
+	let bob = account("bob");
+	plant(&backend, format!("{blob_id}.owner"), b"bob").await;
+	plant(&backend, blob_id.to_string(), b"bob current").await;
+	plant(&backend, format!("mail/{blob_id}.owner"), b"alice").await;
+	plant(&backend, format!("mail/{blob_id}"), b"alice old").await;
+
+	let removed = backend.purge_account(&bob).await.expect("purge bob");
+
+	assert_eq!(removed, 1);
+	{
+		let objects = state.lock().unwrap();
+		assert!(!objects.objects.contains_key(&format!("{blob_id}.owner")));
+		assert!(!objects.objects.contains_key(&blob_id.to_string()));
+		assert!(
+			objects
+				.objects
+				.contains_key(&format!("mail/{blob_id}.owner"))
+		);
+		assert!(objects.objects.contains_key(&format!("mail/{blob_id}")));
+	}
+
+	let removed = backend.purge_account(&alice).await.expect("purge alice");
+
+	assert_eq!(removed, 1);
+	let objects = state.lock().unwrap();
+	assert!(
+		!objects
+			.objects
+			.contains_key(&format!("mail/{blob_id}.owner"))
+	);
+	assert!(!objects.objects.contains_key(&format!("mail/{blob_id}")));
+}
+
+/// A shared blob whose id is spelled in capitals is judged and removed under
+/// that spelling, as the lowercase one is.
+#[tokio::test]
+async fn a_purge_removes_the_uppercase_spelled_shared_blob_too() {
+	let (backend, state) = mock().await;
+	let blob_id = id("0021aabb");
+	let upper = blob_id.to_string().to_uppercase();
+	let alice = account("alice");
+	plant(&backend, format!("{blob_id}.owner"), b"alice").await;
+	plant(&backend, blob_id.to_string(), b"lower").await;
+	plant(&backend, format!("{upper}.owner"), b"alice").await;
+	plant(&backend, upper.clone(), b"upper").await;
+
+	let removed = backend.purge_account(&alice).await.expect("purge");
+
+	assert_eq!(removed, 2);
+	let objects = state.lock().unwrap();
+	for gone in [
+		format!("{blob_id}.owner"),
+		blob_id.to_string(),
+		format!("{upper}.owner"),
+		upper,
+	] {
+		assert!(!objects.objects.contains_key(&gone), "{gone} is gone");
+	}
+}
+
 /// The signed `host:` value is the authority of the endpoint: the bucket is
 /// named in the path, never in the host.
 #[test]

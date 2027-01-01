@@ -135,12 +135,12 @@ pub fn account_usage_bytes(
 		.saturating_add(remote)
 }
 
-/// Total size in bytes of `blobs`, counting each payload and the `.type` and
-/// `.owner` sidecars stored next to it.
+/// Total size in bytes of `blobs`, counting each payload and the sidecars
+/// stored next to it.
 fn blobs_usage_bytes(blobs: &[(uuid::Uuid, std::path::PathBuf)]) -> u64 {
 	let mut total = 0u64;
 	for (blob_id, path) in blobs {
-		for suffix in ["", ".type", OWNER_SIDECAR_SUFFIX] {
+		for suffix in blob_path::SUFFIXES {
 			let candidate = path.with_file_name(format!("{blob_id}{suffix}"));
 			if let Ok(meta) = std::fs::metadata(&candidate)
 				&& meta.is_file()
@@ -174,8 +174,9 @@ pub fn reclaim_blobs(data_dir: &std::path::Path, ttl: std::time::Duration) -> us
 			let _ = std::fs::remove_file(&path);
 			// A sidecar sits next to its payload, except in the shared pool
 			// where the ownership backfill may have written `.owner` to the
-			// sharded location beside a flat payload: remove both spots.
-			for sidecar in [".type", OWNER_SIDECAR_SUFFIX] {
+			// sharded location beside a flat payload: remove both spots. The
+			// `.owner-id` sidecar goes with the blob the same way.
+			for sidecar in &blob_path::SUFFIXES[1..] {
 				let _ = std::fs::remove_file(path.with_file_name(format!("{blob_id}{sidecar}")));
 				let _ = std::fs::remove_file(blob_path::read_path(data_dir, blob_id, sidecar));
 			}

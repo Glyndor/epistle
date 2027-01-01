@@ -4,7 +4,7 @@
 //! look is never taken for a store with nothing in it.
 
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use super::BlobAccount;
 use crate::api::jmap::blob_path;
@@ -17,7 +17,7 @@ use crate::api::jmap::blob_path;
 /// is not part of that partition, and the blobs there whose `.owner` names this
 /// account are removed whatever the partition records.
 pub(super) fn account(data_dir: &Path, account: &BlobAccount) -> std::io::Result<u64> {
-	let partitioned = if blob_path::partition_of(data_dir, account).is_ours() {
+	let partitioned = if blob_path::partition_of(data_dir, account)?.is_ours() {
 		partition(data_dir, account)?
 	} else {
 		0
@@ -56,35 +56,67 @@ fn partition(data_dir: &Path, account: &BlobAccount) -> std::io::Result<u64> {
 }
 
 /// The blobs of the shared pool, flat and sharded, whose `.owner` names the
-/// account: payload, `.type` and `.owner`. One with no owner recorded is
-/// served to nobody and is not this account's to delete.
-fn shared(data_dir: &Path, account: &BlobAccount) -> std::io::Result<u64> {
+/// account and whose `.owner-id`, when there is one, is its identifier: the
+/// payload and its sidecars, `.owner` last. One with no owner recorded is served to
+/// nobody and is not this account's to delete.
+pub(super) fn shared(data_dir: &Path, account: &BlobAccount) -> std::io::Result<u64> {
+	shared_with(data_dir, account, |path| std::fs::remove_file(path))
+}
+
+/// [`shared`] with the removal of one file given by the caller.
+///
+/// A pass cut at any step is finished by the next one: the payload goes before
+/// its records, `.owner` goes last, and an `.owner` left without a payload is
+/// still found. The count is of the payloads removed.
+fn shared_with(
+	data_dir: &Path,
+	account: &BlobAccount,
+	mut remove: impl FnMut(&Path) -> std::io::Result<()>,
+) -> std::io::Result<u64> {
+	let mut remove = |path: &Path| match remove(path) {
+		Ok(()) => Ok(true),
+		Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+		Err(error) => Err(error),
+	};
+	let mut found = blob_path::try_walk_shared(data_dir)?;
+	for (id, payload) in blob_path::try_walk_shared_owners(data_dir)? {
+		if !blob_path::read_path(data_dir, id, "").try_exists()? {
+			found.push((id, payload));
+		}
+	}
 	let mut removed = 0;
-	for (_, payload) in blob_path::try_walk_shared(data_dir)? {
-		let owner = sidecar(&payload, ".owner");
-		let recorded = match std::fs::read(&owner) {
-			Ok(bytes) => bytes,
-			Err(error) if error.kind() == ErrorKind::NotFound => continue,
-			Err(error) => return Err(error),
+	for (id, payload) in found {
+		let Some((owner, recorded)) = blob_path::shared_owner(data_dir, &payload, id)? else {
+			continue;
 		};
 		if recorded != account.as_str().as_bytes() {
 			continue;
 		}
-		for path in [sidecar(&payload, ".type"), payload, owner] {
-			match std::fs::remove_file(&path) {
-				Ok(()) => {}
-				Err(error) if error.kind() == ErrorKind::NotFound => {}
-				Err(error) => return Err(error),
+		if !blob_path::shared_is_ours(data_dir, &payload, id, account)? {
+			continue;
+		}
+		for suffix in &blob_path::SUFFIXES[..3] {
+			let gone = remove(&blob_path::sidecar_path(&payload, suffix))?;
+			removed += u64::from(gone && suffix.is_empty());
+		}
+		// The `.owner` of a flat payload may be the sharded one. A pass cut
+		// after that payload leaves its sidecars at the flat location, and the
+		// `.owner-id` there says whose they are, so it goes last.
+		let flat = blob_path::blob_root(data_dir).join(id.to_string());
+		if flat != payload
+			&& !flat.try_exists()?
+			&& !blob_path::sidecar_path(&flat, ".owner").try_exists()?
+			&& account.id().is_some()
+			&& blob_path::shared_owner_id(&flat, id)? == account.id()
+		{
+			for suffix in [".type", blob_path::OWNER_ID_SUFFIX] {
+				remove(&blob_path::sidecar_path(&flat, suffix))?;
 			}
 		}
-		removed += 1;
+		remove(&owner)?;
 	}
 	Ok(removed)
 }
 
-/// The sidecar of the payload at `payload`: the same path with `suffix`.
-fn sidecar(payload: &Path, suffix: &str) -> PathBuf {
-	let mut name = payload.as_os_str().to_owned();
-	name.push(suffix);
-	PathBuf::from(name)
-}
+#[cfg(test)]
+mod tests;

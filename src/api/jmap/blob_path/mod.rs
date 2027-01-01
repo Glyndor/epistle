@@ -33,6 +33,7 @@
 //! is rebuilt from the parsed value. So a directory or file that this module
 //! did not write, whatever it is called, is not part of the sweep.
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use uuid::Uuid;
@@ -52,6 +53,18 @@ const PARTITIONS_DIR: &str = "accounts";
 /// A partition written before the identifier was recorded has no marker: it
 /// belongs to whoever holds the name, as it did before.
 pub(crate) const PARTITION_ID: &str = "account.id";
+
+/// The suffix of the sidecar that records the identifier of the account that
+/// holds a shared blob. It sits beside the payload and the `.owner` sidecar,
+/// and is removed with them. Its content is the identifier and a newline.
+pub(crate) const OWNER_ID_SUFFIX: &str = ".owner-id";
+
+/// Every name a blob is stored under: the payload, which has no suffix, then
+/// its sidecars. Whatever removes, counts or skips the files of a blob reads
+/// this list. The order is that of a removal: `.owner` goes last, because a
+/// pass finds a shared blob by it, so one cut at any step is finished by the
+/// next.
+pub(crate) const SUFFIXES: [&str; 4] = ["", ".type", OWNER_ID_SUFFIX, ".owner"];
 
 /// Who the partition of an account belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,66 +112,213 @@ pub(crate) fn account_dir(data_dir: &Path, account: &BlobAccount) -> std::io::Re
 /// The partition of `account` and who it belongs to: the account that holds
 /// the name now, the account the partition records, or another one.
 ///
-/// A partition can only belong to another account when the account holds an
-/// identifier to tell it apart with: an account without one is told apart
-/// from its holder by the name alone, as before.
-pub(crate) fn partition_of(data_dir: &Path, account: &BlobAccount) -> Partition {
-	let Some(current) = account.id() else {
-		return Partition::Unclaimed;
-	};
-	let Some(recorded) = partition_id(data_dir, account) else {
-		return Partition::Unclaimed;
-	};
-	if recorded == current {
-		Partition::Claimed(recorded)
-	} else {
-		Partition::Foreign(recorded)
-	}
+/// A partition whose marker is there but cannot be read, is not a regular
+/// file or does not hold an identifier is an error: nothing can tell whose it
+/// is, so it is neither read nor written. A partition with no marker belongs
+/// to whoever holds the name, as before. Only the marker is read: a request is
+/// refused by a marker that records another identifier, whether or not the
+/// partition holds anything.
+pub(crate) fn partition_of(data_dir: &Path, account: &BlobAccount) -> std::io::Result<Partition> {
+	let recorded = checked_partition_id(data_dir, account)?;
+	Ok(match (account.id(), recorded) {
+		(Some(current), Some(recorded)) if current != recorded => Partition::Foreign(recorded),
+		(_, Some(recorded)) => Partition::Claimed(recorded),
+		(_, None) => Partition::Unclaimed,
+	})
 }
 
-/// The identifier the partition of `account` records, when it records one.
-///
-/// A marker that is not a regular file, that is longer than a marker, that
-/// cannot be read or that does not hold an identifier records none: the
-/// partition then belongs to whoever holds the name, as it did before.
+/// The identifier the partition of `account` records, when it records one:
+/// `None` for a partition with no marker, and for any marker that cannot be
+/// read (see [`checked_partition_id`] for the error that says so).
 pub(crate) fn partition_id(data_dir: &Path, account: &BlobAccount) -> Option<AccountId> {
-	let path = partition_marker(data_dir, account)?;
-	let meta = std::fs::symlink_metadata(&path).ok()?;
-	if !meta.is_file() || meta.len() > crate::storage::blob_backend::MAX_MARKER {
-		return None;
+	checked_partition_id(data_dir, account).ok().flatten()
+}
+
+/// The identifier the partition of `account` records. `Ok(None)` only when
+/// there is no marker, or no partition: the partition then belongs to whoever
+/// holds the name. A marker that is not a regular file, that is longer than a
+/// marker, that cannot be read or that does not hold an identifier is an
+/// error, never an absent partition.
+pub(crate) fn checked_partition_id(
+	data_dir: &Path,
+	account: &BlobAccount,
+) -> std::io::Result<Option<AccountId>> {
+	let dir = match account_dir(data_dir, account) {
+		Ok(dir) => dir,
+		Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+		Err(error) => return Err(error),
+	};
+	read_id_file(&dir.join(PARTITION_ID))
+}
+
+/// Read an identifier file: the marker of a partition, or the `.owner-id`
+/// sidecar of a shared blob. Absent is `Ok(None)`. A file that is not a
+/// regular file (a link included), is longer than a marker, cannot be read or
+/// does not hold an identifier is an error.
+pub(crate) fn read_id_file(path: &Path) -> std::io::Result<Option<AccountId>> {
+	let meta = match std::fs::symlink_metadata(path) {
+		Ok(meta) => meta,
+		Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+		Err(error) => return Err(error),
+	};
+	if !meta.is_file() {
+		return Err(invalid("the identifier file is not a regular file"));
 	}
-	let text = std::fs::read_to_string(&path).ok()?;
-	text.trim().parse().ok()
+	if meta.len() > crate::storage::blob_backend::MAX_MARKER {
+		return Err(invalid("the identifier file is longer than a marker"));
+	}
+	let bytes = read_record(path, crate::storage::blob_backend::MAX_MARKER)?;
+	crate::storage::blob_backend::parse_marker(&bytes)
+		.map(Some)
+		.map_err(invalid)
 }
 
-/// `<data_dir>/blobs/accounts/<account>/account.id`: the marker of the
-/// partition, when the partition has a directory.
-fn partition_marker(data_dir: &Path, account: &BlobAccount) -> Option<PathBuf> {
-	let dir = account_dir(data_dir, account).ok()?;
-	Some(dir.join(PARTITION_ID))
+/// The first `cap + 1` bytes of the record at `path`.
+pub(crate) fn read_record(path: &Path, cap: u64) -> std::io::Result<Vec<u8>> {
+	use std::io::Read;
+	let mut bytes = Vec::new();
+	std::fs::File::open(path)?
+		.take(cap + 1)
+		.read_to_end(&mut bytes)?;
+	Ok(bytes)
 }
 
-/// Record the identifier of the account in its partition, when the partition
-/// records none yet.
+fn invalid(reason: &'static str) -> std::io::Error {
+	std::io::Error::new(ErrorKind::InvalidData, reason)
+}
+
+/// Whether the partition of `account` holds a payload. The walk ends at the
+/// first one it finds. A partition that cannot be walked is an error, never an
+/// empty one.
+pub(crate) fn holds_payload(data_dir: &Path, account: &BlobAccount) -> std::io::Result<bool> {
+	let dir = match account_dir(data_dir, account) {
+		Ok(dir) => dir,
+		Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+		Err(error) => return Err(error),
+	};
+	let mut failed = None;
+	for outer in shards_in(data_dir, &dir, &mut failed) {
+		let outer_path = dir.join(outer.dir_name());
+		for inner in shards_in(data_dir, &outer_path, &mut failed) {
+			let shard = outer_path.join(inner.dir_name());
+			if has_payload(data_dir, &shard, &mut failed) {
+				return Ok(true);
+			}
+		}
+	}
+	failed.map_or(Ok(false), Err)
+}
+
+/// Record the identifier of the account in its partition, and say whether the
+/// partition is then the account's. A marker is written only when there is
+/// none: one that records another identifier stays as it is, and only the
+/// ownership pass replaces it (see [`replace_marker`]).
 ///
 /// The write is atomic and owner-only, so a reader sees the old marker or
 /// the new one and never half of one. An account without an identifier
 /// records none: the partition then belongs to whoever holds the name, as it
 /// did before.
-pub(crate) fn claim_partition(data_dir: &Path, account: &BlobAccount) -> std::io::Result<()> {
-	let Some(id) = account.id() else {
-		return Ok(());
-	};
+pub(crate) fn claim_partition(data_dir: &Path, account: &BlobAccount) -> std::io::Result<bool> {
 	let dir = account_dir(data_dir, account)?;
 	// The partition is made here, and its mode pinned, whether or not it
 	// already carries its marker: a partition an older version left at a
 	// looser mode is tightened to `0700` by this call.
 	crate::storage::create_private_dir(&private_root(data_dir)?, &dir)?;
-	if partition_id(data_dir, account).is_some() {
-		return Ok(());
+	let standing = checked_partition_id(data_dir, account)?;
+	let Some(id) = account.id() else {
+		return Ok(true);
+	};
+	if let Some(standing) = standing {
+		return Ok(standing == id);
 	}
-	// The marker and the blobs it holds live in the same directory.
+	write_marker(&dir, id)?;
+	Ok(true)
+}
+
+/// Give the partition of `account` its identifier in place of `retired`, and
+/// say whether it did. The marker is read again right before the write, and is
+/// replaced only while it still records `retired`. The caller has established
+/// that no account holds `retired` and that the partition holds no payload.
+pub(crate) fn replace_marker(
+	data_dir: &Path,
+	account: &BlobAccount,
+	retired: AccountId,
+) -> std::io::Result<bool> {
+	let Some(id) = account.id() else {
+		return Ok(false);
+	};
+	let dir = account_dir(data_dir, account)?;
+	if checked_partition_id(data_dir, account)? != Some(retired) {
+		return Ok(false);
+	}
+	write_marker(&dir, id)?;
+	Ok(true)
+}
+
+/// The marker and the blobs it holds live in the same directory.
+fn write_marker(dir: &Path, id: AccountId) -> std::io::Result<()> {
 	crate::storage::write_secret(&dir.join(PARTITION_ID), format!("{id}\n").as_bytes())
+}
+
+/// The sidecar of the file at `payload` named `suffix`: the same path with
+/// the suffix appended. `""` gives the payload itself.
+pub(crate) fn sidecar_path(payload: &Path, suffix: &str) -> PathBuf {
+	let mut name = payload.as_os_str().to_owned();
+	name.push(suffix);
+	PathBuf::from(name)
+}
+
+/// The identifier a shared blob records in its `.owner-id` sidecar, which sits
+/// beside the payload at `payload`. `None` when it records none.
+pub(crate) fn shared_owner_id(payload: &Path, blob_id: Uuid) -> std::io::Result<Option<AccountId>> {
+	read_id_file(&payload.with_file_name(format!("{blob_id}{OWNER_ID_SUFFIX}")))
+}
+
+/// The `.owner` sidecar of the shared blob at `payload`, with its path: the one
+/// beside the payload, or the sharded one the ownership backfill writes for a
+/// flat payload. `None` when neither is there.
+pub(crate) fn shared_owner(
+	data_dir: &Path,
+	payload: &Path,
+	blob_id: Uuid,
+) -> std::io::Result<Option<(PathBuf, Vec<u8>)>> {
+	for path in [
+		sidecar_path(payload, ".owner"),
+		read_path(data_dir, blob_id, ".owner"),
+	] {
+		match read_record(&path, crate::storage::blob_backend::MAX_OWNER) {
+			Ok(owner) => return Ok(Some((path, owner))),
+			Err(error) if error.kind() == ErrorKind::NotFound => {}
+			Err(error) => return Err(error),
+		}
+	}
+	Ok(None)
+}
+
+/// Whether the identifier a shared blob records is `account`'s. A blob that
+/// records one belongs to that identifier, so an account that has none, one
+/// served by a SQL or LDAP directory or one not assigned an identifier yet,
+/// is not its owner whatever `.owner` names.
+pub(crate) fn holds_record(recorded: AccountId, account: &BlobAccount) -> bool {
+	account.id() == Some(recorded)
+}
+
+/// Whether the shared blob at `payload` may be read or removed by `account`.
+///
+/// When the blob records an identifier, that alone decides. Otherwise the
+/// `.owner` sidecar has to name the account. A blob with no record that names
+/// the account belongs to nobody who asks.
+pub(crate) fn shared_is_ours(
+	data_dir: &Path,
+	payload: &Path,
+	blob_id: Uuid,
+	account: &BlobAccount,
+) -> std::io::Result<bool> {
+	if let Some(recorded) = shared_owner_id(payload, blob_id)? {
+		return Ok(holds_record(recorded, account));
+	}
+	Ok(shared_owner(data_dir, payload, blob_id)?
+		.is_some_and(|(_, owner)| owner == account.as_str().as_bytes()))
 }
 
 /// Where `account` keeps the file for `blob_id`: its partition, sharded the
@@ -277,8 +437,8 @@ pub(crate) fn walk(data_dir: &Path) -> Vec<(Uuid, PathBuf)> {
 pub(crate) fn walk_shared(data_dir: &Path) -> Vec<(Uuid, PathBuf)> {
 	let mut out = Vec::new();
 	let root = blob_root(data_dir);
-	collect(data_dir, &root, &mut out, &mut None);
-	collect_sharded(data_dir, &root, &mut out, &mut None);
+	collect(data_dir, &root, "", &mut out, &mut None);
+	collect_sharded(data_dir, &root, "", &mut out, &mut None);
 	out
 }
 
@@ -286,19 +446,41 @@ pub(crate) fn walk_shared(data_dir: &Path) -> Vec<(Uuid, PathBuf)> {
 /// empty pool: a folder that cannot be read (anything but being absent) is an
 /// error, and so is a link at `blobs`. A pool that is not there is empty.
 pub(crate) fn try_walk_shared(data_dir: &Path) -> std::io::Result<Vec<(Uuid, PathBuf)>> {
+	try_walk_pool(data_dir, "")
+}
+
+/// The `.owner` sidecars of the shared pool, each as the payload path it sits
+/// beside, whether or not the payload is there. Fails as [`try_walk_shared`]
+/// does.
+pub(crate) fn try_walk_shared_owners(data_dir: &Path) -> std::io::Result<Vec<(Uuid, PathBuf)>> {
+	try_walk_pool(data_dir, ".owner")
+}
+
+fn try_walk_pool(data_dir: &Path, suffix: &str) -> std::io::Result<Vec<(Uuid, PathBuf)>> {
+	let (out, failed) = walk_pool(data_dir, suffix);
+	failed.map_or(Ok(out), Err)
+}
+
+/// [`try_walk_shared`] for a caller that goes on past a folder that cannot be
+/// read: the payloads it could reach, and the first failure it met.
+pub(crate) fn walk_shared_noting(data_dir: &Path) -> (Vec<(Uuid, PathBuf)>, Failed) {
+	walk_pool(data_dir, "")
+}
+
+fn walk_pool(data_dir: &Path, suffix: &str) -> (Vec<(Uuid, PathBuf)>, Failed) {
 	let mut out = Vec::new();
 	let root = blob_root(data_dir);
 	let mut failed = None;
-	collect(data_dir, &root, &mut out, &mut failed);
-	collect_sharded(data_dir, &root, &mut out, &mut failed);
-	failed.map_or(Ok(out), Err)
+	collect(data_dir, &root, suffix, &mut out, &mut failed);
+	collect_sharded(data_dir, &root, suffix, &mut out, &mut failed);
+	(out, failed)
 }
 
 /// The payloads in one account's partition.
 pub(crate) fn walk_account(data_dir: &Path, account: &BlobAccount) -> Vec<(Uuid, PathBuf)> {
 	let mut out = Vec::new();
 	if let Ok(dir) = account_dir(data_dir, account) {
-		collect_sharded(data_dir, &dir, &mut out, &mut None);
+		collect_sharded(data_dir, &dir, "", &mut out, &mut None);
 	}
 	out
 }
@@ -322,7 +504,7 @@ fn partitions(data_dir: &Path) -> Vec<BlobAccount> {
 /// The first failure a walk met, other than a folder being absent. The walks
 /// that need no more than what they could read leave it as `&mut None` and
 /// never look at it.
-type Failed = Option<std::io::Error>;
+pub(crate) type Failed = Option<std::io::Error>;
 
 /// Keep `error` as the walk's failure unless a folder merely is not there.
 fn note(failed: &mut Failed, error: std::io::Error) {
@@ -331,12 +513,24 @@ fn note(failed: &mut Failed, error: std::io::Error) {
 	}
 }
 
-/// Append the payloads two shard levels below `dir` to `out`.
-fn collect_sharded(root: &Path, dir: &Path, out: &mut Vec<(Uuid, PathBuf)>, failed: &mut Failed) {
+/// Append the files two shard levels below `dir` to `out`, as [`collect`] does.
+fn collect_sharded(
+	root: &Path,
+	dir: &Path,
+	suffix: &str,
+	out: &mut Vec<(Uuid, PathBuf)>,
+	failed: &mut Failed,
+) {
 	for outer in shards_in(root, dir, failed) {
 		let outer_path = dir.join(outer.dir_name());
 		for inner in shards_in(root, &outer_path, failed) {
-			collect(root, &outer_path.join(inner.dir_name()), out, failed);
+			collect(
+				root,
+				&outer_path.join(inner.dir_name()),
+				suffix,
+				out,
+				failed,
+			);
 		}
 	}
 }
@@ -373,7 +567,8 @@ fn shards_in(root: &Path, dir: &Path, failed: &mut Failed) -> Vec<Shard> {
 		.collect()
 }
 
-/// Append the payload files directly inside `dir` to `out`.
+/// Append the files named `<id><suffix>` directly inside `dir` to `out`, as
+/// the payload path of `<id>`. An empty suffix gives the payloads.
 ///
 /// A payload is named by its bare id, rendered the way `write_path` renders
 /// it: hyphenated, lowercase. The name is parsed and then rendered again,
@@ -381,7 +576,13 @@ fn shards_in(root: &Path, dir: &Path, failed: &mut Failed) -> Vec<Shard> {
 /// an uppercase spelling and anything that is not a UUID are all skipped as
 /// not written by us. The path returned is `dir` joined with that
 /// rendering, not the entry's own path.
-fn collect(root: &Path, dir: &Path, out: &mut Vec<(Uuid, PathBuf)>, failed: &mut Failed) {
+fn collect(
+	root: &Path,
+	dir: &Path,
+	suffix: &str,
+	out: &mut Vec<(Uuid, PathBuf)>,
+	failed: &mut Failed,
+) {
 	let entries = match crate::util::fs_walk::rooted::read_dir(root, dir) {
 		Ok(entries) => entries,
 		Err(error) => {
@@ -393,18 +594,40 @@ fn collect(root: &Path, dir: &Path, out: &mut Vec<(Uuid, PathBuf)>, failed: &mut
 		if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
 			continue;
 		}
-		let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-			continue;
-		};
-		let Ok(id) = Uuid::parse_str(&name) else {
-			continue;
-		};
-		let rendered = id.to_string();
-		if rendered != name {
-			continue;
+		if let Some(id) = entry
+			.file_name()
+			.to_str()
+			.and_then(|name| named(name, suffix))
+		{
+			out.push((id, dir.join(id.to_string())));
 		}
-		out.push((id, dir.join(rendered)));
 	}
+}
+
+/// The id a file named `<id><suffix>` carries, when `name` is one.
+fn named(name: &str, suffix: &str) -> Option<Uuid> {
+	let name = name.strip_suffix(suffix)?;
+	Uuid::parse_str(name)
+		.ok()
+		.filter(|id| id.to_string() == name)
+}
+
+/// Whether `dir` holds a payload directly, stopping at the first one.
+fn has_payload(root: &Path, dir: &Path, failed: &mut Failed) -> bool {
+	let entries = match crate::util::fs_walk::rooted::read_dir(root, dir) {
+		Ok(entries) => entries,
+		Err(error) => {
+			note(failed, error);
+			return false;
+		}
+	};
+	entries.flatten().any(|entry| {
+		entry.file_type().is_ok_and(|kind| kind.is_file())
+			&& entry
+				.file_name()
+				.to_str()
+				.is_some_and(|name| named(name, "").is_some())
+	})
 }
 
 #[cfg(test)]

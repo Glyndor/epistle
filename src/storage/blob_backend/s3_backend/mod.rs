@@ -15,16 +15,17 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use uuid::Uuid;
 
 use super::BlobError;
-use super::MAX_MARKER;
 use super::sigv4;
 use super::{BlobAccount, BlobBackend, RemoteBlob};
 use crate::directory_store::AccountId;
 use limits::Limits;
 
+mod fill;
 mod inventory;
 pub(crate) mod limits;
 mod listing;
@@ -56,6 +57,11 @@ struct Inner {
 /// service for a task is a refcount bump.
 pub struct S3Backend {
 	inner: Arc<Inner>,
+	/// Set once the server is stopping; the ownership pass looks at it.
+	stop: AtomicBool,
+	/// Set when the accounts could not be read whole: the ownership pass
+	/// then replaces no marker.
+	keep_markers: AtomicBool,
 }
 
 impl S3Backend {
@@ -93,6 +99,8 @@ impl S3Backend {
 		limits: Limits,
 	) -> Self {
 		S3Backend {
+			stop: AtomicBool::new(false),
+			keep_markers: AtomicBool::new(false),
 			inner: Arc::new(Inner {
 				client: limits.client(),
 				limits,
@@ -128,53 +136,32 @@ impl S3Backend {
 	/// The identifier the partition of `account` records, when it records
 	/// one.
 	///
-	/// `Ok(None)`: the partition records none — the marker object is not
+	/// `Ok(None)`: the partition records none: the marker object is not
 	/// there, so the partition belongs to whoever holds the name, as it did
 	/// before the identifiers were recorded.
 	///
 	/// `Err`: the marker object is there but cannot be read, or it records no
 	/// identifier: it is not UTF-8, it does not hold a valid identifier, or it
-	/// is longer than [`MAX_MARKER`] bytes. A partition whose marker says
+	/// is longer than [`super::MAX_MARKER`] bytes. A partition whose marker says
 	/// nothing cannot be told apart from another account's, so it is neither
-	/// read from nor written into: the failure is closed.
-	///
-	/// The marker is not asked for when the account holds no identifier: a
-	/// partition can only belong to another account when the account holds
-	/// one to tell it apart with.
+	/// read from nor written into: the failure is closed. The reading is the
+	/// one the filesystem backend makes of its marker.
 	async fn partition_id(
 		inner: &Arc<Inner>,
 		account: &BlobAccount,
 	) -> Result<Option<AccountId>, BlobError> {
-		if account.id().is_none() {
-			return Ok(None);
-		}
 		let Some(bytes) = Self::get_or_legacy(Arc::clone(inner), Self::marker_key(account)).await?
 		else {
 			return Ok(None);
 		};
-		// A marker is an identifier and a newline: an object longer than
-		// that is not one.
-		if bytes.len() as u64 > MAX_MARKER {
-			return Err(BlobError::Remote(
-				"the partition marker is longer than a marker".to_string(),
-			));
-		}
-		let Ok(text) = std::str::from_utf8(&bytes) else {
-			return Err(BlobError::Remote(
-				"the partition marker is not text".to_string(),
-			));
-		};
-		match text.trim().parse::<AccountId>() {
-			Ok(id) => Ok(Some(id)),
-			Err(_) => Err(BlobError::Remote(
-				"the partition marker records no account identifier".to_string(),
-			)),
-		}
+		super::parse_marker(&bytes)
+			.map(Some)
+			.map_err(|reason| BlobError::Remote(reason.to_string()))
 	}
 
 	/// Whether the partition of `account` may be read and written by it: a
-	/// partition that records another account's identifier holds blobs that
-	/// are not this account's.
+	/// partition that records another account's identifier is not this
+	/// account's. Only the marker is read.
 	async fn partition_is_ours(
 		inner: &Arc<Inner>,
 		account: &BlobAccount,
@@ -191,20 +178,62 @@ impl S3Backend {
 		}
 	}
 
-	/// Record the identifier of the account in its partition, when the
-	/// partition records none yet. An account without an identifier records
-	/// none: the partition then belongs to whoever holds the name.
-	async fn claim_partition(
+	/// The identifier the shared object stored as `blob`, the id with the
+	/// prefix of its location, records in its `.owner-id` object, when it
+	/// records one. A malformed object is an error.
+	async fn shared_owner_id(
+		inner: &Arc<Inner>,
+		blob: &str,
+	) -> Result<Option<AccountId>, BlobError> {
+		let suffix = crate::api::jmap::blob_path::OWNER_ID_SUFFIX;
+		let Some(bytes) = Self::get_key(Arc::clone(inner), format!("{blob}{suffix}")).await? else {
+			return Ok(None);
+		};
+		super::parse_marker(&bytes)
+			.map(Some)
+			.map_err(|reason| BlobError::Remote(reason.to_string()))
+	}
+
+	/// Whether the shared object stored as `blob` may be read or removed by
+	/// `account`, on the records of its own location. When the object records
+	/// an identifier, that alone decides. Otherwise its
+	/// `.owner` object has to name the account, so an object with no record
+	/// that names it is nobody's who asks. The partition marker does not
+	/// decide for the shared pool.
+	async fn shared_is_ours(
+		inner: &Arc<Inner>,
+		blob: &str,
+		account: &BlobAccount,
+	) -> Result<bool, BlobError> {
+		if let Some(recorded) = Self::shared_owner_id(inner, blob).await? {
+			return Ok(crate::api::jmap::blob_path::holds_record(recorded, account));
+		}
+		let owner = Self::get_key(Arc::clone(inner), format!("{blob}.owner")).await?;
+		Ok(owner.as_deref() == Some(account.as_str().as_bytes()))
+	}
+
+	/// Record the identifier of the account in its partition, and say whether
+	/// the partition is then the account's. A marker is written only when
+	/// there is none: one that records another identifier stays as it is, and
+	/// only the ownership pass replaces it. An account without an identifier
+	/// records none: the partition then belongs to whoever holds the name.
+	async fn claim_partition(inner: &Arc<Inner>, account: &BlobAccount) -> Result<bool, BlobError> {
+		let standing = Self::partition_id(inner, account).await?;
+		let Some(id) = account.id() else {
+			return Ok(true);
+		};
+		if let Some(standing) = standing {
+			return Ok(standing == id);
+		}
+		Self::put_marker(inner, account, id).await?;
+		Ok(true)
+	}
+
+	async fn put_marker(
 		inner: &Arc<Inner>,
 		account: &BlobAccount,
-		recorded: Option<AccountId>,
+		id: AccountId,
 	) -> Result<(), BlobError> {
-		let Some(id) = account.id() else {
-			return Ok(());
-		};
-		if recorded.is_some() {
-			return Ok(());
-		}
 		Self::put_key(
 			Arc::clone(inner),
 			Self::marker_key(account),
@@ -316,6 +345,14 @@ struct SignedObjectHeaders {
 	authorization: String,
 }
 
+/// The error a write into a partition that belongs to another account gets.
+fn foreign_partition() -> BlobError {
+	BlobError::Io(std::io::Error::new(
+		std::io::ErrorKind::PermissionDenied,
+		"the blob partition belongs to another account",
+	))
+}
+
 impl BlobBackend for S3Backend {
 	fn get(
 		&self,
@@ -327,19 +364,30 @@ impl BlobBackend for S3Backend {
 		let partitioned = Self::key(account, id, suffix);
 		let shared = Self::shared_key(id, suffix);
 		let account = account.clone();
-		Box::pin(async move {
-			// A partition that records another account's identifier holds
-			// blobs that are not this account's: they are not read.
-			if !Self::partition_is_ours(&inner, &account).await? {
-				return Ok(None);
+		let total = inner.limits.total;
+		Box::pin(limits::within(total, async move {
+			// The account's partition first, when it is the account's. A
+			// partition that records another account's identifier holds blobs
+			// that are not this account's: it is not asked for.
+			if Self::partition_is_ours(&inner, &account).await?
+				&& let Some(bytes) = Self::get_or_legacy(inner.clone(), partitioned).await?
+			{
+				return Ok(Some(bytes));
 			}
-			// The account's partition first, then the shared keys an older
-			// version wrote. Another account's partition is never asked for.
-			match Self::get_or_legacy(inner.clone(), partitioned).await? {
-				Some(bytes) => Ok(Some(bytes)),
-				None => Self::get_or_legacy(inner, shared).await,
+			// Then the shared keys an older version wrote, at the root and under
+			// the bucket name. Each one is checked on the records of its own
+			// location: one they do not give to this account answers as absent.
+			for prefix in [String::new(), Self::legacy_key(&inner, "")] {
+				let key = format!("{prefix}{shared}");
+				let Some(bytes) = Self::get_key(inner.clone(), key).await? else {
+					continue;
+				};
+				if Self::shared_is_ours(&inner, &format!("{prefix}{id}"), &account).await? {
+					return Ok(Some(bytes));
+				}
 			}
-		})
+			Ok(None)
+		}))
 	}
 
 	fn put(
@@ -353,22 +401,14 @@ impl BlobBackend for S3Backend {
 		let account = account.clone();
 		let key = Self::key(&account, id, suffix);
 		let payload = bytes.to_vec();
-		Box::pin(async move {
-			// A partition that records another account's identifier belongs
-			// to another account: nothing is written into it.
-			let recorded = Self::partition_id(&inner, &account).await?;
-			if !Self::is_ours(&account, recorded) {
-				return Err(BlobError::Io(std::io::Error::new(
-					std::io::ErrorKind::PermissionDenied,
-					"the blob partition belongs to another account",
-				)));
+		let total = inner.limits.total;
+		Box::pin(limits::within(total, async move {
+			// A partition that records another account is not written into.
+			if !Self::claim_partition(&inner, &account).await? {
+				return Err(foreign_partition());
 			}
-			// The partition records the account it belongs to, so that the
-			// account that takes the name later does not read what this one
-			// wrote.
-			Self::claim_partition(&inner, &account, recorded).await?;
 			Self::put_key(inner, key, payload).await
-		})
+		}))
 	}
 
 	fn delete(&self, account: &BlobAccount, id: Uuid, suffix: &str) -> BoxFuture<'static, ()> {
@@ -376,35 +416,39 @@ impl BlobBackend for S3Backend {
 		let partitioned = Self::key(account, id, suffix);
 		let shared = Self::shared_key(id, suffix);
 		let account = account.clone();
-		Box::pin(async move {
+		let total = inner.limits.total;
+		Box::pin(limits::within(total, async move {
 			// A partition that records another account's identifier holds
-			// blobs that are not this account's: they are not removed. The
-			// answer is the one `get` gives for it — the blob is not there
-			// for this account — so nothing is deleted.
-			if !Self::partition_is_ours(&inner, &account).await? {
-				return Ok(());
+			// blobs that are not this account's: they are not removed. A
+			// shared key is removed only where the records of its location
+			// give it to this account, the answer `get` gives for it. Both
+			// names of each key go, so no copy an older release stored is read
+			// back once the blob is deleted.
+			if Self::partition_is_ours(&inner, &account).await? {
+				Self::delete_key(inner.clone(), Self::legacy_key(&inner, &partitioned)).await?;
+				Self::delete_key(inner.clone(), partitioned).await?;
 			}
-			// Both names are removed, so no copy an older release stored is
-			// read back once the blob is deleted.
-			for key in [partitioned, shared] {
-				Self::delete_key(inner.clone(), Self::legacy_key(&inner, &key)).await?;
-				Self::delete_key(inner.clone(), key).await?;
+			for prefix in [Self::legacy_key(&inner, ""), String::new()] {
+				if Self::shared_is_ours(&inner, &format!("{prefix}{id}"), &account).await? {
+					Self::delete_key(inner.clone(), format!("{prefix}{shared}")).await?;
+				}
 			}
 			Ok(())
-		})
+		}))
 	}
 
 	fn list(&self) -> BoxFuture<'static, Vec<Uuid>> {
 		let inner = self.inner.clone();
 		Box::pin(async move {
-			// Sidecars end with `.type` or `.owner`; skip them so `list`
+			// Sidecars end in one of the suffixes of a blob; skip them so `list`
 			// returns payload ids only. The check happens before the id is
 			// read because the payload stem (a UUID) is also a valid UUID stem
 			// for `<uuid>.type`, so a naive `split('.')` would land both on
 			// the same id. Partitioned keys end in the id after the last `/`;
 			// shared keys are the bare id.
 			let payload_id = |key: &str| {
-				if key.ends_with(".type") || key.ends_with(".owner") {
+				let suffixes = &crate::api::jmap::blob_path::SUFFIXES[1..];
+				if suffixes.iter().any(|suffix| key.ends_with(suffix)) {
 					return None;
 				}
 				Uuid::parse_str(key.rsplit('/').next().unwrap_or_default()).ok()
@@ -437,6 +481,18 @@ impl BlobBackend for S3Backend {
 			removed += Self::purge_shared(inner, account).await?;
 			Ok(removed)
 		})
+	}
+
+	fn keep_markers(&self) {
+		self.keep_markers.store(true, Ordering::Relaxed);
+	}
+
+	fn stop_passes(&self) {
+		self.stop.store(true, Ordering::Relaxed);
+	}
+
+	fn fill_account_ids<'a>(&'a self, accounts: &'a [(String, AccountId)]) -> BoxFuture<'a, u64> {
+		Box::pin(async move { self.fill_account_ids(accounts).await })
 	}
 
 	fn keeps_remotely(&self) -> bool {

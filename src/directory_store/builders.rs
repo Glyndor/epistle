@@ -58,6 +58,7 @@ impl AccountStore {
 			publishes_ids: std::sync::atomic::AtomicBool::new(false),
 			external_ids: RwLock::default(),
 			keeps_external_ids: std::sync::atomic::AtomicBool::new(false),
+			ids_incomplete: std::sync::atomic::AtomicBool::new(false),
 			sql_accounts: RwLock::new(Vec::new()),
 			ldap_accounts: RwLock::new(Vec::new()),
 			ldap_auth: None,
