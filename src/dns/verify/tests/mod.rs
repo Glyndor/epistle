@@ -1,8 +1,10 @@
 mod cname;
 mod dkim;
+mod edges;
 mod found;
 mod host;
 mod matrix;
 mod mx_expected;
+mod outcome_table;
 mod ready;
 mod zone;
