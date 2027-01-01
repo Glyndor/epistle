@@ -2,7 +2,7 @@
 //! accounts in turn and they share its window, as the indexer loop does. The
 //! accounts are seeded the way `pass_tests` seeds its one account.
 
-use super::*;
+use crate::search::*;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -13,9 +13,9 @@ use std::time::{Duration, Instant};
 
 use uuid::Uuid;
 
-use super::indexer::{Pace, drain_account_until};
-use super::pass_tests::{WORD, crypto};
 use crate::imap::mailbox;
+use crate::search::indexer::{Pace, drain_account_until};
+use crate::search::pass_tests::{WORD, crypto};
 use crate::util::path_component::AccountName;
 
 /// A data folder with `accounts` set up, each with a first pass done so that
@@ -140,7 +140,7 @@ fn a_stop_during_the_wait_ends_it_and_leaves_the_queue_for_the_next_pass() {
 fn an_owed_rebuild_goes_on_with_the_count_of_the_shared_pace() {
 	let (_dir, data) = data_with(&["alice"]);
 	let ids = enqueue(&data, "alice", WORD, 10);
-	super::rebuild::request(root_of(&data, "alice").as_path()).expect("request");
+	rebuild::request(root_of(&data, "alice").as_path()).expect("request");
 
 	// The window is fresh and already at the limit: the rebuild's second
 	// message must wait for it to end, as it would have in the indexer loop.
@@ -151,6 +151,6 @@ fn an_owed_rebuild_goes_on_with_the_count_of_the_shared_pace() {
 
 	let took = started.elapsed();
 	assert!(took >= Duration::from_millis(900), "took {took:?}");
-	assert!(!super::rebuild::pending(root_of(&data, "alice").as_path()));
+	assert!(!rebuild::pending(root_of(&data, "alice").as_path()));
 	assert_all_indexed(&data, "alice", &ids);
 }

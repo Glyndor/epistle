@@ -1,3 +1,5 @@
+mod pace;
+
 use super::*;
 
 use std::path::{Path, PathBuf};
