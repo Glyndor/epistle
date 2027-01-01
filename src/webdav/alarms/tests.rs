@@ -1,6 +1,7 @@
 //! Alarm emails, with fixed clocks. Each test uses its own account name, since
-//! the daily count and the first look are kept for the whole process.
+//! the daily count and what is logged once are kept for the whole process.
 
+mod bounded;
 mod collections;
 mod delivery;
 mod late;
@@ -65,8 +66,8 @@ fn deliver_into(
 	}
 }
 
-fn scan(root: &Path, name: &str, now: &str, first: bool, sent: &RefCell<Vec<AcceptedMessage>>) {
-	scan_account(root, name, at(now), OWNER, first, &deliver_into(sent));
+fn scan(root: &Path, name: &str, now: &str, sent: &RefCell<Vec<AcceptedMessage>>) {
+	scan_account(root, name, at(now), OWNER, &deliver_into(sent));
 }
 
 fn keys(root: &Path) -> usize {
@@ -83,7 +84,7 @@ fn an_alarm_is_sent_once_to_the_owner_and_its_key_is_kept() {
 		&event("one", "20300101T100000Z", None, "TRIGGER:-PT15M"),
 	);
 	let sent = sink();
-	scan(&root, "a1", "20300101T094500Z", true, &sent);
+	scan(&root, "a1", "20300101T094500Z", &sent);
 	let sent = sent.into_inner();
 	assert_eq!(sent.len(), 1);
 	assert_eq!(sent[0].recipients, [OWNER]);
@@ -103,8 +104,8 @@ fn the_same_clock_twice_sends_one_email() {
 		&event("one", "20300101T100000Z", None, "TRIGGER:-PT15M"),
 	);
 	let sent = sink();
-	scan(&root, "a2", "20300101T094500Z", true, &sent);
-	scan(&root, "a2", "20300101T094500Z", false, &sent);
+	scan(&root, "a2", "20300101T094500Z", &sent);
+	scan(&root, "a2", "20300101T094500Z", &sent);
 	assert_eq!(sent.borrow().len(), 1);
 }
 
@@ -118,11 +119,11 @@ fn a_restart_at_a_later_minute_sends_nothing_more() {
 		&event("one", "20300101T100000Z", None, "TRIGGER:-PT15M"),
 	);
 	let sent = sink();
-	scan(&root, "a3", "20300101T094500Z", true, &sent);
+	scan(&root, "a3", "20300101T094500Z", &sent);
 	// A restart reads the state from disk again.
 	let reloaded = load(&state_path(&root)).expect("state");
 	assert_eq!(reloaded.sent.len(), 1);
-	scan(&root, "a3", "20300101T094600Z", false, &sent);
+	scan(&root, "a3", "20300101T094600Z", &sent);
 	assert_eq!(sent.borrow().len(), 1);
 }
 
@@ -141,15 +142,15 @@ fn each_occurrence_of_a_recurring_event_is_sent_once() {
 		),
 	);
 	let sent = sink();
-	scan(&root, "a4", "20300101T094500Z", true, &sent);
-	scan(&root, "a4", "20300102T094500Z", false, &sent);
+	scan(&root, "a4", "20300101T094500Z", &sent);
+	scan(&root, "a4", "20300102T094500Z", &sent);
 	assert_eq!(sent.borrow().len(), 2);
 	// The first occurrence is past, so only the second is still kept.
 	assert_eq!(keys(&root), 1);
 }
 
 #[test]
-fn an_alarm_two_hours_late_at_the_first_look_is_recorded_and_not_sent() {
+fn an_alarm_two_hours_late_at_the_first_look_is_neither_sent_nor_recorded() {
 	let data = tempfile::tempdir().expect("tempdir");
 	let root = account(data.path(), "a5");
 	put(
@@ -158,9 +159,9 @@ fn an_alarm_two_hours_late_at_the_first_look_is_recorded_and_not_sent() {
 		&event("one", "20300101T100000Z", None, "TRIGGER:-PT15M"),
 	);
 	let sent = sink();
-	scan(&root, "a5", "20300101T120000Z", true, &sent);
+	scan(&root, "a5", "20300101T120000Z", &sent);
 	assert!(sent.borrow().is_empty());
-	assert_eq!(keys(&root), 1);
+	assert!(!state_path(&root).exists(), "nothing to record");
 }
 
 #[test]
@@ -173,7 +174,7 @@ fn an_occurrence_more_than_an_hour_past_its_start_is_not_sent() {
 		&event("one", "20300101T100000Z", None, "TRIGGER:-PT15M"),
 	);
 	let sent = sink();
-	scan(&root, "a6", "20300101T113000Z", false, &sent);
+	scan(&root, "a6", "20300101T113000Z", &sent);
 	assert!(sent.borrow().is_empty());
 }
 
@@ -191,7 +192,7 @@ fn the_201st_alarm_of_the_day_is_not_sent() {
 	ics.push_str("END:VCALENDAR\r\n");
 	put(&root, "many.ics", &ics);
 	let sent = sink();
-	scan(&root, "a8", "20300101T094500Z", true, &sent);
+	scan(&root, "a8", "20300101T094500Z", &sent);
 	assert_eq!(sent.borrow().len(), 200);
 }
 
@@ -213,9 +214,9 @@ fn a_refused_delivery_leaves_the_alarm_for_the_next_scan() {
 		sent.borrow_mut().push(message);
 		Ok(())
 	};
-	scan_account(&root, "a9", at("20300101T094500Z"), OWNER, true, &deliver);
+	scan_account(&root, "a9", at("20300101T094500Z"), OWNER, &deliver);
 	assert_eq!(keys(&root), 0);
-	scan_account(&root, "a9", at("20300101T094600Z"), OWNER, false, &deliver);
+	scan_account(&root, "a9", at("20300101T094600Z"), OWNER, &deliver);
 	assert_eq!(sent.borrow().len(), 1);
 	assert_eq!(keys(&root), 1);
 }
@@ -230,7 +231,7 @@ fn an_attendee_never_receives_an_alarm() {
 		&event("one", "20300101T100000Z", None, "TRIGGER:-PT15M"),
 	);
 	let sent = sink();
-	scan(&root, "a10", "20300101T094500Z", true, &sent);
+	scan(&root, "a10", "20300101T094500Z", &sent);
 	for message in sent.borrow().iter() {
 		assert_eq!(message.recipients, [OWNER]);
 	}
@@ -332,7 +333,7 @@ fn two_writers_never_leave_a_reader_a_mixed_file() {
 }
 
 #[test]
-fn a_stale_alarm_two_hours_late_at_the_first_look_is_recorded_and_not_sent() {
+fn a_stale_alarm_two_hours_late_at_the_first_look_is_neither_sent_nor_recorded() {
 	let data = tempfile::tempdir().expect("tempdir");
 	let root = account(data.path(), "a_stale");
 	put(
@@ -341,9 +342,9 @@ fn a_stale_alarm_two_hours_late_at_the_first_look_is_recorded_and_not_sent() {
 		&event("stale", "20300101T100000Z", None, "TRIGGER:-PT2H"),
 	);
 	let sent = sink();
-	scan(&root, "a_stale", "20300101T093000Z", true, &sent);
+	scan(&root, "a_stale", "20300101T093000Z", &sent);
 	assert!(sent.borrow().is_empty());
-	assert_eq!(keys(&root), 1);
+	assert!(!state_path(&root).exists(), "nothing to record");
 }
 
 #[test]
@@ -359,7 +360,7 @@ fn an_excluded_occurrence_is_not_sent() {
 	.replace("END:VEVENT", "EXDATE:20300102T100000Z\r\nEND:VEVENT");
 	put(&root, "excluded.ics", &ics);
 	let sent = sink();
-	scan(&root, "an_excluded", "20300102T094500Z", false, &sent);
+	scan(&root, "an_excluded", "20300102T094500Z", &sent);
 	assert!(sent.borrow().is_empty());
 }
 
@@ -371,7 +372,7 @@ fn a_cancelled_event_is_not_sent() {
 		.replace("END:VEVENT", "STATUS:CANCELLED\r\nEND:VEVENT");
 	put(&root, "cancelled.ics", &ics);
 	let sent = sink();
-	scan(&root, "a_cancelled", "20300101T095500Z", true, &sent);
+	scan(&root, "a_cancelled", "20300101T095500Z", &sent);
 	assert!(sent.borrow().is_empty());
 }
 
@@ -396,9 +397,9 @@ fn an_occurrence_moved_by_an_override_is_sent_once_at_its_new_time() {
 	);
 	put(&root, "moved.ics", ics);
 	let sent = sink();
-	scan(&root, "a_moved", "20300102T094500Z", false, &sent);
+	scan(&root, "a_moved", "20300102T094500Z", &sent);
 	assert!(sent.borrow().is_empty());
-	scan(&root, "a_moved", "20300102T134500Z", false, &sent);
+	scan(&root, "a_moved", "20300102T134500Z", &sent);
 	assert_eq!(sent.borrow().len(), 1);
 }
 
@@ -429,7 +430,7 @@ fn a_daily_zoned_alarm_keeps_its_wall_clock_time_across_daylight_saving() {
 	.replace("BEGIN:VEVENT", &format!("{zone}BEGIN:VEVENT"));
 	put(&root, "zoned.ics", &ics);
 	let sent = sink();
-	scan(&root, "a_zoned", "20260330T065000Z", false, &sent);
+	scan(&root, "a_zoned", "20260330T065000Z", &sent);
 	assert_eq!(sent.borrow().len(), 1);
 }
 
@@ -446,7 +447,7 @@ fn an_alarm_in_a_marked_collection_under_dav_is_sent() {
 	)
 	.expect("object");
 	let sent = sink();
-	scan(&root, "a_marked", "20300101T095500Z", false, &sent);
+	scan(&root, "a_marked", "20300101T095500Z", &sent);
 	assert_eq!(sent.borrow().len(), 1);
 }
 
@@ -476,7 +477,6 @@ fn a_stop_during_a_scan_ends_it_before_the_next_delivery() {
 		"a_stop",
 		at("20300101T095500Z"),
 		&|_| Some(OWNER.to_string()),
-		false,
 		&deliver,
 		&stop,
 	);
@@ -502,13 +502,7 @@ async fn a_name_re_held_during_a_scan_sends_nothing_and_writes_no_state() {
 	let scanning = root.clone();
 	let first = std::thread::spawn(move || {
 		let sent = sink();
-		scan(
-			&scanning,
-			"a_rehold_state",
-			"20300101T094500Z",
-			false,
-			&sent,
-		);
+		scan(&scanning, "a_rehold_state", "20300101T094500Z", &sent);
 		sent.borrow().len()
 	});
 	assert!(

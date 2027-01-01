@@ -30,17 +30,18 @@ pub struct State {
 	/// The alarm emails delivered on `day`.
 	#[serde(default)]
 	count: usize,
-	/// Set on the record that takes the place of one that did not parse: what
-	/// is due counts as sent.
-	#[serde(skip)]
-	pub(super) lost: bool,
+	/// Set on a record that took the place of one that did not parse: the time
+	/// it was started. An alarm due before it is not sent, as it may have gone
+	/// out already.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(super) since: Option<i64>,
 }
 
 impl State {
-	/// The record that takes the place of one that did not parse.
-	pub(super) fn replacement() -> Self {
+	/// The record that takes the place, at `now`, of one that did not parse.
+	pub(super) fn replacement(now: i64) -> Self {
 		Self {
-			lost: true,
+			since: Some(now),
 			..Self::default()
 		}
 	}

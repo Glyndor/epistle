@@ -8,10 +8,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tokio::task::JoinHandle;
 
-use super::bounds::{Queue, first_over_cap, first_unwritable};
-use super::held::{
-	Holder, first_scan, forget_removed, holder_of, keep_unwritten, unwritten, written,
-};
+use super::bounds::{MAX_MOVED, Queue, first_out_of_work, first_over_cap, first_unwritable};
+use super::held::{Holder, forget_removed, holder_of, keep_unwritten, unwritten, written};
 use super::reading;
 use super::record::{Unread, load, save, state_path};
 use super::window::MAX_LEAD;
@@ -21,12 +19,16 @@ use crate::shutdown::Drain;
 use crate::smtp::session::AcceptedMessage;
 use crate::storage::lock::FileLock;
 use crate::util::path_component::AccountName;
+use crate::webdav::rrule;
 
 /// How often the alarms are looked for.
 const EVERY: Duration = Duration::from_secs(60);
 /// How long a shutdown waits for a scan that is already running to notice it
 /// must stop.
 const STOP_WAIT: Duration = Duration::from_secs(2);
+/// The steps the recurrences of one account may take in a scan, over all its
+/// events, so that one account cannot hold the scan of the others.
+const SCAN_WORK: usize = 20 * rrule::DEFAULT_BUDGET;
 
 /// Whether the alarms of an account are sent.
 pub type Enabled = Arc<dyn Fn(&str) -> bool + Send + Sync>;
@@ -157,8 +159,7 @@ pub fn scan_all_until(
 			listed,
 			owner,
 		};
-		let first = first_scan(data_dir, &account, holder);
-		scan.run(&root, now, first, deliver, stop);
+		scan.run(&root, now, deliver, stop);
 	}
 }
 
@@ -193,8 +194,6 @@ impl Scan<'_> {
 		if !self.holds() {
 			return false;
 		}
-		// What was due when the record was lost is in it by now.
-		state.lost = false;
 		state.holder = self.holder.text();
 		match save(path, state) {
 			Ok(()) => {
@@ -212,15 +211,14 @@ impl Scan<'_> {
 
 	/// Send the alarms of the account whose root is `root`, across all its
 	/// calendar collections. The state is written after each send. A state
-	/// that does not parse is replaced by one in which what is due counts as
-	/// sent; one that cannot be read sends nothing and is left as it is. Stops
-	/// before an object or a delivery once `stop` is set, and before a delivery
-	/// once the name has another holder.
+	/// that does not parse is replaced by one that sends no alarm due before
+	/// this scan; one that cannot be read sends nothing and is left as it is.
+	/// Stops before an object, an event or a delivery once `stop` is set, and
+	/// before a delivery once the name has another holder.
 	fn run(
 		&self,
 		root: &Path,
 		now: i64,
-		first: bool,
 		deliver: &dyn Fn(AcceptedMessage) -> Result<(), String>,
 		stop: &AtomicBool,
 	) {
@@ -237,6 +235,7 @@ impl Scan<'_> {
 				}
 			})
 		};
+		let mut replaced = false;
 		let mut state = match kept.map_or_else(read, Ok) {
 			Ok(state) => state,
 			Err(Unread::Damaged(error)) => {
@@ -245,7 +244,8 @@ impl Scan<'_> {
 					%error,
 					"a new alarm record is started: the alarms already due are not sent"
 				);
-				State::replacement()
+				replaced = true;
+				State::replacement(now)
 			}
 			Err(Unread::Failed(error)) => {
 				tracing::warn!(%account, %error, "the alarm state does not read: no alarm is sent");
@@ -287,25 +287,28 @@ impl Scan<'_> {
 			true
 		};
 		let mut moved = Moved::new();
-		if !each(&mut |parsed| moved_into(parsed, &mut moved)) {
+		let mut room = MAX_MOVED;
+		if !each(&mut |parsed| moved_into(parsed, &mut moved, &mut room)) {
 			return;
 		}
 		crate::pause::at("alarms_objects_read", account);
 		let mut queue = Queue::default();
-		let mut skip = Vec::new();
+		let mut work = SCAN_WORK;
 		if !each(&mut |parsed| {
-			moved_into(parsed, &mut moved);
-			skip.extend(due(parsed, &state, now, first, &moved, &mut queue));
-		}) {
+			moved_into(parsed, &mut moved, &mut room);
+			due(parsed, &state, now, &moved, &mut work, stop, &mut queue);
+		}) || stop.load(Ordering::Relaxed)
+		{
 			return;
 		}
-		if unsaved || state.lost || pruned || !skip.is_empty() {
-			for (key, until) in skip {
-				state.record(key, now, until);
-			}
-			if !self.keep(&path, &mut state) {
-				return;
-			}
+		if (work == 0 || room == 0) && first_out_of_work(account, now.div_euclid(DAY)) {
+			tracing::warn!(
+				%account,
+				"the recurrences of an account are over the limits of a scan: some are not followed"
+			);
+		}
+		if (unsaved || replaced || pruned) && !self.keep(&path, &mut state) {
+			return;
 		}
 		let day = (now / 86_400).max(0) as u64;
 		for Due {
@@ -358,7 +361,6 @@ pub fn scan_account_until(
 	account: &str,
 	now: i64,
 	owner: &dyn Fn(&str) -> Option<String>,
-	first: bool,
 	deliver: &dyn Fn(AcceptedMessage) -> Result<(), String>,
 	stop: &AtomicBool,
 ) {
@@ -376,7 +378,7 @@ pub fn scan_account_until(
 		listed: &|_| None,
 		owner,
 	};
-	scan.run(root, now, first, deliver, stop);
+	scan.run(root, now, deliver, stop);
 }
 
 /// One look at every account of `data_dir`, never stopped.
@@ -406,7 +408,6 @@ pub fn scan_account(
 	account: &str,
 	now: i64,
 	owner: &str,
-	first: bool,
 	deliver: &dyn Fn(AcceptedMessage) -> Result<(), String>,
 ) {
 	scan_account_until(
@@ -414,7 +415,6 @@ pub fn scan_account(
 		account,
 		now,
 		&|_| Some(owner.to_string()),
-		first,
 		deliver,
 		&AtomicBool::new(false),
 	);

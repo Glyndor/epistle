@@ -6,8 +6,8 @@
 //! one, however each is written. What was
 //! sent is kept by digest, with the count of the day, in `alarms-sent.json` in
 //! the account's folder, outside what WebDAV serves, so a restart does not
-//! send it again. A file that does not parse is replaced by a new record in
-//! which the alarms already due count as sent. When the record cannot be
+//! send it again. A file that does not parse is replaced by a new record,
+//! which sends no alarm due before it was started. When the record cannot be
 //! written it is kept in the process and nothing more is sent until a write
 //! works. An alarm more than an hour late is never sent.
 //!
@@ -18,6 +18,7 @@
 //! first occurrence has its alarms, and that is logged.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::compose::{Bodies, Leaf, address_list, structured, unstructured};
 use crate::config::{Caps, ConfigError};
@@ -153,7 +154,10 @@ impl Zones {
 			.ok()?;
 		if matches!(*zone, crate::webdav::tz::Zone::Unknown) {
 			if bounds::first_unknown_zone(tzid) {
-				tracing::warn!(%tzid, "an alarm names a time zone that is unknown: it is skipped");
+				tracing::warn!(
+					tzid = %bounds::shown_zone(tzid),
+					"an alarm names a time zone that is unknown: it is skipped"
+				);
 			}
 			return None;
 		}
@@ -352,8 +356,10 @@ fn parse(
 		.collect()
 }
 
-/// Add to `moved` the occurrences the overrides in `parsed` move.
-fn moved_into(parsed: &[Vec<Event>], moved: &mut Moved) {
+/// Add to `moved` the occurrences the overrides in `parsed` move, at most
+/// `room` more of them. An event whose `UID` is too long has no alarms, so its
+/// overrides are not kept.
+fn moved_into(parsed: &[Vec<Event>], moved: &mut Moved, room: &mut usize) {
 	for events in parsed {
 		for event in events {
 			let replaced = [
@@ -361,33 +367,45 @@ fn moved_into(parsed: &[Vec<Event>], moved: &mut Moved) {
 				event.recurrence_day.map(Replaced::Day),
 			];
 			for replaced in replaced.into_iter().flatten() {
-				moved.entry(event.uid.clone()).or_default().insert(replaced);
+				if *room == 0 || event.uid.len() > bounds::MAX_UID_OCTETS {
+					break;
+				}
+				if moved.entry(event.uid.clone()).or_default().insert(replaced) {
+					*room -= 1;
+				}
 			}
 		}
 	}
 }
 
-/// What is due for the `parsed` events of a scan at `now` (epoch seconds).
-/// `first` is set on the first look at the account since a start: an alarm more
-/// than an hour late is then recorded as sent and not sent. Keys already in
-/// `state` are never due. `moved` is the set of [`moved_into`] over every
-/// collection of the account: an occurrence it names is the override's. What is
-/// to be sent goes to `queue`; the keys to record as sent are returned.
+/// Queue what is due for the `parsed` events of a scan at `now` (epoch
+/// seconds). An alarm more than an hour late is never due, nor is one whose key
+/// is in `state` or that fell due before a replaced record was started. `moved`
+/// is the set of [`moved_into`] over every collection of the account: an
+/// occurrence it names is the override's. The recurrences are walked within
+/// `work`, the steps left to the account in this scan; once none is left, the
+/// events with a rule that remain are not judged, while the others, which take
+/// no step, still are. Once `stop` is set nothing more is judged.
 fn due(
 	parsed: &[Vec<Event>],
 	state: &State,
 	now: i64,
-	first: bool,
 	moved: &Moved,
+	work: &mut usize,
+	stop: &AtomicBool,
 	queue: &mut bounds::Queue,
-) -> Vec<(String, i64)> {
-	let mut skip = Vec::new();
+) {
 	for events in parsed {
 		for event in events {
-			if event.cancelled || event.alarms.is_empty() {
+			if stop.load(Ordering::Relaxed) {
+				return;
+			}
+			let out_of_work = *work == 0 && event.rrule.is_some();
+			if event.cancelled || event.alarms.is_empty() || out_of_work {
 				continue;
 			}
-			let (occurrences, short) = expand::occurrences(event, now);
+			crate::pause::at("alarms_event", &event.uid);
+			let (occurrences, short) = expand::occurrences(event, now, work);
 			if short && bounds::first_short_series(&event.uid, now.div_euclid(DAY)) {
 				tracing::warn!(
 					uid = %event.uid.escape_debug(),
@@ -412,24 +430,13 @@ fn due(
 						Trigger::Absolute(at) if occurrence == event.start => at,
 						Trigger::Absolute(_) => continue,
 					};
-					if now < at {
+					let until = too_late_from(at);
+					// Not yet, or too late and never sent: nothing to record.
+					if now < at || now >= until || state.since.is_some_and(|since| at < since) {
 						continue;
 					}
 					let digest = key(&event.uid, occurrence, trigger);
-					let until = too_late_from(at);
 					if state.sent.contains_key(&digest) {
-						continue;
-					}
-					// The record was lost: it may have gone out already.
-					if state.lost {
-						skip.push((digest, until));
-						continue;
-					}
-					// Too late: never sent. The first look also records it.
-					if now >= until {
-						if first {
-							skip.push((digest, until));
-						}
 						continue;
 					}
 					queue.push(at, digest, &event.summary, until);
@@ -437,7 +444,6 @@ fn due(
 			}
 		}
 	}
-	skip
 }
 
 /// Whether any scope of `config` turns alarm emails on.

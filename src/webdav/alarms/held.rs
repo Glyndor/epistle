@@ -1,5 +1,4 @@
-//! What this process has looked at since it started, and the records it could
-//! not write.
+//! Who holds an account name, and the records this process could not write.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -91,11 +90,6 @@ fn numbers(_folder: &std::fs::Metadata) -> (u64, u64) {
 	(0, 0)
 }
 
-/// The holder seen of each account of each data directory.
-type Seen = HashMap<(PathBuf, String), Holder>;
-
-static SEEN: LazyLock<Mutex<Seen>> = LazyLock::new(Mutex::default);
-
 /// The record of each account that could not be written, with its holder.
 type Unwritten = HashMap<(PathBuf, String), (Holder, State)>;
 
@@ -126,24 +120,11 @@ pub fn written(data_dir: &Path, account: &str) {
 	}
 }
 
-/// Whether `account` is scanned for the first time since this process started,
-/// or under a holder of the name not seen before.
-pub fn first_scan(data_dir: &Path, account: &str, holder: Holder) -> bool {
-	SEEN.lock()
-		.map(|mut seen| {
-			seen.insert((data_dir.to_path_buf(), account.to_string()), holder) != Some(holder)
-		})
-		.unwrap_or(false)
-}
-
 /// Forget the accounts of `data_dir` that are no longer in it.
 pub fn forget_removed(data_dir: &Path) {
 	let there = |(dir, account): &(PathBuf, String)| {
 		dir != data_dir || data_dir.join("accounts").join(account).is_dir()
 	};
-	if let Ok(mut seen) = SEEN.lock() {
-		seen.retain(|key, _| there(key));
-	}
 	if let Ok(mut kept) = UNWRITTEN.lock() {
 		kept.retain(|key, _| there(key));
 	}

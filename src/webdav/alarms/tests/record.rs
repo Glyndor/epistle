@@ -59,7 +59,7 @@ async fn a_client_reaches_a_file_of_its_own_and_not_the_record() {
 	let root = account(data.path(), "r_dav");
 	put(&root, "one.ics", &one("one", "20300101T100000Z"));
 	let sent = sink();
-	scan(&root, "r_dav", "20300101T094500Z", false, &sent);
+	scan(&root, "r_dav", "20300101T094500Z", &sent);
 	let kept = fs::read(state_path(&root)).expect("record");
 
 	let store = store(data.path(), vec![declared("r_dav", &[OWNER])]);
@@ -85,7 +85,7 @@ async fn a_client_reaches_a_file_of_its_own_and_not_the_record() {
 	let status = request("DELETE", "").await.expect("DELETE").status();
 	assert_eq!(status, StatusCode::NO_CONTENT);
 	assert_eq!(fs::read(state_path(&root)).expect("record"), kept);
-	scan(&root, "r_dav", "20300101T094600Z", false, &sent);
+	scan(&root, "r_dav", "20300101T094600Z", &sent);
 	assert_eq!(sent.borrow().len(), 1);
 }
 
@@ -101,14 +101,14 @@ fn the_count_of_the_day_is_read_back_after_a_restart() {
 		);
 	}
 	let sent = sink();
-	scan(&root, "r_count", "20300101T094500Z", false, &sent);
+	scan(&root, "r_count", "20300101T094500Z", &sent);
 	assert_eq!(sent.borrow().len(), PER_DAY);
 	put(&root, "late.ics", &one("late", "20300101T120000Z"));
 	// Nothing is kept in the process: this is what a restart reads.
-	scan(&root, "r_count", "20300101T114500Z", true, &sent);
+	scan(&root, "r_count", "20300101T114500Z", &sent);
 	assert_eq!(sent.borrow().len(), PER_DAY);
 	put(&root, "next.ics", &one("next", "20300102T100000Z"));
-	scan(&root, "r_count", "20300102T094500Z", false, &sent);
+	scan(&root, "r_count", "20300102T094500Z", &sent);
 	assert_eq!(sent.borrow().len(), PER_DAY + 1);
 }
 
@@ -121,10 +121,10 @@ fn a_damaged_record_is_replaced_and_what_was_due_is_not_sent() {
 	put(&root, "later.ics", &one("later", "20300101T120000Z"));
 	fs::write(state_path(&root), "not json").expect("damaged record");
 	let sent = sink();
-	scan(&root, "r_damaged", "20300101T095000Z", false, &sent);
+	scan(&root, "r_damaged", "20300101T095000Z", &sent);
 	assert!(sent.borrow().is_empty());
-	assert_eq!(keys(&root), 1);
-	scan(&root, "r_damaged", "20300101T114500Z", false, &sent);
+	assert_eq!(keys(&root), 0);
+	scan(&root, "r_damaged", "20300101T114500Z", &sent);
 	assert_eq!(sent.borrow().len(), 1);
 }
 
@@ -133,7 +133,7 @@ fn a_damaged_record_with_nothing_due_is_still_replaced() {
 	let data = tempfile::tempdir().expect("tempdir");
 	let root = account(data.path(), "r_empty");
 	fs::write(state_path(&root), "not json").expect("damaged record");
-	scan(&root, "r_empty", "20300101T095000Z", false, &sink());
+	scan(&root, "r_empty", "20300101T095000Z", &sink());
 	assert_eq!(keys(&root), 0);
 }
 
@@ -144,7 +144,7 @@ fn a_record_that_cannot_be_read_sends_nothing() {
 	put(&root, "one.ics", &one("one", "20300101T100000Z"));
 	fs::create_dir(state_path(&root)).expect("a folder in its place");
 	let sent = sink();
-	scan(&root, "r_unread", "20300101T094500Z", false, &sent);
+	scan(&root, "r_unread", "20300101T094500Z", &sent);
 	assert!(sent.borrow().is_empty());
 }
 
@@ -159,12 +159,12 @@ fn an_alarm_goes_out_once_while_the_record_cannot_be_written() {
 	let sent = sink();
 	for minute in 45..51 {
 		let now = format!("20300101T09{minute}00Z");
-		scan(&root, "r_full", &now, false, &sent);
+		scan(&root, "r_full", &now, &sent);
 	}
 	fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).expect("open");
 	assert_eq!(sent.borrow().len(), 1);
 	// The first scan that can write does, and sends nothing again.
-	scan(&root, "r_full", "20300101T095100Z", false, &sent);
+	scan(&root, "r_full", "20300101T095100Z", &sent);
 	assert_eq!(sent.borrow().len(), 1);
 	assert_eq!(keys(&root), 1);
 }
@@ -209,7 +209,7 @@ fn a_trigger_too_long_to_add_leaves_the_other_alarms_alone() {
 	);
 	put(&root, "b.ics", &one("good", "20300101T100000Z"));
 	let sent = sink();
-	scan(&root, "r_long", "20300101T094500Z", false, &sent);
+	scan(&root, "r_long", "20300101T094500Z", &sent);
 	assert_eq!(sent.borrow().len(), 1);
 }
 
@@ -268,14 +268,14 @@ fn stamp(secs: i64) -> String {
 	format!("{year:04}{month:02}{day:02}T{hour:02}{minute:02}{second:02}Z")
 }
 
-/// A shutdown that starts while the objects are read ends the scan there: the
-/// reading that follows would have recorded the alarm that is too late.
+/// A shutdown that starts while the objects are read ends the scan there:
+/// nothing is sent and the damaged record is not replaced.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_during_the_reading_ends_the_scan() {
 	let data = tempfile::tempdir().expect("tempdir");
 	let root = account(data.path(), "r_stop");
-	put(&root, "old.ics", &one("old", "20300101T060000Z"));
 	put(&root, "due.ics", &one("due", "20300101T100000Z"));
+	fs::write(state_path(&root), "not json").expect("damaged record");
 	let stop = Arc::new(AtomicBool::new(false));
 	let mut paused = crate::pause::hold("alarms_objects_read", "r_stop");
 	let (scanning, flag) = (root.clone(), stop.clone());
@@ -286,7 +286,6 @@ async fn a_stop_during_the_reading_ends_the_scan() {
 			"r_stop",
 			at("20300101T094500Z"),
 			&|_| Some(OWNER.to_string()),
-			true,
 			&deliver_into(&sent),
 			&flag,
 		);
@@ -296,7 +295,7 @@ async fn a_stop_during_the_reading_ends_the_scan() {
 	stop.store(true, Ordering::Relaxed);
 	drop(paused);
 	assert_eq!(running.join().expect("thread"), 0);
-	assert!(!state_path(&root).exists());
+	assert_eq!(fs::read(state_path(&root)).expect("a record"), b"not json");
 }
 
 #[test]
@@ -353,7 +352,6 @@ async fn an_address_that_changes_during_a_scan_gets_nothing() {
 			"r_moved",
 			at("20300101T094500Z"),
 			&|_| Some(held.lock().expect("address").clone()),
-			false,
 			&deliver_into(&sent),
 			&AtomicBool::new(false),
 		);
@@ -412,7 +410,7 @@ fn a_record_is_read_by_the_holder_it_was_written_for() {
 		fs::write(root.join("account.id"), format!("{id}\n")).expect("marker");
 	};
 	let sent = sink();
-	let look = |minute: &str| scan(&root, "r_owned", minute, false, &sent);
+	let look = |minute: &str| scan(&root, "r_owned", minute, &sent);
 	look("20300101T094500Z");
 	// The identifier is marked after the record was written for the folder.
 	hold_by(crate::directory_store::AccountId::new());

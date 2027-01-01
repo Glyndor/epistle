@@ -446,7 +446,12 @@ Rules of `DAILY` or longer periods are followed. Of an event that repeats
 `SECONDLY`, `MINUTELY` or `HOURLY` only the first occurrence has its alarms. A
 rule with `COUNT` that selects days (`BYDAY`, `BYMONTHDAY`, `BYMONTH`) is walked
 from its first occurrence, within 100,000 steps per scan: a series too old for
-that is not followed to today. Both are logged once a day for each event. A
+that is not followed to today. Both are logged once a day for each event. All the
+recurrences of one account have 2,000,000 steps per scan: once they are spent,
+the recurring events left are not judged in that scan; events that do not repeat
+still are. A scan keeps at most 100,000 overridden occurrences of an account,
+and a series may then alarm for one that was moved. Going over either is logged
+once a day for the account. A
 delivery the server refuses is tried again at the next scan, for as long as the
 alarm is less than an hour late, and does not count against the daily limit.
 The day of the 200 is the UTC day, and a clock moved back does not start the
