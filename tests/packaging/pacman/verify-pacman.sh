@@ -65,7 +65,7 @@ stage="$(cd "$stage" && pwd)"
 	test "$(field arch)" = x86_64
 	test "$(field packager)" = "Glyndor <noreply@glyndor.net>"
 	for key in replaces conflict provides backup group; do test -z "$(field "$key")"; done
-	test "$(field depend | paste -sd" ")" = "podman>=6.2.0 podup>=6.0.0 wireguard-tools systemd shadow"
+	test "$(field depend | paste -sd" ")" = "podman>=6.2.0 podup>=8.6.1 wireguard-tools systemd shadow"
 '
 echo "ok    members, owners, modes and .PKGINFO fields"
 

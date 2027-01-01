@@ -18,23 +18,24 @@ fn parse_version_returns_one_number_per_dotted_component() {
 #[test]
 fn version_at_least_is_numeric_per_component_not_lexicographic() {
 	// Each row pins a comparison the floor depends on. A string
-	// comparison would put `10.0.0` before `6.0.0` (`1 < 6`), and the
-	// `10.0.0` row goes red; a regression that flips the helper to one
-	// shows up here first. `5.20.0` is the last podup 5 release: the
-	// floor refuses it.
+	// comparison would put `10.0.0` before `8.6.1` (`1 < 8`) and `8.10.0`
+	// before it too, and those rows go red; a regression that flips the
+	// helper to one shows up here first. `8.6.0` is the release right below
+	// the floor: it is refused.
 	let rows: &[(&str, bool)] = &[
-		("5.9.0", false),
-		("5.10.9", false),
-		("5.10.10", false),
-		("5.15.4", false),
-		("5.19.0", false),
 		("5.20.0", false),
-		("5.99.99", false),
-		("6.0.0", true),
-		("6.0.1", true),
-		("6.1.0", true),
-		("6.10.0", true),
-		("7.0.0", true),
+		("6.0.0", false),
+		("7.2.0", false),
+		("7.99.99", false),
+		("8.0.0", false),
+		("8.5.10", false),
+		("8.6.0", false),
+		("8.6.1", true),
+		("8.6.2", true),
+		("8.6.10", true),
+		("8.7.0", true),
+		("8.10.0", true),
+		("9.0.0", true),
 		("10.0.0", true),
 	];
 	for (input, expected) in rows {

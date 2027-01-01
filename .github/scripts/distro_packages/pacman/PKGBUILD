@@ -16,7 +16,7 @@ pkgdesc='Self-hosted mail server with a management API and CLI'
 arch=('x86_64')
 url='https://github.com/Glyndor/epistle'
 license=('MIT' 'OGL-UK-3.0')
-depends=('podman>=6.2.0' 'podup>=6.0.0' 'wireguard-tools' 'systemd' 'shadow')
+depends=('podman>=6.2.0' 'podup>=8.6.1' 'wireguard-tools' 'systemd' 'shadow')
 optdepends=('openssl: to generate keys and certificates by hand')
 # The binary is static and already stripped, and the man pages are already
 # compressed: the files reach the install byte for byte as they are staged.
