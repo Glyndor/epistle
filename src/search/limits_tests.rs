@@ -252,7 +252,9 @@ fn a_pass_stopped_after_its_first_removal_batch_keeps_the_take_file() {
 		asked.set(asked.get() + 1);
 		asked.get() > 2
 	};
-	indexer::drain_account_until(&data, ACCOUNT, &crypto(), false, &stop).expect("stopped");
+	let mut pace = indexer::Pace::default();
+	indexer::drain_account_until(&data, ACCOUNT, &crypto(), false, &mut pace, &stop)
+		.expect("stopped");
 	let taking = segments::dir(root.as_path()).join("removed.taking");
 	assert!(
 		taking.exists(),
