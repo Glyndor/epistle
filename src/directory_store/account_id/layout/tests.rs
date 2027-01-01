@@ -2,6 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
+mod aside_sync;
+
 use super::*;
 use crate::util::path_component::{CONTAINER_MARK, account_folders, unlink_account};
 

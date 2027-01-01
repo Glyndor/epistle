@@ -11,15 +11,25 @@
 
 use std::fs;
 use std::io::{self, ErrorKind};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use uuid::Uuid;
 
 use super::{AccountId, accounts_dir, handover, read_record, sync, write_record};
 use crate::imap::changelog::{Change, Op};
+use crate::privdrop::identity::as_owner_of;
+use crate::util::mailbox_path::stored_name;
 use crate::util::path_component::{
 	ASIDE, AccountName, BY_ID, MessageExt, NAME_RECORD, is_container, linked_id, message_file,
 };
+use crate::util::path_containment::contained_subdir;
+
+#[cfg(test)]
+thread_local! {
+	/// Test hook: makes [`sync_folder`] fail, as a disk that refuses to sync would.
+	pub(crate) static FAIL_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 /// The files of a set aside folder that are state of its mailboxes, not data
 /// of the account.
@@ -148,9 +158,65 @@ pub(super) fn redeliver(data_dir: &Path, out_of_time: &mut dyn FnMut() -> bool) 
 	Ok(())
 }
 
+/// Whose the data tree is: the owner of `accounts`, or of the account folder
+/// when `accounts` belongs to root. When both answer root, the tree is root's.
+pub(super) fn owner_of_the_tree<'a, T>(
+	accounts: &'a T,
+	account: Option<&'a T>,
+	uid: impl Fn(&T) -> u32,
+) -> &'a T {
+	match account {
+		Some(account) if uid(accounts) == 0 && uid(account) != 0 => account,
+		_ => accounts,
+	}
+}
+
+/// [`bring_in`] with the filesystem identity of [`owner_of_the_tree`]: the
+/// server user can turn any entry into a link while root works, and that
+/// identity gains nothing through one. When the tree is root's nothing is given
+/// away, and the work keeps the identity it has.
+fn hand_in(
+	data_dir: &Path,
+	accounts: &Path,
+	id: &str,
+	aside: &Path,
+	out_of_time: &mut dyn FnMut() -> bool,
+) -> io::Result<bool> {
+	let by_id = accounts.join(BY_ID);
+	let tree = fs::symlink_metadata(accounts)?;
+	let account = fs::symlink_metadata(by_id.join(id))
+		.ok()
+		.filter(fs::Metadata::is_dir);
+	let like = owner_of_the_tree(&tree, account.as_ref(), MetadataExt::uid);
+	// Nothing that another user owns is ever given to root.
+	let gives = like.uid() != 0;
+	// What root made in either folder could not be changed by the owner. An
+	// unprivileged server cannot give it away, and moves what it can.
+	for leaf in aside.file_name().into_iter().chain([id.as_ref()]) {
+		if gives && let Err(error) = handover::hand_over(&by_id, 2, leaf, like) {
+			tracing::debug!(%error, "a folder of the pass keeps its owners");
+		}
+	}
+	let brought = as_owner_of(like, || {
+		bring_in(data_dir, accounts, id, aside, out_of_time)
+	})
+	.and_then(|brought| brought);
+	// A start or a rollback as root must leave nothing of its own.
+	if gives
+		&& account.is_some()
+		&& let Err(error) = handover::hand_over(&by_id, 2, id.as_ref(), like)
+	{
+		if brought.is_ok() {
+			return Err(error);
+		}
+		tracing::warn!(%error, "the account folder keeps its owners");
+	}
+	brought
+}
+
 /// Publish what `aside` holds into the folder of `id`, then remove it. `false`
 /// when the time ran out first and `aside` stays.
-fn hand_in(
+fn bring_in(
 	data_dir: &Path,
 	accounts: &Path,
 	id: &str,
@@ -177,15 +243,11 @@ fn hand_in(
 			cut |= spent;
 			spent
 		};
-		let brought =
-			mailbox(data_dir, &account, aside, &folder, "INBOX", &mut spent).and_then(|()| {
-				let below = (aside.join("folders"), folder.join("folders"));
-				children(data_dir, &account, &below.0, &below.1, "", &mut spent)
-			});
-		// A start or a rollback as root must leave nothing of its own.
-		let like = fs::metadata(&folder)?;
-		handover::hand_over(&accounts.join(BY_ID), 2, id.as_ref(), &like)?;
-		brought?;
+		let delivered = deliver(data_dir, &account, aside, &folder, &mut spent);
+		// Once for the folder, after the last delivery: the copy is not taken
+		// as done while the deferred writes of the deliveries are not durable.
+		sync_folder(data_dir, &folder)?;
+		delivered?;
 		if !only_state(aside)? {
 			if cut {
 				return Ok(false);
@@ -199,22 +261,118 @@ fn hand_in(
 	Ok(true)
 }
 
-/// Publish the messages of the mailbox directory `from` into `into`.
+/// Make the deferred writes made under `folder` durable. Called once per folder,
+/// after its last delivery.
+fn sync_folder(data_dir: &Path, folder: &Path) -> io::Result<()> {
+	#[cfg(test)]
+	if FAIL_SYNC.with(std::cell::Cell::get) {
+		return Err(io::Error::other("directory sync refused"));
+	}
+	crate::util::fs_walk::rooted_write::sync_deferred(data_dir, folder)
+}
+
+/// Publish the messages of every mailbox of `aside` into the same mailbox of
+/// `folder`. Every destination is made and checked before the first file moves,
+/// so a refusal leaves `aside` with all it holds.
+fn deliver(
+	data_dir: &Path,
+	account: &AccountName<'_>,
+	aside: &Path,
+	folder: &Path,
+	out_of_time: &mut dyn FnMut() -> bool,
+) -> io::Result<()> {
+	let moves = sources(aside)?
+		.into_iter()
+		.map(|(named, messages)| {
+			let leaf = named.as_ref().map(|(leaf, _)| leaf.as_str());
+			Ok((destination(folder, leaf)?, named, messages))
+		})
+		.collect::<io::Result<Vec<_>>>()?;
+	for (target, named, messages) in moves {
+		if named.is_some() && out_of_time() {
+			break;
+		}
+		let name = named.as_ref().map_or("INBOX", |(_, name)| name.as_str());
+		mailbox(data_dir, account, &messages, &target, name, out_of_time)?;
+	}
+	Ok(())
+}
+
+/// A mailbox of a set aside folder: the name of its directory under `folders/`
+/// and of the mailbox, none for the inbox, and its messages directory.
+type Source = (Option<(String, String)>, PathBuf);
+
+/// The mailboxes of `aside` that have a messages directory: the inbox, then
+/// each directory of `folders/` that holds a mailbox. No step follows a link:
+/// a folder is taken by the type of its entry, `new` and `folders` by
+/// [`is_real_dir`].
+fn sources(aside: &Path) -> io::Result<Vec<Source>> {
+	let mut found = Vec::new();
+	let inbox = aside.join("new");
+	if is_real_dir(&inbox) {
+		found.push((None, inbox));
+	}
+	let folders = aside.join("folders");
+	if !is_real_dir(&folders) {
+		return Ok(found);
+	}
+	for entry in fs::read_dir(folders)? {
+		let entry = entry?;
+		let Ok(leaf) = entry.file_name().into_string() else {
+			continue;
+		};
+		let Some(name) = stored_name(&leaf) else {
+			continue;
+		};
+		let messages = entry.path().join("new");
+		if entry.file_type()?.is_dir() && is_real_dir(&messages) {
+			found.push((Some((leaf, name)), messages));
+		}
+	}
+	Ok(found)
+}
+
+/// The messages directory of the inbox of the account folder, or of the mailbox
+/// in `folders/<leaf>`.
+fn destination(folder: &Path, leaf: Option<&str>) -> io::Result<PathBuf> {
+	match leaf {
+		Some(leaf) => subdir(&subdir(&subdir(folder, "folders")?, leaf)?, "new"),
+		None => subdir(folder, "new"),
+	}
+}
+
+/// The directory `name` of `dir`, made when it is missing. A link or anything
+/// else that is no directory at that name is refused: a pass as root must not
+/// follow what the server user left there.
+fn subdir(dir: &Path, name: &str) -> io::Result<PathBuf> {
+	let at = contained_subdir(dir, name)?;
+	match fs::create_dir(&at) {
+		Err(error) if error.kind() != ErrorKind::AlreadyExists => return Err(error),
+		_ => {}
+	}
+	if !is_real_dir(&at) {
+		return Err(io::Error::other(
+			"a destination of its mail is no directory",
+		));
+	}
+	Ok(at)
+}
+
+/// Whether `path` is a directory itself, not a link to one.
+fn is_real_dir(path: &Path) -> bool {
+	fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+}
+
+/// Publish the messages of the directory `messages` into `target`.
 fn mailbox(
 	data_dir: &Path,
 	account: &AccountName<'_>,
-	from: &Path,
-	into: &Path,
+	messages: &Path,
+	target: &Path,
 	name: &str,
 	out_of_time: &mut dyn FnMut() -> bool,
 ) -> io::Result<()> {
-	let messages = from.join("new");
-	if !fs::symlink_metadata(&messages).is_ok_and(|meta| meta.is_dir()) {
-		return Ok(());
-	}
-	let target = into.join("new");
-	fs::create_dir_all(&target)?;
-	for entry in fs::read_dir(&messages)? {
+	for entry in fs::read_dir(messages)? {
 		let entry = entry?;
 		let file = entry.file_name();
 		let Some(id) = file
@@ -224,7 +382,7 @@ fn mailbox(
 		else {
 			continue;
 		};
-		let to = message_file(&target, id, MessageExt::Eml)?;
+		let to = message_file(target, id, MessageExt::Eml)?;
 		if !entry.file_type()?.is_file() || fs::symlink_metadata(&to).is_ok() {
 			continue;
 		}
@@ -235,14 +393,14 @@ fn mailbox(
 		// Before the message, so no reader finds it without them.
 		for ext in [MessageExt::Flags, MessageExt::Zone, MessageExt::Deleted] {
 			match fs::rename(
-				message_file(&messages, id, ext)?,
-				message_file(&target, id, ext)?,
+				message_file(messages, id, ext)?,
+				message_file(target, id, ext)?,
 			) {
 				Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
 				_ => {}
 			}
 		}
-		crate::imap::modseq::publish_new(data_dir, &target, id, || fs::rename(entry.path(), &to))?;
+		crate::imap::modseq::publish_new(data_dir, target, id, || fs::rename(entry.path(), &to))?;
 		crate::imap::mailbox::journal::note(
 			data_dir,
 			account,
@@ -252,41 +410,7 @@ fn mailbox(
 			],
 		);
 	}
-	sync(&target)
-}
-
-/// [`mailbox`] for every folder below `from`, `prefix` being the mailbox name
-/// down to it.
-fn children(
-	data_dir: &Path,
-	account: &AccountName<'_>,
-	from: &Path,
-	into: &Path,
-	prefix: &str,
-	out_of_time: &mut dyn FnMut() -> bool,
-) -> io::Result<()> {
-	if !fs::symlink_metadata(from).is_ok_and(|meta| meta.is_dir()) {
-		return Ok(());
-	}
-	for entry in fs::read_dir(from)? {
-		let entry = entry?;
-		let Ok(leaf) = entry.file_name().into_string() else {
-			continue;
-		};
-		if !entry.file_type()?.is_dir() {
-			continue;
-		}
-		if out_of_time() {
-			break;
-		}
-		let name = format!("{prefix}{leaf}");
-		let into = into.join(&leaf);
-		let from = entry.path();
-		mailbox(data_dir, account, &from, &into, &name, out_of_time)?;
-		let prefix = format!("{name}/");
-		children(data_dir, account, &from, &into, &prefix, out_of_time)?;
-	}
-	Ok(())
+	sync(target)
 }
 
 /// Whether nothing under `dir` is data of the account.

@@ -20,7 +20,7 @@
 use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, Read};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -77,6 +77,14 @@ trait Identity {
 	fn ask(&self, uid: u32);
 	/// What it is now.
 	fn current(&self) -> u32;
+	/// [`Identity::ask`] for the filesystem group.
+	fn ask_group(&self, gid: u32);
+	/// [`Identity::current`] for the filesystem group.
+	fn current_group(&self) -> u32;
+	/// The supplementary groups of the calling thread.
+	fn groups(&self) -> io::Result<Vec<u32>>;
+	/// Replace them, for the calling thread alone.
+	fn set_groups(&self, groups: &[u32]) -> io::Result<()>;
 }
 
 /// The one the kernel holds.
@@ -94,6 +102,37 @@ impl Identity for Thread {
 	fn current(&self) -> u32 {
 		// SAFETY: as above; the value changes nothing.
 		unsafe { libc::setfsuid(ASK_ONLY) }.cast_unsigned()
+	}
+
+	fn ask_group(&self, gid: u32) {
+		// SAFETY: takes a number and touches no memory.
+		unsafe { libc::setfsgid(gid) };
+	}
+
+	fn current_group(&self) -> u32 {
+		// SAFETY: as above; the value changes nothing.
+		unsafe { libc::setfsgid(ASK_ONLY) }.cast_unsigned()
+	}
+
+	fn groups(&self) -> io::Result<Vec<u32>> {
+		// SAFETY: a size of zero writes nothing and answers the count.
+		let count = unsafe { libc::getgroups(0, std::ptr::null_mut()) };
+		let count = usize::try_from(count).map_err(|_| io::Error::last_os_error())?;
+		let mut groups = vec![0; count];
+		// SAFETY: the list holds as many entries as the size says.
+		let read = unsafe { libc::getgroups(count as libc::c_int, groups.as_mut_ptr()) };
+		groups.truncate(usize::try_from(read).map_err(|_| io::Error::last_os_error())?);
+		Ok(groups)
+	}
+
+	fn set_groups(&self, groups: &[u32]) -> io::Result<()> {
+		// The system call itself: the C library's `setgroups` changes every
+		// thread of the process.
+		// SAFETY: the list outlives the call and holds as many entries as said.
+		match unsafe { libc::syscall(libc::SYS_setgroups, groups.len(), groups.as_ptr()) } {
+			0 => Ok(()),
+			_ => Err(io::Error::last_os_error()),
+		}
 	}
 }
 
@@ -125,6 +164,79 @@ impl<I: Identity> Drop for AsRoot<'_, I> {
 			(self.lost)();
 		}
 	}
+}
+
+/// Root's filesystem identity on this thread while it works as the owner of a
+/// folder, given back when dropped, also on a panic. A thread that cannot give
+/// it back ends the process.
+struct AsOwner<'a, I: Identity> {
+	identity: &'a I,
+	group: u32,
+	groups: Vec<u32>,
+	lost: fn(),
+}
+
+impl<I: Identity> Drop for AsOwner<'_, I> {
+	fn drop(&mut self) {
+		// The user first: the groups are given back as root.
+		self.identity.ask(0);
+		self.identity.ask_group(self.group);
+		let groups = self.identity.set_groups(&self.groups);
+		if self.identity.current() != 0
+			|| self.identity.current_group() != self.group
+			|| groups.is_err()
+		{
+			(self.lost)();
+		}
+	}
+}
+
+/// [`as_owner_of`] over `identity`.
+fn as_owner<I: Identity, T>(
+	identity: &I,
+	uid: u32,
+	gid: u32,
+	lost: fn(),
+	work: impl FnOnce() -> T,
+) -> io::Result<T> {
+	if identity.current() != 0 || uid == 0 {
+		return Ok(work());
+	}
+	let group = identity.current_group();
+	let groups = identity.groups()?;
+	// Root's groups would still count: only the owner's group does. A refusal
+	// here has changed nothing.
+	identity.set_groups(&[gid])?;
+	let _back = AsOwner {
+		identity,
+		group,
+		groups,
+		lost,
+	};
+	identity.ask_group(gid);
+	if identity.current_group() != gid {
+		return Err(io::Error::other("the filesystem group did not change"));
+	}
+	identity.ask(uid);
+	if identity.current() != uid {
+		return Err(io::Error::other("the filesystem user did not change"));
+	}
+	Ok(work())
+}
+
+/// Run `work` with the filesystem identity of the owner of `meta`, on the
+/// calling thread alone and with that group as its only one, so the kernel
+/// judges every open, creation and rename as it would the owner's. `work` runs
+/// as it is when the thread is not root or the owner is root. It must not hand
+/// anything to another thread.
+pub(crate) fn as_owner_of<T>(meta: &Metadata, work: impl FnOnce() -> T) -> io::Result<T> {
+	as_owner(
+		&Thread,
+		meta.uid(),
+		meta.gid(),
+		|| std::process::abort(),
+		work,
+	)
 }
 
 /// `attempt` as the service user; when that is refused and `path` is not under
