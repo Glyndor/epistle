@@ -4,6 +4,7 @@
 use super::pass_tests::{ACCOUNT, WORD, account_root, append, crypto, data_dir};
 use super::*;
 
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -191,6 +192,78 @@ fn inspect_counts_live_messages_and_those_still_queued() {
 	append(&data, "INBOX", WORD);
 	let inspection = rebuild::inspect(&root, &crypto()).expect("inspect");
 	assert_eq!((inspection.messages, inspection.behind), (1, 1));
+}
+
+/// One pending line of the shortest kind: a 36-byte id, a mailbox and a newline.
+fn pending_line(n: u128) -> String {
+	format!("{} INBOX\n", Uuid::from_u128(n))
+}
+
+#[test]
+fn a_take_file_and_a_live_queue_that_sum_to_the_bound_are_taken() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let index = segments::dir(dir.path());
+	std::fs::create_dir_all(&index).expect("dir");
+	let bound = queue::MAX_LINES as usize * 37;
+	let filler = "\n".repeat(bound - pending_line(1).len());
+	std::fs::write(index.join("queue.taking"), filler).expect("taking");
+	std::fs::write(index.join("queue"), pending_line(1)).expect("live");
+	let taken = queue::take(dir.path(), queue::Lane::Pending).expect("taken at the bound");
+	assert_eq!(taken.len(), 1);
+}
+
+#[test]
+fn a_take_one_line_past_the_bound_is_refused_as_full() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let index = segments::dir(dir.path());
+	std::fs::create_dir_all(&index).expect("dir");
+	let bound = queue::MAX_LINES as usize * 37;
+	let filler = "\n".repeat(bound - pending_line(1).len());
+	std::fs::write(index.join("queue.taking"), filler).expect("taking");
+	std::fs::write(
+		index.join("queue"),
+		format!("{}{}", pending_line(1), pending_line(2)),
+	)
+	.expect("live");
+	assert!(matches!(
+		queue::take(dir.path(), queue::Lane::Pending),
+		Err(SearchError::Full)
+	));
+}
+
+#[test]
+fn a_pass_stopped_after_its_first_removal_batch_keeps_the_take_file() {
+	// The indexer's batch size is private to its module; one batch and one line.
+	const FIRST_BATCH: usize = 500;
+	set_enabled(true);
+	let (_dir, data) = data_dir();
+	let root = account_root(&data);
+	let ids: Vec<Uuid> = (0..=FIRST_BATCH)
+		.map(|_| append(&data, "INBOX", WORD))
+		.collect();
+	indexer::drain_account(&data, ACCOUNT, &crypto(), false).expect("index");
+	for id in &ids {
+		queue::remove_for_account(&data, ACCOUNT, *id);
+	}
+	// Asked once before the removals, once before each batch. The third ask,
+	// before the second batch, answers yes: the first batch is already written.
+	let asked = Cell::new(0);
+	let stop = || {
+		asked.set(asked.get() + 1);
+		asked.get() > 2
+	};
+	indexer::drain_account_until(&data, ACCOUNT, &crypto(), false, &stop).expect("stopped");
+	let taking = segments::dir(root.as_path()).join("removed.taking");
+	assert!(
+		taking.exists(),
+		"the taken lines stay until the pass finishes"
+	);
+	let left = found(&data, WORD).expect("index");
+	assert_eq!(left, HashSet::from([ids[FIRST_BATCH]]));
+
+	indexer::drain_account(&data, ACCOUNT, &crypto(), false).expect("next pass");
+	assert!(!taking.exists());
+	assert_eq!(found(&data, WORD), Some(HashSet::new()));
 }
 
 #[derive(Clone, Default)]
