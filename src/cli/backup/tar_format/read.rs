@@ -32,6 +32,7 @@ pub(in crate::cli::backup) struct Reader<R: Read> {
 	ended: bool,
 	/// The most bytes the archive may record as its own size.
 	bound: u64,
+	recorded: bool,
 }
 
 fn truncated_before_end() -> io::Error {
@@ -53,6 +54,7 @@ impl<R: Read> Reader<R> {
 			pax_size: None,
 			ended: false,
 			bound: MAX_EXPANDED,
+			recorded: false,
 		}
 	}
 
@@ -61,6 +63,11 @@ impl<R: Read> Reader<R> {
 	pub(in crate::cli::backup) fn bounded(mut self, bound: u64) -> Self {
 		self.bound = bound;
 		self
+	}
+
+	/// Whether the archive read so far records its size.
+	pub(in crate::cli::backup) fn records_size(&self) -> bool {
+		self.recorded
 	}
 
 	/// The source the reader reads from, once the stream has been read.
@@ -140,6 +147,7 @@ impl<R: Read> Reader<R> {
 							)));
 						}
 						self.source.set_limit(size);
+						self.recorded = true;
 					}
 				}
 				// A PAX or GNU name belongs to the member right after it, a

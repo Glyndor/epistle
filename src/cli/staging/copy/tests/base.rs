@@ -14,7 +14,7 @@ fn clear_removes_links_and_never_their_targets() {
 	fs::write(staging.path().join("sub/deeper/file"), "gone").unwrap();
 	std::os::unix::fs::symlink(&kept, staging.path().join("link")).unwrap();
 	std::os::unix::fs::symlink(&kept, staging.path().join("sub/link")).unwrap();
-	clear(&dir(staging.path())).unwrap();
+	clear(&dir(staging.path()), None).unwrap();
 	assert_eq!(fs::read_dir(staging.path()).unwrap().count(), 0);
 	assert_eq!(fs::read_to_string(kept.join("inner/file")).unwrap(), "kept");
 }

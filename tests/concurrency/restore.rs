@@ -34,14 +34,23 @@ use super::support::*;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 const MAX_CUTS: usize = 200;
 
+/// What a restore reads of its archive before it makes the copy: the head of an
+/// encrypted one, at most 1,184 bytes.
+const SEALED_HEAD: usize = 1_184;
+
 /// The archive of a small store: two messages, the first one Seen.
 fn archive(root: &Path) -> Vec<u8> {
+	archive_of(root, &[0, 1])
+}
+
+/// The archive of a store that holds the messages `ids`, number 0 Seen.
+fn archive_of(root: &Path, ids: &[usize]) -> Vec<u8> {
 	let source = root.join("source");
 	let data = source.join("data");
 	std::fs::create_dir_all(&data).expect("source data directory");
 	let config = cli::config(&source, "mail.toml", &data);
 	let config = config.to_str().expect("UTF-8 path");
-	let maildir = cli::maildir(&source, &[0, 1], &[0]);
+	let maildir = cli::maildir(&source, ids, &[0]);
 	let maildir = maildir.to_str().expect("UTF-8 path");
 	let imported = cli::run(&[
 		"import",
@@ -85,8 +94,8 @@ fn restore(config: &Path, archive: &[u8], force: bool) -> std::process::Output {
 	cli::run_with_input(&args, archive)
 }
 
-/// The restore copies its archive to a file beside the data directory once its
-/// check has passed; this waits until that file exists.
+/// The restore copies its archive to a file beside the data directory once it
+/// has read the head and its check has passed; this waits until that file exists.
 fn wait_for_copy(base: &Path) {
 	let deadline = Instant::now() + CASE_BUDGET;
 	while !copy_exists(base) {
@@ -113,7 +122,13 @@ fn copy_exists(base: &Path) -> bool {
 fn two_restores_into_one_directory_admit_only_one() {
 	seed("two restores");
 	let root = tempfile::tempdir().expect("root");
-	let archive = archive(root.path());
+	let ids: Vec<usize> = (0..60).collect();
+	let archive = archive_of(root.path(), &ids);
+	assert!(
+		archive.len() > 2 * SEALED_HEAD,
+		"seed={SEED:#x} an archive of {} bytes is all head",
+		archive.len()
+	);
 	let (baseline_data, baseline_config) = target(root.path(), "baseline");
 	let done = restore(&baseline_config, &archive, false);
 	assert!(
@@ -129,11 +144,15 @@ fn two_restores_into_one_directory_admit_only_one() {
 	let args = ["restore", "--config", config, "--yes"];
 	let mut first = cli::spawn(&args);
 	let mut first_stdin = first.stdin.take().expect("piped standard input");
+	// A restore reads the head of its archive before it makes the copy, and
+	// reads on until the end: all but one byte holds it between the two.
+	let (most, last) = archive.split_at(archive.len() - 1);
+	first_stdin.write_all(most).expect("feed the first restore");
 	wait_for_copy(&base);
 	let second = cli::run_with_input(&args, &archive);
 	first_stdin
-		.write_all(&archive)
-		.expect("feed the first restore");
+		.write_all(last)
+		.expect("end the archive of the first restore");
 	drop(first_stdin);
 	let first = first
 		.wait_with_output()

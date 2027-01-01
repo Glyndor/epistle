@@ -17,6 +17,7 @@ pub(crate) const CASES: &[(&str, &[&str], Expect)] = &[
 	("secret seal", &[], Refused(1)),
 	("secret unseal", &[], Done),
 	("oauth-keygen", &["--out", "@TMP/sweep-oauth.toml"], Done),
+	("backup keygen", &["--out", "@TMP/sweep-backup.key"], Done),
 	("verify", &[], Done),
 	("srv-records", &[], Done),
 	("token-hash", &[], Done),

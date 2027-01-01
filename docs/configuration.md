@@ -182,6 +182,12 @@ enabled = true
 - The file holds secrets and is written `0600`. Back it up with the data
   directory; `epistle backup` includes it.
 
+## `[backup]` encrypted backup archives
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `encrypt_to` | path | unset | The recipient file `epistle backup keygen` wrote. `epistle backup` then encrypts every archive for it. The matching identity file is not named here: keep it off the server, because without it no archive can be restored. See [encrypted backups](operations/backups.md). |
+
 ## `[antispam]` clamd scanner and Bayesian thresholds
 
 The Bayesian filter reads the words of every script. The text is put into Unicode normalisation form NFKC and lowercased, and words are separated at spaces and punctuation as before. A run of Han, Hiragana, Katakana, Thai, Lao, Khmer or Myanmar, which has no spaces between its words, is counted as its overlapping pairs of characters, and a single Han character is a word of its own. Latin text is counted as it was, except that a combining mark that makes no accented letter is left out of the word. A lesson learned before this reading was introduced keeps the reading it was counted with, and is taken back with that reading.

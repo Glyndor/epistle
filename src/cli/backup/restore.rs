@@ -10,6 +10,7 @@ use super::gunzip::MAX_EXPANDED;
 use super::restore_files::{check_files, check_state_sizes, lay_stream, load_failure_state};
 use super::restore_lock;
 use super::restore_stage::{self, Staged};
+use super::sealed::{Identity, open};
 use super::tar_format::Reader;
 use super::{keys_note, restore_signals};
 use crate::cli::term::live::{Steps, quiet};
@@ -34,13 +35,24 @@ pub(in crate::cli) fn run_restore(
 	out: &mut impl Write,
 	status: &mut impl Write,
 ) -> ExitCode {
-	run_restore_from(config, &mut &archive[..], force, dry_run, None, out, status)
+	run_restore_from(
+		config,
+		&mut &archive[..],
+		None,
+		force,
+		dry_run,
+		None,
+		out,
+		status,
+	)
 }
 
 /// Run the restore, reading the archive from `archive` as it comes.
+#[allow(clippy::too_many_arguments)]
 pub(in crate::cli) fn run_restore_from(
 	config: &Config,
 	archive: &mut dyn Read,
+	identity: Option<&Identity>,
 	force: bool,
 	dry_run: bool,
 	max_size: Option<u64>,
@@ -50,6 +62,7 @@ pub(in crate::cli) fn run_restore_from(
 	run_restore_with_from(
 		config,
 		archive,
+		identity,
 		force,
 		dry_run,
 		max_size,
@@ -76,6 +89,7 @@ pub(in crate::cli) fn run_restore_with(
 	run_restore_with_from(
 		config,
 		&mut &archive[..],
+		None,
 		force,
 		dry_run,
 		None,
@@ -89,6 +103,7 @@ pub(in crate::cli) fn run_restore_with(
 fn run_restore_with_from(
 	config: &Config,
 	archive: &mut dyn Read,
+	identity: Option<&Identity>,
 	force: bool,
 	dry_run: bool,
 	max_size: Option<u64>,
@@ -99,6 +114,7 @@ fn run_restore_with_from(
 	restore_summarising(
 		config,
 		archive,
+		identity,
 		force,
 		dry_run,
 		max_size.unwrap_or(MAX_EXPANDED),
@@ -130,15 +146,26 @@ pub(in crate::cli) fn run_restore_reporting(
 	out: &mut impl Write,
 	status: &mut impl Write,
 ) -> (ExitCode, RestoreSummary) {
-	run_restore_reporting_from(config, &mut &archive[..], force, dry_run, None, out, status)
+	run_restore_reporting_from(
+		config,
+		&mut &archive[..],
+		None,
+		force,
+		dry_run,
+		None,
+		out,
+		status,
+	)
 }
 
 /// Run the restore and report its [`RestoreSummary`], so a caller that prints
 /// JSON does not have to read the text listing back. The archive is read from
 /// `archive` as it comes.
+#[allow(clippy::too_many_arguments)]
 pub(in crate::cli) fn run_restore_reporting_from(
 	config: &Config,
 	archive: &mut dyn Read,
+	identity: Option<&Identity>,
 	force: bool,
 	dry_run: bool,
 	max_size: Option<u64>,
@@ -149,6 +176,7 @@ pub(in crate::cli) fn run_restore_reporting_from(
 	let exit = restore_summarising(
 		config,
 		archive,
+		identity,
 		force,
 		dry_run,
 		max_size.unwrap_or(MAX_EXPANDED),
@@ -168,7 +196,29 @@ struct Listed {
 
 /// The most members an archive may hold. The name of each one is kept until
 /// the restore ends, so a longer archive is refused while it is read.
-const MAX_MEMBERS: usize = 1 << 22;
+pub(super) const MAX_MEMBERS: usize = 1 << 22;
+
+/// Why an archive with more than `max_members` members is refused.
+pub(super) fn too_many_members(max_members: usize) -> std::io::Error {
+	std::io::Error::other(format!(
+		"the archive holds more than {max_members} members; nothing was restored"
+	))
+}
+
+/// The most bytes the member names of an archive may add up to: under the
+/// member cap alone, long names could still take hundreds of GiB.
+pub(super) const MAX_NAME_BYTES: usize = 256 << 20;
+
+/// Count `name` into the bytes of the names `held`, refused past `cap`.
+pub(super) fn hold_name(held: &mut usize, name: &str, cap: usize) -> std::io::Result<()> {
+	*held = held.saturating_add(name.len());
+	if *held > cap {
+		return Err(std::io::Error::other(format!(
+			"the names of the archive's members add up to more than {cap} bytes; nothing was restored"
+		)));
+	}
+	Ok(())
+}
 
 /// The members of the archive, in order, and the content of `database.sql`.
 pub(super) struct Listing {
@@ -187,15 +237,16 @@ pub(super) fn inspect<R: BufRead>(
 	data_dir: &Path,
 	keep_sql: bool,
 	max_members: usize,
+	max_name_bytes: usize,
 ) -> std::io::Result<Listing> {
 	let mut members = Vec::new();
+	let mut name_bytes = 0;
 	let mut database_sql = None;
 	while let Some(member) = reader.next_member()? {
 		if members.len() >= max_members {
-			return Err(std::io::Error::other(format!(
-				"the archive holds more than {max_members} members; nothing was restored"
-			)));
+			return Err(too_many_members(max_members));
 		}
+		hold_name(&mut name_bytes, &member.name, max_name_bytes)?;
 		if member.name == DATABASE_SQL_NAME && database_sql.is_none() && keep_sql {
 			let (mut sql, mut file) = restore_stage::scratch_in_staging(data_dir)?;
 			sql.len = std::io::copy(&mut reader, &mut file)?;
@@ -229,6 +280,7 @@ pub(super) fn inspect<R: BufRead>(
 fn restore_summarising(
 	config: &Config,
 	archive: &mut dyn Read,
+	identity: Option<&Identity>,
 	force: bool,
 	dry_run: bool,
 	bound: u64,
@@ -289,19 +341,28 @@ fn restore_summarising(
 	};
 	let keep_sql = !dry_run && config.database.is_some();
 	let listing = match &staged {
-		Some(staged) => staged
-			.reader(bound)
-			.and_then(|reader| inspect(reader, &config.data_dir, keep_sql, MAX_MEMBERS)),
-		None => inspect(
-			Reader::new(
-				flate2::bufread::GzDecoder::new(BufReader::new(archive)),
-				bound,
+		Some(staged) => staged.reader(identity, bound).and_then(|reader| {
+			inspect(
+				reader,
+				&config.data_dir,
+				keep_sql,
+				MAX_MEMBERS,
+				MAX_NAME_BYTES,
 			)
-			.bounded(bound),
-			&config.data_dir,
-			keep_sql,
-			MAX_MEMBERS,
-		),
+		}),
+		None => open(archive, identity).and_then(|opened| {
+			inspect(
+				Reader::new(
+					flate2::bufread::GzDecoder::new(BufReader::new(opened)),
+					bound,
+				)
+				.bounded(bound),
+				&config.data_dir,
+				keep_sql,
+				MAX_MEMBERS,
+				MAX_NAME_BYTES,
+			)
+		}),
 	};
 	let listing = match listing {
 		Ok(listing) => listing,
@@ -420,7 +481,7 @@ fn restore_summarising(
 	}
 	steps.begin("files");
 	let laid = staged
-		.reader(bound)
+		.reader(identity, bound)
 		.and_then(|mut reader| lay_stream(&mut reader, &config.data_dir));
 	let notes = match laid {
 		Ok(notes) => notes,

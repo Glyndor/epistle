@@ -269,6 +269,7 @@ fn restore_with_max(archive: &[u8], max: u64) -> (ExitCode, tempfile::TempDir) {
 	let exit = run_restore_from(
 		&config_for(target.path()),
 		&mut &archive[..],
+		None,
 		true,
 		false,
 		Some(max),

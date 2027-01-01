@@ -43,7 +43,7 @@ PEM in `[tls]`).
 | The optional API bearer token and labeled API keys | `[api] token_hash` and `<data_dir>/api_keys.toml` (`src/api/api_keys/mod.rs`) | full administration of accounts, domains, queue and mail |
 | ACME account key and issued certificates | `<data_dir>/acme/account.key` (`src/acme/renew/mod.rs`) and the certificate beside it | the mail protocols' TLS identity |
 | DNS provider tokens | `[dns]` `token_file` or `token_env` (`src/config/dns/mod.rs`) | a leaked token edits the zone: MX, SPF, DKIM, TLSA; with one `[[dns]]` entry per zone it edits only its own zone |
-| Backups | whatever `epistle backup` writes to (`src/cli/backup/create.rs::run`) | a complete copy of everything above, wherever the operator keeps it |
+| Backups | whatever `epistle backup` writes to (`src/cli/backup/create.rs::run_to`) | a complete copy of everything above, wherever the operator keeps it |
 
 ## Actors and trust boundaries
 
@@ -137,7 +137,7 @@ that is not there.
 
 - **A per-token request rate on the API.** Only failed authentications are budgeted; a valid token is not throttled.
 - **Verification that the isolated account is set up as intended.** The package creates it: `debian/epistle.postinst` adds `glyndor-epistle` with `adduser --system`, gives it `/var/lib/glyndor/epistle` at `0700`, adds a 65536-id subuid/subgid block that overlaps no other account (`epistle check subid` reports an overlap), enables linger, runs `podman system migrate` and applies the port floor from `debian/epistle.sysctl`; the sample unit runs under that account (`docs/epistle.service`). The postinst only attempts each step and warns on stderr, so nothing refuses to run on a host where the ranges, the linger flag or the floor did not take.
-- **Offsite, client-side-encrypted backups with rotation.** `epistle backup` writes one tar to stdout (`src/cli/backup/create.rs::run`); the S3 backend under `src/storage/blob_backend/` stores JMAP blobs, not backups.
+- **Offsite backups with rotation.** `epistle backup` writes one archive to stdout (`src/cli/backup/create.rs::run_to`), encrypted only when a recipient is configured (`src/cli/backup/sealed/mod.rs`); it sends it nowhere and keeps no history; the S3 backend under `src/storage/blob_backend/` stores JMAP blobs, not backups.
 - **Encrypted storage of DNS provider tokens.** They are read from a `0600` file or the environment (`src/config/dns/mod.rs`), not encrypted.
 - **A distinct admin role with mandatory 2FA.** The API authenticates keys, not people (`src/api/authorization/mod.rs`, module doc).
 

@@ -40,7 +40,7 @@ const EXEMPT: &[&str] = &[
 	"stack logs",
 	"completions",
 	"export",
-	"backup",
+	"backup create",
 	"report-abuse",
 	"mobileconfig",
 	"autoconfig",

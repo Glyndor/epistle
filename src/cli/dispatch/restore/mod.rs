@@ -17,9 +17,19 @@ pub(in crate::cli) fn dispatch_restore(
 	(force, dry_run, yes): (bool, bool, bool),
 	max_size: Option<u64>,
 	json: bool,
+	identity: Option<PathBuf>,
 ) -> ExitCode {
 	let config = match Config::load(&config) {
 		Ok(config) => config,
+		Err(error) => {
+			style::error(error);
+			return ExitCode::FAILURE;
+		}
+	};
+	// Read before the question is asked: an identity that cannot be used fails
+	// here.
+	let identity = match identity.as_deref().map(backup::Identity::load).transpose() {
+		Ok(identity) => identity,
 		Err(error) => {
 			style::error(error);
 			return ExitCode::FAILURE;
@@ -39,12 +49,22 @@ pub(in crate::cli) fn dispatch_restore(
 		return code;
 	}
 	// The archive is read from stdin as the restore needs it; the restore copies
-	// it aside first, since it reads it twice.
-	let mut input = crate::cli::prompt::stdin();
+	// it aside first, since it reads it twice, sealed as it came.
+	// The header is read here, so the wrong identity is refused before the
+	// restore looks at the disk.
+	let checked = backup::check_header(crate::cli::prompt::stdin(), identity.as_ref());
+	let mut input = match checked {
+		Ok(input) => input,
+		Err(error) => {
+			style::error(format_args!("reading archive: {error}"));
+			return ExitCode::FAILURE;
+		}
+	};
 	if !json {
 		return backup::run_restore_from(
 			&config,
 			&mut input,
+			identity.as_ref(),
 			force,
 			dry_run,
 			max_size,
@@ -55,6 +75,7 @@ pub(in crate::cli) fn dispatch_restore(
 	let (code, summary) = backup::run_restore_reporting_from(
 		&config,
 		&mut input,
+		identity.as_ref(),
 		force,
 		dry_run,
 		max_size,

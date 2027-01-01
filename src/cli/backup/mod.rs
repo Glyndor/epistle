@@ -6,6 +6,7 @@
 //! 500-code-line cap; the test modules live in each owner's `tests/`
 //! directory, with leaves by topic so each compile unit stays small.
 
+mod action;
 mod collect;
 mod create;
 mod db_dump;
@@ -17,12 +18,18 @@ mod restore_files;
 mod restore_lock;
 mod restore_signals;
 mod restore_stage;
+mod sealed;
 mod tar_format;
+mod verify;
 
 // `restore_files` reads this through `super`.
 use db_dump::DATABASE_SQL_NAME;
 
+pub use action::BackupCli;
+#[cfg(test)]
 pub(super) use create::run;
+pub(in crate::cli) use create::run_to;
+#[cfg(test)]
 #[allow(unused_imports)]
 pub(super) use create::run_with;
 #[allow(unused_imports)]
@@ -35,6 +42,8 @@ pub(in crate::cli) use restore::run_restore_reporting;
 pub(super) use restore::run_restore_with;
 pub(in crate::cli) use restore::{RestoreSummary, run_restore_from, run_restore_reporting_from};
 pub(in crate::cli) use restore_signals::HeldSignals;
+pub(in crate::cli) use sealed::{Identity, check_header, keygen};
+pub(in crate::cli) use verify::verify;
 
 // The test files reach all of this through `use super::*;`, as they did
 // when the whole module was one file.

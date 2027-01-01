@@ -117,11 +117,10 @@ fn run_warns_about_every_externally_referenced_path() {
 	);
 }
 
-/// A config with no external paths and no encryption produces no warning —
-/// there is nothing to call out, and the silent case is the common one
-/// (self-contained deployments with a plaintext store).
+/// A config with no external paths and no encryption has one thing to say:
+/// the archive it wrote is not encrypted. It says it once.
 #[test]
-fn run_is_silent_for_minimal_config() {
+fn run_says_only_that_the_archive_is_not_encrypted_for_minimal_config() {
 	let dir = tempfile::tempdir().expect("tempdir");
 	let toml = format!(
 		"hostname = \"mail.example.org\"\ndata_dir = \"{}\"\n",
@@ -132,11 +131,9 @@ fn run_is_silent_for_minimal_config() {
 	let mut out = Vec::new();
 	let mut warnings = Vec::new();
 	assert_eq!(run(&config, &mut out, &mut warnings), ExitCode::SUCCESS);
-	assert!(
-		warnings.is_empty(),
-		"no warning expected for a self-contained config, got: {}",
-		String::from_utf8_lossy(&warnings)
-	);
+	let warnings = String::from_utf8_lossy(&warnings);
+	assert_eq!(warnings.matches("warning:").count(), 1, "{warnings}");
+	assert!(warnings.contains("is not encrypted"), "{warnings}");
 }
 
 /// Backup writes the tar.gz to stdout, so any byte that leaks onto the stream

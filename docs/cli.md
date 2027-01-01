@@ -18,7 +18,7 @@ shown once) and `reload` when the command waits for the server: `loaded`,
 `deferred` (`--no-restart` was given) or `none`. Notes and errors stay on stderr, and so does the output of the
 podup run a command starts, so a failure leaves stdout empty. The commands
 whose stdout already is the product take no `--json`: `serve`, `local` and
-`mta-sts-serve` (they run until stopped), `export` and `backup` (the mbox
+`mta-sts-serve` (they run until stopped), `export` and `backup create` (the mbox
 and the archive), `completions`, `report-abuse`, `mobileconfig`,
 `autoconfig` and `autodiscover` (the documents themselves); `stack logs`
 refuses it. The older flat forms in the table below take `--json` too and
@@ -140,7 +140,8 @@ an escape sequence or spinner frame were ever written there, so they are pinned 
 | Command | stdout payload |
 |---|---|
 | `epistle backup` | A gzip-compressed tar of `data_dir` (and a `pg_dump` when configured). The `pg_dump` is taken inside the `db` service with `podup exec -T db pg_dump` when `<data_dir>/compose/compose.yaml` exists, and through the host `pg_dump` otherwise. |
-| `epistle restore` | Replay a backup tar.gz (read from stdin) over `data_dir` and, when a database is configured, into the database. Reads the archive from stdin; a configured database that cannot be loaded is a hard error. |
+| `epistle backup create [--encrypt-to FILE]` | The same archive as `epistle backup`, encrypted for the recipient in `FILE` or in `[backup] encrypt_to`. |
+| `epistle restore [--identity FILE]` | Replay a backup archive (read from stdin) over `data_dir` and, when a database is configured, into the database. Reads the archive from stdin; a configured database that cannot be loaded is a hard error. |
 | `epistle export --account N` | An mbox stream (`From MAILER-DAEMON@localhost` separators). |
 | `epistle storage-keygen` | A single base64 32-byte at-rest key. |
 | `epistle secret seal` | The sealed form of the secret read from stdin. |
@@ -2044,6 +2045,30 @@ on disk gets one from the clock when its counter goes back. An archived
 counter that is not a number, or one longer than 64 bytes, refuses the restore
 before anything is written. Every file is synced to disk before the restore
 reports success.
+
+### Encrypted archives
+
+```sh
+epistle backup keygen --out backup.key
+epistle backup create --encrypt-to backup.key.pub > mail.backup
+epistle backup verify --identity backup.key < mail.backup
+epistle restore --identity backup.key --config mail.toml < mail.backup
+```
+
+`backup keygen` writes two files, the identity (`backup.key`, mode 0600) and
+the recipient (`backup.key.pub`), and prints the recipient's fingerprint, which
+each archive made for it carries. The server needs only the recipient, named
+with `--encrypt-to` or as `encrypt_to` under `[backup]`. `backup verify` reads
+an archive on stdin, encrypted or not, and writes nothing.
+
+When root runs `restore --identity`, the identity is copied to a private
+directory in the service account's home for that run. The copy is removed at
+the end of the run and on Ctrl-C; after a power cut, the next epistle command
+run by root removes it.
+
+The identity is the only thing that opens those archives. Keep it, and a copy
+of it, somewhere other than the server: **if it is lost, the backups are lost**.
+See [encrypted backups](operations/backups.md).
 
 ## `epistle mta-sts-serve`
 

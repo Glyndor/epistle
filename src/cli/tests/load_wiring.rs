@@ -71,11 +71,12 @@ fn status_reads_the_configuration_leniently() {
 fn the_commands_that_act_on_the_data_read_it_strictly() {
 	let dispatch = source("cli/dispatch/mod.rs");
 	let backup = dispatch
-		.split("Command::Backup { config }")
+		.split("Command::Backup { config, action }")
 		.nth(1)
 		.and_then(|rest| rest.lines().next())
 		.expect("the backup arm");
-	assert!(backup.contains("with_config(&config"), "{backup}");
+	assert!(backup.contains("backup_ops::backup(&config"), "{backup}");
+	assert!(source("cli/dispatch/backup_ops.rs").contains("with_config(config,"));
 	let serve = dispatch
 		.split("Command::Serve { config, role }")
 		.nth(1)

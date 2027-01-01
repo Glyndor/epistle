@@ -22,6 +22,7 @@ mod attachments;
 mod audit;
 mod auth;
 mod auth_settings;
+mod backup;
 mod bans;
 mod boot;
 mod bounds;
@@ -96,6 +97,7 @@ pub use attachments::{
 };
 pub use audit::{Audit, MAX_KEEP_DAYS as AUDIT_MAX_KEEP_DAYS};
 pub use auth::Auth;
+pub use backup::Backup;
 pub use bans::Bans;
 pub use boot::Boot;
 pub use calendar::Calendar;

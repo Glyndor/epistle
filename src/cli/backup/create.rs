@@ -3,7 +3,7 @@
 
 use std::fs::File;
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use flate2::Compression;
@@ -14,16 +14,17 @@ use super::collect::{Plan, plan_files, warn_externally_referenced};
 use super::db_dump::{self, DATABASE_SQL_NAME, DUMP_ROOM, collect_dump_file_with};
 use super::keys_note;
 use super::restore_stage::Staged;
+use super::sealed::{Recipient, SealWriter};
 use super::tar_format::{Writer, member_len, recorded_size};
 use crate::cli::term::live::{Steps, quiet};
 use crate::config::Config;
 use crate::util::fs_walk::rooted;
 
-/// Run the `backup` subcommand. Builds the entries, writes the tar.gz, emits
-/// warnings. A configured database whose dump cannot be taken is a hard
-/// error: an archive without the database is worse than no archive, because
-/// the operator only finds out at restore time that the accounts and the
-/// antispam state are gone.
+/// What `backup` says when the archive it wrote is not encrypted.
+const NOT_ENCRYPTED: &str = "this archive is not encrypted: it holds live private keys, passwords in the form the server keeps them and mail. To encrypt archives, make a key pair with `epistle backup keygen` and set `[backup] encrypt_to` or pass `--encrypt-to`";
+
+/// [`run_to`] with the recipient the configuration names.
+#[cfg(test)]
 pub(in crate::cli) fn run(
 	config: &Config,
 	out: &mut impl Write,
@@ -32,16 +33,61 @@ pub(in crate::cli) fn run(
 	run_with(config, out, warnings, &db_dump::default_program_resolver)
 }
 
-/// Same as [`run`] with a custom program resolver. Tests use the
-/// resolver to point `pg_dump` and `psql` at a stub in a tempdir
-/// without touching the process `PATH`; production callers pass the
-/// default, which is a no-op.
+/// Write the archive, sealed for the recipient in `encrypt_to` or, without
+/// one, in `[backup] encrypt_to`.
+pub(in crate::cli) fn run_to(
+	config: &Config,
+	encrypt_to: Option<&Path>,
+	out: &mut impl Write,
+	warnings: &mut impl Write,
+) -> ExitCode {
+	create(
+		config,
+		encrypt_to,
+		out,
+		warnings,
+		&db_dump::default_program_resolver,
+	)
+}
+
+/// Same as [`run`] with a custom program resolver, which tests use to point
+/// `pg_dump` and `psql` at a stub in a tempdir without touching the process
+/// `PATH`.
+#[cfg(test)]
 pub(in crate::cli) fn run_with(
 	config: &Config,
 	out: &mut impl Write,
 	warnings: &mut impl Write,
 	resolver: &dyn Fn(&str) -> Option<PathBuf>,
 ) -> ExitCode {
+	create(config, None, out, warnings, resolver)
+}
+
+/// Run the `backup` subcommand. Builds the entries, writes the tar.gz, emits
+/// warnings. A configured database whose dump cannot be taken is a hard
+/// error: an archive without the database is worse than no archive, because
+/// the operator only finds out at restore time that the accounts and the
+/// antispam state are gone.
+fn create(
+	config: &Config,
+	encrypt_to: Option<&Path>,
+	out: &mut impl Write,
+	warnings: &mut impl Write,
+	resolver: &dyn Fn(&str) -> Option<PathBuf>,
+) -> ExitCode {
+	// Read before anything else: a recipient that cannot be used fails the
+	// backup with nothing written, never an unencrypted archive.
+	let recipient = match encrypt_to
+		.or(config.backup.encrypt_to.as_deref())
+		.map(Recipient::load)
+		.transpose()
+	{
+		Ok(recipient) => recipient,
+		Err(error) => {
+			crate::cli::style::error(error);
+			return ExitCode::FAILURE;
+		}
+	};
 	// A rotation in progress changes the stores and keeps its new secrets on
 	// disk; the backup waits for it rather than catching it half way. The
 	// lock lives in the rotation's directory, which only a rotation creates.
@@ -118,7 +164,16 @@ pub(in crate::cli) fn run_with(
 			.as_ref()
 			.map_or(0, |staged| member_len(DATABASE_SQL_NAME, staged.len));
 	let recorded = recorded_size(members);
-	let counts = match quiet(|| write_archive_with_dump(out, &plan, dump.as_ref(), recorded)) {
+	let written = quiet(|| -> std::io::Result<_> {
+		let Some(recipient) = &recipient else {
+			return write_archive_with_dump(out, &plan, dump.as_ref(), recorded);
+		};
+		let mut sealed = SealWriter::new(out, recipient)?;
+		let counts = write_archive_with_dump(&mut sealed, &plan, dump.as_ref(), recorded)?;
+		sealed.finish()?;
+		Ok(counts)
+	});
+	let counts = match written {
 		Ok(counts) => counts,
 		Err(error) => {
 			steps.fail();
@@ -141,6 +196,9 @@ pub(in crate::cli) fn run_with(
 				if counts.vanished == 1 { "is" } else { "are" }
 			),
 		);
+	}
+	if recipient.is_none() {
+		crate::cli::style::warn_to(warnings, NOT_ENCRYPTED);
 	}
 	warn_externally_referenced(config, &counts.written, warnings);
 	keys_note::after_backup(&config.data_dir, warnings);

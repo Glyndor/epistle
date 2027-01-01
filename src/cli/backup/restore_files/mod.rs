@@ -35,6 +35,33 @@ pub(super) fn check_files(names: &[&str], data_dir: &Path) -> io::Result<()> {
 	checked_paths(names, data_dir).map(drop)
 }
 
+/// The names of the members of an archive, checked the way a restore checks
+/// them: the same path twice, or a path that sits under another path, is
+/// refused. The names are already known to be relative paths.
+pub(super) fn check_names(names: &[&str]) -> io::Result<()> {
+	let paths = names
+		.iter()
+		.filter_map(|&name| {
+			if !lays_down(name) {
+				return None;
+			}
+			relative_path(name).ok()
+		})
+		.collect::<Vec<_>>();
+	refuse_colliding(&paths)
+}
+
+/// The content of a UID counter member, refused when it is not a number, as a
+/// restore refuses it.
+pub(super) fn check_state_content(content: &[u8]) -> io::Result<()> {
+	if parse_number(content).is_none() {
+		return Err(io::Error::other(
+			"the archive holds a UID counter that is not a number; it was not laid down",
+		));
+	}
+	Ok(())
+}
+
 fn checked_paths<'a>(names: &[&'a str], data_dir: &Path) -> io::Result<Vec<&'a Path>> {
 	let paths = names
 		.iter()
@@ -64,7 +91,7 @@ fn checked_paths<'a>(names: &[&'a str], data_dir: &Path) -> io::Result<Vec<&'a P
 /// path that sits under another entry's path (a file cannot also be a
 /// directory). Found here, before the database is loaded, rather than when
 /// the write fails with the database already committed.
-fn refuse_colliding(paths: &[&Path]) -> io::Result<()> {
+pub(super) fn refuse_colliding(paths: &[&Path]) -> io::Result<()> {
 	let distinct: std::collections::HashSet<&Path> = paths.iter().copied().collect();
 	if distinct.len() != paths.len() {
 		return Err(io::Error::other("archive names the same path twice"));
@@ -133,11 +160,7 @@ impl Layout {
 		}
 		if relative.file_name() == Some(OsStr::new(StateFile::UidNext.name())) {
 			let archived = read_state(data)?;
-			if parse_number(&archived).is_none() {
-				return Err(io::Error::other(
-					"the archive holds a UID counter that is not a number; it was not laid down",
-				));
-			}
+			check_state_content(&archived)?;
 			self.note_counter(data_dir, relative, &archived)?;
 			return write_file(data_dir, relative, mode, &mut &archived[..], &mut self.dirs);
 		}
@@ -355,7 +378,7 @@ pub(super) fn load_failure_state(error: &super::db_dump::BackupError, data_dir: 
 /// restored: the restored journal is older than what clients may hold, and
 /// without its header the next JMAP request starts a new epoch, so every
 /// client resyncs once instead of trusting positions that were rewound.
-fn lays_down(name: &str) -> bool {
+pub(super) fn lays_down(name: &str) -> bool {
 	name != "data/.store.lock"
 		&& name != super::DATABASE_SQL_NAME
 		&& Path::new(name).file_name() != Some(OsStr::new(StateFile::JmapState.name()))

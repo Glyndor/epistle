@@ -157,7 +157,7 @@ pub(super) fn move_dir(
 		&|_, _| Ok(()),
 	);
 	if let Err(error) = copied {
-		let _ = copy::clear(&target);
+		let _ = copy::clear(&target, None);
 		if created {
 			let _ = fs::remove_dir(copy::under(&parent, &name));
 		}

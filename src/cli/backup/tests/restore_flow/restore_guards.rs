@@ -379,7 +379,7 @@ fn an_archive_with_more_members_than_the_bound_is_refused_while_it_is_read() {
 			flate2::bufread::GzDecoder::new(&bytes[..]),
 			u64::MAX,
 		);
-		crate::cli::backup::restore::inspect(reader, dir.path(), false, bound)
+		crate::cli::backup::restore::inspect(reader, dir.path(), false, bound, usize::MAX)
 	};
 	assert!(
 		read(2).is_err(),

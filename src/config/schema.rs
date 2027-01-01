@@ -462,6 +462,9 @@ pub struct Config {
 	/// transparent ChaCha20-Poly1305 encryption of stored message files.
 	#[serde(default)]
 	pub storage: Option<Storage>,
+	/// Encryption of the backup archives. Absent leaves them unencrypted.
+	#[serde(default)]
+	pub backup: super::Backup,
 	/// Outbound queue settings (currently the STARTTLS authentication mode).
 	/// Absent uses the secure defaults (strict outbound TLS).
 	#[serde(default)]

@@ -2,11 +2,16 @@
 //! crypto. Serve and tenant-key migration own their longer-lived guards.
 
 use super::{Command, Config};
-use crate::cli::{archive, legacy::Legacy};
+use crate::cli::{archive, backup::BackupCli, legacy::Legacy};
 use crate::storage::lock::FileLock;
 
 pub(super) fn guard(command: &Command) -> Result<Option<FileLock>, String> {
 	let path = match command {
+		// A new key pair and a check of an archive on stdin open no store.
+		Command::Backup {
+			action: Some(BackupCli::Keygen { .. } | BackupCli::Verify { .. }),
+			..
+		} => return Ok(None),
 		Command::Import { config, .. }
 		| Command::Export { config, .. }
 		| Command::Backup { config, .. }
