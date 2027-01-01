@@ -28,14 +28,24 @@ impl Inventory {
 			owners: BTreeSet::new(),
 			shared: BTreeMap::new(),
 		};
-		for root in ["accounts", "blobs/accounts"] {
-			for entry in entries(&data_dir.join(root))? {
-				if entry.file_type()?.is_dir()
-					&& let Some(name) = entry.file_name().to_str()
-					&& BlobAccount::new(name).is_some()
-				{
-					inventory.owners.insert(name.to_owned());
-				}
+		let mailboxes =
+			crate::util::path_containment::contained(data_dir, &data_dir.join("accounts"))?;
+		match crate::util::path_component::account_folders(data_dir, &mailboxes) {
+			Ok(folders) => inventory.owners.extend(
+				folders
+					.into_iter()
+					.map(|(name, _)| name)
+					.filter(|name| BlobAccount::new(name).is_some()),
+			),
+			Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+			Err(error) => return Err(error),
+		}
+		for entry in entries(&data_dir.join("blobs/accounts"))? {
+			if entry.file_type()?.is_dir()
+				&& let Some(name) = entry.file_name().to_str()
+				&& BlobAccount::new(name).is_some()
+			{
+				inventory.owners.insert(name.to_owned());
 			}
 		}
 		for path in shared_paths(data_dir)? {
@@ -82,7 +92,7 @@ impl Inventory {
 			return Err(std::io::Error::other("invalid account name"));
 		}
 		let mut files = Vec::new();
-		for root in super::roots(&self.data_dir, account) {
+		for root in super::roots(&self.data_dir, account)? {
 			super::collect(&root, &mut files)?;
 		}
 		if let Some(shared) = self.shared.get(account) {

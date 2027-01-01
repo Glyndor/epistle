@@ -23,6 +23,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::failures::{self, Failure};
 use crate::config::Config;
+use crate::directory_store::account_layout::command_root;
 use crate::imap::mailbox::{self, Flag};
 use crate::storage::MessageCrypto;
 use crate::util::fs_walk::absent;
@@ -105,8 +106,13 @@ pub(super) fn run(
 	limit: usize,
 	out: &mut impl Write,
 ) -> ExitCode {
-	if AccountName::new(account).is_err() {
+	let Ok(parsed) = AccountName::new(account) else {
 		super::style::error(format_args!("invalid account name \"{account}\""));
+		return ExitCode::FAILURE;
+	};
+	// Once, before the first message, so a refused account is said once.
+	if let Err(error) = command_root(data_dir, &parsed) {
+		super::style::error(format_args!("importing: {error}"));
 		return ExitCode::FAILURE;
 	}
 	let mut tally = Tally::default();
@@ -171,8 +177,13 @@ pub(super) fn run_maildir(
 	limit: usize,
 	out: &mut impl Write,
 ) -> ExitCode {
-	if AccountName::new(account).is_err() {
+	let Ok(parsed) = AccountName::new(account) else {
 		super::style::error(format_args!("invalid account name \"{account}\""));
+		return ExitCode::FAILURE;
+	};
+	// Once, before the first message, so a refused account is said once.
+	if let Err(error) = command_root(data_dir, &parsed) {
+		super::style::error(format_args!("importing: {error}"));
 		return ExitCode::FAILURE;
 	}
 	// Collect every (mailbox, folder) target: INBOX at the root plus each valid

@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::cli::backup::gunzip::MAX_EXPANDED;
-use crate::cli::backup::restore::{MAX_MEMBERS, MAX_NAME_BYTES, inspect};
+use crate::cli::backup::restore_listing::{MAX_MEMBERS, MAX_NAME_BYTES, inspect};
 use crate::cli::backup::restore_stage::stage;
 use crate::cli::backup::tar_format::tar_gz;
 use crate::cli::backup::verify::check_with_cap;

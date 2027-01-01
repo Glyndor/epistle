@@ -4,6 +4,7 @@
 use super::{Command, Config};
 use crate::cli::{archive, backup::BackupCli, legacy::Legacy};
 use crate::storage::lock::FileLock;
+use crate::util::path_component::{BY_ID, is_container};
 
 pub(super) fn guard(command: &Command) -> Result<Option<FileLock>, String> {
 	let path = match command {
@@ -122,7 +123,8 @@ pub(super) fn guard(command: &Command) -> Result<Option<FileLock>, String> {
 	let config = Config::load(path).map_err(|error| error.to_string())?;
 	// `account purge-trace` deletes by the absence of an account, so no
 	// writer and no server may create one while it runs: it takes the store
-	// exclusively and the server has to be stopped.
+	// exclusively and the server has to be stopped. So does a restore over moved
+	// account folders, which undoes and makes the links a server reads through.
 	let lease = match command {
 		Command::Account {
 			action: crate::cli::account::Subcommand::PurgeTrace { .. },
@@ -132,6 +134,15 @@ pub(super) fn guard(command: &Command) -> Result<Option<FileLock>, String> {
 				"account purge-trace needs the server stopped and no other offline write running: {error}"
 			)
 		}),
+		Command::Restore { dry_run: false, .. }
+			if is_container(&config.data_dir.join("accounts"), BY_ID) =>
+		{
+			FileLock::store_exclusive(&config.data_dir).map_err(|error| {
+				format!(
+					"restore needs the server stopped and no other offline write running: {error}"
+				)
+			})
+		}
 		_ => FileLock::store_shared(&config.data_dir).map_err(|error| error.to_string()),
 	};
 	lease.map(Some)

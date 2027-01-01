@@ -1,14 +1,16 @@
 use crate::config::{Config, ListenerKind};
-use crate::directory_store::FileWatcher;
 use crate::smtp::server::Server;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+#[path = "data/adopt_folders.rs"]
+mod adopt_folders;
 mod api_listener;
 mod background;
 mod connection_limits;
 pub(super) mod dkim;
 mod evidence;
 mod fill_ids;
+mod lifecycle;
 mod listeners;
 mod live_domains;
 mod metrics;
@@ -17,6 +19,8 @@ mod ratelimit;
 mod smtp_state;
 mod startup;
 mod store;
+#[path = "data/store_lease.rs"]
+mod store_lease;
 pub(super) mod tasks;
 mod tasks_delivery;
 mod tls;
@@ -33,8 +37,9 @@ async fn serve(
 	config: Config,
 	role: ServeRole,
 	config_path: Option<std::path::PathBuf>,
+	lease: Option<Arc<store_lease::StoreLease>>,
 ) -> std::io::Result<()> {
-	let _store = crate::storage::lock::FileLock::store_shared(&config.data_dir)?;
+	let lease = store_lease::StoreLease::or_take(lease, &config.data_dir)?;
 	startup::open_logs(&config)?;
 	crate::mtasts::publish::write_policy(&config)?;
 	tasks::log_single_signature_dkim_warning(&config);
@@ -446,18 +451,12 @@ async fn serve(
 	startup::prepare_data_dir(&config.data_dir, std::time::SystemTime::now());
 	// Runs `timedatectl`: a child started before the drop would be root's.
 	crate::clock::check_drift(&metrics);
+	// The folders every request reads are settled before a listener serves.
+	lease.settle(&config.data_dir, &account_store).await?;
 	// Every pass that writes under the data directory starts from here on.
 	let _fill = fill_ids::run(&config, &account_store, &crypto).await;
-	let watcher = FileWatcher::new(config.data_dir.clone(), Arc::clone(&account_store))
-		.with_api_keys(Arc::clone(&api_keys_set)
-			as Arc<dyn crate::directory_store::file_watcher::ApiKeyReloader>)
-		.with_warmup(
-			Arc::clone(&warmup) as Arc<dyn crate::directory_store::file_watcher::WarmupReloader>
-		)
-		.with_state(
-			Arc::clone(&live) as Arc<dyn crate::directory_store::file_watcher::StateReloader>
-		)
-		.spawn(crate::directory_store::reload_status::POLL_INTERVAL);
+	let watcher =
+		lifecycle::file_watch::spawn(&config, &account_store, &api_keys_set, &warmup, &live);
 	// The blocklist probe and the own IP check run from here on.
 	let dnsbl = dnsbl.start();
 	background::spawn(background::Inputs {

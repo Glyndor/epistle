@@ -56,6 +56,7 @@ impl AccountStore {
 			dynamic: RwLock::new(dynamic.accounts),
 			static_ids,
 			publishes_ids: std::sync::atomic::AtomicBool::new(false),
+			holds_links: std::sync::atomic::AtomicBool::new(false),
 			external_ids: RwLock::default(),
 			keeps_external_ids: std::sync::atomic::AtomicBool::new(false),
 			ids_incomplete: std::sync::atomic::AtomicBool::new(false),

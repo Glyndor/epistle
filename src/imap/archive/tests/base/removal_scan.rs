@@ -18,7 +18,7 @@ const MESSAGE_MARKERS: [&str; 2] = ["MessageExt::Eml", "messages_dir("];
 
 /// The files, or the folders ending in `/`, that remove a file of a message
 /// directory on purpose, and why. Everything else goes through the archive.
-const ALLOWED: [(&str, &str); 5] = [
+const ALLOWED: [(&str, &str); 6] = [
 	(
 		"imap/archive/removal.rs",
 		"the one removal of a stored message and of a folder",
@@ -34,6 +34,10 @@ const ALLOWED: [(&str, &str); 5] = [
 	(
 		"storage/delivery/mod.rs",
 		"the staging file of a delivery that never reached a mailbox",
+	),
+	(
+		"directory_store/account_id/layout/aside.rs",
+		"a set aside folder, removed once only mailbox state is left in it",
 	),
 	(
 		"storage/spool/",

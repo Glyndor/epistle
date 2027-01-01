@@ -479,5 +479,7 @@ impl MailboxQuota {
 	}
 }
 
+pub(crate) mod admission_wait;
+
 #[cfg(test)]
 mod tests;

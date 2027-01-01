@@ -265,3 +265,54 @@ fn acquire_within_no_wait_takes_a_free_lock_and_gives_up_on_a_held_one() {
 	);
 	drop(held);
 }
+
+/// Linux drops the shared lock when the conversion to exclusive is refused, so
+/// another process can hold the store by the time it is shared again.
+#[test]
+fn a_store_held_exclusively_meanwhile_is_not_shared_again() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let first = lock::FileLock::store_shared(dir.path()).expect("first");
+	let second = lock::FileLock::store_shared(dir.path()).expect("second");
+	first.own_store().expect_err("two hold the store");
+	// It succeeds only because the refusal left the first with no lease.
+	second.own_store().expect("the other converts");
+
+	let error = first.share_store().expect_err("held exclusively");
+
+	assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+	assert!(error.to_string().starts_with("store is in use"), "{error}");
+	drop(second);
+	first.share_store().expect("free again");
+}
+
+#[test]
+fn a_store_is_shared_again_beside_other_readers() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let first = lock::FileLock::store_shared(dir.path()).expect("first");
+	let reader = lock::FileLock::store_shared(dir.path()).expect("reader");
+	first.own_store().expect_err("two hold the store");
+
+	first.share_store().expect("shared beside the reader");
+
+	drop(reader);
+	first.own_store().expect("the lease was back and converts");
+}
+
+#[test]
+fn an_interrupted_call_is_made_again_and_another_error_is_not() {
+	use super::super::lock::uninterrupted;
+	use std::io::{Error, ErrorKind};
+	let mut calls = 0;
+	uninterrupted(|| {
+		calls += 1;
+		match calls {
+			1 | 2 => Err(Error::from(ErrorKind::Interrupted)),
+			_ => Ok(()),
+		}
+	})
+	.expect("made again");
+	assert_eq!(calls, 3);
+
+	let refused = uninterrupted(|| Err(Error::from(ErrorKind::WouldBlock))).expect_err("refused");
+	assert_eq!(refused.kind(), ErrorKind::WouldBlock);
+}

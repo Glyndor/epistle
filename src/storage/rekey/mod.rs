@@ -118,11 +118,14 @@ pub fn accounts(data_dir: &Path) -> std::io::Result<Vec<String>> {
 }
 
 /// The trees that hold `account`'s encrypted files.
-fn roots(data_dir: &Path, account: &str) -> [PathBuf; 2] {
-	[
-		data_dir.join("accounts").join(account),
+fn roots(data_dir: &Path, account: &str) -> std::io::Result<[PathBuf; 2]> {
+	// Resolved as the server resolves it: a link this process is held to
+	// refuse stops the run before any of its files is rewritten.
+	let accounts = crate::util::path_containment::contained(data_dir, &data_dir.join("accounts"))?;
+	Ok([
+		crate::util::path_component::account_directory(&accounts, account)?,
 		data_dir.join("blobs").join("accounts").join(account),
-	]
+	])
 }
 
 /// Re-encrypt every envelope of `account` under `target`. A dry run only

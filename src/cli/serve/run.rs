@@ -24,11 +24,11 @@ pub fn run_from(config: Config, role: ServeRole, path: Option<std::path::PathBuf
 	}
 	// Declared before the runtime so background writers stop before this drops. The
 	// certificates role does not open the mail store, so it takes no lease.
-	let _store = if matches!(role, ServeRole::Certs) {
+	let store = if matches!(role, ServeRole::Certs) {
 		None
 	} else {
-		match crate::storage::lock::FileLock::store_shared(&config.data_dir) {
-			Ok(guard) => Some(guard),
+		match super::store_lease::StoreLease::take(&config.data_dir) {
+			Ok(lease) => Some(std::sync::Arc::new(lease)),
 			Err(error) => {
 				crate::cli::style::error(error);
 				return ExitCode::FAILURE;
@@ -50,7 +50,9 @@ pub fn run_from(config: Config, role: ServeRole, path: Option<std::path::PathBuf
 
 	let result = match role {
 		ServeRole::Certs => runtime.block_on(super::certs::serve(config)),
-		ServeRole::All | ServeRole::Mail => runtime.block_on(serve(config, role, path)),
+		ServeRole::All | ServeRole::Mail => {
+			runtime.block_on(serve(config, role, path, store.clone()))
+		}
 	};
 
 	match result {

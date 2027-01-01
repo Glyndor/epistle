@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 use super::staging::MIN_AGE;
 use crate::util::fs_walk::{rooted, rooted_write, warning_scope};
+use crate::util::path_component::{BY_ID, is_container};
 
 /// The folders of the data directory that the server writes into. Everything
 /// below them is looked through.
@@ -89,7 +90,7 @@ pub fn sweep_at(data_dir: &Path, now: SystemTime) -> u64 {
 			};
 			let child = folder.join(name);
 			if kind.is_dir() {
-				if is_written(&child) {
+				if is_written(data_dir, &child) {
 					pending.push(child);
 				}
 				continue;
@@ -114,13 +115,26 @@ pub fn sweep_at(data_dir: &Path, now: SystemTime) -> u64 {
 
 /// Whether the folder at `folder`, relative to the data directory, is one the
 /// server writes into.
-fn is_written(folder: &Path) -> bool {
+fn is_written(data_dir: &Path, folder: &Path) -> bool {
 	let mut names = folder.iter().map(|name| name.to_str().unwrap_or_default());
 	let Some(top) = names.next() else {
 		return false;
 	};
-	// `accounts/<account>/dav` holds files under the names their users gave.
-	WRITTEN.contains(&top) && !(top == "accounts" && names.nth(1) == Some("dav"))
+	if !WRITTEN.contains(&top) {
+		return false;
+	}
+	if top != "accounts" {
+		return true;
+	}
+	// `accounts/<account>/dav` and `accounts/by-id/<id>/dav` hold files under
+	// the names their users gave: a user can make any name, so nothing in
+	// there is taken for a temporary. `by-id` is that container only when
+	// marked; otherwise it is the folder of an account of that name.
+	let tree = match names.next() {
+		Some(name) if name == BY_ID && is_container(&data_dir.join(top), BY_ID) => names.nth(1),
+		_ => names.next(),
+	};
+	tree != Some("dav")
 }
 
 /// Whether `name`, in the folder `folder`, is a temporary name that no writer
@@ -167,6 +181,45 @@ fn last_change(meta: &Metadata) -> std::io::Result<SystemTime> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn a_user_file_named_like_a_temporary_stays_in_every_dav_tree() {
+		let dir = tempfile::tempdir().unwrap();
+		let name = format!("notes.{}.tmp", Uuid::now_v7());
+		let kept = [
+			format!("accounts/alice/dav/files/{name}"),
+			format!("accounts/by-id/{}/dav/files/{name}", Uuid::now_v7()),
+			"accounts/by-id/one/dav/files/.metadata.tmp".to_string(),
+		];
+		let swept = format!("accounts/by-id/one/{name}");
+		std::fs::create_dir_all(dir.path().join("accounts/by-id")).unwrap();
+		std::fs::write(dir.path().join("accounts/by-id/.by-id"), b"").unwrap();
+		for path in kept.iter().chain([&swept]) {
+			let path = dir.path().join(path);
+			std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+			std::fs::write(path, b"x").unwrap();
+		}
+		let later = SystemTime::now() + MIN_AGE + Duration::from_secs(60);
+		assert_eq!(sweep_at(dir.path(), later), 1);
+		for path in &kept {
+			assert!(dir.path().join(path).is_file(), "{path}");
+		}
+		assert!(!dir.path().join(swept).exists());
+	}
+
+	#[test]
+	fn an_account_called_by_id_keeps_the_files_of_its_dav_tree() {
+		let dir = tempfile::tempdir().unwrap();
+		let kept = dir.path().join(format!(
+			"accounts/by-id/dav/files/notes.{}.tmp",
+			Uuid::now_v7()
+		));
+		std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+		std::fs::write(&kept, b"x").unwrap();
+		let later = SystemTime::now() + MIN_AGE + Duration::from_secs(60);
+		assert_eq!(sweep_at(dir.path(), later), 0);
+		assert!(kept.is_file());
+	}
 
 	#[test]
 	fn a_temporary_with_an_old_modification_time_but_recent_change_is_kept() {

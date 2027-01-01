@@ -42,6 +42,22 @@ fn config(dir: &Path, listeners: &[(&str, u16)], settings: &str) -> Config {
 	config
 }
 
+/// Start the server and wait until it serves: the caps are applied to accepted
+/// connections, and the reads that observe them are short. The wait asks a
+/// metrics listener of its own, so it takes no slot from the listeners tested.
+async fn serving(mut config: Config) -> tokio::task::JoinHandle<std::io::Result<()>> {
+	let port = crate::test_support::fixtures::free_port();
+	config.listeners.push(
+		toml::from_str(&format!(
+			"kind = \"metrics\"\naddr = \"127.0.0.1\"\nport = {port}"
+		))
+		.expect("listener"),
+	);
+	let mut server = tokio::spawn(serve(config));
+	super::boot::answered(port, &mut server).await;
+	server
+}
+
 /// Connect (the listener may still be binding) and return the connection
 /// with whatever the server said first, if it said anything.
 async fn attempt(port: u16) -> (TcpStream, String) {
@@ -157,7 +173,7 @@ async fn serve_applies_the_client_caps_to_every_listener() {
 		("metrics", ports[4]),
 	];
 	let settings = "max_mailbox_connections_per_ip = 2\nmax_http_connections_per_ip = 2";
-	let server = tokio::spawn(serve(config(dir.path(), &listeners, settings)));
+	let server = serving(config(dir.path(), &listeners, settings)).await;
 	third_is_refused(
 		"imap",
 		ports[0],
@@ -186,7 +202,7 @@ async fn serve_applies_the_http_listener_cap() {
 	let dir = tempfile::tempdir().expect("tempdir");
 	let port = crate::test_support::fixtures::free_port();
 	let settings = "max_http_connections = 2";
-	let server = tokio::spawn(serve(config(dir.path(), &[("metrics", port)], settings)));
+	let server = serving(config(dir.path(), &[("metrics", port)], settings)).await;
 	third_is_refused("metrics", port, "HTTP/1.1 503 Service Unavailable").await;
 	server.abort();
 }
@@ -204,7 +220,7 @@ async fn serve_applies_the_http_caps_to_api_webdav_and_autoconfig() {
 	];
 	let hash = format!("sha256:{}", "ab".repeat(32));
 	let settings = format!("max_http_connections_per_ip = 2\n[api]\ntoken_hash = \"{hash}\"");
-	let server = tokio::spawn(serve(config(dir.path(), &listeners, &settings)));
+	let server = serving(config(dir.path(), &listeners, &settings)).await;
 	third_is_refused("api", ports[0], "HTTP/1.1 503 Service Unavailable").await;
 	third_is_refused("web-dav", ports[1], "HTTP/1.1 503 Service Unavailable").await;
 	third_is_refused("autoconfig", ports[2], "HTTP/1.1 503 Service Unavailable").await;
@@ -215,7 +231,7 @@ async fn serve_applies_the_http_caps_to_api_webdav_and_autoconfig() {
 async fn serve_applies_the_managesieve_default_of_40() {
 	let dir = tempfile::tempdir().expect("tempdir");
 	let port = crate::test_support::fixtures::free_port();
-	let server = tokio::spawn(serve(config(dir.path(), &[("manage-sieve", port)], "")));
+	let server = serving(config(dir.path(), &[("manage-sieve", port)], "")).await;
 	let mut kept = Vec::new();
 	let mut last = String::new();
 	for i in 0..41 {

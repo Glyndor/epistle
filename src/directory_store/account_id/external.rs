@@ -229,6 +229,7 @@ impl AccountStore {
 			);
 		}
 		if !first.changed {
+			super::recover::mark_retired(self.data_dir(), &looked);
 			return Ok(first.ids);
 		}
 		let mut settled = HashMap::new();
@@ -253,6 +254,7 @@ impl AccountStore {
 			Registry::default,
 			|state: &mut Registry| -> std::io::Result<()> {
 				settled = apply(state, source, names, &now).ids;
+				super::recover::mark_retired(self.data_dir(), state);
 				Ok(())
 			},
 		)

@@ -12,6 +12,7 @@ pub(super) const FOLDERS: &[(&str, Option<Writes>)] = &[
 	("", Some(at_the_top)),
 	("accounts", None),
 	("accounts/*", Some(of_an_account)),
+	("accounts/by-id/*", Some(of_an_account)),
 	("acme", Some(acme)),
 	("acme/prev", Some(acme_previous)),
 	("blobs", None),

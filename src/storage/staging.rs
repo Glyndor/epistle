@@ -18,7 +18,13 @@ pub(super) const MIN_AGE: Duration = Duration::from_secs(3_600);
 pub fn sweep(data_dir: &Path) -> std::io::Result<u64> {
 	let now = SystemTime::now();
 	let mut removed = 0;
-	for account in subdirectories(&data_dir.join("accounts"))? {
+	let accounts = data_dir.join("accounts");
+	let folders = if is_real_dir(&accounts)? {
+		crate::util::path_component::account_folders(data_dir, &accounts)?
+	} else {
+		Vec::new()
+	};
+	for (_, account) in folders {
 		removed += remove_files(&account.join("tmp"), now)?;
 		for folder in subdirectories(&account.join("folders"))? {
 			removed += remove_files(&folder.join("tmp"), now)?;

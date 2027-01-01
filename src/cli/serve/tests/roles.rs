@@ -5,7 +5,6 @@
 use super::*;
 use crate::cli::serve::tasks::{DnsWrite, dns_write_for_role};
 use std::path::Path;
-use std::time::Duration;
 
 /// `[acme]` with dns-01 through a `[dns]` entry whose token file was never
 /// written, as `mail` sees it once the token is mounted only in `certs`, plus
@@ -38,7 +37,7 @@ fn split_config(dir: &Path, port: u16) -> Config {
 async fn the_whole_server_refuses_to_start_without_the_dns_credential() {
 	let dir = tempfile::tempdir().expect("tempdir");
 	let port = crate::test_support::fixtures::free_port();
-	let error = super::super::serve(split_config(dir.path(), port), ServeRole::All, None)
+	let error = super::super::serve(split_config(dir.path(), port), ServeRole::All, None, None)
 		.await
 		.expect_err("no credential to answer dns-01 with");
 	assert!(error.to_string().contains("could not be built"), "{error}");
@@ -48,27 +47,13 @@ async fn the_whole_server_refuses_to_start_without_the_dns_credential() {
 async fn the_mail_role_serves_without_the_dns_credential() {
 	let dir = tempfile::tempdir().expect("tempdir");
 	let port = crate::test_support::fixtures::free_port();
-	let server = tokio::spawn(super::super::serve(
+	let mut server = tokio::spawn(super::super::serve(
 		split_config(dir.path(), port),
 		ServeRole::Mail,
 		None,
+		None,
 	));
-	let mut connected = false;
-	for _ in 0..200 {
-		if tokio::net::TcpStream::connect(("127.0.0.1", port))
-			.await
-			.is_ok()
-		{
-			connected = true;
-			break;
-		}
-		if server.is_finished() {
-			break;
-		}
-		tokio::time::sleep(Duration::from_millis(40)).await;
-	}
-	assert!(!server.is_finished(), "{:?}", server.await);
-	assert!(connected, "the listener came up");
+	super::boot::answered(port, &mut server).await;
 	server.abort();
 }
 

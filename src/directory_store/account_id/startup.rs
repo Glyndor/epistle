@@ -6,7 +6,7 @@ use std::path::Path;
 
 use super::marker;
 use super::registry::{self, Registry, Source};
-use super::{AccountId, reconcile};
+use super::{AccountId, reconcile, recover};
 use crate::config::Account;
 use crate::directory_store::{AccountStore, DynamicAccount, DynamicFile, StoreError};
 
@@ -53,32 +53,62 @@ pub(in crate::directory_store) fn static_ids_on_disk(
 		.collect()
 }
 
+/// The dynamic accounts as the `accounts.toml` at `path` holds them; a file
+/// that is not there holds none.
+pub(super) fn dynamic_on_disk(path: &Path) -> Result<Vec<DynamicAccount>, StoreError> {
+	let text = crate::directory_store::reload_api::read_state(path)?;
+	// The parser's message quotes the line it stopped at, which holds an
+	// account name: it is not carried into an error that reaches a log.
+	let file: DynamicFile = toml::from_str(&text)
+		.map_err(|_| StoreError::Invalid("accounts.toml cannot be parsed".to_string()))?;
+	Ok(crate::directory_store::normalize::file(file).accounts)
+}
+
 impl AccountStore {
-	/// Tell [`crate::log_id`] which identifier each account holds, so that log
-	/// lines name the account by the pseudonym of its identifier. `dynamic` is
-	/// the state that was just committed or read under the lock of
-	/// `accounts.toml`. Nothing happens unless this store publishes (see
-	/// [`AccountStore::assign_account_ids`]).
+	/// Serve an account folder link only when it leads to the identifier this
+	/// store holds for the name, from now on and as the accounts change.
+	pub(crate) fn hold_links(&self) {
+		self.holds_links
+			.store(true, std::sync::atomic::Ordering::Relaxed);
+		self.publish_ids(&self.dynamic.read().expect("store lock"));
+	}
+
+	/// Tell [`crate::log_id`] and the account folder links which identifier each
+	/// account holds, so that log lines name the account by the pseudonym of its
+	/// identifier and no link is followed to another one. `dynamic` is the state
+	/// that was just committed or read under the lock of `accounts.toml`.
+	/// Nothing happens unless this store does one of the two (see
+	/// [`AccountStore::assign_account_ids`] and [`AccountStore::hold_links`]).
 	pub(in crate::directory_store) fn publish_ids(&self, dynamic: &[DynamicAccount]) {
-		if !self
+		let publishes = self
 			.publishes_ids
-			.load(std::sync::atomic::Ordering::Relaxed)
-		{
+			.load(std::sync::atomic::Ordering::Relaxed);
+		let holds = self.holds_links.load(std::sync::atomic::Ordering::Relaxed);
+		if !publishes && !holds {
 			return;
 		}
 		let statics = self.static_ids.read().expect("store lock");
 		let external = self.external_ids.read().expect("store lock");
-		// The table keeps the last identifier of a name, so the sources go
+		// Both tables keep the last identifier of a name, so the sources go
 		// from the one that loses a name to the one that wins it.
-		let ids = external
+		let ids: Vec<(String, AccountId)> = external
 			.all()
 			.chain(
 				dynamic
 					.iter()
 					.filter_map(|account| Some((account.name.clone(), account.id?))),
 			)
-			.chain(statics.iter().map(|(name, id)| (name.clone(), *id)));
-		crate::log_id::load_ids(ids);
+			.chain(statics.iter().map(|(name, id)| (name.clone(), *id)))
+			.collect();
+		if holds {
+			crate::util::path_component::hold_identifiers(
+				self.data_dir(),
+				ids.iter().map(|(name, id)| (name.clone(), id.to_string())),
+			);
+		}
+		if publishes {
+			crate::log_id::load_ids(ids);
+		}
 	}
 
 	/// Record that some account may be missing from
@@ -117,6 +147,13 @@ impl AccountStore {
 			.collect::<HashMap<_, _>>()
 			.into_iter()
 			.collect()
+	}
+
+	/// Whether the static configuration or `accounts.toml` holds an account
+	/// called `name`, with an identifier or without one.
+	pub(crate) fn holds_account(&self, name: &str) -> bool {
+		let dynamic = self.dynamic.read().expect("store lock");
+		self.is_static(name) || dynamic.iter().any(|account| account.name == name)
 	}
 
 	/// The identifier of the account `name`, static, dynamic or listed by the
@@ -203,10 +240,12 @@ impl AccountStore {
 		// nothing to do leaves `accounts.toml` alone. The file is read, not
 		// the in-memory mirror, which a write by another process can leave
 		// older than the file.
+		recover::mark_external_retired(&data_dir);
 		let mut accounts = self.accounts_on_disk()?;
 		let mut registry = Registry::load(&registry_path)?;
 		let looked = reconcile::run(&data_dir, &mut accounts, &statics, &mut registry);
 		if !looked.summary.changed() {
+			recover::mark_retired(&data_dir, &registry);
 			*self.static_ids.write().expect("store lock") = looked.statics;
 			self.publish_ids(&accounts);
 			return Ok(looked.summary);
@@ -217,6 +256,7 @@ impl AccountStore {
 			let mut registry = Registry::load(&registry_path)?;
 			let outcome = reconcile::run(&data_dir, &mut state.accounts, &statics, &mut registry);
 			if outcome.summary.changed() {
+				recover::mark_retired(&data_dir, &registry);
 				registry.save(&registry_path)?;
 				marker::install_all(&data_dir, &outcome.markers);
 			}
@@ -234,11 +274,6 @@ impl AccountStore {
 
 	/// The dynamic accounts as `accounts.toml` holds them now.
 	pub(super) fn accounts_on_disk(&self) -> Result<Vec<DynamicAccount>, StoreError> {
-		let text = crate::directory_store::reload_api::read_state(&self.path)?;
-		// The parser's message quotes the line it stopped at, which holds an
-		// account name: it is not carried into an error that reaches a log.
-		let file: DynamicFile = toml::from_str(&text)
-			.map_err(|_| StoreError::Invalid("accounts.toml cannot be parsed".to_string()))?;
-		Ok(crate::directory_store::normalize::file(file).accounts)
+		dynamic_on_disk(&self.path)
 	}
 }

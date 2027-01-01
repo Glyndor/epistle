@@ -551,4 +551,6 @@ fn a_mount_that_is_theirs_is_not_warned_about() {
 #[cfg(test)]
 mod links;
 #[cfg(test)]
+mod moved;
+#[cfg(test)]
 mod names;

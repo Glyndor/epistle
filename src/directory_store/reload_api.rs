@@ -92,11 +92,22 @@ impl AccountStore {
 		// identifier with it: publishing it here, under the lock a writer
 		// takes, names the account in the log by that identifier and keeps an
 		// older snapshot from being published after a newer write.
+		// Under the mirror's lock too, so a load cannot publish the list this replaces.
+		let mut mirror = self.dynamic.write().expect("store lock");
 		self.publish_ids(&accounts);
-		*self.dynamic.write().expect("store lock") = accounts;
+		*mirror = accounts;
+		drop(mirror);
 		drop(_lock);
 		self.rebuild_directory();
 		Ok(())
+	}
+
+	/// Read again the identifiers this store took from the registry and from
+	/// `accounts.toml`, and publish them.
+	pub(crate) fn reread_ids(&self) -> Result<(), StoreError> {
+		*self.static_ids.write().expect("store lock") =
+			super::account_id::static_ids_on_disk(self.data_dir(), &self.static_accounts);
+		self.reload_accounts()
 	}
 
 	/// Swap the in-memory app-password mirror from

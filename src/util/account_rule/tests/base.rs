@@ -140,3 +140,10 @@ fn names_near_the_uuid_shape_are_accepted() {
 		assert_eq!(check_new(name), Ok(()), "{name}");
 	}
 }
+
+#[test]
+fn a_new_account_cannot_take_the_name_of_the_folder_directory() {
+	assert_eq!(check_new("by-id"), Err(Fault::Reserved));
+	// An account that already has the name keeps it.
+	assert_eq!(check("by-id"), Ok(()));
+}

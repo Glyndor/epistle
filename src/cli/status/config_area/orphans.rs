@@ -16,7 +16,7 @@ use super::Ctx;
 use super::{Item, Level};
 use crate::cli::term::sanitize;
 use crate::config::Config;
-use crate::directory_store::trace;
+use crate::directory_store::{account_layout, trace};
 
 /// Push the findings onto `items` and return the text for the summary, or
 /// `None` when every mailbox directory belongs to an account.
@@ -37,6 +37,62 @@ pub(super) async fn check(ctx: &Ctx, config: &Config, items: &mut Vec<Item>) -> 
 	let (found, summary) = found;
 	items.extend(found);
 	summary
+}
+
+/// Push a failure for each account the server refuses because its folder link
+/// leads to the folder of another identifier, and return the text for the
+/// summary, or `None` when there is none.
+pub(super) fn links(data_dir: &Path, items: &mut Vec<Item>) -> Option<String> {
+	let names = match account_layout::misled(data_dir) {
+		Ok(names) => names,
+		Err(error) => {
+			let mut line = format!("account folder links not checked: {}", error.kind());
+			if error.kind() == std::io::ErrorKind::InvalidData {
+				line = format!("{line}. {}", sanitize(&account_layout::repair(data_dir)));
+			}
+			items.push(Item::new("account link", Level::Warn, line.clone()));
+			return Some(line);
+		}
+	};
+	let (stranded, unchecked) = match account_layout::stranded(data_dir) {
+		Ok(stranded) => (stranded, None),
+		Err(error) => {
+			let mut line = format!("account folders not checked: {}", error.kind());
+			if error.kind() == std::io::ErrorKind::InvalidData {
+				line = format!("{line}. {}", sanitize(&account_layout::repair(data_dir)));
+			}
+			items.push(Item::new("account folder", Level::Warn, line.clone()));
+			(Vec::new(), Some(line))
+		}
+	};
+	items.extend(stranded.iter().map(|found| {
+		let detail = format!("{}: {}", sanitize(&found.name), sanitize(&found.report()));
+		let mut item = Item::new("account folder", Level::Fail, detail);
+		item.folders = Some(found.folders.clone());
+		item
+	}));
+	let names: Vec<String> = names
+		.into_iter()
+		.filter(|name| !stranded.iter().any(|found| &found.name == name))
+		.collect();
+	if names.is_empty() {
+		let held: Vec<String> = stranded.iter().map(|found| sanitize(&found.name)).collect();
+		return (!held.is_empty())
+			.then(|| format!("account folder to repair: {}", held.join(", ")))
+			.or(unchecked);
+	}
+	let names: Vec<String> = names.iter().map(|name| sanitize(name)).collect();
+	items.extend(names.iter().map(|name| {
+		let detail = format!(
+			"accounts/{name} leads to the folder of another identifier, so the server refuses the account; make accounts/by-id listable by the server and restart `epistle serve` with the data directory to itself"
+		);
+		Item::new("account link", Level::Fail, detail)
+	}));
+	let refused = format!("account refused: {}", names.join(", "));
+	Some(match unchecked {
+		Some(line) => format!("{refused}; {line}"),
+		None => refused,
+	})
 }
 
 /// The command that deletes the trace of `name`, safe to paste into a POSIX

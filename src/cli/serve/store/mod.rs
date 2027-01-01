@@ -28,7 +28,7 @@ pub(super) fn open_account_store(config: &Config) -> std::io::Result<AccountStor
 	.with_aliases(config.alias.clone())
 	.with_masked_max(config.masked_addresses_max)
 	.with_limits(crate::limits::Limits::shared(config));
-	log_account_ids(&store);
+	log_account_ids(&store, &config.data_dir);
 	Ok(store)
 }
 
@@ -36,7 +36,7 @@ pub(super) fn open_account_store(config: &Config) -> std::io::Result<AccountStor
 /// The log pseudonym of an account is derived from it, so a failure is logged
 /// and the server starts anyway: the accounts that keep no identifier are
 /// logged under the name-derived pseudonym until the next start.
-fn log_account_ids(store: &AccountStore) {
+fn log_account_ids(store: &AccountStore, data_dir: &std::path::Path) {
 	match store.assign_account_ids() {
 		Ok(summary) if summary.changed() => tracing::info!(
 			assigned = summary.assigned,
@@ -51,7 +51,8 @@ fn log_account_ids(store: &AccountStore) {
 			store.note_ids_incomplete();
 			tracing::error!(
 				%error,
-				"cannot assign the account identifiers; accounts cannot be created or removed until account-ids.toml is repaired or removed"
+				"cannot assign the account identifiers; accounts cannot be created or removed until account-ids.toml is repaired. {}",
+				crate::directory_store::account_layout::repair(data_dir)
 			);
 		}
 	}

@@ -42,9 +42,13 @@ pub use sql::{SqlAccount, load_sql_accounts};
 pub mod ldap;
 pub use ldap::{LdapAccount, LdapAuthenticator, LdapBusy, load_ldap_accounts};
 
+/// The file that holds the dynamic accounts, under the data directory.
+const DYNAMIC_FILE: &str = "accounts.toml";
+
 mod account;
 mod account_id;
 pub(crate) use account_id::folder as account_folder;
+pub(crate) use account_id::layout as account_layout;
 pub(crate) use account_id::lenient as lenient_id;
 pub(crate) use account_id::sql_account_ids;
 pub use account_id::{
@@ -165,6 +169,9 @@ pub struct AccountStore {
 	/// process whose pseudonym key is open does (the server's), so a store a
 	/// command or a test opens beside it never replaces what it published.
 	publishes_ids: std::sync::atomic::AtomicBool,
+	/// Whether this store holds the account folder links of the process to the
+	/// identifiers of its accounts. Set by [`AccountStore::hold_links`].
+	holds_links: std::sync::atomic::AtomicBool,
 	/// The identifier of each account of the SQL and LDAP directories, from
 	/// `account-ids-external.toml`. Filled by the loads of those directories
 	/// once [`AccountStore::assign_account_ids`] has run.

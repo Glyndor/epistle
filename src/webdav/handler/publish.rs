@@ -13,6 +13,8 @@ use tokio::fs::{File, OpenOptions};
 use tokio::io::AsyncWriteExt;
 
 use super::super::sync;
+use crate::util::path_component::served_folders;
+use crate::util::path_containment::contained;
 
 /// How old a staging file must be before the sweep removes it. A write can
 /// stall on a slow client for a long time, so the age alone is no sign that a
@@ -45,18 +47,17 @@ pub(super) fn in_progress(path: &Path) -> bool {
 }
 
 /// Remove the staging files that an earlier run left in the DAV trees under
-/// `data_dir`: those older than `STAGING_TTL`. Symlinks are not followed.
+/// `data_dir`: those older than `STAGING_TTL`. Symlinks are not followed, except the
+/// one the name of a moved account is to its own folder.
 pub fn sweep_staging(data_dir: &Path) {
-	let Ok(accounts) = std::fs::read_dir(data_dir.join("accounts")) else {
+	let Ok(accounts) = contained(data_dir, &data_dir.join("accounts"))
+		.and_then(|accounts| served_folders(data_dir, &accounts))
+	else {
 		return;
 	};
 	let cutoff = SystemTime::now().checked_sub(STAGING_TTL);
-	for account in accounts.flatten() {
-		// An account entry that is a link leads outside the tree: skip it.
-		if !std::fs::symlink_metadata(account.path()).is_ok_and(|meta| meta.is_dir()) {
-			continue;
-		}
-		let root = account.path().join("dav");
+	for (_, folder) in accounts {
+		let root = folder.join("dav");
 		if !std::fs::symlink_metadata(&root).is_ok_and(|meta| meta.is_dir()) {
 			continue;
 		}

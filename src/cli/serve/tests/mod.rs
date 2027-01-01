@@ -2,7 +2,7 @@ pub use super::*;
 
 /// The whole server in one process, as `epistle serve` runs it by default.
 pub(super) async fn serve(config: Config) -> std::io::Result<()> {
-	super::serve(config, ServeRole::All, None).await
+	super::serve(config, ServeRole::All, None, None).await
 }
 
 mod acme_stop;

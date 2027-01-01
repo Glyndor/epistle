@@ -281,21 +281,15 @@ pub fn sweep(data_dir: &Path, retention_days: u64, now: u64) -> std::io::Result<
 		return Ok(0);
 	}
 	let accounts_root = contained(data_dir, &data_dir.join("accounts"))?;
-	let entries = match crate::util::fs_walk::rooted::read_dir(data_dir, &accounts_root) {
-		Ok(entries) => entries,
+	let folders = match crate::util::path_component::served_folders(data_dir, &accounts_root) {
+		Ok(folders) => folders,
 		Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
 		Err(error) => return Err(error),
 	};
 	let retention_secs = retention_days.saturating_mul(86_400);
 	let mut removed = 0u64;
-	for entry in entries.flatten() {
-		if !entry.path().is_dir() {
-			continue;
-		}
+	for (name, _) in folders {
 		// A directory that is not a valid account name is not an account.
-		let Some(name) = entry.file_name().to_str().map(str::to_string) else {
-			continue;
-		};
 		let Ok(account) = AccountName::new(&name) else {
 			continue;
 		};
