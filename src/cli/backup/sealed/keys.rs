@@ -198,7 +198,7 @@ impl Recipient {
 			RECIPIENT_LABEL,
 			"backup recipient (the .pub file of `epistle backup keygen`)",
 			KEY_LEN + MLKEM_PUBLIC_LEN,
-			guard::recipient,
+			guard::KeyFile::Recipient,
 		)?;
 		let (x25519, mlkem) = bytes.split_at(KEY_LEN);
 		EncapsulationKey::new(&ML_KEM_768, mlkem)
@@ -263,7 +263,7 @@ impl Identity {
 			IDENTITY_LABEL,
 			"backup identity (the private file of `epistle backup keygen`)",
 			KEY_LEN + MLKEM_SECRET_LEN + MLKEM_PUBLIC_LEN,
-			guard::identity,
+			guard::KeyFile::Identity,
 		)?;
 		let (seed, rest) = bytes.split_at(KEY_LEN);
 		let (mlkem_secret, mlkem_public) = rest.split_at(MLKEM_SECRET_LEN);
@@ -312,7 +312,7 @@ fn read_key_file(
 	label: &str,
 	what: &str,
 	len: usize,
-	guard: fn(&Path, &std::fs::Metadata) -> Result<(), String>,
+	kind: guard::KeyFile,
 ) -> Result<Zeroizing<Vec<u8>>, String> {
 	let reading = |error: io::Error| format!("reading {}: {error}", path.display());
 	let refused = || format!("{} is not a {what}", path.display());
@@ -327,7 +327,14 @@ fn read_key_file(
 	if !metadata.is_file() {
 		return Err(refused());
 	}
-	guard(path, &metadata)?;
+	let holder = guard::Holder::of_path(path)?;
+	guard::check(
+		kind,
+		path,
+		guard::Facts::of(&metadata),
+		&holder,
+		guard::Trust::Operator(guard::own_uid()),
+	)?;
 	let limit = len.div_ceil(3) * 4 + KEY_FILE_SPARE;
 	// Room for all that is read, so the key is not left behind by a buffer
 	// that grows.

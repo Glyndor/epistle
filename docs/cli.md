@@ -2064,7 +2064,14 @@ an archive on stdin, encrypted or not, and writes nothing.
 When root runs `restore --identity`, the identity is copied to a private
 directory in the service account's home for that run. The copy is removed at
 the end of the run and on Ctrl-C; after a power cut, the next epistle command
-run by root removes it.
+run by root removes it. The operator's key file is checked before a root-run
+command copies it: the identity must give group and others no access; the
+recipient must not be writable by group or others, and its directory must not
+be either unless it has the sticky bit; and the owner must be root or the
+service account.
+In a root run that is the service account, so an owner it does not recognise
+is told to `chown root`, which is always accepted. A link is refused, not
+followed. The refusal happens before anything is copied.
 
 The identity is the only thing that opens those archives. Keep it, and a copy
 of it, somewhere other than the server: **if it is lost, the backups are lost**.

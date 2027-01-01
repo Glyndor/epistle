@@ -6,6 +6,12 @@ use base64::engine::general_purpose::STANDARD;
 use super::super::keys::{KEY_LEN, WrapInputs};
 use super::*;
 
+fn key_dir() -> tempfile::TempDir {
+	let dir = tempfile::tempdir().expect("tempdir");
+	std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).expect("mode");
+	dir
+}
+
 fn mode(path: &Path) -> u32 {
 	std::fs::metadata(path)
 		.expect("metadata")
@@ -16,7 +22,7 @@ fn mode(path: &Path) -> u32 {
 
 #[test]
 fn keygen_writes_a_private_identity_and_a_public_recipient() {
-	let dir = tempfile::tempdir().expect("tempdir");
+	let dir = key_dir();
 	let (identity, recipient) = pair(dir.path(), "key");
 	assert_eq!(mode(&identity), 0o600);
 	assert_eq!(mode(&recipient), 0o644);
@@ -26,7 +32,7 @@ fn keygen_writes_a_private_identity_and_a_public_recipient() {
 
 #[test]
 fn keygen_refuses_an_existing_file_of_either_half() {
-	let dir = tempfile::tempdir().expect("tempdir");
+	let dir = key_dir();
 	for taken in ["key", "key.pub"] {
 		let path = dir.path().join(taken);
 		std::fs::write(&path, b"kept").expect("write");
@@ -43,7 +49,7 @@ fn keygen_refuses_an_existing_file_of_either_half() {
 
 #[test]
 fn one_half_is_not_taken_for_the_other() {
-	let dir = tempfile::tempdir().expect("tempdir");
+	let dir = key_dir();
 	let (identity, recipient) = pair(dir.path(), "key");
 	let error = Recipient::load(&identity).err().expect("an identity");
 	assert!(error.contains("not a backup recipient"), "{error}");
@@ -54,7 +60,7 @@ fn one_half_is_not_taken_for_the_other() {
 
 #[test]
 fn an_identity_others_can_read_is_refused() {
-	let dir = tempfile::tempdir().expect("tempdir");
+	let dir = key_dir();
 	let (identity, _) = pair(dir.path(), "key");
 	std::fs::set_permissions(&identity, std::fs::Permissions::from_mode(0o640)).expect("chmod");
 	let error = Identity::load(&identity).err().expect("group readable");
@@ -65,7 +71,7 @@ fn an_identity_others_can_read_is_refused() {
 fn a_file_or_a_link_in_the_way_is_never_written_over() {
 	use super::super::keys::create_file;
 
-	let dir = tempfile::tempdir().expect("tempdir");
+	let dir = key_dir();
 	let taken = dir.path().join("taken");
 	std::fs::write(&taken, b"kept").expect("write");
 	let target = dir.path().join("target");
@@ -81,7 +87,7 @@ fn a_file_or_a_link_in_the_way_is_never_written_over() {
 
 #[test]
 fn a_key_file_is_read_up_to_its_limit() {
-	let dir = tempfile::tempdir().expect("tempdir");
+	let dir = key_dir();
 	let (_, recipient) = pair(dir.path(), "key");
 	let text = std::fs::read_to_string(&recipient).expect("read");
 	// The base64 of the 1216 bytes of a recipient, and 4096 to spare.
@@ -107,7 +113,7 @@ fn what_is_not_a_regular_file_is_not_read_as_a_key() {
 
 #[test]
 fn keygen_says_only_the_paths_and_the_fingerprint() {
-	let dir = tempfile::tempdir().expect("tempdir");
+	let dir = key_dir();
 	for (name, json) in [("plain", false), ("json", true)] {
 		let identity = dir.path().join(name);
 		let mut out = Vec::new();
@@ -132,7 +138,7 @@ fn keygen_says_only_the_paths_and_the_fingerprint() {
 
 #[test]
 fn a_key_file_with_a_second_key_line_is_refused() {
-	let dir = tempfile::tempdir().expect("tempdir");
+	let dir = key_dir();
 	let (identity, recipient) = pair(dir.path(), "key");
 	for path in [&identity, &recipient] {
 		let mut written = std::fs::read_to_string(path).expect("key file");
@@ -209,7 +215,7 @@ fn the_wrapping_key_depends_on_everything_public() {
 
 #[test]
 fn two_wraps_of_one_key_share_nothing() {
-	let dir = tempfile::tempdir().expect("tempdir");
+	let dir = key_dir();
 	let (identity, recipient) = pair(dir.path(), "key");
 	let recipient = Recipient::load(&recipient).expect("recipient");
 	let archive_key = [7; KEY_LEN];
@@ -236,7 +242,7 @@ fn key_line(path: &Path) -> (String, Vec<u8>) {
 
 #[test]
 fn an_identity_with_the_public_key_of_another_is_refused() {
-	let dir = tempfile::tempdir().expect("tempdir");
+	let dir = key_dir();
 	let (identity, _) = pair(dir.path(), "key");
 	let (other, _) = pair(dir.path(), "other");
 	let (line, mut bytes) = key_line(&identity);

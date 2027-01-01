@@ -1,6 +1,7 @@
 use super::*;
 use crate::cli::command::tests::cases::CASES;
 use clap::Parser;
+use std::os::unix::fs::PermissionsExt;
 
 /// Top-level commands that re-execute as the service account, from the
 /// table every command must have a delegation decision in.
@@ -165,6 +166,7 @@ fn a_command_line_missing_a_required_argument_is_still_searched() {
 const MESSAGE: Kind = Kind::ReadFile {
 	limit: MESSAGE_LIMIT,
 	secret: false,
+	guard: None,
 };
 
 fn message_found(token: usize, value: &str) -> Found {
@@ -296,6 +298,7 @@ fn the_message_staged_for_check_is_bounded_by_the_default_message_size() {
 		Kind::ReadFile {
 			limit: crate::smtp::session::MAX_MESSAGE_SIZE as u64,
 			secret: false,
+			guard: None,
 		}
 	);
 }
@@ -338,7 +341,8 @@ fn the_file_of_a_suppression_import_is_staged_as_a_read() {
 		found[0].kind,
 		Kind::ReadFile {
 			limit: FILE_LIMIT,
-			secret: false
+			secret: false,
+			guard: None,
 		}
 	);
 }
@@ -358,7 +362,8 @@ fn the_identity_of_a_restore_is_staged_as_a_secret_read() {
 		found[0].kind,
 		Kind::ReadFile {
 			limit: IDENTITY_LIMIT,
-			secret: true
+			secret: true,
+			guard: Some(KeyFile::Identity),
 		}
 	);
 }
@@ -366,6 +371,7 @@ fn the_identity_of_a_restore_is_staged_as_a_secret_read() {
 #[test]
 fn the_identity_limit_holds_the_identity_keygen_writes() {
 	let dir = tempfile::tempdir().expect("tempdir");
+	std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).expect("mode");
 	let path = dir.path().join("identity.key");
 	let mut out = Vec::new();
 	assert_eq!(
@@ -394,7 +400,8 @@ fn the_recipient_of_a_backup_create_is_staged_as_a_read() {
 		found[0].kind,
 		Kind::ReadFile {
 			limit: RECIPIENT_LIMIT,
-			secret: false
+			secret: false,
+			guard: Some(KeyFile::Recipient),
 		}
 	);
 }

@@ -18,7 +18,7 @@ mod restore_files;
 mod restore_lock;
 mod restore_signals;
 mod restore_stage;
-mod sealed;
+pub(in crate::cli) mod sealed;
 mod tar_format;
 mod verify;
 

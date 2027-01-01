@@ -75,5 +75,6 @@ fn refused(line: &[OsString], home: &Path, table: &[Staged]) -> String {
 }
 
 mod copy;
+mod key_file;
 mod links;
 mod outputs;
