@@ -48,6 +48,8 @@ mod limits_tests;
 mod memory_tests;
 mod missed;
 #[cfg(test)]
+mod pace_tests;
+#[cfg(test)]
 mod pass_tests;
 mod payload;
 pub mod query;
