@@ -154,6 +154,12 @@ pub(crate) fn open_node(at: &Path, shown: &Path) -> io::Result<Node> {
 }
 
 impl Node {
+	/// The path the entry was opened at, as the kernel resolves it now: the
+	/// operator's file, whose directory a key file's holder is.
+	pub(crate) fn resolved(&self) -> io::Result<PathBuf> {
+		fs::read_link(fd_path(&self.handle))
+	}
+
 	/// Refuse a link, a special file, and, from the account, an entry it
 	/// does not own or a file with another link.
 	pub(crate) fn check(&self, shown: &Path, source: Source) -> io::Result<()> {

@@ -1,4 +1,5 @@
 use super::*;
+use std::os::unix::fs::PermissionsExt;
 
 /// The bytes before the first chunk.
 const HEADER: usize =
@@ -7,13 +8,19 @@ const HEADER: usize =
 /// A full chunk as it is stored.
 const STORED: usize = CHUNK + TAG_LEN;
 
+fn key_dir() -> tempfile::TempDir {
+	let dir = tempfile::tempdir().expect("tempdir");
+	std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).expect("mode");
+	dir
+}
+
 fn pattern(len: usize) -> Vec<u8> {
 	(0..len).map(|index| (index % 251) as u8).collect()
 }
 
 #[test]
 fn every_length_around_a_chunk_reads_back() {
-	let dir = tempfile::tempdir().expect("tempdir");
+	let dir = key_dir();
 	let (identity, recipient) = pair(dir.path(), "key");
 	for len in [0, 1, CHUNK - 1, CHUNK, CHUNK + 1, 2 * CHUNK, 2 * CHUNK + 1] {
 		let plain = pattern(len);
@@ -33,7 +40,7 @@ fn every_length_around_a_chunk_reads_back() {
 
 #[test]
 fn a_chunk_changed_moved_repeated_or_cut_is_refused() {
-	let dir = tempfile::tempdir().expect("tempdir");
+	let dir = key_dir();
 	let (identity, recipient) = pair(dir.path(), "key");
 	let sealed = seal(&pattern(2 * CHUNK + 10), &recipient);
 	let (header, body) = sealed.split_at(HEADER);
@@ -64,7 +71,7 @@ fn a_chunk_changed_moved_repeated_or_cut_is_refused() {
 
 #[test]
 fn another_identity_is_refused_with_both_fingerprints() {
-	let dir = tempfile::tempdir().expect("tempdir");
+	let dir = key_dir();
 	let (_, recipient) = pair(dir.path(), "key");
 	let (other, other_recipient) = pair(dir.path(), "other");
 	let sealed = seal(b"mail", &recipient);
@@ -86,7 +93,7 @@ fn another_identity_is_refused_with_both_fingerprints() {
 
 #[test]
 fn keygen_prints_the_fingerprint_the_archives_carry() {
-	let dir = tempfile::tempdir().expect("tempdir");
+	let dir = key_dir();
 	let path = dir.path().join("key");
 	let mut out = Vec::new();
 	assert_eq!(keygen(&path, true, &mut out), ExitCode::SUCCESS);
@@ -101,7 +108,7 @@ fn keygen_prints_the_fingerprint_the_archives_carry() {
 
 #[test]
 fn an_encrypted_archive_without_an_identity_is_refused_by_name() {
-	let dir = tempfile::tempdir().expect("tempdir");
+	let dir = key_dir();
 	let (_, recipient) = pair(dir.path(), "key");
 	let sealed = seal(b"mail", &recipient);
 	let error = open(&sealed[..], None).err().expect("refused");
@@ -110,7 +117,7 @@ fn an_encrypted_archive_without_an_identity_is_refused_by_name() {
 
 #[test]
 fn a_plain_archive_passes_through_with_or_without_an_identity() {
-	let dir = tempfile::tempdir().expect("tempdir");
+	let dir = key_dir();
 	let (identity, _) = pair(dir.path(), "key");
 	for plain in [&b""[..], b"abc", b"a stream longer than the magic"] {
 		assert_eq!(unseal(plain, &identity).expect("open"), plain);
@@ -125,7 +132,7 @@ fn a_plain_archive_passes_through_with_or_without_an_identity() {
 
 #[test]
 fn no_chunk_repeats_within_an_archive_or_between_two() {
-	let dir = tempfile::tempdir().expect("tempdir");
+	let dir = key_dir();
 	let (_, recipient) = pair(dir.path(), "key");
 	let plain = vec![0u8; 2 * CHUNK];
 	let first = seal(&plain, &recipient);
@@ -139,7 +146,7 @@ fn no_chunk_repeats_within_an_archive_or_between_two() {
 
 #[test]
 fn a_newer_format_is_refused_by_name() {
-	let dir = tempfile::tempdir().expect("tempdir");
+	let dir = key_dir();
 	let (identity, recipient) = pair(dir.path(), "key");
 	let mut sealed = seal(b"mail", &recipient);
 	sealed[MAGIC.len() - 1] = b'2';
@@ -158,7 +165,7 @@ fn a_newer_format_is_refused_by_name() {
 
 #[test]
 fn writing_and_reading_hold_about_one_chunk() {
-	let dir = tempfile::tempdir().expect("tempdir");
+	let dir = key_dir();
 	let (identity, recipient) = pair(dir.path(), "key");
 	let recipient = Recipient::load(&recipient).expect("recipient");
 	let mut sealed = Vec::new();

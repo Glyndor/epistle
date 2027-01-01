@@ -75,6 +75,7 @@ fn the_size_bound_stops_a_copy() {
 			kind: Kind::ReadFile {
 				limit: 8,
 				secret: true,
+				guard: None,
 			},
 		},
 		Staged {

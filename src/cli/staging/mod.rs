@@ -29,6 +29,8 @@ pub(crate) use shown::tests::base::with_pair as with_shown_pair;
 pub(crate) use shown::{ENV as SHOWN_ENV, shown};
 use table::{Kind, Staged};
 
+use crate::cli::backup::sealed::key_guard::{Facts, Holder, KeyFile, Trust, check};
+
 /// The command line for the delegated run, with every staged argument
 /// pointing into the staging directory, and what to do once it exits.
 /// Dropping it removes the staging directory.
@@ -106,7 +108,7 @@ impl Stage {
 			let slot = PathBuf::from(index.to_string());
 			let slot_dir = copy::make_dir(&handle, &slot)?;
 			let (rel, shown_rel, requested) =
-				stage_one(&item.value, item.kind, &slot_dir, &slot, chown)?;
+				stage_one(&item.value, item.kind, &slot_dir, &slot, account, chown)?;
 			chown(&slot_dir, &slot)?;
 			let mut token = item.prefix.clone().unwrap_or_default();
 			token.push(path.join(&rel));
@@ -283,6 +285,7 @@ fn stage_one(
 	kind: Kind,
 	slot: &File,
 	rel: &Path,
+	account: u32,
 	chown: Chown,
 ) -> io::Result<(PathBuf, PathBuf, PathBuf)> {
 	let same = |rel: PathBuf| (rel.clone(), rel, value.to_path_buf());
@@ -292,13 +295,20 @@ fn stage_one(
 			.unwrap_or_else(|| PathBuf::from(fallback))
 	};
 	match kind {
-		Kind::ReadFile { limit, secret } => {
+		Kind::ReadFile {
+			limit,
+			secret,
+			guard,
+		} => {
 			let node = operator_node(value)?;
 			if !node.meta.is_file() {
 				return Err(io::Error::other(format!(
 					"{} is not a file",
 					value.display()
 				)));
+			}
+			if let Some(key) = guard {
+				guard_key_file(key, value, &node, account)?;
 			}
 			if secret && node.meta.mode() & 0o077 != 0 {
 				crate::cli::style::warn(format_args!(
@@ -333,6 +343,23 @@ fn stage_one(
 		}
 		Kind::WriteFile | Kind::WriteDir => Ok(same(rel.join(name(value, "output")))),
 	}
+}
+
+/// Check the operator's own key file before anything is copied, with the
+/// rule its reader applies when the command runs directly. The holder of a
+/// recipient is the directory the open file resolves into, so the file is
+/// not opened a second time. `account` is the uid a staged run trusts.
+fn guard_key_file(key: KeyFile, value: &Path, node: &copy::Node, account: u32) -> io::Result<()> {
+	let dir = node
+		.resolved()?
+		.parent()
+		.map_or_else(|| PathBuf::from("/"), Path::to_path_buf);
+	let holder = Holder::of_dir(dir).map_err(io::Error::other)?;
+	let file = Facts {
+		mode: node.meta.mode(),
+		uid: node.meta.uid(),
+	};
+	check(key, value, file, &holder, Trust::Account(account)).map_err(io::Error::other)
 }
 
 /// The path the operator named, opened without following it and checked.

@@ -12,6 +12,8 @@ use std::path::PathBuf;
 
 use clap::CommandFactory;
 
+use crate::cli::backup::sealed::key_guard::KeyFile;
+
 /// The largest file staged for a reader: Mox's configuration parser caps a
 /// file at 16 MiB, the largest cap among the readers listed here, so a
 /// bigger file is not one the command would read whole anyway.
@@ -48,8 +50,14 @@ pub(crate) const MAILDIR_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
 pub(crate) enum Kind {
 	/// A file the command reads, copied when it is at most `limit` bytes.
 	/// `secret` repeats the command's warning about a file other users can
-	/// read, which the private copy would otherwise hide.
-	ReadFile { limit: u64, secret: bool },
+	/// read, which the private copy would otherwise hide. `guard` is the key
+	/// file rule the reader applies when the file is a key file; it is applied
+	/// to the operator's own file before anything is copied.
+	ReadFile {
+		limit: u64,
+		secret: bool,
+		guard: Option<KeyFile>,
+	},
 	/// A directory the command reads, copied with everything in it.
 	ReadDir { limit: u64 },
 	/// A directory the command reads, or a file in one; either way the
@@ -78,6 +86,7 @@ pub(crate) const STAGED: &[Staged] = &[
 		kind: Kind::ReadFile {
 			limit: FILE_LIMIT,
 			secret: true,
+			guard: None,
 		},
 	},
 	Staged {
@@ -86,6 +95,7 @@ pub(crate) const STAGED: &[Staged] = &[
 		kind: Kind::ReadFile {
 			limit: FILE_LIMIT,
 			secret: false,
+			guard: None,
 		},
 	},
 	Staged {
@@ -130,6 +140,7 @@ pub(crate) const STAGED: &[Staged] = &[
 		kind: Kind::ReadFile {
 			limit: FILE_LIMIT,
 			secret: false,
+			guard: None,
 		},
 	},
 	Staged {
@@ -138,6 +149,7 @@ pub(crate) const STAGED: &[Staged] = &[
 		kind: Kind::ReadFile {
 			limit: FILE_LIMIT,
 			secret: false,
+			guard: None,
 		},
 	},
 	Staged {
@@ -146,6 +158,7 @@ pub(crate) const STAGED: &[Staged] = &[
 		kind: Kind::ReadFile {
 			limit: MESSAGE_LIMIT,
 			secret: false,
+			guard: None,
 		},
 	},
 	Staged {
@@ -159,6 +172,7 @@ pub(crate) const STAGED: &[Staged] = &[
 		kind: Kind::ReadFile {
 			limit: FILE_LIMIT,
 			secret: false,
+			guard: None,
 		},
 	},
 	Staged {
@@ -167,6 +181,7 @@ pub(crate) const STAGED: &[Staged] = &[
 		kind: Kind::ReadFile {
 			limit: RECIPIENT_LIMIT,
 			secret: false,
+			guard: Some(KeyFile::Recipient),
 		},
 	},
 	Staged {
@@ -175,6 +190,7 @@ pub(crate) const STAGED: &[Staged] = &[
 		kind: Kind::ReadFile {
 			limit: IDENTITY_LIMIT,
 			secret: true,
+			guard: Some(KeyFile::Identity),
 		},
 	},
 ];

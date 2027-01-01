@@ -27,7 +27,7 @@
 //!
 //! `keys` holds the two key files and the wrapping, `stream` the chunks.
 
-mod key_guard;
+pub(in crate::cli) mod key_guard;
 mod keys;
 mod stream;
 

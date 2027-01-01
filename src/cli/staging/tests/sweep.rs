@@ -16,6 +16,13 @@ fn me(home: &Path) -> u32 {
 	fs::metadata(home).unwrap().uid()
 }
 
+/// The marker a run writes into `dir` with `TOKEN`: the token and the inode
+/// of `dir` itself.
+fn marker_of(dir: &Path) -> String {
+	let made = fs::metadata(dir).unwrap();
+	format!("{TOKEN} {}", made.ino())
+}
+
 fn orphan(home: &Path) -> PathBuf {
 	let dir = home.join(NAME);
 	fs::create_dir(&dir).unwrap();
@@ -136,7 +143,7 @@ fn an_empty_marker_beside_another_file_touches_nothing() {
 fn a_marker_owned_by_another_uid_proves_nothing() {
 	let home = tempfile::tempdir().unwrap();
 	let dir = orphan(home.path());
-	fs::write(dir.join(sweep::MARKER), TOKEN).unwrap();
+	fs::write(dir.join(sweep::MARKER), marker_of(&dir)).unwrap();
 	fs::write(dir.join("key"), "theirs").unwrap();
 
 	sweep::remove_orphans(home.path(), me(home.path()) + 1);
@@ -176,6 +183,48 @@ fn a_marker_that_is_a_link_proves_nothing() {
 
 	assert!(dir.join("key").exists(), "a linked marker is not followed");
 	assert!(token.exists(), "the link's target is untouched");
+}
+
+#[test]
+fn a_marker_moved_to_another_directory_does_not_sweep_it() {
+	let home = tempfile::tempdir().unwrap();
+	let real = create(home.path()).unwrap();
+	let real_path = real.path.clone();
+	let name = real_path.file_name().unwrap().to_owned();
+	drop(real);
+	fs::write(real_path.join("key"), "private").unwrap();
+	// The leftover is renamed away, and an impostor takes its name and marker.
+	let moved = home.path().join("moved");
+	fs::rename(&real_path, &moved).unwrap();
+	let impostor = home.path().join(&name);
+	fs::create_dir(&impostor).unwrap();
+	fs::copy(moved.join(sweep::MARKER), impostor.join(sweep::MARKER)).unwrap();
+	fs::write(impostor.join("key"), "theirs").unwrap();
+
+	sweep::remove_orphans(home.path(), me(home.path()));
+	assert!(
+		impostor.join("key").exists(),
+		"a marker of another directory does not clear this one"
+	);
+
+	let leftover = create(home.path()).unwrap();
+	let leftover_path = leftover.path.clone();
+	drop(leftover);
+	fs::write(leftover_path.join("key"), "private").unwrap();
+	sweep::remove_orphans(home.path(), me(home.path()));
+	assert!(!leftover_path.exists(), "the true leftover is swept");
+	assert!(impostor.join("key").exists(), "the impostor is left whole");
+}
+
+#[test]
+fn a_leftover_whose_marker_is_the_bare_token_stays_whole() {
+	let home = tempfile::tempdir().unwrap();
+	let dir = orphan(home.path());
+	fs::write(dir.join(sweep::MARKER), TOKEN).unwrap();
+	fs::write(dir.join("key"), "private").unwrap();
+
+	sweep::remove_orphans(home.path(), me(home.path()));
+	assert!(dir.join("key").exists(), "a token alone is not a marker");
 }
 
 #[test]

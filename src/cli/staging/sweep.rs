@@ -10,9 +10,9 @@
 //!
 //! The account owns `home`, so it could rename a directory of its own to a
 //! staging name. A directory is cleared only when it carries the marker the
-//! run wrote, owned by the sweeping uid, with its own token; a directory
-//! without one is removed only when it is empty, or when its only entry is
-//! a marker a kill left unfinished.
+//! run wrote, owned by the sweeping uid, with its own token and its own inode;
+//! a directory without one is removed only when it is empty, or
+//! when its only entry is a marker a kill left unfinished.
 
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
@@ -26,10 +26,13 @@ use super::copy;
 const PREFIX: &str = ".epistle-staging-";
 const TOKEN_LEN: usize = 16;
 /// The file a run writes into its staging directory before anything is
-/// handed to the account; it holds the token of the directory's name. It
-/// proves that this program made a staging directory under that name. The
-/// account can move such a directory only between directories it can
-/// already write to.
+/// handed to the account. It holds the token of the directory's name and the
+/// inode of the directory itself, as `{token} {ino}`. It proves that this very
+/// directory was made by this program: the account can rename a directory it
+/// owns, so the name alone proves nothing, but a marker copied or moved into
+/// another directory no longer matches its inode. The device number is left
+/// out: it can change at a reboot or a remount, and a leftover of a power cut
+/// would then never be swept.
 pub(super) const MARKER: &str = ".epistle-staging-marker";
 /// The most bytes read from a marker; a token is far shorter.
 const MARKER_MAX: u64 = 64;
@@ -69,19 +72,31 @@ pub(super) fn lock(dir: &File) -> io::Result<()> {
 	flock(dir, libc::LOCK_EX)
 }
 
+/// The content of the marker of the staging directory `dir` with `token`:
+/// `{token} {ino}`, from the open directory itself.
+fn marker_text(dir: &File, token: &str) -> io::Result<String> {
+	let made = dir.metadata()?;
+	Ok(format!("{token} {}", made.ino()))
+}
+
 /// Write the marker into the staging directory `dir`, owned by the process
-/// that makes it, with `token` as its content, and sync it to disk.
+/// that makes it, and sync it to disk. See [`MARKER`] for its content.
 pub(super) fn mark(dir: &File, token: &str) -> io::Result<()> {
+	let text = marker_text(dir, token)?;
 	let mut file = copy::make_file(dir, MARKER)?;
-	file.write_all(token.as_bytes())?;
+	file.write_all(text.as_bytes())?;
 	file.sync_all()
 }
 
 /// True when the staging directory `dir`, named `name`, holds a marker that
 /// a process running as `owner` wrote: a regular file, not a link, owned by
-/// `owner`, whose content is the token of `name`.
+/// `owner`, whose content is [`marker_text`] of `dir` with the token of
+/// `name`.
 pub(super) fn marked(dir: &File, name: &Path, owner: u32) -> bool {
 	let Some(token) = token_of(name.as_os_str()) else {
+		return false;
+	};
+	let Ok(expected) = marker_text(dir, token) else {
 		return false;
 	};
 	let path = copy::under(dir, MARKER);
@@ -98,7 +113,7 @@ pub(super) fn marked(dir: &File, name: &Path, owner: u32) -> bool {
 	if file.take(MARKER_MAX).read_to_end(&mut bytes).is_err() {
 		return false;
 	}
-	bytes == token.as_bytes()
+	bytes == expected.as_bytes()
 }
 
 /// True when `name` in `home` is still the directory `dir` was opened as.

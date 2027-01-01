@@ -6,6 +6,13 @@ use base64::engine::general_purpose::STANDARD;
 use super::super::keys::{FINGERPRINT_LEN, create_file, remove_created};
 use super::*;
 use crate::config::Config;
+use std::os::unix::fs::PermissionsExt;
+
+fn key_dir() -> tempfile::TempDir {
+	let dir = tempfile::tempdir().expect("tempdir");
+	std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).expect("mode");
+	dir
+}
 
 fn config(root: &Path, recipient: &Path) -> Config {
 	let data = root.join("data");
@@ -25,7 +32,7 @@ fn run(config: &Config, encrypt_to: Option<&Path>) -> (ExitCode, Vec<u8>) {
 
 #[test]
 fn the_flag_wins_over_the_setting() {
-	let dir = tempfile::tempdir().expect("tempdir");
+	let dir = key_dir();
 	let (first, first_recipient) = pair(dir.path(), "first");
 	let (second, second_recipient) = pair(dir.path(), "second");
 	let config = config(dir.path(), &first_recipient);
@@ -48,7 +55,7 @@ fn the_flag_wins_over_the_setting() {
 
 #[test]
 fn a_setting_that_cannot_be_read_does_not_stop_the_flag() {
-	let dir = tempfile::tempdir().expect("tempdir");
+	let dir = key_dir();
 	let (identity, recipient) = pair(dir.path(), "key");
 	let config = config(dir.path(), Path::new("/nonexistent.pub"));
 	let (exit, sealed) = run(&config, Some(&recipient));
@@ -58,7 +65,7 @@ fn a_setting_that_cannot_be_read_does_not_stop_the_flag() {
 
 #[test]
 fn a_low_order_x25519_half_writes_no_archive() {
-	let dir = tempfile::tempdir().expect("tempdir");
+	let dir = key_dir();
 	let (_, recipient) = pair(dir.path(), "key");
 	let text = std::fs::read_to_string(&recipient).expect("read");
 	let mut lines = text.lines();
@@ -76,7 +83,7 @@ fn a_low_order_x25519_half_writes_no_archive() {
 
 #[test]
 fn an_identity_is_read_up_to_its_limit() {
-	let dir = tempfile::tempdir().expect("tempdir");
+	let dir = key_dir();
 	let (identity, _) = pair(dir.path(), "key");
 	let text = std::fs::read_to_string(&identity).expect("read");
 	// The base64 of the 3616 bytes of an identity, and 4096 to spare.
@@ -96,7 +103,7 @@ fn an_identity_is_read_up_to_its_limit() {
 
 #[test]
 fn a_pipe_is_not_waited_on_nor_read_as_a_key() {
-	let dir = tempfile::tempdir().expect("tempdir");
+	let dir = key_dir();
 	let pipe = dir.path().join("pipe");
 	let made = std::process::Command::new("mkfifo")
 		.args(["-m", "600"])
@@ -112,7 +119,7 @@ fn a_pipe_is_not_waited_on_nor_read_as_a_key() {
 
 #[test]
 fn only_the_file_that_was_created_is_removed() {
-	let dir = tempfile::tempdir().expect("tempdir");
+	let dir = key_dir();
 	let path = dir.path().join("key.pub");
 	let created = create_file(&path, b"ours", 0o644).expect("create");
 	std::fs::rename(&path, dir.path().join("moved")).expect("rename");
@@ -127,7 +134,7 @@ fn only_the_file_that_was_created_is_removed() {
 #[test]
 fn of_two_keygens_at_once_one_pair_survives() {
 	for _ in 0..8 {
-		let dir = tempfile::tempdir().expect("tempdir");
+		let dir = key_dir();
 		let identity = dir.path().join("key");
 		let start = std::sync::Barrier::new(2);
 		let exits: Vec<ExitCode> = std::thread::scope(|scope| {

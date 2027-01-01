@@ -64,6 +64,7 @@ fn a_message_over_the_staging_limit_is_refused_and_leaves_nothing() {
 		kind: Kind::ReadFile {
 			limit: 8,
 			secret: false,
+			guard: None,
 		},
 	}];
 	fs::write(&eml, b"more than eight bytes").unwrap();
