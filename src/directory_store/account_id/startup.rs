@@ -156,6 +156,24 @@ impl AccountStore {
 		self.is_static(name) || dynamic.iter().any(|account| account.name == name)
 	}
 
+	/// Whether [`Self::accounts_with_ids`] would list `id`, asked without
+	/// copying the accounts.
+	pub fn holds_id(&self, id: AccountId) -> bool {
+		let dynamic = self.dynamic.read().expect("store lock");
+		let statics = self.static_ids.read().expect("store lock");
+		let external = self.external_ids.read().expect("store lock");
+		statics.values().any(|held| *held == id)
+			|| dynamic
+				.iter()
+				.any(|account| account.id == Some(id) && !statics.contains_key(&account.name))
+			|| external.holds(id, |name| {
+				statics.contains_key(name)
+					|| dynamic
+						.iter()
+						.any(|account| account.name == name && account.id.is_some())
+			})
+	}
+
 	/// The identifier of the account `name`, static, dynamic or listed by the
 	/// SQL or LDAP directory; `None` for an unknown name and for an account
 	/// that has none yet (the server gives one at its next start, or at the

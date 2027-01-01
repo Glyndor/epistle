@@ -25,6 +25,7 @@ use uuid::Uuid;
 use crate::api::jmap::blob_path;
 use crate::directory_store::AccountId;
 use crate::storage::BlobAccount;
+use crate::storage::blob_backend::{RetiredCheck, confirmed};
 
 /// Record what the accounts hold now. Returns how many records were written.
 ///
@@ -37,6 +38,7 @@ pub(super) fn run(
 	accounts: &[(String, AccountId)],
 	whole: bool,
 	stop: &AtomicBool,
+	check: Option<&RetiredCheck>,
 ) -> std::io::Result<u64> {
 	let live: HashSet<AccountId> = accounts.iter().map(|(_, id)| *id).collect();
 	let mut tally = Tally::default();
@@ -47,7 +49,7 @@ pub(super) fn run(
 		};
 		tally.add(
 			data_dir,
-			partition(data_dir, &account, whole.then_some(&live)),
+			partition(data_dir, &account, whole.then_some(&live), check),
 		)?;
 	}
 	shared(data_dir, accounts, stop, &mut tally)?;
@@ -89,12 +91,13 @@ fn stopped(stop: &AtomicBool) -> std::io::Result<()> {
 /// has none and holds a payload. A marker that names another identifier is
 /// replaced when the partition holds no payload and that identifier is not in
 /// `live`, the identifiers of every account; `None` when they could not be
-/// read whole. Otherwise it is left alone and the partition is named in a
-/// warning.
+/// read whole. `check` is asked again right before. Otherwise it is left alone
+/// and the partition is named in a warning.
 fn partition(
 	data_dir: &Path,
 	account: &BlobAccount,
 	live: Option<&HashSet<AccountId>>,
+	check: Option<&RetiredCheck>,
 ) -> std::io::Result<u64> {
 	let dir = match blob_path::account_dir(data_dir, account) {
 		Ok(dir) => dir,
@@ -112,11 +115,16 @@ fn partition(
 		Some(standing) if Some(standing) == account.id() => false,
 		Some(standing) => {
 			let retired = live.is_some_and(|live| !live.contains(&standing))
-				&& !blob_path::holds_payload(data_dir, account)?;
-			if !retired {
+				&& !blob_path::holds_payload(data_dir, account)?
+				&& confirmed(check, account, standing);
+			if retired {
+				crate::pause::at("blob_marker_checked", &data_dir.display().to_string());
+			}
+			let replaced = retired && blob_path::replace_marker(data_dir, account, standing)?;
+			if !replaced {
 				crate::storage::blob_backend::warn_kept(account);
 			}
-			retired && blob_path::replace_marker(data_dir, account, standing)?
+			replaced
 		}
 	};
 	Ok(u64::from(written))

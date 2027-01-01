@@ -14,13 +14,6 @@ use super::blob_path;
 use crate::imap::mailbox;
 use crate::storage::{BlobAccount, BlobBackend, MessageCrypto};
 
-/// The partition the blobs of `account` live in: its name and the identifier
-/// the account holds now, so that a partition that records another
-/// identifier is neither read nor written.
-fn partition_of(account: &str) -> Option<BlobAccount> {
-	BlobAccount::new_with_id(account, crate::directory_store::current_id(account))
-}
-
 /// Read an uploaded blob by id (rejecting any path separators in the id),
 /// decoding the at-rest envelope. Fails closed: a blob that cannot be decrypted
 /// is not returned rather than served as ciphertext. The backend only looks in
@@ -30,26 +23,25 @@ fn partition_of(account: &str) -> Option<BlobAccount> {
 /// never recorded is served to no account.
 pub(super) async fn read_blob(
 	backend: &Arc<dyn BlobBackend>,
-	account: &str,
+	account: &BlobAccount,
 	blob_id: &str,
 	crypto: &MessageCrypto,
 ) -> Option<Vec<u8>> {
 	// Parse at the boundary: below this line the id is a `Uuid`, so a path
 	// built from it is bound to the configured backend's namespace.
 	let blob_id = uuid::Uuid::parse_str(blob_id).ok()?;
-	let partition = partition_of(account)?;
 	// Owner sidecar is mandatory for every uploaded blob: missing, empty, or
 	// mismatching means the blob is not (or no longer) owned by `account`, so
 	// it must not be served. Pre-existing blobs from before this gate was
 	// introduced get an `.owner` written by the startup backfill; transient
 	// uploads that never get referenced stay sidecar-less and become
 	// unservable (the reclaim task sweeps them after their TTL anyway).
-	let owner_bytes = backend.get(&partition, blob_id, ".owner").await.ok()??;
+	let owner_bytes = backend.get(account, blob_id, ".owner").await.ok()??;
 	let owner = String::from_utf8(owner_bytes).ok()?;
-	if owner.as_str() != account {
+	if owner.as_str() != account.as_str() {
 		return None;
 	}
-	let stored = backend.get(&partition, blob_id, "").await.ok()??;
+	let stored = backend.get(account, blob_id, "").await.ok()??;
 	crypto.decode(&stored).ok()
 }
 
@@ -57,12 +49,11 @@ pub(super) async fn read_blob(
 /// sidecar written at upload time). Returns `None` for stored messages.
 pub(super) async fn read_blob_type(
 	backend: &Arc<dyn BlobBackend>,
-	account: &str,
+	account: &BlobAccount,
 	blob_id: &str,
 ) -> Option<String> {
 	let blob_id = uuid::Uuid::parse_str(blob_id).ok()?;
-	let account = partition_of(account)?;
-	let bytes = backend.get(&account, blob_id, ".type").await.ok()??;
+	let bytes = backend.get(account, blob_id, ".type").await.ok()??;
 	let value = String::from_utf8(bytes).ok()?;
 	(!value.is_empty()).then_some(value)
 }
@@ -95,13 +86,12 @@ pub(super) async fn write_blob_owner(
 #[cfg(test)]
 pub(crate) async fn read_blob_owner(
 	backend: &Arc<dyn BlobBackend>,
-	account: &str,
+	account: &BlobAccount,
 	blob_id: &str,
 ) -> Option<String> {
 	let blob_id = uuid::Uuid::parse_str(blob_id).ok()?;
-	let account = partition_of(account)?;
 	let bytes = backend
-		.get(&account, blob_id, OWNER_SIDECAR_SUFFIX)
+		.get(account, blob_id, OWNER_SIDECAR_SUFFIX)
 		.await
 		.ok()??;
 	let value = String::from_utf8(bytes).ok()?;
@@ -124,11 +114,36 @@ pub fn account_usage_bytes(
 	account: &str,
 	crypto: &MessageCrypto,
 ) -> u64 {
+	usage(
+		data_dir,
+		account,
+		BlobAccount::new(account).as_ref(),
+		crypto,
+	)
+}
+
+/// [`account_usage_bytes`] for an account whose partition is known with the
+/// identifier the account holds: the partition is counted as that account's.
+pub fn account_usage_of(
+	data_dir: &std::path::Path,
+	account: &BlobAccount,
+	crypto: &MessageCrypto,
+) -> u64 {
+	usage(data_dir, account.as_str(), Some(account), crypto)
+}
+
+/// The usage of `account`, with its partition when it has one.
+fn usage(
+	data_dir: &std::path::Path,
+	account: &str,
+	partition: Option<&BlobAccount>,
+	crypto: &MessageCrypto,
+) -> u64 {
 	let mut blobs = blob_path::walk_shared(data_dir);
 	let mut remote = 0;
-	if let Some(account) = partition_of(account) {
-		blobs.extend(blob_path::walk_account(data_dir, &account));
-		remote = crate::storage::blob_usage::known_bytes(data_dir, &account);
+	if let Some(partition) = partition {
+		blobs.extend(blob_path::walk_account(data_dir, partition));
+		remote = crate::storage::blob_usage::known_bytes(data_dir, partition);
 	}
 	mailbox::account_usage(data_dir, account, crypto)
 		.saturating_add(blobs_usage_bytes(&blobs))

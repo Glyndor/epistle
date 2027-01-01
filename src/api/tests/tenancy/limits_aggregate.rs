@@ -90,6 +90,95 @@ async fn aggregate_quota_blocks_an_over_cap_upload() {
 	assert_eq!(response.status(), StatusCode::INSUFFICIENT_STORAGE);
 }
 
+/// The tenant's usage counts a member's bytes under the identifier her store
+/// gives her, even when the log map names another identifier for her name:
+/// an upload over the tenant cap is refused with the tenant's limit.
+#[tokio::test]
+async fn aggregate_quota_counts_a_member_under_her_store_identifier() {
+	let limits = Arc::new(crate::api::TenantLimits::from_config(&[
+		crate::config::Tenant {
+			name: Some("a".to_string()),
+			domains: vec!["a.example".to_string()],
+			quota_bytes: Some(100),
+			max_accounts: None,
+			max_domains: None,
+			submission_rate_limit_per_min: None,
+			encryption_key_file: None,
+			webhook: None,
+		},
+	]));
+	let dir = tempfile::tempdir().expect("tempdir");
+	let mut key_store = crate::api::ApiKeyStore::open(dir.path()).expect("open key store");
+	key_store
+		.add(crate::api::api_keys::ApiKey {
+			grants: Vec::new(),
+			label: "tenant-a".to_string(),
+			hash: crate::api::api_keys::sha256_hash(KEY),
+			expires_at: None,
+			ip_cidr: None,
+			scopes: vec!["read".to_string(), "write".to_string()],
+			domains: Vec::new(),
+			account: None,
+			auto_submitted: false,
+			account_id: None,
+		})
+		.expect("add key");
+	drop(key_store);
+	let domains = vec!["a.example".to_string()];
+	let store = std::sync::Arc::new(
+		crate::directory_store::AccountStore::open(
+			dir.path(),
+			domains.clone(),
+			std::collections::HashMap::new(),
+			vec![crate::config::Account {
+				send: None,
+				receive: None,
+				display_name: None,
+				name: "ann".to_string(),
+				addresses: vec!["ann@a.example".to_string()],
+				password_hash: Some("$argon2id$secret".to_string()),
+				catch_all: Vec::new(),
+				quota_bytes: None,
+				forward: Vec::new(),
+				forward_keep_local: true,
+				allowed_protocols: None,
+			}],
+		)
+		.expect("open store"),
+	);
+	let owner = crate::storage::BlobAccount::new_with_id("ann", store.account_id("ann"))
+		.expect("ann is a valid name");
+	crate::storage::blob_usage::record(dir.path(), &owner, uuid::Uuid::now_v7(), 1000)
+		.expect("record 1000 bytes of ann");
+	crate::log_id::set_for_tests("ann", crate::directory_store::AccountId::new());
+	let state = ApiState::new(
+		&crate::smtp::auth::tests::base::hash(TOKEN.as_str()),
+		dir.path().to_path_buf(),
+		domains,
+		store.clone(),
+		crate::storage::FsSpool::open(dir.path()).expect("open spool"),
+	)
+	.with_directory(store.handle())
+	.with_tenant_limits(limits);
+	let app = router(state);
+
+	let request = axum::http::Request::builder()
+		.method("POST")
+		.uri("/jmap/upload/ann")
+		.header(axum::http::header::AUTHORIZATION, format!("Bearer {KEY}"))
+		.header(axum::http::header::CONTENT_TYPE, "application/octet-stream")
+		.body(axum::body::Body::from(vec![b'x'; 4]))
+		.expect("request");
+	let response = app.oneshot(request).await.expect("response");
+	let status = response.status();
+	let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+		.await
+		.expect("body");
+	let body: serde_json::Value = serde_json::from_slice(&bytes).expect("json body");
+	assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE, "{body}");
+	assert_eq!(body["limit"], "tenant_storage", "{body}");
+}
+
 #[tokio::test]
 async fn aggregate_rate_blocks_a_second_send_within_the_window() {
 	// One submission per minute across the tenant. First send succeeds,

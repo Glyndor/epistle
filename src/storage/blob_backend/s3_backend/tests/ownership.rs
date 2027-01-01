@@ -69,7 +69,18 @@ async fn foreign_shared_blob_is_neither_read_nor_deleted() {
 		.expect("fill");
 
 	let other = holder(later);
+	state.lock().unwrap().calls.clear();
 	assert_eq!(backend.get(&other, blob_id, "").await.expect("get"), None);
+	let payload = ("GET".to_string(), format!("{blob_id}"));
+	assert!(
+		!state.lock().unwrap().calls.contains(&payload),
+		"the object was downloaded before it was known to be another's"
+	);
+	// The holder's own read asks for that very key, so the absence above is
+	// of the request that would have downloaded it.
+	let read = backend.get(&holder(earlier), blob_id, "").await;
+	assert_eq!(read.expect("get"), Some(b"legacy".to_vec()));
+	assert!(state.lock().unwrap().calls.contains(&payload));
 	backend.delete(&other, blob_id, "").await.expect("delete");
 	assert_eq!(backend.purge_account(&other).await.expect("purge"), 0);
 
@@ -507,4 +518,25 @@ async fn a_recorded_blob_is_not_for_an_account_without_identifier() {
 	assert_eq!(read.as_deref(), Some(b"legacy".as_slice()));
 	assert_eq!(purged, 1);
 	assert!(state.lock().unwrap().objects.is_empty());
+}
+
+/// The record decides for an account that has no identifier too, though the
+/// `.owner` object names it: the payload is not asked for.
+#[tokio::test]
+async fn a_recorded_blob_is_not_downloaded_for_an_account_without_identifier() {
+	let (backend, state) = mock().await;
+	let blob_id = id("0035abab");
+	plant_shared(&backend, blob_id, "alice").await;
+	let other = format!("{}\n", AccountId::new());
+	plant(&backend, format!("{blob_id}.owner-id"), other.as_bytes()).await;
+	let account = crate::storage::BlobAccount::new("alice").expect("alice");
+	state.lock().unwrap().calls.clear();
+
+	let read = backend.get(&account, blob_id, "").await.expect("get");
+
+	assert_eq!(read, None);
+	let calls = state.lock().unwrap().calls.clone();
+	for key in [format!("{blob_id}"), format!("mail/{blob_id}")] {
+		assert!(!calls.contains(&("GET".to_string(), key)), "{calls:?}");
+	}
 }

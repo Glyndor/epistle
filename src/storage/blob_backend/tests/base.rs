@@ -383,3 +383,50 @@ fn a_removal_clears_its_shared_blobs_and_leaves_a_foreign_partition() {
 		"the marker of the foreign partition stays"
 	);
 }
+
+/// An account with no identifier yet cannot show that a claimed partition is
+/// its own: it neither reads, writes nor purges it.
+#[test]
+fn a_claimed_partition_is_refused_to_an_account_without_identifier() {
+	let dir = tmp_data_dir();
+	let backend = FsBackend::new(dir.path().to_path_buf());
+	let rt = runtime();
+	let earlier = crate::directory_store::AccountId::new();
+	let owner = BlobAccount::new_with_id("alice", Some(earlier)).expect("alice");
+	let unidentified = BlobAccount::new("alice").expect("alice");
+	let blob_id = Uuid::now_v7();
+	rt.block_on(backend.put(&owner, blob_id, "", b"mine"))
+		.expect("put");
+
+	let read = rt.block_on(backend.get(&unidentified, blob_id, ""));
+	assert_eq!(read.expect("get"), None);
+	let written = rt.block_on(backend.put(&unidentified, Uuid::now_v7(), "", b"new"));
+	assert!(written.is_err(), "{written:?}");
+	rt.block_on(backend.delete(&unidentified, blob_id, ""))
+		.expect("delete");
+	let removed = rt.block_on(backend.purge_account(&unidentified));
+	assert_eq!(removed.expect("purge"), 0);
+
+	let kept = rt.block_on(backend.get(&owner, blob_id, ""));
+	assert_eq!(kept.expect("get"), Some(b"mine".to_vec()));
+	assert_eq!(rt.block_on(backend.list()).expect("list"), vec![blob_id]);
+}
+
+/// A partition with no marker is served to an account with no identifier.
+#[test]
+fn an_unmarked_partition_serves_an_account_without_identifier() {
+	let dir = tmp_data_dir();
+	let backend = FsBackend::new(dir.path().to_path_buf());
+	let rt = runtime();
+	let unidentified = BlobAccount::new("alice").expect("alice");
+	let blob_id = Uuid::now_v7();
+
+	rt.block_on(backend.put(&unidentified, blob_id, "", b"mine"))
+		.expect("put");
+	let read = rt.block_on(backend.get(&unidentified, blob_id, ""));
+	assert_eq!(read.expect("get"), Some(b"mine".to_vec()));
+	assert_eq!(rt.block_on(backend.list()).expect("list"), vec![blob_id]);
+	let removed = rt.block_on(backend.purge_account(&unidentified));
+	assert_eq!(removed.expect("purge"), 1);
+	assert!(rt.block_on(backend.list()).expect("list").is_empty());
+}

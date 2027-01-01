@@ -98,6 +98,11 @@ impl Uploads {
 			if !admitted {
 				continue;
 			}
+			// The partition carries the identifier the account holds now. A
+			// name that is not a valid partition has no uploaded blobs.
+			let Some(partition) = super::remote_usage::partition(state, account) else {
+				continue;
+			};
 			for id in referenced_blobs(name, args) {
 				let key = (account.to_string(), id.to_string());
 				if uploads.blobs.contains_key(&key) || seen >= MAX_BLOBS {
@@ -109,7 +114,7 @@ impl Uploads {
 					continue;
 				}
 				let backend = state.blob_backend();
-				let Some(data) = blobs::read_blob(backend, account, id, state.crypto()).await
+				let Some(data) = blobs::read_blob(backend, &partition, id, state.crypto()).await
 				else {
 					continue;
 				};
@@ -119,7 +124,7 @@ impl Uploads {
 					continue;
 				}
 				budget -= data.len();
-				let content_type = blobs::read_blob_type(backend, account, id).await;
+				let content_type = blobs::read_blob_type(backend, &partition, id).await;
 				uploads.blobs.insert(key, Upload { content_type, data });
 			}
 		}

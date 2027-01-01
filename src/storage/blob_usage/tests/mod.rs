@@ -333,13 +333,7 @@ fn a_busy_ledger_does_not_arm_the_back_off() {
 	let second = runtime(2).block_on(async move {
 		// The first listing waits for the busy lock and gives up at its deadline;
 		// this call waits for it to end, since it holds the turn of the account.
-		let _ = listed_within(
-			Arc::clone(&backend),
-			&data_dir,
-			alice(),
-			Duration::from_millis(50),
-		)
-		.await;
+		let _ = listed_within(Arc::clone(&backend), &data_dir, alice(), LEDGER_LOCK_WAIT).await;
 		let _ = listed_within(
 			Arc::clone(&backend),
 			&data_dir,
@@ -541,4 +535,16 @@ fn a_lock_a_crash_left_is_unlinked_by_the_next_listing() {
 
 	begin(dir.path(), &alice()).expect("listing");
 	assert!(!super::uploads::path(&account_dir, id).exists());
+}
+
+/// The ledger records an identifier and 1000 bytes; the account is asked
+/// without one (the log map is empty). Its own bytes are still counted.
+#[test]
+fn a_ledger_with_an_identifier_is_counted_for_the_same_name_without_one() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let id = crate::directory_store::AccountId::new();
+	let with_id = BlobAccount::new_with_id("alice", Some(id)).expect("alice");
+	record(dir.path(), &with_id, Uuid::now_v7(), 1000).expect("record");
+
+	assert_eq!(known_bytes(dir.path(), &alice()), 1000);
 }

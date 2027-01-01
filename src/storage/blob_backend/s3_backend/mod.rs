@@ -14,14 +14,14 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use uuid::Uuid;
 
 use super::BlobError;
 use super::sigv4;
-use super::{BlobAccount, BlobBackend, RemoteBlob};
+use super::{BlobAccount, BlobBackend, RemoteBlob, RetiredCheck};
 use crate::directory_store::AccountId;
 use limits::Limits;
 
@@ -62,6 +62,8 @@ pub struct S3Backend {
 	/// Set when the accounts could not be read whole: the ownership pass
 	/// then replaces no marker.
 	keep_markers: AtomicBool,
+	/// Asked before the ownership pass replaces a marker.
+	check: OnceLock<Arc<RetiredCheck>>,
 }
 
 impl S3Backend {
@@ -101,6 +103,7 @@ impl S3Backend {
 		S3Backend {
 			stop: AtomicBool::new(false),
 			keep_markers: AtomicBool::new(false),
+			check: OnceLock::new(),
 			inner: Arc::new(Inner {
 				client: limits.client(),
 				limits,
@@ -172,10 +175,10 @@ impl S3Backend {
 
 	/// Whether the partition that records `recorded` belongs to `account`.
 	fn is_ours(account: &BlobAccount, recorded: Option<AccountId>) -> bool {
-		match (account.id(), recorded) {
-			(Some(current), Some(recorded)) => current == recorded,
-			_ => true,
+		if account.id().is_none() && recorded.is_some() {
+			account.log_refused_without_id();
 		}
+		recorded.is_none_or(|recorded| account.id() == Some(recorded))
 	}
 
 	/// The identifier the shared object stored as `blob`, the id with the
@@ -216,17 +219,28 @@ impl S3Backend {
 	/// the partition is then the account's. A marker is written only when
 	/// there is none: one that records another identifier stays as it is, and
 	/// only the ownership pass replaces it. An account without an identifier
-	/// records none: the partition then belongs to whoever holds the name.
+	/// records none: a partition with no marker is then its own, and one that
+	/// records an identifier is not.
 	async fn claim_partition(inner: &Arc<Inner>, account: &BlobAccount) -> Result<bool, BlobError> {
 		let standing = Self::partition_id(inner, account).await?;
 		let Some(id) = account.id() else {
-			return Ok(true);
+			return Ok(Self::is_ours(account, standing));
 		};
 		if let Some(standing) = standing {
 			return Ok(standing == id);
 		}
 		Self::put_marker(inner, account, id).await?;
 		Ok(true)
+	}
+
+	/// Whether the marker still records what [`Self::claim_partition`]
+	/// accepted. A put asks this after its payload is written.
+	async fn still_claimed(inner: &Arc<Inner>, account: &BlobAccount) -> Result<bool, BlobError> {
+		let standing = Self::partition_id(inner, account).await?;
+		Ok(match account.id() {
+			Some(id) => standing == Some(id),
+			None => Self::is_ours(account, standing),
+		})
 	}
 
 	async fn put_marker(
@@ -378,11 +392,14 @@ impl BlobBackend for S3Backend {
 			// the bucket name. Each one is checked on the records of its own
 			// location: one they do not give to this account answers as absent.
 			for prefix in [String::new(), Self::legacy_key(&inner, "")] {
-				let key = format!("{prefix}{shared}");
-				let Some(bytes) = Self::get_key(inner.clone(), key).await? else {
+				// Whose it is comes first, so that nothing of an object that
+				// is not this account's is downloaded. A store that fails on
+				// an owner record is an error, even where there is no object.
+				if !Self::shared_is_ours(&inner, &format!("{prefix}{id}"), &account).await? {
 					continue;
-				};
-				if Self::shared_is_ours(&inner, &format!("{prefix}{id}"), &account).await? {
+				}
+				let key = format!("{prefix}{shared}");
+				if let Some(bytes) = Self::get_key(inner.clone(), key).await? {
 					return Ok(Some(bytes));
 				}
 			}
@@ -402,12 +419,35 @@ impl BlobBackend for S3Backend {
 		let key = Self::key(&account, id, suffix);
 		let payload = bytes.to_vec();
 		let total = inner.limits.total;
+		let payload_only = suffix.is_empty();
 		Box::pin(limits::within(total, async move {
 			// A partition that records another account is not written into.
 			if !Self::claim_partition(&inner, &account).await? {
 				return Err(foreign_partition());
 			}
-			Self::put_key(inner, key, payload).await
+			if payload_only {
+				crate::pause::at("blob_put_claimed", &inner.endpoint);
+			}
+			Self::put_key(Arc::clone(&inner), key.clone(), payload).await?;
+			// The partition may have been handed to another account while the
+			// payload was written: then the payload is taken back.
+			if payload_only {
+				crate::pause::at("blob_put_written", &inner.endpoint);
+				// A look that fails takes the payload back too, before its
+				// error is returned: the partition is not known to be ours.
+				match Self::still_claimed(&inner, &account).await {
+					Ok(true) => {}
+					Ok(false) => {
+						Self::delete_key(inner, key).await?;
+						return Err(foreign_partition());
+					}
+					Err(error) => {
+						Self::delete_key(inner, key).await?;
+						return Err(error);
+					}
+				}
+			}
+			Ok(())
 		}))
 	}
 
@@ -463,6 +503,29 @@ impl BlobBackend for S3Backend {
 		Box::pin(async move { Self::probe(&inner).await })
 	}
 
+	fn release_empty(&self, account: &BlobAccount) -> BoxFuture<'_, ()> {
+		let inner = self.inner.clone();
+		let account = account.clone();
+		let total = inner.limits.total;
+		Box::pin(limits::within(total, async move {
+			// Every look that fails keeps the marker: only a marker that is
+			// ours, with no payload under the partition, is removed.
+			let Some(id) = account.id() else {
+				return Ok(());
+			};
+			let Ok(Some(standing)) = Self::partition_id(&inner, &account).await else {
+				return Ok(());
+			};
+			if standing != id {
+				return Ok(());
+			}
+			if !matches!(Self::holds_payload(&inner, &account).await, Ok(false)) {
+				return Ok(());
+			}
+			Self::delete_key(Arc::clone(&inner), Self::marker_key(&account)).await
+		}))
+	}
+
 	fn purge_account(&self, account: &BlobAccount) -> BoxFuture<'static, u64> {
 		let inner = self.inner.clone();
 		let account = account.clone();
@@ -481,6 +544,10 @@ impl BlobBackend for S3Backend {
 			removed += Self::purge_shared(inner, account).await?;
 			Ok(removed)
 		})
+	}
+
+	fn confirm_retired(&self, check: Arc<RetiredCheck>) {
+		let _ = self.check.set(check);
 	}
 
 	fn keep_markers(&self) {

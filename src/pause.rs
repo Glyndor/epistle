@@ -52,8 +52,11 @@ pub(crate) fn at(point: &'static str, key: &str) {
 	if let Some(reached) = pause.reached.take() {
 		let _ = reached.send(());
 	}
-	// Returns at once when the hold is dropped (the sender is gone).
-	let _ = pause.resume.recv_timeout(WAIT);
+	// Returns at once when the hold is dropped (the sender is gone). On a
+	// multi-thread runtime the worker is handed over while it waits, so the
+	// mock or any other task on that runtime can still answer; on a
+	// current-thread runtime or off a runtime `may_block` just waits.
+	let _ = crate::util::blocking::may_block(|| pause.resume.recv_timeout(WAIT));
 }
 
 /// A pause point of production code: nothing outside tests.

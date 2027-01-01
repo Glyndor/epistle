@@ -8,7 +8,9 @@ use axum::http::StatusCode;
 use std::sync::Arc;
 use tower::ServiceExt;
 
-const UPLOADS: usize = 8;
+// One key may hold this many uploads at once; more are refused with 429
+// before the tenant's cap is looked at.
+const UPLOADS: usize = crate::api::jmap::MAX_CONCURRENT_UPLOAD;
 const ROUNDS: usize = 12;
 
 fn account(name: &str, address: &str) -> crate::config::Account {

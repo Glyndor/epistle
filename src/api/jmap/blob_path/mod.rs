@@ -74,7 +74,8 @@ pub(crate) enum Partition {
 	Unclaimed,
 	/// The partition records the identifier of the account.
 	Claimed(AccountId),
-	/// The partition records the identifier of another account.
+	/// The partition records the identifier of another account, or records one
+	/// and the account has none to compare with it.
 	Foreign(AccountId),
 }
 
@@ -116,13 +117,18 @@ pub(crate) fn account_dir(data_dir: &Path, account: &BlobAccount) -> std::io::Re
 /// file or does not hold an identifier is an error: nothing can tell whose it
 /// is, so it is neither read nor written. A partition with no marker belongs
 /// to whoever holds the name, as before. Only the marker is read: a request is
-/// refused by a marker that records another identifier, whether or not the
-/// partition holds anything.
+/// refused by a marker that records another identifier, or any identifier when
+/// the account has none yet, whether or not the partition holds anything.
 pub(crate) fn partition_of(data_dir: &Path, account: &BlobAccount) -> std::io::Result<Partition> {
 	let recorded = checked_partition_id(data_dir, account)?;
 	Ok(match (account.id(), recorded) {
-		(Some(current), Some(recorded)) if current != recorded => Partition::Foreign(recorded),
-		(_, Some(recorded)) => Partition::Claimed(recorded),
+		(Some(current), Some(recorded)) if current == recorded => Partition::Claimed(recorded),
+		(current, Some(recorded)) => {
+			if current.is_none() {
+				account.log_refused_without_id();
+			}
+			Partition::Foreign(recorded)
+		}
 		(_, None) => Partition::Unclaimed,
 	})
 }
@@ -216,8 +222,8 @@ pub(crate) fn holds_payload(data_dir: &Path, account: &BlobAccount) -> std::io::
 ///
 /// The write is atomic and owner-only, so a reader sees the old marker or
 /// the new one and never half of one. An account without an identifier
-/// records none: the partition then belongs to whoever holds the name, as it
-/// did before.
+/// records none: a partition with no marker is then its own, as it was before,
+/// and one that records an identifier is not.
 pub(crate) fn claim_partition(data_dir: &Path, account: &BlobAccount) -> std::io::Result<bool> {
 	let dir = account_dir(data_dir, account)?;
 	// The partition is made here, and its mode pinned, whether or not it
@@ -226,7 +232,10 @@ pub(crate) fn claim_partition(data_dir: &Path, account: &BlobAccount) -> std::io
 	crate::storage::create_private_dir(&private_root(data_dir)?, &dir)?;
 	let standing = checked_partition_id(data_dir, account)?;
 	let Some(id) = account.id() else {
-		return Ok(true);
+		if standing.is_some() {
+			account.log_refused_without_id();
+		}
+		return Ok(standing.is_none());
 	};
 	if let Some(standing) = standing {
 		return Ok(standing == id);
@@ -239,6 +248,15 @@ pub(crate) fn claim_partition(data_dir: &Path, account: &BlobAccount) -> std::io
 /// say whether it did. The marker is read again right before the write, and is
 /// replaced only while it still records `retired`. The caller has established
 /// that no account holds `retired` and that the partition holds no payload.
+///
+/// The steps, in order: the marker is set to a fresh identifier that no
+/// account holds, so that from then on every put is refused or takes its
+/// payload back; the partition is then looked at for a payload. A payload
+/// there is the former holder's, so `retired` is written back and the answer
+/// is `false`. When the look fails, `retired` is written back and the error
+/// is returned. Otherwise the identifier of the account is written. A stop
+/// after the first step leaves a marker that nobody holds and no payload: the
+/// next pass treats it as retired and finishes the handover.
 pub(crate) fn replace_marker(
 	data_dir: &Path,
 	account: &BlobAccount,
@@ -251,8 +269,33 @@ pub(crate) fn replace_marker(
 	if checked_partition_id(data_dir, account)? != Some(retired) {
 		return Ok(false);
 	}
-	write_marker(&dir, id)?;
-	Ok(true)
+	write_marker(&dir, AccountId::new())?;
+	crate::pause::at("blob_marker_replaced", &data_dir.display().to_string());
+	match holds_payload(data_dir, account) {
+		Ok(true) => {
+			write_marker(&dir, retired)?;
+			Ok(false)
+		}
+		Ok(false) => {
+			write_marker(&dir, id)?;
+			Ok(true)
+		}
+		Err(error) => {
+			let _ = write_marker(&dir, retired);
+			Err(error)
+		}
+	}
+}
+
+/// Whether the marker of the partition of `account` still records what
+/// [`claim_partition`] accepted: its identifier, or none for an account
+/// without one. A put asks this after its payload is written.
+pub(crate) fn still_claimed(data_dir: &Path, account: &BlobAccount) -> std::io::Result<bool> {
+	let standing = checked_partition_id(data_dir, account)?;
+	Ok(match account.id() {
+		Some(id) => standing == Some(id),
+		None => standing.is_none(),
+	})
 }
 
 /// The marker and the blobs it holds live in the same directory.
