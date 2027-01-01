@@ -14,9 +14,7 @@ struct Refusing;
 
 impl MessageSink for Refusing {
 	fn deliver(&self, _: AcceptedMessage) -> Result<(), SinkError> {
-		Err(SinkError::Gone(
-			"recipient bob@example.org no longer resolves".into(),
-		))
+		Err(SinkError::Gone("bob@example.org".into()))
 	}
 }
 
@@ -72,5 +70,8 @@ async fn a_gone_recipient_is_answered_451_and_logged() {
 	assert!(output.contains("451 4.3.0"), "{output}");
 	let logged = lines.0.lock().expect("lines").join("\n");
 	assert!(logged.contains("delivery failed"), "{logged}");
-	assert!(logged.contains("no longer resolves"), "{logged}");
+	assert!(
+		logged.contains("recipient gone: bob@example.org"),
+		"{logged}"
+	);
 }

@@ -144,10 +144,31 @@ pub async fn send(
 			&format!("Invalid envelope_from: {why}."),
 		));
 	}
-	if let Some(why) = recipients
+	// Every To, Cc and Bcc address that does not parse, named as written and
+	// bounded, before anything is reserved, charged, held or stored.
+	if let Some(malformed) = address_reason::list::Malformed::of(
+		request
+			.to
+			.iter()
+			.chain(&request.cc)
+			.chain(&request.bcc)
+			.map(|recipient| recipient.address()),
+	) {
+		let noun = if malformed.is_plural() {
+			"addresses"
+		} else {
+			"address"
+		};
+		return Err(ApiError::value_not_allowed(
+			"to",
+			&format!("Invalid recipient {noun}: {}.", malformed.line()),
+		));
+	}
+	if let Some(why) = request
+		.reply_to
+		.recipients()
 		.iter()
-		.map(String::as_str)
-		.chain(request.reply_to.recipients().iter().map(|r| r.address()))
+		.map(|r| r.address())
 		.chain(request.sender.as_deref())
 		.find_map(|address| address_reason::parse(address).err())
 	{
@@ -481,7 +502,8 @@ pub(crate) fn sink_refusal(error: SinkError) -> ApiError {
 		SinkError::AttachmentRefused(reasons) => ApiError::attachment_refused(&reasons),
 		SinkError::ScanUnavailable => ApiError::scan_unavailable(),
 		SinkError::ScanTooLarge => ApiError::scan_too_large(),
-		SinkError::Unavailable(_) | SinkError::Gone(_) => ApiError::internal(),
+		SinkError::Gone(recipient) => ApiError::unknown_recipient(&recipient),
+		SinkError::Unavailable(_) => ApiError::internal(),
 		SinkError::EvidenceUnavailable(_) => ApiError::evidence_unavailable(),
 		SinkError::TooManyHeaderFields => ApiError::too_many_header_fields(),
 	}

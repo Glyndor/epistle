@@ -351,6 +351,7 @@ curl -s -H "Authorization: Bearer $KEY" "$API/api/v1/status"
 | `403` `forbidden_from` | `POST /api/v1/send` from an address the credential may not act for |
 | `403` `sending_off` | `POST /api/v1/send` for an account whose sending is switched off (`epistle account set NAME --send off`) |
 | `403` `recipient_not_allowed` | `POST /api/v1/send` to a recipient the account's `allow-to` or `deny-to` list does not admit (`epistle account allow-to`, `deny-to`). The message names the recipient |
+| `400` `unknown_recipient` | `POST /api/v1/send` to a local address that does not exist on this server, or whose account does not receive mail. The message names that address in lower case, as the server reads it. When several recipients are unknown, the message names the first one in the request that the routing finds, so the server does not list them all. Nothing is queued, delivered or copied to Sent for any recipient, and the submission budget is refunded. An address that does not parse is not this answer: it is `400 invalid_input`, refused before anything is reserved, charged, held or stored, and its message names every To, Cc or Bcc address that does not parse, as written (at most 10 of them, each cut to 320 characters, the rest counted; when exactly one address does not parse, the message names it with the reason, as `a..b@example.org: consecutive dots in the local part`) |
 | `429` `rate_limited` | The client address made 20 requests with credentials that did not hold in the last 60 seconds. Every request from it is refused, valid or not, until the window passes. The `Retry-After` header gives the remaining window in seconds, rounded up. When too many credential checks are already waiting, the answer is the same `429` with `Retry-After: 1` and the request is not counted as a failure. The same code answers a stream refused by the caps of [Live updates](#live-updates) |
 
 A valid call does not use up the budget, and it does not clear failures already
@@ -471,6 +472,7 @@ The codes the API itself sends:
 | `forbidden`, `forbidden_from`, `sending_off`, `recipient_not_allowed` | 403 | See above, and a confined key on the global suppression list |
 | `not_found` | 404 | The thing is not there, or is outside the key's reach |
 | `invalid_input` | 400 | The message says which field |
+| `unknown_recipient` | 400 | A local recipient that does not exist, or whose account does not receive mail. Nothing was queued for anyone |
 | `conflict` | 409 | A limit that waiting will not lift: the tenant is at `max_accounts`, the account at its masked-address cap, a queue entry with evidence still to write |
 | `already_sent` | 409 | `DELETE /api/v1/send/{id}` for a message the send delay already handed on. Nothing can take it back |
 | `limit_reached` | 409 | A configured cap stopped the request (addresses per account at `POST /api/v1/accounts` and `POST /api/v1/accounts/{name}/addresses`). The message says which limit, its value, the scope that set it and how to make room |
@@ -601,7 +603,20 @@ The whole request is refused, before any rate limit is spent, and nothing
 reaches the queue. A dry run is refused the same way. JMAP `EmailSubmission/set`
 refuses the submission with the `forbiddenToSend` set error, whose description
 starts with `recipient_not_allowed:` and names the recipient. SMTP submission
-answers `550 5.7.1` at `RCPT TO` for the same recipient.
+answers `550 5.7.1` at `RCPT TO` for the same recipient. A local recipient that
+does not exist, or whose account does not receive, is refused as
+`notCreated` of type `invalidRecipients`, whose `invalidRecipients` property
+lists that address (RFC 8621 section 7.5). The address is in lower case, as the
+server reads it. When several recipients are unknown, the list holds only the
+first one the routing finds, and nothing is stored for any of them. A recipient
+that is not a valid address is refused before the budget is charged, before a
+send delay holds the message and before anything is stored, as `notCreated` of
+type `invalidRecipients` with the description `not a valid address: ...`
+naming the addresses as written, at most 10 of them, each cut to 320
+characters, with the rest counted; when exactly one address does not parse, the
+description names it with the reason, as `...: <address>: <reason>.`; the
+`invalidRecipients` property lists the same named addresses (an envelope with no `rcptTo` and no header recipients is `noRecipients`, as
+before).
 
 The same code answers a recipient that a `deny_recipients` list of the
 account's scopes names, written as it is or as an alias or sub-address that
@@ -660,6 +675,10 @@ can take a record.
 
 When the server holds what accounts send for a few seconds (`[queue.undo_send]`
 in the [configuration](configuration.md#queueundo_send), off by default), the
+recipients are looked up when the message is released, so an unknown local
+recipient is found then, not at the send. The send has already answered `200`
+by that time, so the refusal is recorded instead of returned, and no message is
+delivered or queued for any recipient. The
 answer to `POST /api/v1/send` also carries `cancel_until`, an RFC 3339 instant:
 
 ```json

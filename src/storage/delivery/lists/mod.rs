@@ -82,12 +82,9 @@ pub(super) fn accounts_for(
 	for recipient in &message.recipients {
 		let address = Address::parse(recipient)
 			.map_err(|_| SinkError::Unavailable(format!("unparseable recipient {recipient}")))?;
-		let finals = directory.final_recipients(&address).ok_or_else(|| {
-			directory.unresolved(
-				&address,
-				format!("recipient {recipient} no longer resolves to an account"),
-			)
-		})?;
+		let finals = directory
+			.final_recipients(&address)
+			.ok_or_else(|| directory.unresolved(&address, recipient.clone()))?;
 		// The list identity belongs to the delivery, not to the message: a
 		// recipient that reaches an account through a list carries that
 		// list's headers, and a recipient addressed to the account itself

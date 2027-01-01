@@ -11,6 +11,8 @@
 use crate::smtp::address::Address;
 use crate::util::validation::{MAX_ADDRESS, MAX_DOMAIN, MAX_LABEL, MAX_LOCAL_PART, is_atext};
 
+pub mod list;
+
 /// How many characters of a refused value a message quotes before cutting
 /// it with an ellipsis.
 pub const ECHO_LIMIT: usize = 40;

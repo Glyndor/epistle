@@ -161,8 +161,9 @@ pub enum SinkError {
 	#[error("too many header fields")]
 	TooManyHeaderFields,
 	/// A local recipient no longer exists (its account or domain was
-	/// removed). Permanent for a report the server wrote to it: trying again
-	/// finds the same. Inbound mail is still answered with a retry.
+	/// removed). Carries the address as the client wrote it. Permanent for a
+	/// report the server wrote to it: trying again finds the same. Inbound
+	/// mail is still answered with a retry.
 	#[error("recipient gone: {0}")]
 	Gone(String),
 }
