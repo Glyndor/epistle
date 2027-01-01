@@ -31,6 +31,7 @@ pub(super) fn set(
 	out: &mut dyn std::io::Write,
 	json: bool,
 ) -> ExitCode {
+	let id = store.account_id(name);
 	let mut changed = false;
 	for (switch, wanted) in [(Switch::Send, send), (Switch::Receive, receive)] {
 		let Some(on) = wanted else { continue };
@@ -38,6 +39,13 @@ pub(super) fn set(
 			Ok(previous) => changed |= previous != on,
 			Err(error) => return super::handle_error(name, error),
 		}
+	}
+	if changed {
+		crate::api::audit::log_privilege_change_by_command(
+			crate::api::audit::AuditEvent::ServicesChanged,
+			name,
+			id,
+		);
 	}
 	let (send_now, receive_now) = store.switches(name);
 	let mut report = Report::new(out, json);

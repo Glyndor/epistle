@@ -243,6 +243,56 @@ pub(in crate::cli::serve) fn spawn_suppression_sweep(
 	});
 }
 
+/// Spawn the hourly sweep of the audit log: drop the files of the days before
+/// the `[audit] keep_days` window, all of them when nothing is kept. It runs
+/// only on a clock the time reference believes, since a wrong clock would
+/// date the window wrongly, and its file work runs off the runtime.
+pub(in crate::cli::serve) fn spawn_audit_sweep(
+	config: &Config,
+	time: Arc<crate::evidence::timeref::TimeRef>,
+) {
+	let data_dir = config.data_dir.clone();
+	let keep_days = config.audit.keep_days;
+	tokio::spawn(async move {
+		let mut ticker = tokio::time::interval(std::time::Duration::from_secs(3600));
+		ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+		let mut warned = false;
+		loop {
+			ticker.tick().await;
+			let reading = time.read();
+			let dir = data_dir.clone();
+			let state = warned;
+			let joined = tokio::task::spawn_blocking(move || {
+				let mut warned = state;
+				let outcome = audit_sweep_pass(&dir, keep_days, reading, &mut warned);
+				(warned, outcome)
+			})
+			.await;
+			match joined {
+				Ok((next, outcome)) => {
+					warned = next;
+					if let Some(Err(error)) = outcome {
+						tracing::warn!(%error, "audit log sweep failed");
+					}
+				}
+				Err(error) => tracing::warn!(%error, "audit log sweep failed"),
+			}
+		}
+	});
+}
+
+/// One audit sweep on the given reading: `None` when the clock is not
+/// believed and nothing is removed, else the outcome of the prune.
+pub(super) fn audit_sweep_pass(
+	data_dir: &std::path::Path,
+	keep_days: u32,
+	reading: crate::evidence::timeref::Reading,
+	warned: &mut bool,
+) -> Option<std::io::Result<u64>> {
+	let now = super::clock_gate::believed(reading, warned, "audit sweep")?;
+	Some(crate::storage::audit_log::prune(data_dir, keep_days, now))
+}
+
 /// Spawn the periodic tasks that keep on-disk storage bounded: blob
 /// reclamation, and the archive sweep when retention is configured. Grouped
 /// so `serve` starts them together and neither can be forgotten on its own.
@@ -254,7 +304,8 @@ pub(in crate::cli::serve) fn spawn_storage_maintenance(
 	spawn_blob_reclamation(config);
 	spawn_archive_sweep(config, Arc::clone(&time));
 	super::cleanup::spawn_cleanup(config, Arc::clone(&time), crypto);
-	spawn_suppression_sweep(config, time);
+	spawn_suppression_sweep(config, Arc::clone(&time));
+	spawn_audit_sweep(config, time);
 	spawn_reports_sweep(config);
 	super::super::tasks_delivery::spawn_delivery_log_sweep(config);
 }

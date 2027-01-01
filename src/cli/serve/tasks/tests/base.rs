@@ -264,3 +264,25 @@ async fn run_ban_sweep_once_uses_the_configured_known_network_window() {
 		.await
 		.expect("cleanup");
 }
+
+#[test]
+fn the_audit_sweep_keeps_the_files_while_the_clock_is_not_believed() {
+	use crate::cli::serve::tasks::sweeps::audit_sweep_pass;
+	let dir = tempfile::tempdir().expect("tempdir");
+	std::fs::create_dir(dir.path().join("audit")).expect("folder");
+	let old = dir.path().join("audit/2020-01-01.jsonl");
+	std::fs::write(&old, "{}\n").expect("write");
+	let mut reading = crate::evidence::timeref::Reading {
+		time: 1_800_000_000,
+		sound: false,
+		wall: 1_800_000_000,
+		estimate: 1_800_000_000,
+	};
+	let mut warned = false;
+	assert!(audit_sweep_pass(dir.path(), 1, reading, &mut warned).is_none());
+	assert!(old.exists());
+	reading.sound = true;
+	let removed = audit_sweep_pass(dir.path(), 1, reading, &mut warned).expect("believed");
+	assert_eq!(removed.expect("prune"), 1);
+	assert!(!old.exists());
+}

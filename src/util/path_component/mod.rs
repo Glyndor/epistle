@@ -427,3 +427,6 @@ pub fn state_tmp_file(dir: &Path, file: StateFile) -> std::io::Result<PathBuf> {
 
 #[cfg(test)]
 mod tests;
+
+/// The directory of `accounts/` that holds the folders named by identifier.
+pub(crate) const BY_ID: &str = "by-id";

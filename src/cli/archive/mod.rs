@@ -96,7 +96,13 @@ pub(super) fn dispatch(
 			id,
 		} => match Config::load(&config) {
 			Ok(config) => match message_crypto(&config) {
-				Ok(crypto) => restore(&config.data_dir, (&account, id), &crypto, json, out),
+				Ok(crypto) => match crate::cli::trail::install(&config) {
+					Ok(()) => {
+						let owner = crate::cli::trail::identifier(&config, &account);
+						restore(&config.data_dir, (&account, id, owner), &crypto, json, out)
+					}
+					Err(code) => code,
+				},
 				Err(code) => code,
 			},
 			Err(error) => error_exit(error),
@@ -182,13 +188,18 @@ fn render_entries(entries: &[ArchivedMessage], out: &mut impl std::io::Write) {
 
 fn restore(
 	data_dir: &Path,
-	(account, id): (&str, Uuid),
+	(account, id, owner): (&str, Uuid, Option<crate::directory_store::AccountId>),
 	crypto: &crate::storage::MessageCrypto,
 	json: bool,
 	out: &mut impl std::io::Write,
 ) -> ExitCode {
 	match archive::restore(data_dir, account, id, crypto) {
 		Ok(target) => {
+			crate::api::audit::log_privilege_change_by_command(
+				crate::api::audit::AuditEvent::ArchiveRestored,
+				account,
+				owner,
+			);
 			let mut report = super::json_out::Report::new(out, json);
 			report.line(format_args!("restored {id} to {target}"));
 			let fields = serde_json::json!({

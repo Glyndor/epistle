@@ -110,6 +110,7 @@ pub(super) fn add_with_display_name(
 		Some(Ok(stored)) => stored,
 		Some(Err(why)) => return super::exit::refused(format_args!("account {name}: {why}")),
 	};
+	let _ = crate::cli::trail::open(config);
 	// Open the store and check the name and addresses before the
 	// password prompt, so a typo in either does not cost the operator
 	// typing the password twice first. The refusal is the one `add`
@@ -171,6 +172,17 @@ pub(super) fn add_with_display_name(
 	};
 	match store.add(account) {
 		Ok(()) => {
+			let id = store.account_id(name);
+			crate::api::audit::log_privilege_change_by_command(
+				crate::api::audit::AuditEvent::AccountCreated,
+				name,
+				id,
+			);
+			crate::api::audit::log_privilege_change_by_command(
+				crate::api::audit::AuditEvent::PasswordReset,
+				name,
+				id,
+			);
 			let mut report = super::json_out::Report::new(out, json);
 			report.line("account created");
 			// The store released its lock on `accounts.toml` when `add`
@@ -357,6 +369,9 @@ pub(super) fn remove_reporting(
 	if let Err(code) = super::prompt::confirm_destructive("account-remove", &question, yes) {
 		return code;
 	}
+	if let Err(code) = crate::cli::trail::install(config) {
+		return code;
+	}
 	let spool = match FsSpool::open_configured(&config.data_dir, config.storage.as_ref()) {
 		Ok(spool) => spool,
 		Err(error) => {
@@ -460,6 +475,10 @@ pub(super) fn remove_with_bayes(
 			return ExitCode::FAILURE;
 		}
 	};
+	let id = store.account_id(name);
+	// Set once the removal is past the refusals, with the addresses the account
+	// had: an error after that may have left its footprint half cleared.
+	let under_way = std::sync::OnceLock::new();
 	let result = runtime.block_on(remove_account_on(
 		store,
 		spool,
@@ -468,10 +487,25 @@ pub(super) fn remove_with_bayes(
 		queue,
 		bayes_store,
 		blobs.as_ref(),
-		|_| true,
+		|account: &DynamicAccount| {
+			let _ = under_way.set(account.addresses.clone());
+			true
+		},
 	));
+	if result.is_err()
+		&& let Some(addresses) = under_way.get()
+	{
+		crate::api::audit::log_account_removal_incomplete_by_command(name, id, addresses);
+	}
 	match result {
 		Ok(counts) => {
+			crate::api::audit::log_privilege_change_by_command(
+				crate::api::audit::AuditEvent::AccountRemoved,
+				name,
+				id,
+			);
+			let addresses = under_way.get().map_or(&[][..], Vec::as_slice);
+			crate::api::audit::log_account_removal_by_command(name, id, &counts, addresses);
 			let mut report = super::json_out::Report::new(out, json);
 			let fields = report_removal(&counts, name, &mut report);
 			// `err` is stderr outside the tests, the same stream the

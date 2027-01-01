@@ -16,8 +16,7 @@
 //! a removal that stopped half way when it is dropped.
 
 use std::net::IpAddr;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use crate::api::audit::{self, AuditEvent, Carried};
 use crate::api::state::ApiState;
@@ -35,9 +34,9 @@ pub(crate) enum Via {
 /// under way and not finished: after an error, and also when the task is
 /// cancelled or panics.
 struct Incomplete {
-	/// Whether the removal got past the refusals and began to clear the
-	/// account's footprint.
-	under_way: Arc<AtomicBool>,
+	/// The addresses of the account, once the removal got past the refusals
+	/// and began to clear its footprint.
+	under_way: Arc<OnceLock<Vec<String>>>,
 	/// Whether the removal reached its end and was recorded.
 	finished: bool,
 	/// The subscriber and the span of the request that started the removal,
@@ -51,9 +50,12 @@ struct Incomplete {
 
 impl Drop for Incomplete {
 	fn drop(&mut self) {
-		if self.under_way.load(Ordering::SeqCst) && !self.finished {
-			self.carried
-				.run(|| audit::log_account_removal_incomplete(&self.name, self.client_ip));
+		if let Some(addresses) = self.under_way.get()
+			&& !self.finished
+		{
+			self.carried.run(|| {
+				audit::log_account_removal_incomplete(&self.name, self.client_ip, addresses)
+			});
 		}
 	}
 }
@@ -96,8 +98,9 @@ pub(crate) fn spawn_removal(
 	// Whether the removal got past the refusals. The store asks `authorize`
 	// about the account under its lock, right before it reserves it, so an
 	// error after that answer may have left the footprint half cleared; an
-	// error before it left everything as it was.
-	let under_way = Arc::new(AtomicBool::new(false));
+	// error before it left everything as it was. The addresses are taken at
+	// that answer, while the account still has them.
+	let under_way = Arc::new(OnceLock::new());
 	let mark = Arc::clone(&under_way);
 	let guard = Incomplete {
 		under_way,
@@ -121,7 +124,7 @@ pub(crate) fn spawn_removal(
 			move |account: &DynamicAccount| {
 				let allowed = authorize(account);
 				if allowed {
-					mark.store(true, Ordering::SeqCst);
+					let _ = mark.set(account.addresses.clone());
 				}
 				allowed
 			},
@@ -133,7 +136,8 @@ pub(crate) fn spawn_removal(
 				if via == Via::Scim {
 					audit::log_privilege_change(AuditEvent::AccountRemoved, &name, client_ip);
 				}
-				audit::log_account_removal(&name, client_ip, counts);
+				let addresses = guard.under_way.get().map_or(&[][..], Vec::as_slice);
+				audit::log_account_removal(&name, client_ip, counts, addresses);
 			});
 			guard.finished = true;
 		}

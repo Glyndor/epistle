@@ -24,7 +24,7 @@ impl std::fmt::Display for UnknownScopeError {
 impl std::error::Error for UnknownScopeError {}
 
 /// Every scope, in the order a set is written.
-pub(crate) const ALL: [Scope; 11] = [
+pub(crate) const ALL: [Scope; 12] = [
 	Scope::ManageRead,
 	Scope::ManageWrite,
 	Scope::MailRead,
@@ -36,6 +36,7 @@ pub(crate) const ALL: [Scope; 11] = [
 	Scope::Health,
 	Scope::Key,
 	Scope::Credentials,
+	Scope::AuditRead,
 ];
 
 /// What a name of 0.14.0 reaches in 0.15.0: `read` and `write` keep both
@@ -75,7 +76,7 @@ impl Scope {
 			Scope::Send => Some("send"),
 			Scope::Scim => Some("scim"),
 			Scope::Alias => Some("alias"),
-			Scope::Ban | Scope::Health | Scope::Key | Scope::Credentials => None,
+			Scope::Ban | Scope::Health | Scope::Key | Scope::Credentials | Scope::AuditRead => None,
 		}
 	}
 }
@@ -187,7 +188,7 @@ pub(crate) fn validate_loaded(key: &ApiKey) -> std::io::Result<()> {
 	for grant in &key.grants {
 		if grant.parse::<Scope>().is_err() {
 			return invalid(format!(
-				"unknown API key grant \"{grant}\" in api_keys.toml (expected manage:read, manage:write, mail:read, mail:write, send, scim, alias, ban, health, key or credentials)"
+				"unknown API key grant \"{grant}\" in api_keys.toml (expected manage:read, manage:write, mail:read, mail:write, send, scim, alias, ban, health, key, credentials or audit:read)"
 			));
 		}
 	}
@@ -213,11 +214,11 @@ impl std::fmt::Display for ScopeInputError {
 	fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
 		match self {
 			Self::Empty => formatter.write_str(
-				"API key must declare at least one scope (manage:read, manage:write, mail:read, mail:write, send, scim, alias, ban, health, key or credentials)",
+				"API key must declare at least one scope (manage:read, manage:write, mail:read, mail:write, send, scim, alias, ban, health, key, credentials or audit:read)",
 			),
 			Self::Unknown(name) => write!(
 				formatter,
-				"unknown API key scope \"{name}\" (expected manage:read, manage:write, mail:read, mail:write, send, scim, alias, ban, health, key or credentials)"
+				"unknown API key scope \"{name}\" (expected manage:read, manage:write, mail:read, mail:write, send, scim, alias, ban, health, key, credentials or audit:read)"
 			),
 		}
 	}

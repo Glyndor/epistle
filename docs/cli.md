@@ -86,6 +86,7 @@ that never restart accept the option and ignore it.
 | [Masked addresses](#masked-addresses) | `epistle masked …` |
 | [Limits: quota, send rate, connections](#server-limits-epistle-limits) | `epistle limits show\|set\|unset` |
 | [Bans and the IP allow list](#authentication-bans) | `epistle ban …` |
+| [Who changed what](#audit-log-epistle-audit) | `epistle audit list` |
 | [Outbound queue: retry, hold, release](#outbound-queue) | `epistle queue …` |
 | [IP warm-up for a new sending address](operations/warmup.md) | `epistle warmup …` |
 | [Enrol in the sender panels](operations/providers.md) | `epistle check deliverability` |
@@ -355,7 +356,7 @@ after 5 s. `--config` defaults to `/etc/epistle/mail.toml`.
 | `tls` | the certificate and key load and belong together, 21 days or more left, hostname in the certificate, the TLSA record (when DNSSEC publishes one) matches it. When the certificate can be read, the last item, `key-exchange`, is always `ok` and says which [key exchange](security.md#what-protects-what) is in force, from the setting and the installed TLS provider; a running server took its own when it started | under 21 days, under 14 days with nothing renewing it (no `[acme]`), the certificates container is down or does not settle (a split stack renews in it), a certificates container the compose file does not name is still running, the TLSA lookup failed, the server refused the `[tls]` files on disk and keeps the previous certificate, a configured `[tls]` file is outside the directories `compose.yaml` mounts in `mail`, or the certificate and key do not belong together and were written less than a minute ago | under 7 days, expired, or hostname not in the certificate; unreadable certificate or key; a key that does not match the certificate; a TLSA record that does not match the certificate in use |
 | `dns` | published records match | a lookup was inconclusive, a public address is listed in a DNS blocklist or its blocklist lookup failed (`[own_ip_blocklist]`), or `dkim-rotation.json` is unreadable and the server signs with the last good state in `dkim-rotation.json.bak` | a record is missing, or the published DKIM `p=` is not the public key of the key actually signing (the rotation state in `<data_dir>/dkim-rotation.json` when present, else `[dkim] key_file`) |
 | `db` | `[database]` connects and answers `SELECT 1` (or is not configured) | | cannot connect within 5 s |
-| `api_keys` | every key has a distant expiry and a narrow reach, and each `scim` key has an associated domain | a key has no expiry, expires within 14 days or has expired, holds every scope (a legacy key), holds `read` or `write` (both management and mail), holds a write scope or `send` with no domain, account or usable `--ip-cidr`, is a `scim` key with no domain, or holds only a scope 0.14.0 had no name for (`ban`, `health`, `key`, `credentials`), which a rollback to 0.14.0 refuses until a release that names it is back (a key with one half of `read` or `write` is refused there too, and `stack rollback` prepares them all before it puts the old binary back). `key` is new in 0.16.0: 0.15.0 refuses the whole store while any key holds it, so revoke such a key with 0.16.0 before going back (the same holds for a key with `credentials` and any release without that scope); findings identify the label and scopes. The store has no creation or last-use timestamps | |
+| `api_keys` | every key has a distant expiry and a narrow reach, and each `scim` key has an associated domain | a key has no expiry, expires within 14 days or has expired, holds every scope (a legacy key), holds `read` or `write` (both management and mail), holds a write scope or `send` with no domain, account or usable `--ip-cidr`, is a `scim` key with no domain, or holds only a scope 0.14.0 had no name for (`ban`, `health`, `key`, `credentials`, `audit:read`), which a rollback to 0.14.0 refuses until a release that names it is back (a key with one half of `read` or `write` is refused there too, and `stack rollback` prepares them all before it puts the old binary back). `key` is new in 0.16.0: 0.15.0 refuses the whole store while any key holds it, so revoke such a key with 0.16.0 before going back (the same holds for a key with `credentials` or `audit:read` and any release without that scope); findings identify the label and scopes. The store has no creation or last-use timestamps | |
 | `antivirus` | clamd answers `PING` with `PONG` and reports its signature age (or is not configured) | `VERSION` fails | no `PONG` |
 | `antispam` | something is wired in: greylisting, or the `[database]` features (Bayes, reputation, persistent bans, greylist persistence), or the clamd scanner; each feature is listed | no `[database]`: those four features are off and the finding says so; with nothing at all wired in the summary says antispam is off | |
 | `queue` | oldest queued message under 4 h | over 4 h | over 24 h |
@@ -686,6 +687,21 @@ built, so the command is a tool, not a requirement. The index is kept only with
 by a pending rebuild. The disk check lists each account that has an index folder,
 with its size in bytes and its state: `off`, `rebuilding`, `needs rebuild`,
 `ready` or `not built`.
+
+## Audit log (`epistle audit`)
+
+`epistle audit list` prints the events [`[audit] keep_days`](configuration.md#audit)
+keeps, newest first, with the filters of [`GET /api/v1/audit`](api.md#audit-log):
+`--event`, `--key`, `--account`, `--domain`, `--from`, `--to` and `--limit` (50
+by default, at most 500). One line per event: time, event, key label, account
+pseudonym and domain; `--json` prints the events whole, as one array. With
+`keep_days` at `0` it says so on stderr and lists nothing. It reads the files of
+the data directory, with no server needed. The events are those the server
+logged and those of the commands that change an account or an app password.
+
+```sh
+epistle audit list --account ana --from 2026-03-01
+```
 
 ## Smarthost relay (`epistle relay`)
 
@@ -2426,6 +2442,7 @@ Only `epistle init` turns one into the other: it derives the name from the addre
 | `epistle account 2fa enroll N` | Print the `otpauth://` URI, ask for the first code and only then put the factor in force, in place of any other. Prints ten recovery codes, once. With `--json` the URI goes to stderr. Without a terminal the code is read from stdin. |
 | `epistle account 2fa recovery regenerate N [--yes\|-y]` | Replace the recovery codes and print the new ones, once. Asks first. Of two replacements at once the later one is in force, and the codes the other printed do not work. |
 | `epistle account 2fa disable N [--yes\|-y]` | Remove the TOTP secret; the password alone signs in again. Asks first. |
+| `epistle audit list [--event E] [--key LABEL] [--account NAME] [--domain D] [--from DAY] [--to DAY] [--limit N] [--json]` | Read the stored [audit events](#audit-log-epistle-audit), newest first. |
 | `epistle app-password list [--account N] [--json]` | App passwords (label, expiry as an RFC 3339 UTC instant, IP restriction, protocols, when made, last use), never the secret. `--json` keeps the epoch second. |
 | `epistle app-password create N LABEL [--expires-at EPOCH] [--ip-cidr CIDR] [--save-sent on\|off] [--class CLASS] [--protocols LIST]` | Create an IMAP/SMTP app password; prints it once. The label is 1 to 64 characters without control characters. `--class` (`transactional`, `marketing` or `personal`) is the [mail class](evidence.md) granted to mail sent with this credential. `--save-sent` overrides the account-wide setting for this credential (`on` opts the credential in even if the account is off; `off` opts it out even if the account is on). `--protocols` limits [what it opens](#app-password-protocols-and-last-use). Dynamic accounts only. |
 | `epistle app-password set N LABEL --protocols LIST\|all` | Change the protocols it opens; the secret and the other settings stay. |

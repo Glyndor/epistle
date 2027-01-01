@@ -10,6 +10,7 @@
 use std::path::Path;
 
 use super::*;
+use crate::config::Protocol;
 use crate::smtp::address::Address;
 use crate::smtp::auth::tests::base::fixture_password;
 use crate::smtp::directory::Resolution;
@@ -543,4 +544,78 @@ fn add_catch_all_follows_the_domains_file_on_disk() {
 		store.dynamic("bob").expect("bob").catch_all,
 		vec!["example.org"]
 	);
+}
+
+#[test]
+fn set_allowed_protocols_if_refuses_without_changing_the_account() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let store = open_store(dir.path());
+	add_bob(&store);
+	store
+		.set_allowed_protocols("bob", Some(vec![Protocol::Api]))
+		.expect("restrict");
+	let file = dir.path().join("accounts.toml");
+	let before = std::fs::read(&file).expect("read");
+	let error = store
+		.set_allowed_protocols_if("bob", Some(vec![Protocol::Imap]), |_| false)
+		.expect_err("refused");
+	assert!(matches!(&error, StoreError::NotFound(name) if name == "bob"));
+	assert_eq!(std::fs::read(&file).expect("read"), before);
+	store.reload_accounts().expect("reload");
+	let allowed = store.dynamic("bob").expect("bob").allowed_protocols;
+	assert_eq!(allowed, Some(vec![Protocol::Api]));
+	// An accepted change answers the allowlist it replaced.
+	let previous = store
+		.set_allowed_protocols_if("bob", Some(vec![Protocol::Imap]), |_| true)
+		.expect("set");
+	assert_eq!(previous, Some(vec![Protocol::Api]));
+	store.reload_accounts().expect("reload");
+	let allowed = store.dynamic("bob").expect("bob").allowed_protocols;
+	assert_eq!(allowed, Some(vec![Protocol::Imap]));
+}
+
+#[test]
+fn set_allowed_protocols_if_asks_once_and_only_for_a_known_account() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let store = open_store(dir.path());
+	add_bob(&store);
+	let mut calls = 0;
+	store
+		.set_allowed_protocols_if("bob", None, |account| {
+			calls += 1;
+			assert_eq!(account.name, "bob");
+			true
+		})
+		.expect("set");
+	assert_eq!(calls, 1);
+	// Neither a name nobody has nor the static account is asked about.
+	for name in ["carol", "missing", "alice"] {
+		let refused = store.set_allowed_protocols_if(name, None, |_| {
+			calls += 1;
+			true
+		});
+		assert!(refused.is_err(), "{name}");
+	}
+	assert_eq!(calls, 1);
+}
+
+#[test]
+fn set_allowed_protocols_if_judges_the_account_of_the_disk() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let store = open_store(dir.path());
+	add_bob(&store);
+	let other = open_store(dir.path());
+	other
+		.set_allowed_protocols("bob", Some(vec![Protocol::Imap]))
+		.expect("restrict");
+	let file = dir.path().join("accounts.toml");
+	let before = std::fs::read(&file).expect("read");
+	let error = store
+		.set_allowed_protocols_if("bob", None, |account| {
+			assert_eq!(account.allowed_protocols, Some(vec![Protocol::Imap]));
+			false
+		})
+		.expect_err("refused");
+	assert!(matches!(error, StoreError::NotFound(_)));
+	assert_eq!(std::fs::read(&file).expect("read"), before);
 }

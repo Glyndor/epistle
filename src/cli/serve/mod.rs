@@ -35,7 +35,7 @@ async fn serve(
 	config_path: Option<std::path::PathBuf>,
 ) -> std::io::Result<()> {
 	let _store = crate::storage::lock::FileLock::store_shared(&config.data_dir)?;
-	crate::log_id::init(&config.data_dir)?;
+	startup::open_logs(&config)?;
 	crate::mtasts::publish::write_policy(&config)?;
 	tasks::log_single_signature_dkim_warning(&config);
 	connection_limits::log_retry_schedule_warnings(&config);

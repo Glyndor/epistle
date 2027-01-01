@@ -5,6 +5,7 @@ pub(super) use operations::dispatch;
 
 pub(super) mod account_tests;
 mod accounts_and_queue;
+mod audit_table;
 mod base;
 mod config_defaults;
 mod consistency;

@@ -38,12 +38,15 @@
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{OnceLock, PoisonError, RwLock};
 
 use ring::hmac;
 use ring::rand::{SecureRandom, SystemRandom};
 
 use crate::directory_store::AccountId;
+use crate::util::account_rule::has_uuid_shape;
+use crate::util::path_component::BY_ID;
 
 mod known;
 pub use known::id_of;
@@ -54,6 +57,8 @@ pub(crate) use known::set_for_tests;
 const KEY_FILE: &str = "log-pseudonym.key";
 /// Prefix that marks a string as a log pseudonym.
 const PREFIX: &str = "acct-";
+/// What a line names instead of an account when the key could not be opened.
+const UNAVAILABLE: &str = "unavailable";
 /// How many bytes of the MAC of a name are shown (twice that many hex
 /// characters).
 const LEGACY_BYTES: usize = 6;
@@ -65,7 +70,14 @@ const ACCOUNTS_DIR: &str = "accounts";
 /// Derives the log pseudonym of an account under one key, and remembers
 /// which identifier each account name holds.
 pub struct Pseudonymizer {
-	key: hmac::Key,
+	/// The key of the data directory, once it is there.
+	key: OnceLock<hmac::Key>,
+	/// What is used until then.
+	spare: hmac::Key,
+	/// Where [`Self::create`] makes the key, for a command that found none.
+	create_in: Option<PathBuf>,
+	/// Set when the key could not be opened or made.
+	unread: AtomicBool,
 	ids: RwLock<HashMap<String, AccountId>>,
 }
 
@@ -73,8 +85,12 @@ impl Pseudonymizer {
 	/// Build one from an explicit 32-byte key. Tests use this to avoid the
 	/// filesystem.
 	pub fn with_key(key: [u8; 32]) -> Self {
+		let spare = hmac::Key::new(hmac::HMAC_SHA256, &key);
 		Pseudonymizer {
-			key: hmac::Key::new(hmac::HMAC_SHA256, &key),
+			key: OnceLock::new(),
+			spare,
+			create_in: None,
+			unread: AtomicBool::new(false),
 			ids: RwLock::new(HashMap::new()),
 		}
 	}
@@ -83,8 +99,71 @@ impl Pseudonymizer {
 	/// fresh `0600` key on first use, the same way the other data-directory
 	/// keys are handled.
 	pub fn open(data_dir: &Path) -> std::io::Result<Self> {
-		let key = crate::storage::load_or_create_key_file(data_dir, KEY_FILE)?;
-		Ok(Self::with_key(key))
+		Ok(Self::with_key(key_under_lock(data_dir)?))
+	}
+
+	/// For a data directory that has no key yet: nothing is written there
+	/// until [`Self::create`].
+	fn without_key(data_dir: &Path) -> Self {
+		let mut pseudonymizer = Self::with_key(random_key());
+		pseudonymizer.create_in = Some(data_dir.to_path_buf());
+		pseudonymizer
+	}
+
+	/// For a data directory whose key cannot be opened: no account is named
+	/// until [`Self::create`] reads it.
+	fn unreadable(data_dir: &Path) -> Self {
+		let pseudonymizer = Self::without_key(data_dir);
+		pseudonymizer.unread.store(true, Ordering::Relaxed);
+		pseudonymizer
+	}
+
+	/// What a command uses: the key of `data_dir` when it is there, else one
+	/// left to be made. A wait for the lock of the key that ends leaves the
+	/// command naming no account, with a warning, and it goes on.
+	fn for_command(data_dir: &Path) -> std::io::Result<Self> {
+		if !data_dir.join(KEY_FILE).try_exists()? {
+			return Ok(Self::without_key(data_dir));
+		}
+		match Self::open(data_dir) {
+			Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
+				tracing::warn!(%error, "the log pseudonym key is locked; going on without it");
+				Ok(Self::unreadable(data_dir))
+			}
+			opened => opened,
+		}
+	}
+
+	/// [`Self::for_command`], and on any failure a pseudonymizer that names no
+	/// account, with the error for a command that stops on it.
+	fn for_command_or_unreadable(data_dir: &Path) -> (Self, std::io::Result<()>) {
+		match Self::for_command(data_dir) {
+			Ok(pseudonymizer) => (pseudonymizer, Ok(())),
+			Err(error) => {
+				tracing::warn!(
+					%error,
+					"cannot open the log pseudonym key; lines name the account \"unavailable\""
+				);
+				(Self::unreadable(data_dir), Err(error))
+			}
+		}
+	}
+
+	/// Make the key [`Self::without_key`] left out. On failure no account is
+	/// named.
+	fn create(&self) -> std::io::Result<()> {
+		let Some(data_dir) = &self.create_in else {
+			return Ok(());
+		};
+		if self.key.get().is_some() {
+			return Ok(());
+		}
+		// A pseudonym of the spare key would name nobody once the key of the
+		// data directory can be read.
+		let key =
+			key_under_lock(data_dir).inspect_err(|_| self.unread.store(true, Ordering::Relaxed))?;
+		let _ = self.key.set(hmac::Key::new(hmac::HMAC_SHA256, &key));
+		Ok(())
 	}
 
 	/// The pseudonym of the account `name`: the one of its identifier when
@@ -103,6 +182,24 @@ impl Pseudonymizer {
 		}
 	}
 
+	/// The pseudonym of the account whose directory is called `folder`: its
+	/// name, or the identifier a name is bound to.
+	fn folder(&self, folder: &str) -> String {
+		if has_uuid_shape(folder) {
+			let bound = self
+				.ids
+				.read()
+				.unwrap_or_else(PoisonError::into_inner)
+				.values()
+				.find(|id| id.to_string() == folder)
+				.copied();
+			if let Some(id) = bound {
+				return self.of(&id);
+			}
+		}
+		self.account(folder)
+	}
+
 	/// The pseudonym of an account identifier: `acct-` plus 32 lowercase hex
 	/// characters, from an HMAC of the identifier's 16 bytes.
 	pub fn of(&self, id: &AccountId) -> String {
@@ -116,7 +213,10 @@ impl Pseudonymizer {
 	}
 
 	fn shown(&self, data: &[u8], bytes: usize) -> String {
-		let tag = hmac::sign(&self.key, data);
+		if self.key.get().is_none() && self.unread.load(Ordering::Relaxed) {
+			return UNAVAILABLE.to_string();
+		}
+		let tag = hmac::sign(self.key.get().unwrap_or(&self.spare), data);
 		let mut id = String::from(PREFIX);
 		for byte in &tag.as_ref()[..bytes] {
 			id.push_str(&format!("{byte:02x}"));
@@ -151,13 +251,18 @@ impl Pseudonymizer {
 		let mut shown = PathBuf::new();
 		let mut after_accounts = false;
 		for component in path.components() {
+			// `accounts/by-id/<child>`: the account is the child of `by-id`,
+			// which stays as it is.
+			let by_id =
+				after_accounts && matches!(component, Component::Normal(part) if part == BY_ID);
 			match component {
-				Component::Normal(part) if after_accounts => {
-					shown.push(self.account(&part.to_string_lossy()));
+				Component::Normal(part) if after_accounts && !by_id => {
+					shown.push(self.folder(&part.to_string_lossy()));
 				}
 				other => shown.push(other.as_os_str()),
 			}
-			after_accounts = matches!(component, Component::Normal(part) if part == ACCOUNTS_DIR);
+			after_accounts =
+				by_id || matches!(component, Component::Normal(part) if part == ACCOUNTS_DIR);
 		}
 		shown.display().to_string()
 	}
@@ -173,21 +278,52 @@ static PROCESS: OnceLock<Pseudonymizer> = OnceLock::new();
 /// not decide which key the process uses.
 static FALLBACK: OnceLock<Pseudonymizer> = OnceLock::new();
 
-/// Install the process-wide key from `data_dir`. Called once at startup by
-/// `epistle serve` and by the account commands, before anything logs. A
-/// second call keeps the first key.
+/// Install the process-wide key from `data_dir`, creating it if it is not
+/// there. Called once at startup by `epistle serve`, before anything logs, and
+/// by a command that prints pseudonyms. A second call keeps the first key; after
+/// [`init_for_command`] found none, it is made here.
 pub fn init(data_dir: &Path) -> std::io::Result<()> {
-	if PROCESS.get().is_none() {
-		let pseudonymizer = Pseudonymizer::open(data_dir)?;
-		let _ = PROCESS.set(pseudonymizer);
+	if let Some(installed) = PROCESS.get() {
+		return installed.create();
 	}
+	let pseudonymizer = Pseudonymizer::open(data_dir)?;
+	let _ = PROCESS.set(pseudonymizer);
 	Ok(())
+}
+
+/// [`init`] for a command whose output is not a pseudonym: an existing key is
+/// loaded, a missing one is made only when the command writes an audit line
+/// (see [`account`]), so that a backup leaves the data directory as it was.
+pub fn init_for_command(data_dir: &Path) -> std::io::Result<()> {
+	if PROCESS.get().is_some() {
+		return Ok(());
+	}
+	let (pseudonymizer, opened) = Pseudonymizer::for_command_or_unreadable(data_dir);
+	let _ = PROCESS.set(pseudonymizer);
+	opened
 }
 
 /// Whether [`init`] has opened the key of a data directory in this process.
 /// Only then does a store publish the identifiers its accounts hold.
 pub fn enabled() -> bool {
 	PROCESS.get().is_some()
+}
+
+/// The key of `data_dir`, made if it is not there, under a lock the processes
+/// share, so that two of them that find none end with the same one.
+fn key_under_lock(data_dir: &Path) -> std::io::Result<[u8; 32]> {
+	use crate::storage::lock::{FileLock, LOCK_WAIT, create_private};
+	std::fs::create_dir_all(data_dir)?;
+	let lock = data_dir.join(format!(".{KEY_FILE}.lock"));
+	create_private(&lock)?;
+	let _held = FileLock::acquire_within(&lock, LOCK_WAIT)?;
+	crate::storage::load_or_create_key_file(data_dir, KEY_FILE)
+}
+
+fn random_key() -> [u8; 32] {
+	let mut key = [0u8; 32];
+	let _ = SystemRandom::new().fill(&mut key);
+	key
 }
 
 fn process() -> &'static Pseudonymizer {
@@ -198,9 +334,7 @@ fn process() -> &'static Pseudonymizer {
 		// Not initialised (library use, unit tests): an ephemeral key keeps
 		// the name out of the logs, at the cost of a pseudonym that changes
 		// with the process.
-		let mut key = [0u8; 32];
-		let _ = SystemRandom::new().fill(&mut key);
-		Pseudonymizer::with_key(key)
+		Pseudonymizer::with_key(random_key())
 	});
 	// `init` may have run while the fallback was being built.
 	PROCESS.get().unwrap_or(fallback)
@@ -209,12 +343,28 @@ fn process() -> &'static Pseudonymizer {
 /// Pseudonym of the account `name` under the process key: that of its
 /// identifier when the process knows it, else the legacy one.
 pub fn account(name: &str) -> String {
-	process().account(name)
+	for_writing().account(name)
+}
+
+/// The pseudonymizer of the process, with its key made when the process keeps
+/// audit lines.
+fn for_writing() -> &'static Pseudonymizer {
+	let pseudonymizer = process();
+	// A process that keeps audit lines is about to write one under this.
+	if crate::storage::audit_log::installed()
+		&& let Err(error) = pseudonymizer.create()
+	{
+		tracing::warn!(
+			%error,
+			"cannot read or create the log pseudonym key; lines name the account \"unavailable\""
+		);
+	}
+	pseudonymizer
 }
 
 /// Pseudonym of an account identifier under the process key.
 pub fn of(id: &AccountId) -> String {
-	process().of(id)
+	for_writing().of(id)
 }
 
 /// Legacy pseudonym of a name under the process key, whatever identifier the

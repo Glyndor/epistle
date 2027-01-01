@@ -98,6 +98,7 @@ pub(super) fn build(config: &Config, inputs: Inputs<'_>) -> std::io::Result<crat
 	)
 	.with_delivery_log_days(config.delivery_log_days())
 	.with_deleted_retention_days(super::tasks::retention_days(config))
+	.with_audit_keep_days(config.audit.keep_days)
 	.with_webhook(webhook.clone())
 	.with_disabled_domains(config.disabled_domains.clone())
 	.with_domain_catalog(crate::domain::catalog::Catalog::from_config(config))

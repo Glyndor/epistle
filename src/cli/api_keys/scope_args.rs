@@ -19,7 +19,7 @@ pub(in crate::cli) fn parse_scope(value: &str) -> Result<String, String> {
 		return Ok(value.to_string());
 	}
 	Err(format!(
-		"unknown scope \"{value}\" (expected manage:read, manage:write, mail:read, mail:write, send, scim, alias, ban, health, key or credentials)"
+		"unknown scope \"{value}\" (expected manage:read, manage:write, mail:read, mail:write, send, scim, alias, ban, health, key, credentials or audit:read)"
 	))
 }
 

@@ -292,6 +292,13 @@ impl Cli {
 				dry_run,
 				json,
 			} => super::alert::run(&config, action, dry_run, json),
+			Command::Audit {
+				config,
+				json,
+				action,
+			} => with_config(&config, |config| {
+				super::audit::run(config, action, json, &mut std::io::stdout().lock())
+			}),
 			Command::Relay {
 				config,
 				action,

@@ -3,7 +3,10 @@
 
 use std::net::IpAddr;
 
+use serde_json::json;
 use uuid::Uuid;
+
+use crate::storage::audit_log::keep;
 
 /// Stable event identifiers on the API audit target.
 #[derive(Debug, Clone, Copy)]
@@ -34,8 +37,17 @@ impl QueueEvent {
 /// of the API key (never the key); `None` for the configured token.
 pub fn log_queue_change(event: QueueEvent, id: Uuid, key: Option<&str>, client_ip: Option<IpAddr>) {
 	let ip = client_ip.map_or_else(|| "unknown".to_string(), |ip| ip.to_string());
+	let key = key.unwrap_or("configured-token");
 	tracing::info!(target: "epistle::api::audit", event = event.as_str(),
-		id = %id, key = key.unwrap_or("configured-token"), client_ip = %ip, "queue change");
+		id = %id, key = key, client_ip = %ip, "queue change");
+	keep(
+		event.as_str(),
+		&[
+			("id", json!(id.to_string())),
+			("key", json!(key)),
+			("client_ip", json!(ip)),
+		],
+	);
 }
 
 /// The line of a removal: the id of the message, the account that sent it
@@ -53,7 +65,17 @@ pub fn log_queue_removed(
 ) {
 	let ip = client_ip.map_or_else(|| "unknown".to_string(), |ip| ip.to_string());
 	let account = account.map_or_else(|| "unknown".to_string(), crate::log_id::account);
+	let key = key.unwrap_or("configured-token");
 	tracing::info!(target: "epistle::api::audit", event = QueueEvent::Removed.as_str(),
-		id = %id, account = %account, key = key.unwrap_or("configured-token"), client_ip = %ip,
+		id = %id, account = %account, key = key, client_ip = %ip,
 		"queue entry removed");
+	keep(
+		QueueEvent::Removed.as_str(),
+		&[
+			("id", json!(id.to_string())),
+			("account", json!(account)),
+			("key", json!(key)),
+			("client_ip", json!(ip)),
+		],
+	);
 }

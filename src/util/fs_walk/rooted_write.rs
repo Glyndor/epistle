@@ -146,6 +146,17 @@ pub(crate) fn open_append(root: &Path, path: &Path) -> io::Result<File> {
 	)
 }
 
+/// Open, creating it with `mode` when absent, the regular file `path` under
+/// `root` for appending and reading.
+pub(crate) fn open_append_read(root: &Path, path: &Path, mode: u32) -> io::Result<File> {
+	open_regular(
+		root,
+		path,
+		libc::O_RDWR | libc::O_CREAT | libc::O_APPEND,
+		mode,
+	)
+}
+
 /// A name next to `name` that no other call uses, for a file that is staged
 /// before it is moved to `name`.
 fn staging_name(name: &str) -> String {

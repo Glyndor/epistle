@@ -115,3 +115,13 @@ fn status_of(result: Result<(), crate::api::error::ApiError>) -> StatusCode {
 		Err(error) => axum::response::IntoResponse::into_response(error).status(),
 	}
 }
+
+#[tokio::test]
+async fn a_key_bound_to_an_account_is_not_given_audit_read() {
+	let world = world();
+	let body = json!({ "label": "child", "scopes": ["audit:read"], "account": "ann" });
+	let (status, _, reply) = call(&world.state, "POST", "/api/v1/keys", token(), Some(body)).await;
+	assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
+	assert!(reply.to_string().contains("audit:read"), "{reply}");
+	assert_eq!(labels(&world).len(), 7, "nothing was made");
+}

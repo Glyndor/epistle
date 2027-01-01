@@ -5,6 +5,9 @@ use std::process::ExitCode;
 
 use clap::Subcommand;
 
+mod known;
+use known::{ensure_known_dynamic_account, open_known};
+
 use crate::config::Config;
 use crate::directory_store::app_passwords::protocols;
 use crate::directory_store::{AccountStore, AppPassword, AppPasswordStore};
@@ -255,6 +258,11 @@ pub(in crate::cli) fn create(
 	};
 	match store.add_within(account, app, Some(&gate)) {
 		Ok(()) => {
+			crate::api::audit::log_privilege_change_by_command(
+				crate::api::audit::AuditEvent::AppPasswordCreated,
+				account,
+				account_id,
+			);
 			let mut report = crate::cli::json_out::Report::new(out, json);
 			report.line(format_args!(
 				"created app password \"{label}\" for {account}"
@@ -268,53 +276,6 @@ pub(in crate::cli) fn create(
 			code
 		}
 	}
-}
-
-/// Open the account store and refuse anything that is not a real
-/// dynamic account (exit code 2; a store that cannot be opened is 1). `AppPasswordStore::add` does not enforce this, so
-/// a typo (or a hostile `epistle app-password-create` against a fresh
-/// `data_dir`) would otherwise produce an orphan credential that a
-/// later account with the same name inherits. Static accounts are
-/// not dynamic, so we reject them too: `AppPasswordStore` would not
-/// be able to attribute the credential to them anyway. Answers the identifier
-/// the account holds, if it has one yet, for the credential to record.
-fn ensure_known_dynamic_account(
-	config: &Config,
-	account: &str,
-) -> Result<Option<crate::directory_store::AccountId>, ExitCode> {
-	let store = AccountStore::open(
-		&config.data_dir,
-		config.domains.clone(),
-		config.domain_aliases.clone(),
-		config.accounts.clone(),
-	)
-	.map_err(|error| {
-		crate::cli::style::error(format_args!("opening account store: {error}"));
-		ExitCode::FAILURE
-	})?;
-	if store.is_static(account) {
-		return Err(crate::cli::exit::policy(format_args!(
-			"account {account} is a static account; edit mail.toml to manage its credentials"
-		)));
-	}
-	let Some(_) = first_address(&store, account) else {
-		return Err(crate::cli::exit::refused(format_args!(
-			"no such account: {account}"
-		)));
-	};
-	Ok(store.account_id(account))
-}
-
-/// The first address of `account` from the account store's view, or
-/// `None` when no such account exists in either static or dynamic
-/// tables. A static account was filtered out one line above, so a
-/// `Some` here proves the account is dynamic.
-fn first_address(store: &AccountStore, account: &str) -> Option<String> {
-	store
-		.account_views()
-		.into_iter()
-		.find(|(name, _, _)| name == account)
-		.map(|(_, addresses, _)| addresses.into_iter().next().unwrap_or_default())
 }
 
 /// Run `epistle app-password …` against the same handlers the flat
@@ -365,27 +326,6 @@ pub(in crate::cli) fn run(
 			yes,
 		} => revoke(config, &account, &label, yes, json, out),
 	}
-}
-
-/// Open the store and check that `account` has an app password `label`
-/// (exit code 2 when it has not).
-fn open_known(config: &Config, account: &str, label: &str) -> Result<AppPasswordStore, ExitCode> {
-	let store = AppPasswordStore::open(&config.data_dir).map_err(|error| {
-		crate::cli::style::error(format_args!("opening app-password store: {error}"));
-		ExitCode::FAILURE
-	})?;
-	let known = store
-		.list()
-		.iter()
-		.any(|(owner, name, _, _, _)| owner.eq_ignore_ascii_case(account) && name == label);
-	if known {
-		return Ok(store);
-	}
-	Err(crate::cli::exit::refused(format!(
-		"{} has no app password \"{}\"",
-		account.to_ascii_lowercase(),
-		crate::cli::term::sanitize(label)
-	)))
 }
 
 /// Replace the secret of `account`'s app password `label`: a new random

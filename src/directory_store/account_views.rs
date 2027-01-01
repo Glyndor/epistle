@@ -102,9 +102,35 @@ impl HeldAccounts<'_> {
 			.find(|account| account.name == name)
 	}
 
+	/// The name, addresses and identifier of every account the hold covers:
+	/// the static ones of the configuration and then the dynamic ones
+	/// `accounts.toml` holds now. One snapshot, the one the lock holds still,
+	/// read in one walk. A name both have is one account, as the log names it:
+	/// listed once, with the addresses of both and the static identifier, so a
+	/// key confined to some domains reaches it only when it covers all of them.
+	pub fn accounts_with_ids(&self) -> Vec<(String, Vec<String>, Option<super::AccountId>)> {
+		let ids = self.store.static_ids.read().expect("store lock");
+		let mut listed: Vec<(String, Vec<String>, Option<super::AccountId>)> = Vec::new();
+		let mut places = std::collections::HashMap::new();
+		for account in &self.store.static_accounts {
+			places.insert(account.name.as_str(), listed.len());
+			let id = ids.get(&account.name).copied();
+			listed.push((account.name.clone(), account.addresses.clone(), id));
+		}
+		for account in &self.file.accounts {
+			match places.get(account.name.as_str()) {
+				Some(&place) => listed[place].1.extend(account.addresses.iter().cloned()),
+				None => listed.push((account.name.clone(), account.addresses.clone(), account.id)),
+			}
+		}
+		listed
+	}
+
 	/// The addresses of the account `name`, static or dynamic, as
 	/// `accounts.toml` has them now; `None` when there is no such account.
 	pub fn addresses_of(&self, name: &str) -> Option<Vec<String>> {
+		#[cfg(test)]
+		tally::lookup(&self.store.path);
 		self.store
 			.static_view(name)
 			.map(|account| account.addresses.clone())
@@ -122,6 +148,8 @@ impl HeldAccounts<'_> {
 	/// and the external identifiers kept beside it; `None` when the account
 	/// has none (an external account whose identifier could not be registered).
 	pub fn id_of(&self, name: &str) -> Option<super::AccountId> {
+		#[cfg(test)]
+		tally::lookup(&self.store.path);
 		self.store.account_id_in(&self.file.accounts, name)
 	}
 
@@ -152,11 +180,31 @@ impl AccountStore {
 	/// [`Self::hold_accounts`] for a request: it gives up, with
 	/// [`std::io::ErrorKind::TimedOut`], when the lock stays taken.
 	pub(crate) fn hold_accounts_bounded(&self) -> Result<HeldAccounts<'_>, StoreError> {
-		let lock = super::second_factor::lock_bounded(&self.path).map_err(StoreError::Io)?;
+		crate::util::blocking::may_block(|| {
+			self.hold_accounts_within(super::second_factor::LOCK_WAIT)
+		})
+	}
+
+	/// [`Self::hold_accounts`] waiting at most `wait` for the lock, for a
+	/// request that must answer in bounded time.
+	pub(crate) fn hold_accounts_within(
+		&self,
+		wait: std::time::Duration,
+	) -> Result<HeldAccounts<'_>, StoreError> {
+		let lock = FileLock::acquire_within(&lock_path(&self.path), wait)?;
 		self.held_under(lock)
 	}
 
+	/// How many times this store's holds have read `accounts.toml`, and how
+	/// many accounts have been looked up by name under them.
+	#[cfg(test)]
+	pub(crate) fn held_tally(&self) -> (usize, usize) {
+		tally::of(&self.path)
+	}
+
 	fn held_under(&self, lock: FileLock) -> Result<HeldAccounts<'_>, StoreError> {
+		#[cfg(test)]
+		tally::read(&self.path);
 		let text = super::reload_api::read_state(&self.path)?;
 		let parsed: DynamicFile = toml::from_str(&text).map_err(|error| {
 			StoreError::Invalid(crate::storage::unparsable::unparsable(
@@ -229,5 +277,38 @@ impl AccountStore {
 					.map(|account| (account.name.clone(), account.addresses.clone())),
 			)
 			.collect()
+	}
+}
+
+/// Counts of the work done under the holds of each store, so that a test can
+/// tell one walk of the accounts from one lookup per account. Kept by file, as
+/// a hold can run on another thread than its test.
+#[cfg(test)]
+mod tally {
+	use std::collections::HashMap;
+	use std::path::{Path, PathBuf};
+	use std::sync::{LazyLock, Mutex};
+
+	static COUNTS: LazyLock<Mutex<HashMap<PathBuf, (usize, usize)>>> =
+		LazyLock::new(Mutex::default);
+
+	fn add(path: &Path, reads: usize, lookups: usize) {
+		let mut counts = COUNTS.lock().expect("tally lock");
+		let count = counts.entry(path.to_path_buf()).or_default();
+		count.0 += reads;
+		count.1 += lookups;
+	}
+
+	pub(super) fn read(path: &Path) {
+		add(path, 1, 0);
+	}
+
+	pub(super) fn lookup(path: &Path) {
+		add(path, 0, 1);
+	}
+
+	pub(super) fn of(path: &Path) -> (usize, usize) {
+		let counts = COUNTS.lock().expect("tally lock");
+		counts.get(path).copied().unwrap_or_default()
 	}
 }

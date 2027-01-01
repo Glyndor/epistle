@@ -252,3 +252,16 @@ fn an_account_lock_never_reaches_outside_and_ends_as_busy() {
 	let busy = account_file_lock(&data, "alice", ".test.lock").expect_err("held");
 	assert!(is_busy(&busy), "{busy}");
 }
+
+#[test]
+fn acquire_within_no_wait_takes_a_free_lock_and_gives_up_on_a_held_one() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let path = dir.path().join(".test.lock");
+	let held = FileLock::acquire_within(&path, Duration::ZERO).expect("a free lock");
+	let refused = FileLock::acquire_within(&path, Duration::ZERO).map(|_| ());
+	assert_eq!(
+		refused.expect_err("held").kind(),
+		std::io::ErrorKind::TimedOut
+	);
+	drop(held);
+}

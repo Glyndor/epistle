@@ -106,6 +106,7 @@ impl ApiState {
 				ban_admin: None,
 				reputation: None,
 				health: Default::default(),
+				audit_keep_days: 0,
 			}),
 			admins: Arc::default(),
 			credential_tick: crate::api::jmap::websocket::bounds::CREDENTIAL_TICK,

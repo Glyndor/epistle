@@ -173,12 +173,25 @@ impl AccountStore {
 		name: &str,
 		protocols: Option<Vec<crate::config::Protocol>>,
 	) -> Result<Option<Vec<crate::config::Protocol>>, StoreError> {
+		self.set_allowed_protocols_if(name, protocols, |_| true)
+	}
+
+	/// [`set_allowed_protocols`](Self::set_allowed_protocols) for a caller
+	/// that reads the account the write found: `authorize` is asked under the
+	/// store's lock, and a refusal answers like an account that does not exist.
+	pub fn set_allowed_protocols_if(
+		&self,
+		name: &str,
+		protocols: Option<Vec<crate::config::Protocol>>,
+		authorize: impl FnOnce(&DynamicAccount) -> bool,
+	) -> Result<Option<Vec<crate::config::Protocol>>, StoreError> {
 		let mut previous: Option<Option<Vec<crate::config::Protocol>>> = None;
 		self.mutate_store(|state| {
 			let target = state
 				.accounts
 				.iter_mut()
 				.find(|account| account.name == name)
+				.filter(|account| authorize(account))
 				.ok_or_else(|| StoreError::NotFound(name.to_string()))?;
 			previous = Some(target.allowed_protocols.clone());
 			target.allowed_protocols = protocols;

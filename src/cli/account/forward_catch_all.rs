@@ -54,8 +54,14 @@ pub(crate) fn forward_add_with_store(
 	out: &mut dyn Write,
 	json: bool,
 ) -> ExitCode {
+	let id = store.account_id(name);
 	match store.add_forward(name, target) {
 		Ok(()) => {
+			crate::api::audit::log_privilege_change_by_command(
+				crate::api::audit::AuditEvent::ForwardChanged,
+				name,
+				id,
+			);
 			let mut report = Report::new(out, json);
 			report.line("forward added");
 			let fields = json!({ "account": name, "address": target });
@@ -73,8 +79,14 @@ pub(crate) fn forward_remove_with_store(
 	out: &mut dyn Write,
 	json: bool,
 ) -> ExitCode {
+	let id = store.account_id(name);
 	match store.remove_forward(name, target) {
 		Ok(()) => {
+			crate::api::audit::log_privilege_change_by_command(
+				crate::api::audit::AuditEvent::ForwardChanged,
+				name,
+				id,
+			);
 			let mut report = Report::new(out, json);
 			report.line("forward removed");
 			let fields = json!({ "account": name, "address": target });
@@ -108,8 +120,14 @@ pub(crate) fn catch_all_add_with_store(
 	out: &mut dyn Write,
 	json: bool,
 ) -> ExitCode {
+	let id = store.account_id(name);
 	match store.add_catch_all(name, domain) {
 		Ok(()) => {
+			crate::api::audit::log_privilege_change_by_command(
+				crate::api::audit::AuditEvent::CatchAllChanged,
+				name,
+				id,
+			);
 			let mut report = Report::new(out, json);
 			report.line("catch-all added");
 			let fields = json!({ "account": name, "domain": domain });
@@ -127,8 +145,14 @@ pub(crate) fn catch_all_remove_with_store(
 	out: &mut dyn Write,
 	json: bool,
 ) -> ExitCode {
+	let id = store.account_id(name);
 	match store.remove_catch_all(name, domain) {
 		Ok(()) => {
+			crate::api::audit::log_privilege_change_by_command(
+				crate::api::audit::AuditEvent::CatchAllChanged,
+				name,
+				id,
+			);
 			let mut report = Report::new(out, json);
 			report.line("catch-all removed");
 			let fields = json!({ "account": name, "domain": domain });

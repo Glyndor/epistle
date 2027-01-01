@@ -40,7 +40,7 @@ fn a_key_holds_the_alias_scope_and_a_typo_of_it_is_refused() {
 	assert!(parse_scope("alias").is_ok());
 	let error = parse_scope("aliases").expect_err("not a scope");
 	assert!(
-		error.contains("scim, alias, ban, health, key or credentials"),
+		error.contains("scim, alias, ban, health, key, credentials or audit:read"),
 		"{error}"
 	);
 }
@@ -49,7 +49,7 @@ fn a_key_holds_the_alias_scope_and_a_typo_of_it_is_refused() {
 fn a_key_bound_to_an_account_cannot_hold_it() {
 	let dir = tempfile::tempdir().expect("tempdir");
 	let config = config(dir.path());
-	for scope in ["alias", "scim"] {
+	for scope in ["alias", "scim", "audit:read"] {
 		assert_eq!(
 			make(&config, "bound", scope, Some("alice")),
 			ExitCode::from(crate::cli::exit::POLICY),

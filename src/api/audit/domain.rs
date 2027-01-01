@@ -1,5 +1,9 @@
 //! Hosted-domain changes, with no key material or bearer in the event.
 
+use serde_json::json;
+
+use crate::storage::audit_log::keep;
+
 /// Stable event identifiers on the API audit target.
 #[derive(Debug, Clone, Copy)]
 pub enum DomainEvent {
@@ -38,4 +42,8 @@ pub fn log_domain_change(event: DomainEvent, domain: &str, client_ip: Option<std
 	let ip = client_ip.map_or_else(|| "unknown".to_string(), |ip| ip.to_string());
 	tracing::info!(target: "epistle::api::audit", event = event.as_str(),
 		domain = %domain, client_ip = %ip, "domain change");
+	keep(
+		event.as_str(),
+		&[("domain", json!(domain)), ("client_ip", json!(ip))],
+	);
 }

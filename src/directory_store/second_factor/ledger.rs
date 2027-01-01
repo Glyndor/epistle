@@ -20,7 +20,7 @@ use crate::util::blocking::may_block;
 pub const FILE_NAME: &str = "second_factor.toml";
 
 /// How long a write of the records waits for their lock before it gives up.
-const LOCK_WAIT: Duration = Duration::from_secs(5);
+pub(crate) const LOCK_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(super) struct State {

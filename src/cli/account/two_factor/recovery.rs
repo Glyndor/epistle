@@ -65,6 +65,7 @@ pub(crate) fn commit_recovery_regenerate(
 			crate::api::audit::log_privilege_change_by_command(
 				crate::api::audit::AuditEvent::TotpRecoveryReplaced,
 				name,
+				started_id,
 			);
 
 			let mut report = crate::cli::json_out::Report::new(out, json);

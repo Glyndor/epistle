@@ -112,6 +112,11 @@ pub(super) fn execute(
 		.map_err(|e| ResourceError::Failure(e.to_string()))?;
 		return Ok(ExitCode::SUCCESS);
 	}
+	if matches!(action, ReputationAction::Reset { .. })
+		&& let Err(code) = crate::cli::trail::install(&config)
+	{
+		return Ok(code);
+	}
 	let runtime =
 		tokio::runtime::Runtime::new().map_err(|e| ResourceError::Failure(e.to_string()))?;
 	let pool = runtime
@@ -175,6 +180,7 @@ async fn run(
 				writeln!(out, "no reputation was recorded for {key}; nothing removed")
 					.map_err(io)?;
 			} else {
+				crate::api::audit::log_reputation_reset_by_command(&key);
 				writeln!(out, "reputation for {key} reset").map_err(io)?;
 			}
 			Ok(ExitCode::SUCCESS)

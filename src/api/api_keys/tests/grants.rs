@@ -232,7 +232,7 @@ fn a_scope_0_14_0_had_no_name_for_gives_no_name() {
 			scope.v014_name().is_none(),
 			matches!(
 				scope,
-				Scope::Ban | Scope::Health | Scope::Key | Scope::Credentials
+				Scope::Ban | Scope::Health | Scope::Key | Scope::Credentials | Scope::AuditRead
 			),
 			"{scope:?}: a scope added later says here what 0.14.0 makes of it"
 		);

@@ -7,6 +7,7 @@ use super::*;
 /// `[auth] scram` is applied here because `account password` derives (or,
 /// with SCRAM off, drops) the verifier from the store's flag.
 pub(super) fn open_store(config: &Config) -> Result<AccountStore, StoreError> {
+	let _ = crate::cli::trail::open(config);
 	AccountStore::open(
 		&config.data_dir,
 		config.domains.clone(),

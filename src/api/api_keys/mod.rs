@@ -130,7 +130,7 @@ impl ApiKey {
 
 	/// Whether the key's reach includes one of `acceptable_scopes`. A key
 	/// with neither `grants` nor `scopes` is a legacy key and covers every
-	/// scope (preserves behaviour); a scoped key must hold at least one of
+	/// scope [`Scope::held_unnamed`] admits; a scoped key must hold at least one of
 	/// them ([`Self::reach`]).
 	pub fn covers_any(&self, acceptable_scopes: &[Scope]) -> bool {
 		match self.reach() {

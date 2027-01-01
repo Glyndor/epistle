@@ -19,6 +19,7 @@ mod api;
 mod api_limiter;
 mod arc;
 mod attachments;
+mod audit;
 mod auth;
 mod auth_settings;
 mod bans;
@@ -93,6 +94,7 @@ pub use attachments::{
 	AttachmentMode, Attachments, ContentAction, MAX_EXTENSION_LEN, MAX_EXTENSIONS,
 	normalise_extension, valid_extension, valid_mime_pattern,
 };
+pub use audit::{Audit, MAX_KEEP_DAYS as AUDIT_MAX_KEEP_DAYS};
 pub use auth::Auth;
 pub use bans::Bans;
 pub use boot::Boot;

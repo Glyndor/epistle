@@ -81,6 +81,21 @@ macro_rules! operations_commands {
 				#[command(subcommand)]
 				action: alert::AlertCli,
 			},
+			/// Read the audit log: who changed what.
+			///
+			/// The events the server keeps while `[audit] keep_days` is above
+			/// zero, newest first.
+			Audit {
+				/// Configuration file; accepted before or after the action.
+				#[arg(long, value_name = "FILE", global = true, default_value = DEFAULT_CONFIG)]
+				config: PathBuf,
+				/// Print the events as one JSON array on stdout.
+				#[arg(long, global = true)]
+				json: bool,
+				/// Audit log action.
+				#[command(subcommand)]
+				action: crate::cli::audit::AuditCli,
+			},
 			/// Manage outbound smarthost (relay) rules.
 			Relay {
 				/// Configuration file; accepted before or after the relay action.

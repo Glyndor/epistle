@@ -11,6 +11,10 @@
 
 use std::net::IpAddr;
 
+use serde_json::json;
+
+use crate::storage::audit_log::keep;
+
 /// Stable event identifiers on the API audit target.
 #[derive(Debug, Clone, Copy)]
 pub enum SuspensionEvent {
@@ -39,9 +43,19 @@ pub fn log_privilege_change_by_key(
 	client_ip: Option<IpAddr>,
 ) {
 	let ip = client_ip.map_or_else(|| "unknown".to_string(), |ip| ip.to_string());
+	let account = crate::log_id::account(account);
+	let key = key.unwrap_or("configured-token");
 	tracing::info!(target: "epistle::api::audit", event = event.as_str(),
-		account = %crate::log_id::account(account),
-		key = key.unwrap_or("configured-token"), client_ip = %ip, "privilege change");
+		account = %account,
+		key = key, client_ip = %ip, "privilege change");
+	keep(
+		event.as_str(),
+		&[
+			("account", json!(account)),
+			("key", json!(key)),
+			("client_ip", json!(ip)),
+		],
+	);
 }
 
 /// One event per durable change; a request that found the account already in
@@ -54,9 +68,19 @@ pub fn log_suspension_change(
 	client_ip: Option<IpAddr>,
 ) {
 	let ip = client_ip.map_or_else(|| "unknown".to_string(), |ip| ip.to_string());
+	let account = crate::log_id::account(account);
+	let key = key.unwrap_or("configured-token");
 	tracing::info!(target: "epistle::api::audit", event = event.as_str(),
-		account = %crate::log_id::account(account),
-		key = key.unwrap_or("configured-token"), client_ip = %ip, "account change");
+		account = %account,
+		key = key, client_ip = %ip, "account change");
+	keep(
+		event.as_str(),
+		&[
+			("account", json!(account)),
+			("key", json!(key)),
+			("client_ip", json!(ip)),
+		],
+	);
 }
 
 /// Stable event identifiers on the API audit target.
@@ -87,9 +111,21 @@ pub fn log_quota_change(
 	client_ip: Option<IpAddr>,
 ) {
 	let ip = client_ip.map_or_else(|| "unknown".to_string(), |ip| ip.to_string());
+	let account = crate::log_id::account(account);
+	let key = key.unwrap_or("configured-token");
+	let quota_bytes = quota_bytes.unwrap_or(0);
 	tracing::info!(target: "epistle::api::audit", event = event.as_str(),
-		account = %crate::log_id::account(account), quota_bytes = quota_bytes.unwrap_or(0),
-		key = key.unwrap_or("configured-token"), client_ip = %ip, "account change");
+		account = %account, quota_bytes = quota_bytes,
+		key = key, client_ip = %ip, "account change");
+	keep(
+		event.as_str(),
+		&[
+			("account", json!(account)),
+			("quota_bytes", json!(quota_bytes)),
+			("key", json!(key)),
+			("client_ip", json!(ip)),
+		],
+	);
 }
 
 /// Stable event identifiers on the API audit target.
@@ -121,16 +157,33 @@ pub fn log_address_change(
 ) {
 	let ip = client_ip.map_or_else(|| "unknown".to_string(), |ip| ip.to_string());
 	let domain = address.rsplit_once('@').map_or("", |(_, domain)| domain);
+	let account = crate::log_id::account(account);
+	let address = crate::log_id::account(address);
+	let key = key.unwrap_or("configured-token");
 	tracing::info!(target: "epistle::api::audit", event = event.as_str(),
-		account = %crate::log_id::account(account),
-		address = %crate::log_id::account(address), domain = %domain,
-		key = key.unwrap_or("configured-token"), client_ip = %ip, "account change");
+		account = %account,
+		address = %address, domain = %domain,
+		key = key, client_ip = %ip, "account change");
+	keep(
+		event.as_str(),
+		&[
+			("account", json!(account)),
+			("address", json!(address)),
+			("domain", json!(domain)),
+			("key", json!(key)),
+			("client_ip", json!(ip)),
+		],
+	);
 }
 
 /// The line of [`super::log_privilege_change`] for a change made on the
 /// command line, which has no peer address.
-pub fn log_privilege_change_by_command(event: super::AuditEvent, account: &str) {
-	let account = crate::log_id::account(account);
+pub fn log_privilege_change_by_command(
+	event: super::AuditEvent,
+	account: &str,
+	id: Option<crate::directory_store::AccountId>,
+) {
+	let account = pseudonym_for_command(account, id);
 	tracing::info!(
 		target: "epistle::api::audit",
 		event = event.as_str(),
@@ -138,4 +191,25 @@ pub fn log_privilege_change_by_command(event: super::AuditEvent, account: &str) 
 		source = "cli",
 		"privilege change"
 	);
+	// A removal is stored once, by `log_account_removal`, which has the counts.
+	if !matches!(event, super::AuditEvent::AccountRemoved) {
+		keep(
+			event.as_str(),
+			&[("account", json!(account)), ("source", json!("cli"))],
+		);
+	}
+}
+
+/// The pseudonym of the account a command changed: that of the identifier it
+/// held before the change (after it, for a creation), which is what a key
+/// confined to a domain recognises. An account without one is shown by its
+/// name.
+pub(super) fn pseudonym_for_command(
+	account: &str,
+	id: Option<crate::directory_store::AccountId>,
+) -> String {
+	id.map_or_else(
+		|| crate::log_id::account(account),
+		|id| crate::log_id::of(&id),
+	)
 }

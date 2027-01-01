@@ -60,6 +60,7 @@ pub(crate) fn two_factor_enroll(
 			crate::api::audit::log_privilege_change_by_command(
 				crate::api::audit::AuditEvent::TotpEnrolled,
 				name,
+				started_id,
 			);
 
 			let mut report = crate::cli::json_out::Report::new(out, json);

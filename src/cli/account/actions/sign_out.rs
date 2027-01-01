@@ -20,8 +20,14 @@ pub(crate) fn sign_out_with_store(
 	json: bool,
 ) -> ExitCode {
 	let mut report = Report::new(out, json);
+	let id = store.account_id(name);
 	match store.sign_out(name) {
 		Ok(_) => {
+			crate::api::audit::log_privilege_change_by_command(
+				crate::api::audit::AuditEvent::SignedOut,
+				name,
+				id,
+			);
 			report.line(format_args!(
 				"sessions of {name} end at their next check; the password, the second factor and the app passwords stay"
 			));

@@ -276,7 +276,7 @@ fn a_regeneration_writes_the_recovery_codes_audit_event() {
 	assert_eq!(event.fields["source"], "cli");
 	assert_eq!(
 		event.fields["account"],
-		crate::log_id::account("bob").to_string()
+		crate::log_id::of(&store.account_id("bob").expect("identifier"))
 	);
 }
 
@@ -407,7 +407,7 @@ fn an_enrolment_writes_the_totp_enrolled_audit_event() {
 	assert_eq!(audit[0].fields["source"], "cli");
 	assert_eq!(
 		audit[0].fields["account"],
-		crate::log_id::account("bob").to_string()
+		crate::log_id::of(&store.account_id("bob").expect("identifier"))
 	);
 }
 
