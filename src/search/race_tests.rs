@@ -164,8 +164,15 @@ fn a_stopped_pass_reads_no_further_and_leaves_its_work_queued() {
 	// The stop is asked for once two messages are read.
 	counts::MADE.set(0);
 	let stop = || counts::MADE.get() >= 2;
-	let report = indexer::drain_account_until(dir.path(), ACCOUNT, &crypto(), false, &stop)
-		.expect("stopped pass");
+	let report = indexer::drain_account_until(
+		dir.path(),
+		ACCOUNT,
+		&crypto(),
+		false,
+		&mut indexer::Pace::default(),
+		&stop,
+	)
+	.expect("stopped pass");
 	assert_eq!((counts::MADE.get(), report.indexed), (2, 0));
 
 	indexer::drain_account(dir.path(), ACCOUNT, &crypto(), false).expect("resumed pass");
@@ -181,8 +188,15 @@ fn a_stopped_rebuild_keeps_its_checkpoint_and_finishes_later() {
 	append(dir.path(), "zanzibar");
 	super::rebuild::request(root.as_path()).expect("request");
 	counts::MADE.set(0);
-	let done = super::rebuild::run_until(dir.path(), &root, &crypto(), usize::MAX, &|| true)
-		.expect("stopped");
+	let done = super::rebuild::run_until(
+		dir.path(),
+		&root,
+		&crypto(),
+		usize::MAX,
+		&mut indexer::Pace::default(),
+		&|| true,
+	)
+	.expect("stopped");
 	assert!(!done);
 	assert_eq!(counts::MADE.get(), 0);
 	assert!(super::rebuild::run(dir.path(), &root, &crypto(), usize::MAX).expect("finished"));

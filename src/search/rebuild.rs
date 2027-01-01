@@ -187,16 +187,25 @@ pub fn run(
 	crypto: &MessageCrypto,
 	budget: usize,
 ) -> Result<bool, SearchError> {
-	run_until(data_dir, root, crypto, budget, &|| false)
+	run_until(
+		data_dir,
+		root,
+		crypto,
+		budget,
+		&mut Pace::default(),
+		&|| false,
+	)
 }
 
 /// [`run`] that returns between two messages once `stop` answers yes, with
-/// the checkpoint where it was.
+/// the checkpoint where it was. The messages are paced with `pace`, the
+/// caller's window: the indexer loop passes the one it owns.
 pub(super) fn run_until(
 	data_dir: &Path,
 	root: &crate::util::path_component::AccountRoot,
 	crypto: &MessageCrypto,
 	budget: usize,
+	pace: &mut Pace,
 	stop: &dyn Fn() -> bool,
 ) -> Result<bool, SearchError> {
 	let keying = super::Keying::for_account(root, crypto)?;
@@ -206,21 +215,30 @@ pub(super) fn run_until(
 		root.name(),
 		&keying,
 		crypto,
-		budget,
-		stop,
+		Hold { budget, pace, stop },
 	)
 }
 
+/// What holds one call of a rebuild back.
+pub(super) struct Hold<'a> {
+	/// The most messages this call indexes.
+	pub(super) budget: usize,
+	/// The window the messages are paced with.
+	pub(super) pace: &'a mut Pace,
+	/// Ends the call between two messages once it answers yes.
+	pub(super) stop: &'a dyn Fn() -> bool,
+}
+
 /// [`run`] for an index directory `path` of the account `account`, under `keying`.
-pub(crate) fn run_at(
+pub(super) fn run_at(
 	data_dir: &Path,
 	path: &Path,
 	account: &str,
 	keying: &super::Keying,
 	crypto: &MessageCrypto,
-	budget: usize,
-	stop: &dyn Fn() -> bool,
+	hold: Hold<'_>,
 ) -> Result<bool, SearchError> {
+	let Hold { budget, pace, stop } = hold;
 	if missed::idle(path) {
 		return Ok(false);
 	}
@@ -255,7 +273,6 @@ pub(crate) fn run_at(
 		return Ok(false);
 	}
 	let mut left = budget;
-	let mut pace = Pace::default();
 	let mut restarted = false;
 	while at < messages.len() && left > 0 {
 		let end = (at + BATCH).min(messages.len()).min(at + left);
@@ -570,8 +587,11 @@ mod tests {
 			"alice",
 			&keying,
 			&crypto,
-			2_000,
-			&|| false,
+			Hold {
+				budget: 2_000,
+				pace: &mut Pace::default(),
+				stop: &|| false,
+			},
 		)
 		.expect("pass");
 		assert!(finished);

@@ -25,7 +25,7 @@ use crate::util::path_component::AccountRoot;
 const TICK: Duration = Duration::from_secs(2);
 /// Messages per index write, so one fsync covers a batch.
 const BATCH: usize = 500;
-/// Messages indexed per second, in total.
+/// Messages indexed per second in total, across every account of the process.
 const PER_SECOND: usize = 200;
 /// How often an account with removals is compacted.
 const COMPACT_EVERY: Duration = Duration::from_secs(30 * 60);
@@ -42,6 +42,7 @@ pub fn spawn(drain: Arc<Drain>, data_dir: PathBuf, crypto: MessageCrypto) {
 pub async fn run(drain: Arc<Drain>, data_dir: PathBuf, crypto: MessageCrypto) {
 	let mut compacted: std::collections::HashMap<String, Instant> = Default::default();
 	let mut reported: std::collections::HashMap<String, Instant> = Default::default();
+	let mut pace = Pace::default();
 	loop {
 		tokio::select! {
 			() = drain.started() => return,
@@ -63,18 +64,30 @@ pub async fn run(drain: Arc<Drain>, data_dir: PathBuf, crypto: MessageCrypto) {
 			let due = compacted
 				.get(&account)
 				.is_none_or(|at| at.elapsed() >= COMPACT_EVERY);
-			let outcome = blocking({
-				let (data_dir, crypto, account, drain) = (
+			let (outcome, returned) = match blocking({
+				let (data_dir, crypto, account, drain, pace) = (
 					data_dir.clone(),
 					crypto.clone(),
 					account.clone(),
 					drain.clone(),
+					pace,
 				);
 				// A runtime that shuts down waits for this call: it asks.
 				let stop = move || drain.is_draining();
-				move || drain_account_until(&data_dir, &account, &crypto, due, &stop)
+				move || {
+					let mut pace = pace;
+					let outcome =
+						drain_account_until(&data_dir, &account, &crypto, due, &mut pace, &stop);
+					(outcome, pace)
+				}
 			})
-			.await;
+			.await
+			{
+				Ok((outcome, returned)) => (Ok(outcome), returned),
+				// The work panicked and the pace went with it.
+				Err(error) => (Err(error), Pace::default()),
+			};
+			pace = returned;
 			match outcome {
 				Ok(Ok(report)) => {
 					if due {
@@ -138,16 +151,20 @@ pub fn drain_account(
 	crypto: &MessageCrypto,
 	compact: bool,
 ) -> Result<Report, SearchError> {
-	drain_account_until(data_dir, account, crypto, compact, &|| false)
+	let mut pace = Pace::default();
+	drain_account_until(data_dir, account, crypto, compact, &mut pace, &|| false)
 }
 
 /// [`drain_account`] that returns between two messages once `stop` answers
-/// yes. What it has not published stays queued.
+/// yes. What it has not published stays queued. `pace` is the [`Pace`] of the
+/// caller: every account drained with the same one shares its window, so
+/// [`PER_SECOND`] holds across them.
 pub(super) fn drain_account_until(
 	data_dir: &Path,
 	account: &str,
 	crypto: &MessageCrypto,
 	compact: bool,
+	pace: &mut Pace,
 	stop: &dyn Fn() -> bool,
 ) -> Result<Report, SearchError> {
 	let Ok(name) = AccountName::new(account) else {
@@ -158,7 +175,7 @@ pub(super) fn drain_account_until(
 	if super::rebuild::is_disabled(path) || super::rebuild::too_large(path) {
 		return Ok(Report::default());
 	}
-	match pass(data_dir, &root, account, crypto, compact, stop) {
+	match pass(data_dir, &root, account, crypto, compact, pace, stop) {
 		Err(SearchError::Full) => {
 			super::rebuild::give_up(path)?;
 			Ok(Report {
@@ -177,6 +194,7 @@ fn pass(
 	account: &str,
 	crypto: &MessageCrypto,
 	compact: bool,
+	pace: &mut Pace,
 	stop: &dyn Fn() -> bool,
 ) -> Result<Report, SearchError> {
 	let path: &Path = root.as_path();
@@ -186,7 +204,7 @@ fn pass(
 		super::rebuild::request(path)?;
 	}
 	if super::rebuild::pending(path) {
-		super::rebuild::run_until(data_dir, root, crypto, PASS_BUDGET, stop)?;
+		super::rebuild::run_until(data_dir, root, crypto, PASS_BUDGET, pace, stop)?;
 	}
 	// What is read from here on is published only at this generation; `None`
 	// when the account was turned off or removed meanwhile.
@@ -212,7 +230,6 @@ fn pass(
 	queue::finish(path, Lane::Removed)?;
 	let pending = queue::take(path, Lane::Pending)?;
 	let mut indexed = 0;
-	let mut pace = Pace::default();
 	for batch in pending.chunks(BATCH) {
 		let key = super::Keying::for_account(root, crypto)?.filter_key(crypto)?;
 		let mut entries = Vec::with_capacity(batch.len());
@@ -333,11 +350,13 @@ pub(super) fn payload_of(id: MessageKey, read: Read, key: &ring::hmac::Key) -> O
 	}
 }
 
-/// Paces the work: at most [`PER_SECOND`] calls to [`Pace::one`] a second.
+/// Paces the work: at most [`PER_SECOND`] calls to [`Pace::one`] a second. The
+/// indexer loop owns one `Pace` for its whole life, so the limit holds across
+/// every account it drains.
 #[derive(Debug)]
 pub(super) struct Pace {
 	window: Instant,
-	count: usize,
+	pub(super) count: usize,
 }
 
 impl Default for Pace {
