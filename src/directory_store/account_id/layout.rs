@@ -464,6 +464,43 @@ pub(crate) fn give_back_within(data_dir: &Path, wait: Duration) -> io::Result<us
 /// The folders under an identifier that no link leads to, each with the name
 /// it records. One that records no name is logged: whose it is cannot be told.
 pub(crate) fn unlinked(data_dir: &Path) -> io::Result<Vec<(String, PathBuf)>> {
+	let mut found = Vec::new();
+	for (id, path, recorded) in unlinked_all(data_dir)? {
+		match recorded {
+			Some(name) => found.push((name, path)),
+			None => tracing::warn!(
+				folder = %format!("accounts/{BY_ID}/{id}"),
+				"a folder under accounts/by-id has no link and records no account name, so whose it is cannot be told; look at it by hand"
+			),
+		}
+	}
+	Ok(found)
+}
+
+/// The folders of [`unlinked`] whose identifier the registry of the data
+/// directory gives to the name they record: the ones a start links. A folder of
+/// an identifier that no account has now is not among them.
+pub(crate) fn unlinked_owed(data_dir: &Path) -> io::Result<Vec<(String, PathBuf)>> {
+	let folders = unlinked_all(data_dir)?;
+	if folders.is_empty() {
+		return Ok(Vec::new());
+	}
+	let given = super::recorded::recorded_ids(data_dir)?.ids;
+	Ok(folders
+		.into_iter()
+		.filter_map(|(id, path, recorded)| {
+			let name = recorded?;
+			given
+				.iter()
+				.any(|(given_name, given_id)| *given_name == name && given_id.to_string() == id)
+				.then_some((name, path))
+		})
+		.collect())
+}
+
+/// Every folder under an identifier that no link leads to: its identifier, its
+/// path, and the name it records if it records one, with or without a name.
+pub(crate) fn unlinked_all(data_dir: &Path) -> io::Result<Vec<(String, PathBuf, Option<String>)>> {
 	let Some(root) = accounts_dir(data_dir)? else {
 		return Ok(Vec::new());
 	};
@@ -489,13 +526,8 @@ pub(crate) fn unlinked(data_dir: &Path) -> io::Result<Vec<(String, PathBuf)>> {
 		{
 			continue;
 		}
-		match read_record(&entry.path()) {
-			Some(name) => found.push((name, entry.path())),
-			None => tracing::warn!(
-				folder = %format!("accounts/{BY_ID}/{id}"),
-				"a folder under accounts/by-id has no link and records no account name, so whose it is cannot be told; look at it by hand"
-			),
-		}
+		let recorded = read_record(&entry.path());
+		found.push((id, entry.path(), recorded));
 	}
 	Ok(found)
 }

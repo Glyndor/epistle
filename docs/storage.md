@@ -291,8 +291,10 @@ spellings are one directory: that account keeps its folder and nothing moves.
 
 A backup holds the folders and no links; `restore` makes the links again, and
 so does the next start. Restoring an archive made before the folders moved puts
-the folders back under the names first. Once folders have moved, `restore`
-needs the server stopped, also with `--force`. An archive that holds a folder
+the folders back under the names first. Every `restore` that is not a dry run
+needs the server stopped, also with `--force`, whatever the layout of the
+target: it takes the store lease exclusively, so a running server refuses it
+before it looks at the target. An archive that holds a folder
 under `accounts/by-id` without the mark or the folder's `.account-name` is
 refused, because nothing would link its mail to an account.
 

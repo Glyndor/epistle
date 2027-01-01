@@ -346,3 +346,108 @@ fn an_identifier_that_is_a_directory_is_damaged_and_not_waiting() {
 	assert_eq!(row["waiting"], false, "{row}");
 	assert!(row["error"].as_str().is_some(), "{row}");
 }
+
+/// A data directory whose account `alice` is a link to a retired identifier's
+/// folder, which holds one message.
+fn linked_to_retired() -> tempfile::TempDir {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let id = uuid::Uuid::now_v7().to_string();
+	let folder = dir.path().join("accounts/by-id").join(&id);
+	std::fs::create_dir_all(folder.join("new")).expect("folder");
+	std::fs::write(folder.join(".account-name"), "alice\n").expect("name record");
+	std::fs::write(folder.join("new/0001.eml"), b"Subject: hi\r\n\r\nbody\r\n").expect("mail");
+	std::fs::write(folder.join(".retired"), "").expect("retired");
+	std::fs::write(dir.path().join("accounts/by-id/.by-id"), "").expect("mark");
+	std::os::unix::fs::symlink(
+		Path::new("by-id").join(&id),
+		dir.path().join("accounts/alice"),
+	)
+	.expect("link");
+	dir
+}
+
+#[test]
+fn a_rebuild_through_a_link_to_a_retired_identifier_indexes_nothing() {
+	let dir = linked_to_retired();
+	crate::search::set_enabled(true);
+	let folder = std::fs::read_dir(dir.path().join("accounts/by-id"))
+		.expect("by-id")
+		.map(|entry| entry.expect("entry").path())
+		.find(|path| path.is_dir())
+		.expect("retired folder");
+	let before = std::fs::read_dir(&folder).expect("before").count();
+	let (code, out) = act(
+		dir.path(),
+		true,
+		Action::Rebuild {
+			account: "alice".into(),
+			json: false,
+		},
+	);
+	assert_eq!(code, ExitCode::FAILURE, "{out}");
+	let after = std::fs::read_dir(&folder).expect("after").count();
+	assert_eq!(before, after, "nothing was written into the retired folder");
+}
+
+#[test]
+fn a_rebuild_of_a_live_account_through_the_command_root_starts() {
+	let dir = data_dir();
+	crate::search::set_enabled(true);
+	let (code, out) = act(
+		dir.path(),
+		true,
+		Action::Rebuild {
+			account: "alice".into(),
+			json: false,
+		},
+	);
+	assert_eq!(code, ExitCode::SUCCESS, "{out}");
+	assert!(out.starts_with("rebuild started, job"), "{out}");
+}
+
+/// In the listing a refused account is a row with its reason: the other account
+/// is still listed, in text and in `--json`, and the exit code fails.
+#[test]
+fn a_refused_account_in_the_listing_does_not_end_it_and_fails_the_exit_code() {
+	let dir = linked_to_retired();
+	std::fs::create_dir_all(dir.path().join("accounts/carol")).expect("carol");
+	let listing = |json| Action::Status {
+		account: None,
+		json,
+	};
+	let (code, out) = act(dir.path(), true, listing(false));
+	assert_eq!(code, ExitCode::FAILURE, "{out}");
+	assert!(out.contains("alice: cannot be used: "), "{out}");
+	assert!(out.contains("carol: enabled "), "{out}");
+
+	let (code, out) = act(dir.path(), true, listing(true));
+	assert_eq!(code, ExitCode::FAILURE, "{out}");
+	let rows: serde_json::Value = serde_json::from_str(&out).expect("json");
+	let rows = rows.as_array().expect("rows");
+	let refused = rows
+		.iter()
+		.find(|row| row["account"] == "alice")
+		.expect("alice row");
+	assert!(refused["error"].as_str().is_some(), "{refused}");
+	let live = rows
+		.iter()
+		.find(|row| row["account"] == "carol")
+		.expect("carol row");
+	assert!(live["error"].is_null(), "{live}");
+}
+
+/// A named account whose folder is refused keeps the error and fails.
+#[test]
+fn a_named_refused_account_keeps_the_error() {
+	let dir = linked_to_retired();
+	let (code, out) = act(
+		dir.path(),
+		true,
+		Action::Status {
+			account: Some("alice".into()),
+			json: false,
+		},
+	);
+	assert_eq!(code, ExitCode::FAILURE, "{out}");
+	assert_eq!(out.trim(), "error: unknown account alice", "{out}");
+}

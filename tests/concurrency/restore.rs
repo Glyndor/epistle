@@ -172,8 +172,10 @@ fn two_restores_into_one_directory_admit_only_one() {
 		String::from_utf8_lossy(&refused.stdout),
 		String::from_utf8_lossy(&refused.stderr)
 	);
+	// The first restore holds the store from before it reads its archive, so
+	// the other one is refused there.
 	assert!(
-		text.contains("refusing to restore"),
+		text.contains("restore needs the server stopped and no other offline write running"),
 		"seed={SEED:#x} the refused restore did not name its refusal: {text}"
 	);
 	assert_eq!(

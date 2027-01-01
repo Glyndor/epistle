@@ -953,6 +953,14 @@ progress, but every account is re-scanned against the current keys and files,
 including accounts previously marked complete. The journal is removed on
 completion.
 
+A folder under `accounts/by-id` that no link leads to, or a set-aside one
+(`<id>.aside-*`), that holds content stops the run before anything is written,
+also when the run resumes from the journal, and the message names the folders.
+Content means any file other than the name record `.account-name`, so a folder
+with no name record that holds mail stops it too. Start the server once so that it hands them in, or move them
+away by hand. A folder without content does not stop it.
+A `--dry-run` stops the same way, which is the right answer for a dry run: it tells the operator what the run would meet before anything is done.
+
 Stop the stack first. Migration holds an exclusive store-wide lock through the
 whole run, including TOTP resealing. Server startup, competing migrations and
 offline mail writers refuse access until it finishes. It also refuses forward
@@ -1900,7 +1908,11 @@ replays one back onto the data directory. `--dry-run` lists the
 entries the restore would write and changes nothing: it creates no folder
 and keeps no copy of the archive. Without it,
 `restore` asks on the terminal first; `--yes` answers that question and
-never stands in for `--force`. Both detect the container stack by looking for
+never stands in for `--force`. Every restore that is not a dry run takes the
+store lease exclusively, so it is refused while the server runs, also with
+`--force`. If an account folder cannot be linked to its name at the end, the
+command exits 1 and names the folder: the files are restored, and starting
+the server finishes the links. Both detect the container stack by looking for
 `<data_dir>/compose/compose.yaml` and route the database work
 through `podup exec -T db` in that case, so the same command line
 works on the host and inside the container deployment:
@@ -2553,7 +2565,7 @@ rollback` names the limited ones before it asks.
 
 | Command | What it does |
 |---|---|
-| `epistle export --account N [--maildir DIR]` | Export an account's mailboxes as an mbox stream on stdout, or as a Maildir tree where `Work/Project` is the Maildir++ folder `.Work.Project`. A message or a mailbox that cannot be read or decrypted (a missing or wrong key, an I/O or permission error) is named on stderr and counted, the export carries on with the rest, and the command exits 1. A folders directory that cannot be read, and a link among the folders (which is not followed), is named the same way. A message removed while the export runs is left out without a failure. |
+| `epistle export --account N [--maildir DIR]` | Export an account's mailboxes as an mbox stream on stdout, or as a Maildir tree where `Work/Project` is the Maildir++ folder `.Work.Project`. A message or a mailbox that cannot be read or decrypted (a missing or wrong key, an I/O or permission error) is named on stderr and counted, the export carries on with the rest, and the command exits 1. A folders directory that cannot be read, and a link among the folders (which is not followed), is named the same way. A link to a retired identifier or to another holder's folder ends the command with an error before any output is written. A message removed while the export runs is left out without a failure. |
 | `epistle import --account N [--maildir DIR]` | Import an mbox stream from stdin, or a Maildir tree. Maildir++ folders become nested folders: `.Work.Project` is `Work/Project`. An entry over the message size limit (`max_message_size`, the same limit the server applies to what it receives) is refused, named and counted, the import carries on with the rest, and the command exits 1. An entry the store cannot take (a full disk, a quota, a permission error) is named and counted the same way, and the import carries on: a full disk makes it read and try to store every remaining entry before it exits 1. A link inside a Maildir that leads outside it is not followed: it is named and counted as a failure, and a link that stays inside is imported. The first 20 failures are named, the others counted. An account name that is not one plain directory name is refused before anything is read: the reason goes to stderr, nothing is printed on stdout (not even the JSON result), and the command exits 1. |
 | `epistle migrate imap --account N --host H --user U` | Copy a remote IMAP account, resumably. See [migration](operations/migration.md). |
 | `epistle migrate mox --from DIR` / `migrate stalwart --from FILE` (a v0.15 `config.toml`, or the plan file `stalwart-cli snapshot` exports from v0.16 and later) | Import domains, accounts, aliases and DKIM keys. Needs `--passwords-out FILE` (a new file, mode 0600, one `account<TAB>password` line per new account) or `--password-reset`, except with `--dry-run`. `--merge` keeps what already exists and adds the rest; `--json` prints the plan and the changes. |

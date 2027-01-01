@@ -9,18 +9,34 @@ use crate::cli::term::live;
 use crate::cli::util::message_crypto;
 use crate::cli::{export, import, style, verify};
 use crate::config::Config;
+use crate::directory_store::account_layout::command_root;
+use crate::util::path_component::AccountName;
 
 pub(super) fn export(config: &Path, account: String, maildir: Option<PathBuf>) -> ExitCode {
 	match Config::load(config) {
 		Ok(config) => match message_crypto(&config) {
-			Ok(crypto) => live::run(
-				&format!("export {account}"),
-				false,
-				|mut out| match maildir {
-					Some(dir) => export::run_maildir(&config.data_dir, &account, &crypto, &dir),
-					None => export::run(&config.data_dir, &account, &crypto, &mut out),
-				},
-			),
+			Ok(crypto) => {
+				// Before any output is made: a link to a retired or another
+				// holder's folder ends here, with no file written.
+				let Ok(parsed) = AccountName::new(&account) else {
+					style::error(format_args!(
+						"exporting: invalid account name \"{account}\""
+					));
+					return ExitCode::FAILURE;
+				};
+				if let Err(error) = command_root(&config.data_dir, &parsed) {
+					style::error(format_args!("exporting: {error}"));
+					return ExitCode::FAILURE;
+				}
+				live::run(
+					&format!("export {account}"),
+					false,
+					|mut out| match maildir {
+						Some(dir) => export::run_maildir(&config.data_dir, &account, &crypto, &dir),
+						None => export::run(&config.data_dir, &account, &crypto, &mut out),
+					},
+				)
+			}
 			Err(code) => code,
 		},
 		Err(error) => {

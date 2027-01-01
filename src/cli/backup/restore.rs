@@ -441,12 +441,12 @@ fn restore_summarising(
 	for note in &notes {
 		let _ = writeln!(status, "{note}");
 	}
-	// An archive holds no links: each account name gets its own back.
-	if let Err(error) = crate::directory_store::account_layout::relink_recorded(&config.data_dir) {
-		let _ = writeln!(
-			status,
-			"the account folders could not be linked to their names: {error}; the server does it when it starts"
-		);
+	// An archive holds no links: each account name gets its own back. A folder
+	// that cannot be linked is an error (see `restore_links`).
+	let members = listing.members.iter().map(|member| member.name.as_str());
+	if let Err(error) = super::restore_links::link_restored(&config.data_dir, members) {
+		crate::cli::style::error_to(status, error);
+		return ExitCode::FAILURE;
 	}
 	writeln!(out, "restored {} entries", listing.members.len()).ok();
 	let listed: Vec<(String, u32, Vec<u8>)> = listing

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use super::{Hooks, TEMP_SUFFIX, Totals};
 use crate::storage::{BlobAccount, EnvelopeKind, KeyOwner, MessageCrypto, envelope_kind};
+use crate::util::path_component::{ASIDE, BY_ID, NAME_RECORD};
 
 /// The owners present on disk and the shared-pool payloads assigned to each.
 /// The caller must hold the store lease from discovery through the last rewrite.
@@ -121,6 +122,48 @@ fn entries(path: &Path) -> std::io::Result<Vec<std::fs::DirEntry>> {
 		Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
 		Err(error) => Err(error),
 	}
+}
+
+/// The folders under `accounts/by-id` that no link leads to, with or without a
+/// name record, and the set-aside ones (`<id>.aside-*`) that hold a message, a
+/// blob or any other file. The inventory lists neither, so a migration that
+/// passed them by would leave their mail under the old key. A folder with
+/// nothing in it but folders and its name record does not count.
+pub(crate) fn detached_with_content(data_dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+	let mut candidates: Vec<PathBuf> =
+		crate::directory_store::account_layout::unlinked_all(data_dir)?
+			.into_iter()
+			.map(|(_, path, _)| path)
+			.collect();
+	for entry in entries(&data_dir.join("accounts").join(BY_ID))? {
+		let aside = entry.file_name().to_string_lossy().contains(ASIDE);
+		if aside && entry.file_type()?.is_dir() {
+			candidates.push(entry.path());
+		}
+	}
+	let mut found = Vec::new();
+	for path in candidates {
+		if holds_content(&path)? {
+			found.push(path);
+		}
+	}
+	found.sort();
+	Ok(found)
+}
+
+/// Whether `dir` holds anything but folders and its name record, anywhere
+/// below it. A link counts as content.
+fn holds_content(dir: &Path) -> std::io::Result<bool> {
+	for entry in entries(dir)? {
+		if entry.file_type()?.is_dir() {
+			if holds_content(&entry.path())? {
+				return Ok(true);
+			}
+		} else if entry.file_name().as_os_str() != OsStr::new(NAME_RECORD) {
+			return Ok(true);
+		}
+	}
+	Ok(false)
 }
 
 fn shard(name: &OsStr) -> bool {
