@@ -48,7 +48,8 @@ impl Marker {
 	}
 }
 
-fn path(data_dir: &Path, name: &str) -> std::io::Result<PathBuf> {
+/// The marker file of the account `name`, inside its directory.
+pub(super) fn path(data_dir: &Path, name: &str) -> std::io::Result<PathBuf> {
 	AccountName::new(name)?.root(data_dir)?.file(FILE)
 }
 

@@ -91,6 +91,7 @@ mod recover;
 mod registry;
 mod stamp;
 mod startup;
+mod unmarked;
 mod wire;
 pub(in crate::directory_store) use external::ExternalIds;
 pub use lookup::IdMatch;
