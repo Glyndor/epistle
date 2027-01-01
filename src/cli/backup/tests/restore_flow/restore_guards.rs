@@ -379,11 +379,161 @@ fn an_archive_with_more_members_than_the_bound_is_refused_while_it_is_read() {
 			flate2::bufread::GzDecoder::new(&bytes[..]),
 			u64::MAX,
 		);
-		crate::cli::backup::restore::inspect(reader, dir.path(), false, bound, usize::MAX)
+		crate::cli::backup::restore_listing::inspect(reader, dir.path(), false, bound, usize::MAX)
 	};
 	assert!(
 		read(2).is_err(),
 		"a third member was counted past the bound"
 	);
 	assert!(read(3).is_ok(), "an archive at the bound was refused");
+}
+
+/// The names of moved accounts are links: the folder that holds them is found
+/// among any number of them.
+#[test]
+fn restore_refuses_a_data_dir_whose_accounts_have_moved() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let data_dir = dir.path().join("data");
+	let accounts = data_dir.join("accounts");
+	std::fs::create_dir_all(accounts.join("by-id")).expect("folders");
+	for n in 0..64 {
+		std::os::unix::fs::symlink(format!("by-id/{n}"), accounts.join(format!("a{n}")))
+			.expect("name");
+	}
+	let mut out = Vec::new();
+	let mut status = Vec::new();
+	let exit = run_restore(
+		&build_config(&data_dir),
+		&build_archive_with_one_entry(),
+		false,
+		false,
+		&mut out,
+		&mut status,
+	);
+	assert_ne!(
+		exit,
+		ExitCode::SUCCESS,
+		"moved accounts were taken for none"
+	);
+	let status = String::from_utf8(status).expect("utf8");
+	assert!(status.contains("accounts/by-id"), "{status}");
+}
+
+/// `data` as a server left it after moving the folder of `alice`.
+fn moved_account(data: &std::path::Path) -> std::path::PathBuf {
+	let accounts = data.join("accounts");
+	let folder = accounts.join("by-id/018f2f4e-1111-7222-8333-444455556666");
+	std::fs::create_dir_all(folder.join("new")).expect("folder");
+	std::fs::write(accounts.join("by-id/.by-id"), "").expect("mark");
+	std::fs::write(folder.join(".account-name"), "alice\n").expect("record");
+	std::os::unix::fs::symlink(
+		"by-id/018f2f4e-1111-7222-8333-444455556666",
+		accounts.join("alice"),
+	)
+	.expect("name");
+	folder
+}
+
+/// Restore the one-entry archive over `data`, and say what was reported.
+fn restored(config: &Config, force: bool, dry_run: bool) -> (ExitCode, String) {
+	let mut out = Vec::new();
+	let mut status = Vec::new();
+	let archive = build_archive_with_one_entry();
+	let exit = run_restore(config, &archive, force, dry_run, &mut out, &mut status);
+	(exit, String::from_utf8(status).expect("utf8"))
+}
+
+#[test]
+fn a_dry_run_over_a_moved_account_refuses_what_the_restore_would() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let data = dir.path().join("data");
+	let folder = moved_account(&data);
+	let outside = dir.path().join("outside");
+	std::fs::create_dir(&outside).expect("outside");
+	std::fs::remove_dir(folder.join("new")).expect("inbox");
+	std::os::unix::fs::symlink(&outside, folder.join("new")).expect("link");
+	let config = build_config(&data);
+
+	let (exit, _) = restored(&config, true, true);
+	assert_ne!(exit, ExitCode::SUCCESS, "the dry run passed it");
+	let (exit, _) = restored(&config, true, false);
+	assert_ne!(exit, ExitCode::SUCCESS);
+	assert!(data.join("accounts/alice").is_symlink());
+}
+
+#[test]
+fn a_restore_over_a_moved_account_lays_the_mail_under_its_name() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let data = dir.path().join("data");
+	let folder = moved_account(&data);
+	let config = build_config(&data);
+
+	let (exit, status) = restored(&config, true, true);
+	assert_eq!(exit, ExitCode::SUCCESS, "{status}");
+	assert!(!folder.join("new/m1.eml").exists());
+
+	let (exit, status) = restored(&config, true, false);
+	assert_eq!(exit, ExitCode::SUCCESS, "{status}");
+	// The archive names the account, so the folder goes back under the name;
+	// the next start moves it.
+	assert!(!data.join("accounts/alice").is_symlink());
+	assert!(data.join("accounts/alice/new/m1.eml").is_file());
+	assert!(!data.join("accounts/by-id").exists());
+}
+
+#[test]
+fn a_refused_restore_leaves_the_folders_where_they_were() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let data = dir.path().join("data");
+	let folder = moved_account(&data);
+	let config: Config = toml::from_str(&format!(
+		"hostname = \"mail.example.org\"\ndata_dir = \"{}\"\n\
+		 [database]\nurl = \"postgres://epistle@localhost/epistle\"\n",
+		data.display()
+	))
+	.expect("config");
+
+	// The archive has no database dump and a database is configured.
+	let (exit, status) = restored(&config, true, false);
+
+	assert_ne!(exit, ExitCode::SUCCESS, "{status}");
+	assert!(data.join("accounts/alice").is_symlink(), "given back");
+	assert!(folder.join(".account-name").is_file());
+}
+
+#[test]
+fn the_empty_container_alone_is_not_an_account() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let data = dir.path().join("data");
+	std::fs::create_dir_all(data.join("accounts/by-id")).expect("folders");
+	std::fs::write(data.join("accounts/by-id/.by-id"), "").expect("mark");
+
+	let (exit, status) = restored(&build_config(&data), false, false);
+
+	assert_eq!(exit, ExitCode::SUCCESS, "{status}");
+}
+
+#[test]
+fn a_forced_restore_keeps_the_moved_mail_the_archive_does_not_hold() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let data = dir.path().join("data");
+	let alice = moved_account(&data);
+	std::fs::write(alice.join("new/old.eml"), "old").expect("mail");
+	let accounts = data.join("accounts");
+	let bob = accounts.join("by-id/018f2f4e-3333-7222-8333-444455556666");
+	std::fs::create_dir_all(bob.join("new")).expect("folder");
+	std::fs::write(bob.join(".account-name"), "bob\n").expect("record");
+	std::fs::write(bob.join("new/bob.eml"), "bob").expect("mail");
+	std::os::unix::fs::symlink(
+		"by-id/018f2f4e-3333-7222-8333-444455556666",
+		accounts.join("bob"),
+	)
+	.expect("name");
+
+	let (exit, status) = restored(&build_config(&data), true, false);
+	assert_eq!(exit, ExitCode::SUCCESS, "{status}");
+	assert!(accounts.join("alice/new/m1.eml").is_file());
+	let read = |file: &str| std::fs::read_to_string(accounts.join(file)).expect("kept mail");
+	assert_eq!(read("alice/new/old.eml"), "old");
+	assert_eq!(read("bob/new/bob.eml"), "bob");
 }

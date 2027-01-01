@@ -92,6 +92,41 @@ fn forward_moves_tenant_mail_and_keeps_bytes_names_and_dates() {
 }
 
 #[test]
+fn forward_reaches_the_messages_of_an_account_moved_under_its_identifier() {
+	let fx = fixture();
+	let crypto = fx.crypto();
+	let body = b"alice moved";
+	fx.store("alice", "new/1.eml", body);
+	// The folder of alice moves under its identifier; `accounts/alice` links to it.
+	let by_id = fx.data_dir().join("accounts/by-id");
+	std::fs::create_dir_all(&by_id).expect("by-id");
+	std::fs::write(by_id.join(".by-id"), "").expect("mark");
+	let id = crate::directory_store::AccountId::new();
+	let folder = by_id.join(id.to_string());
+	let alice = fx.data_dir().join("accounts/alice");
+	std::fs::rename(&alice, &folder).expect("move");
+	std::fs::write(folder.join(".account-name"), "alice\n").expect("record");
+	std::os::unix::fs::symlink(format!("by-id/{id}"), &alice).expect("link");
+	let acme_id = crypto
+		.key_listing()
+		.into_iter()
+		.find(|(owner, _)| *owner == acme())
+		.map(|(_, id)| id)
+		.expect("acme");
+
+	let totals = run_all(&fx, &crypto, Direction::Forward);
+	assert_eq!(totals.rewritten, 1, "the moved message is not reached");
+
+	let stored = std::fs::read(folder.join("new/1.eml")).expect("moved message");
+	assert_eq!(
+		crate::storage::envelope_kind(&stored),
+		EnvelopeKind::V2(acme_id)
+	);
+	assert_eq!(crypto.decode(&stored).expect("open"), body);
+	assert!(fx.server_only().decode(&stored).is_err());
+}
+
+#[test]
 fn a_dry_run_counts_and_writes_nothing() {
 	let fx = fixture();
 	let crypto = fx.crypto();

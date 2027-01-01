@@ -45,13 +45,15 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use super::account_id::layout::{detached_of, drop_link, link_of_another};
 use super::names::validate_name;
 use super::{AccountId, AccountStore, DynamicAccount, StoreError, same_owner};
 use crate::queue::SuppressionList;
 use crate::storage::undo::UndoStore;
 use crate::storage::{CorrespondentStore, FsSpool};
 use crate::util::blocking::may_block;
-use crate::util::path_containment::{contained, contained_child};
+use crate::util::path_component::{BY_ID, NAME_RECORD, account_entry, unlink_account};
+use crate::util::path_containment::{contained, contained_child, contained_subdir};
 
 /// What to do with the account's queued outbound mail when it is removed.
 ///
@@ -117,9 +119,28 @@ pub struct Removed {
 /// the same path shape used by [`crate::imap::mailbox::mailbox_dir`] and
 /// [`crate::managesieve::store::ScriptStore`] is used here too.
 fn account_root(data_dir: &Path, name: &str) -> std::io::Result<PathBuf> {
-	// Not resolved: `remove_mailbox_dir` must still see a link at the root.
+	// Only the link of a moved account is followed: `remove_mailbox_dir` must
+	// still see any other link at the root.
 	let accounts = contained(data_dir, &data_dir.join("accounts"))?;
-	contained_child(&accounts, name)
+	account_entry(&accounts, name)
+}
+
+/// The folder named by the identifier `id`.
+fn folder_of(data_dir: &Path, id: AccountId) -> std::io::Result<PathBuf> {
+	let accounts = contained(data_dir, &data_dir.join("accounts"))?;
+	contained_child(&contained_subdir(&accounts, BY_ID)?, &id.to_string())
+}
+
+/// What is left of an account whose name links to the folder of another
+/// identifier: its own emptied folder and the link. The other folder stays.
+fn drop_foreign(data_dir: &Path, name: &str, own: Option<AccountId>) -> std::io::Result<()> {
+	if let Some(own) = own {
+		match fs::remove_dir(folder_of(data_dir, own)?) {
+			Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+			_ => {}
+		}
+	}
+	drop_link(data_dir, name)
 }
 
 /// Remove every file inside an account's mailbox directory. Returns the
@@ -188,7 +209,9 @@ fn is_identifier_marker(path: &Path) -> bool {
 		return false;
 	};
 	let marker = super::account_id::marker::FILE;
-	name == marker || (name.starts_with(&format!(".{marker}.")) && name.ends_with(".tmp"))
+	name == marker
+		|| name == NAME_RECORD
+		|| (name.starts_with(&format!(".{marker}.")) && name.ends_with(".tmp"))
 }
 
 /// Walk the spool, decide which envelopes belong to the account, and either
@@ -393,6 +416,8 @@ pub async fn remove_account_on(
 		)))
 	})?;
 	let _running = store.running_removal(name)?;
+	// Refuses an unsettled name before anything of it is destroyed.
+	link_of_another(data_dir, name, None).map_err(StoreError::Io)?;
 	let reserved = store.reserve_removal(name, data_dir, authorize)?;
 	let addresses = reserved.addresses;
 	// Read while the row is there: it finds the records of the factor once the
@@ -521,11 +546,31 @@ pub async fn remove_account_on(
 	let mailbox_files = may_block(|| -> Result<_, StoreError> {
 		let lock = crate::smtp::quota::delivery_lock_for(data_dir, name);
 		let _admission = lock.lock().unwrap_or_else(|e| e.into_inner());
-		let mailbox_root = account_root(data_dir, name).map_err(StoreError::Io)?;
+		// A link to the folder of another identifier is dropped alone, and what
+		// goes is the folder of the identifier this account has.
+		let foreign = link_of_another(data_dir, name, reserved.id).map_err(StoreError::Io)?;
+		let mailbox_root = match (foreign, reserved.id) {
+			(false, _) => Some(account_root(data_dir, name)),
+			(true, own) => own.map(|own| folder_of(data_dir, own)),
+		}
+		.transpose()
+		.map_err(StoreError::Io)?;
 		// An index batch of the account is over, and none starts, while the
 		// folder goes.
-		let _index = crate::search::retire(&mailbox_root);
-		let files = remove_mailbox_dir(&mailbox_root).map_err(StoreError::Io)?;
+		let _index = mailbox_root.as_deref().map(crate::search::retire);
+		let mut files = match &mailbox_root {
+			Some(root) => remove_mailbox_dir(root).map_err(StoreError::Io)?,
+			None => 0,
+		};
+		for aside in detached_of(data_dir, name, reserved.id).map_err(StoreError::Io)? {
+			files += remove_mailbox_dir(&aside).map_err(StoreError::Io)?;
+			fs::remove_dir(&aside).map_err(StoreError::Io)?;
+		}
+		match foreign {
+			true => drop_foreign(data_dir, name, reserved.id),
+			false => unlink_account(data_dir, name),
+		}
+		.map_err(StoreError::Io)?;
 		store.remove_reserved(name, &reserved.token)?;
 		Ok(files)
 	})?;

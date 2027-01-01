@@ -205,6 +205,9 @@ fn migrate_locked(
 		return fail(status, reason);
 	}
 	let mut progress = unfinished.unwrap_or_else(|| Journal::new(options.direction));
+	if let Err(error) = crate::directory_store::account_layout::hold_recorded(data_dir) {
+		return fail(status, error);
+	}
 	let inventory = match rekey::Inventory::load(data_dir) {
 		Ok(inventory) => inventory,
 		Err(error) => return fail(status, error),

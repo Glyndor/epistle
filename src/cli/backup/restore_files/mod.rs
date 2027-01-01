@@ -11,7 +11,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::tar_format::Reader;
 use crate::util::fs_walk::rooted;
-use crate::util::path_component::StateFile;
+use crate::util::path_component::{BY_ID, StateFile, is_container, linked_id};
+
+mod unnamed;
+
+pub(super) use unnamed::refuse_taken_names;
 
 /// The compose file of the stack: a restore keeps the one already in place.
 const COMPOSE_FILE: &str = "compose/compose.yaml";
@@ -78,12 +82,15 @@ fn checked_paths<'a>(names: &[&'a str], data_dir: &Path) -> io::Result<Vec<&'a P
 			if !lays_down(name) {
 				return None;
 			}
-			let checked = relative_path(name)
-				.and_then(|relative| validate_destination(data_dir, relative).map(|()| relative));
+			let checked = relative_path(name).and_then(|relative| {
+				validate_destination(data_dir, &behind_account_link(data_dir, relative))
+					.map(|()| relative)
+			});
 			Some(checked)
 		})
 		.collect::<io::Result<Vec<_>>>()?;
 	refuse_colliding(&paths)?;
+	unnamed::refuse_unnamed_folders(&paths, data_dir)?;
 	Ok(paths)
 }
 
@@ -434,6 +441,25 @@ fn validate_destination(data_dir: &Path, relative: &Path) -> io::Result<()> {
 		refuse_symlink(&path)?;
 	}
 	Ok(())
+}
+
+/// `relative` as the check of it sees it: under the link of a moved account,
+/// the folder the link leads to. The restore renames that folder back over the
+/// link before it writes, so the link itself is no reason to refuse.
+fn behind_account_link(data_dir: &Path, relative: &Path) -> PathBuf {
+	let accounts = data_dir.join("accounts");
+	let mut parts = relative.components();
+	if let (Some(first), Some(name)) = (parts.next(), parts.next())
+		&& first.as_os_str() == "accounts"
+		&& is_container(&accounts, BY_ID)
+		&& let Some(id) = linked_id(&accounts.join(name))
+	{
+		return Path::new("accounts")
+			.join(BY_ID)
+			.join(id)
+			.join(parts.as_path());
+	}
+	relative.to_path_buf()
 }
 
 pub(super) fn create_temp(parent: &Path) -> io::Result<(File, PathBuf)> {

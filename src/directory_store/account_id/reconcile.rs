@@ -5,13 +5,15 @@
 //! it has the field, agrees. An absent marker is tolerated when the row
 //! carries the identifier. In every other case the account gets a new
 //! identifier and the identifiers seen for it are retired, but never one the
-//! registry lists for another account.
+//! registry lists for another account. Before any of this, an identifier the
+//! registry lost is taken back from the folders on disk (see [`super::recover`]).
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use super::AccountId;
 use super::marker::{self, Marker};
+use super::recover;
 use super::registry::{self, Registry, Source};
 use super::startup::IdSummary;
 use crate::directory_store::DynamicAccount;
@@ -71,6 +73,20 @@ pub(super) struct Outcome {
 /// content of `accounts.toml`, changed in place; `registry` is changed in
 /// place. Nothing is written: the caller saves the registry, lets the store
 /// write `accounts.toml`, and then writes the markers.
+/// Retire here what the registry of the external directories retired: an
+/// identifier with a tombstone there is valid for no account. One that cannot
+/// be read is reported by [`recover::run`].
+fn retire_as_external(data_dir: &Path, registry: &mut Registry, now: &str) {
+	let Ok(external) = Registry::load(&registry::external_path(data_dir)) else {
+		return;
+	};
+	for stone in external.tombstones {
+		if registry.accounts.iter().any(|entry| entry.id == stone.id) {
+			registry.retire(stone.id, &stone.name, now);
+		}
+	}
+}
+
 pub(super) fn run(
 	data_dir: &Path,
 	dynamic: &mut [DynamicAccount],
@@ -82,6 +98,8 @@ pub(super) fn run(
 	let mut keep: HashSet<AccountId> = HashSet::new();
 	let mut markers = Vec::new();
 	registry.dedupe();
+	retire_as_external(data_dir, registry, &now);
+	summary.restored += recover::run(data_dir, dynamic, static_names, registry, &now);
 	for account in dynamic.iter_mut() {
 		let marker = marker::read(data_dir, &account.name);
 		let live = registry

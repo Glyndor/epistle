@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use super::Level;
-use super::orphans::evaluate;
+use super::orphans::{evaluate, links};
 
 fn known(names: &[&str]) -> BTreeSet<String> {
 	names.iter().map(|name| (*name).to_string()).collect()
@@ -111,4 +111,110 @@ fn a_directory_with_no_file_in_it_is_not_an_orphan() {
 	let (items, summary) = evaluate(dir.path(), &known(&[]));
 	assert!(items.is_empty());
 	assert_eq!(summary, None);
+}
+
+#[test]
+fn an_account_whose_link_leads_to_another_identifier_is_named() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let store = crate::directory_store::AccountStore::open(
+		dir.path(),
+		vec!["example.org".to_string()],
+		std::collections::HashMap::new(),
+		Vec::new(),
+	)
+	.expect("store");
+	store
+		.add(crate::directory_store::DynamicAccount {
+			name: "alice".to_string(),
+			addresses: vec!["alice@example.org".to_string()],
+			password_hash: "$argon2id$placeholder".to_string(),
+			..crate::directory_store::DynamicAccount::default()
+		})
+		.expect("add");
+	let accounts = dir.path().join("accounts");
+	let other = crate::directory_store::AccountId::new();
+	std::fs::create_dir_all(accounts.join("by-id").join(other.to_string())).expect("folder");
+	std::os::unix::fs::symlink(format!("by-id/{other}"), accounts.join("alice")).expect("link");
+	let mut items = Vec::new();
+
+	let summary = links(dir.path(), &mut items).expect("summary");
+
+	assert!(summary.contains("alice"), "{summary}");
+	assert!(
+		items
+			.iter()
+			.any(|item| item.status == Level::Fail && item.detail.contains("accounts/alice")),
+		"the account is not named"
+	);
+}
+
+#[test]
+fn folders_that_cannot_be_inspected_are_said_beside_a_misled_link() {
+	use std::os::unix::fs::PermissionsExt;
+
+	let dir = tempfile::tempdir().expect("tempdir");
+	let store = crate::directory_store::AccountStore::open(
+		dir.path(),
+		vec!["example.org".to_string()],
+		std::collections::HashMap::new(),
+		Vec::new(),
+	)
+	.expect("store");
+	store
+		.add(crate::directory_store::DynamicAccount {
+			name: "alice".to_string(),
+			addresses: vec!["alice@example.org".to_string()],
+			password_hash: "$argon2id$placeholder".to_string(),
+			..crate::directory_store::DynamicAccount::default()
+		})
+		.expect("add");
+	let accounts = dir.path().join("accounts");
+	let container = accounts.join("by-id");
+	let other = crate::directory_store::AccountId::new();
+	std::fs::create_dir_all(container.join(other.to_string())).expect("folder");
+	std::fs::write(container.join(".by-id"), "").expect("mark");
+	let _ = std::fs::remove_file(accounts.join("alice"));
+	std::os::unix::fs::symlink(format!("by-id/{other}"), accounts.join("alice")).expect("link");
+	// Entries stay reachable while the folder cannot be listed.
+	let mode = |mode| std::fs::set_permissions(&container, std::fs::Permissions::from_mode(mode));
+	mode(0o111).expect("unlistable");
+	let listed = std::fs::read_dir(&container).is_ok();
+	let mut items = Vec::new();
+
+	let summary = links(dir.path(), &mut items);
+	mode(0o700).expect("listable again");
+
+	// Root lists a folder whatever its mode says.
+	if listed {
+		return;
+	}
+	let summary = summary.expect("summary");
+	assert!(summary.contains("account refused: alice"), "{summary}");
+	assert!(summary.contains("not checked"), "{summary}");
+	assert!(
+		items
+			.iter()
+			.any(|item| item.detail.contains("accounts/alice"))
+	);
+	assert!(
+		items
+			.iter()
+			.any(|item| item.status == Level::Warn && item.detail.contains("not checked"))
+	);
+}
+
+#[test]
+fn a_container_that_is_a_link_is_said_not_to_have_been_checked() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	std::fs::create_dir_all(dir.path().join("accounts")).expect("accounts");
+	std::fs::create_dir_all(dir.path().join("outside")).expect("outside");
+	std::os::unix::fs::symlink("../outside", dir.path().join("accounts/by-id")).expect("link");
+	let mut items = Vec::new();
+
+	let summary = links(dir.path(), &mut items).expect("summary");
+
+	assert!(
+		summary.contains("account folder links not checked"),
+		"{summary}"
+	);
 }

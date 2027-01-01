@@ -211,6 +211,44 @@ fn prepare_suppression(data_dir: &Path) -> Result<(), String> {
 		.map_err(|error| format!("cannot prepare the suppression lists for rollback: {error}"))
 }
 
+/// The account folders back under the account names, which is all a release
+/// before this layout reads.
+pub(super) fn prepare_account_folders(data_dir: &Path) -> Result<(), String> {
+	prepare_account_folders_within(data_dir, crate::storage::lock::LOCK_WAIT)
+}
+
+/// [`prepare_account_folders`] waiting `wait` at most for the lock of each
+/// account.
+pub(super) fn prepare_account_folders_within(
+	data_dir: &Path,
+	wait: std::time::Duration,
+) -> Result<(), String> {
+	use crate::directory_store::account_layout::{give_back_within, left_under_by_id};
+	let failed = |error: &dyn std::fmt::Display| {
+		format!("cannot prepare the account folders for rollback: {error}")
+	};
+	let _alone =
+		crate::storage::lock::FileLock::store_exclusive(data_dir).map_err(|e| failed(&e))?;
+	let given = give_back_within(data_dir, wait);
+	// An older release does not read `accounts/by-id`: it is not put in place
+	// while the mail of an account is still there.
+	let left = left_under_by_id(data_dir).map_err(|e| failed(&e))?;
+	if !left.is_empty() {
+		let first: Vec<_> = left
+			.iter()
+			.take(5)
+			.map(|name| crate::log_id::account(name))
+			.collect();
+		let cause = given.err().map_or(String::new(), |e| format!(" ({e})"));
+		return Err(failed(&format!(
+			"{} account(s) still have mail under accounts/by-id, which the older release does not read; the first: {}{cause}. The older release is not put in place. What was already given back is correct for this release, which moves it under accounts/by-id again at its next start. Run the rollback again",
+			left.len(),
+			first.join(", "),
+		)));
+	}
+	given.map(drop).map_err(|e| failed(&e))
+}
+
 /// The first release that writes the identifier of an account in a record
 /// of the evidence log. A release older than this one cannot read such a
 /// record: it drops the field, writes the record without it, and finds the
@@ -327,6 +365,7 @@ pub(super) fn restore(config: &Config, compose: &Path, podup: &str) -> Result<St
 	// key may be read there as more than it holds. A failure stops the rollback.
 	prepare_api_keys(&config.data_dir)?;
 	prepare_suppression(&config.data_dir)?;
+	prepare_account_folders(&config.data_dir)?;
 	let has_db = crate::cli::regular::read::read(compose)
 		.ok()
 		.and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())

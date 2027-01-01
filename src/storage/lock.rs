@@ -36,6 +36,23 @@ pub(crate) fn flock_exclusive_blocking(fd: RawFd) -> std::io::Result<()> {
 	}
 }
 
+fn store_in_use() -> std::io::Error {
+	std::io::Error::new(
+		std::io::ErrorKind::WouldBlock,
+		"store is in use; stop the server and wait for other storage operations before migrating; retry startup or offline writes after migration finishes",
+	)
+}
+
+/// Make `call` again for as long as a signal interrupts it.
+pub(crate) fn uninterrupted(mut call: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
+	loop {
+		match call() {
+			Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+			result => return result,
+		}
+	}
+}
+
 /// Try to take an exclusive [`flock`] on `fd` without blocking. Returns
 /// `Err` carrying `EWOULDBLOCK` when another holder keeps it; any
 /// other error is a real failure.
@@ -245,6 +262,35 @@ impl FileLock {
 		Self::store(data_dir, libc::LOCK_EX)
 	}
 
+	/// Try to turn a shared store lease into an exclusive one. A refusal may
+	/// leave no lease at all: the caller shares the store again.
+	pub(crate) fn own_store(&self) -> std::io::Result<()> {
+		self.reflock(libc::LOCK_EX)
+	}
+
+	/// Share the store lock again after [`Self::own_store`], without waiting:
+	/// a refused conversion drops the lease it started from, and another
+	/// process may hold the store exclusively by now, which is the error of a
+	/// store in use.
+	pub(crate) fn share_store(&self) -> std::io::Result<()> {
+		self.reflock(libc::LOCK_SH)
+			.map_err(|error| match error.kind() {
+				std::io::ErrorKind::WouldBlock => store_in_use(),
+				_ => error,
+			})
+	}
+
+	/// Convert the lease to `mode` without waiting.
+	fn reflock(&self, mode: libc::c_int) -> std::io::Result<()> {
+		uninterrupted(|| {
+			if unsafe { libc::flock(self.file.as_raw_fd(), mode | libc::LOCK_NB) } == 0 {
+				Ok(())
+			} else {
+				Err(std::io::Error::last_os_error())
+			}
+		})
+	}
+
 	fn store(data_dir: &Path, mode: libc::c_int) -> std::io::Result<Self> {
 		use std::os::unix::fs::OpenOptionsExt;
 		std::fs::create_dir_all(data_dir)?;
@@ -269,10 +315,7 @@ impl FileLock {
 			match error.kind() {
 				std::io::ErrorKind::Interrupted => continue,
 				std::io::ErrorKind::WouldBlock => {
-					return Err(std::io::Error::new(
-						std::io::ErrorKind::WouldBlock,
-						"store is in use; stop the server and wait for other storage operations before migrating; retry startup or offline writes after migration finishes",
-					));
+					return Err(store_in_use());
 				}
 				_ => return Err(error),
 			}

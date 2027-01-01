@@ -452,7 +452,8 @@ and uses the largest absolute valid offset for its verdict. Smear
 detection is diagnostic too; every valid reading still affects the verdict.
 
 `--json` prints one object keyed by area, each `{"status", "detail", "items"}`,
-where `items` lists the findings (`name`, `status`, `detail`).
+where `items` lists the findings (`name`, `status`, `detail`). A finding about two account folders with one name
+also has `folders`, described in [storage.md](storage.md#two-folders-with-one-name).
 
 `probe` and `check ports` try `::1` for a listener bound to `::`. If that
 connection is refused or times out, they try `127.0.0.1` on the same port,

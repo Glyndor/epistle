@@ -131,7 +131,8 @@ const MAIL: &[&str] = &[
 	"dmarc-reports",
 ];
 
-/// What the first two levels of [`MAIL`] hold that is not `uid`'s: one line
+/// What the first two levels of [`MAIL`], and the folder of each moved
+/// account, hold that is not `uid`'s: one line
 /// that says how many, names one and gives the command, `None` when there is
 /// nothing. A server that ran as root left the accounts to root, and would
 /// start as `uid` unable to read them. Nothing here changes an owner, and no
@@ -175,8 +176,20 @@ pub(crate) fn foreign_mail(
 			Ok(below)
 		};
 		for name in look(top.as_fd(), &path, false)? {
-			if let Ok(one) = dir_fd::open_dir_at(top.as_fd(), &name) {
-				look(one.as_fd(), &path.join(&name), true)?;
+			let Ok(one) = dir_fd::open_dir_at(top.as_fd(), &name) else {
+				continue;
+			};
+			// Moved accounts are one level further down.
+			let moved = *folder == "accounts"
+				&& name
+					.to_str()
+					.is_some_and(|name| crate::util::path_component::is_container(&path, name));
+			let at = path.join(&name);
+			// Nothing is returned for an account folder itself.
+			for id in look(one.as_fd(), &at, !moved)? {
+				if let Ok(account) = dir_fd::open_dir_at(one.as_fd(), &id) {
+					look(account.as_fd(), &at.join(&id), true)?;
+				}
 			}
 		}
 	}

@@ -8,10 +8,10 @@ use std::process::ExitCode;
 
 use super::db_dump::{DATABASE_SQL_NAME, output_ends_with_pg_dump_complete};
 use super::gunzip::{MAX_EXPANDED, Ratio, Shared};
-use super::restore::{MAX_MEMBERS, MAX_NAME_BYTES, hold_name, too_many_members};
 use super::restore_files::{
 	check_names, check_state_content, check_state_sizes, lays_down, relative_path,
 };
+use super::restore_listing::{MAX_MEMBERS, MAX_NAME_BYTES, hold_name, too_many_members};
 use super::sealed::{Identity, Opened, open};
 use super::tar_format::Reader;
 use crate::util::path_component::StateFile;

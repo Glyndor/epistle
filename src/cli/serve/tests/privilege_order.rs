@@ -9,11 +9,13 @@
 //! to land in it.
 
 const SERVE: &str = include_str!("../mod.rs");
+const STORE_LEASE: &str = include_str!("../data/store_lease.rs");
 const LISTENERS: &str = include_str!("../listeners.rs");
 const WEBDAV: &str = include_str!("../webdav.rs");
 const TASKS: &str = include_str!("../tasks/mod.rs");
 const API_LISTENER: &str = include_str!("../api_listener.rs");
 const BACKGROUND: &str = include_str!("../background.rs");
+const FILE_WATCH: &str = include_str!("../lifecycle/file_watch.rs");
 
 #[test]
 fn serve_spawns_nothing_before_it_drops_the_privileges() {
@@ -73,8 +75,9 @@ fn no_pass_that_writes_under_the_data_directory_starts_before_the_drop() {
 		.find("drop_privileges(")
 		.expect("serve drops the privileges");
 	for call in [
+		"lease.settle(",
 		"fill_ids::run(",
-		".spawn(crate::directory_store::reload_status::POLL_INTERVAL)",
+		"file_watch::spawn(",
 		"background::spawn(",
 		"background::start_before_mail(",
 		"background::start_alarms(",
@@ -84,6 +87,14 @@ fn no_pass_that_writes_under_the_data_directory_starts_before_the_drop() {
 			.unwrap_or_else(|| panic!("serve calls {call}"));
 		assert!(at > drop_at, "{call} runs before drop_privileges");
 	}
+	assert!(
+		STORE_LEASE.contains("adopt_folders::layout("),
+		"the account folders are moved from store_lease.rs"
+	);
+	assert!(
+		FILE_WATCH.contains(".spawn(crate::directory_store::reload_status::POLL_INTERVAL)"),
+		"the file watcher polls from file_watch.rs"
+	);
 	assert!(
 		!API_LISTENER.contains("spawn_remote_blob_upkeep"),
 		"the API state is built before the drop: the upkeep of the ledgers cannot start there"

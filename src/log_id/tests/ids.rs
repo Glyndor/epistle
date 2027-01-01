@@ -114,3 +114,23 @@ fn path_shows_the_identifier_pseudonym_of_a_bound_account() {
 		format!("/d/accounts/{}/new/x.eml", pseudonymizer.of(&id))
 	);
 }
+
+#[test]
+fn an_account_called_by_id_is_hidden_and_only_the_marked_container_is_not() {
+	let pseudonymizer = Pseudonymizer::with_key([7u8; 32]);
+	let dir = tempfile::tempdir().expect("tempdir");
+	let accounts = dir.path().join("accounts");
+	std::fs::create_dir_all(accounts.join("by-id")).expect("folders");
+	let inside = "018f2f4e-1111-7222-8333-444455556666/x.eml";
+	let path = accounts.join("by-id").join(inside);
+
+	let shown = pseudonymizer.path(&path);
+	assert!(!shown.contains("accounts/by-id"), "{shown}");
+
+	std::fs::write(accounts.join("by-id/.by-id"), "").expect("mark");
+	let shown = pseudonymizer.path(&path);
+	assert!(shown.contains("accounts/by-id/"), "{shown}");
+	assert!(!shown.contains("018f2f4e"), "{shown}");
+	let shown = pseudonymizer.path(&accounts.join("by-id/alice/new"));
+	assert!(!shown.contains("alice"), "{shown}");
+}

@@ -12,6 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 use crate::config::Config;
+use crate::directory_store::account_layout::{command_root, hold_recorded};
 use crate::imap::archive::{self, ArchivedMessage};
 use crate::util::path_component::AccountName;
 
@@ -148,7 +149,7 @@ fn list(
 		super::style::error(format_args!("listing archive: invalid account name"));
 		return ExitCode::FAILURE;
 	};
-	match account.root(data_dir).and_then(|root| archive::list(&root)) {
+	match command_root(data_dir, &account).and_then(|root| archive::list(&root)) {
 		Ok(entries) if json => {
 			let rows = entries
 				.iter()
@@ -193,6 +194,11 @@ fn restore(
 	json: bool,
 	out: &mut impl std::io::Write,
 ) -> ExitCode {
+	// The restore resolves the account itself, held to the recorded identifiers.
+	if let Err(error) = hold_recorded(data_dir) {
+		super::style::error(format_args!("restoring archive entry: {error}"));
+		return ExitCode::FAILURE;
+	}
 	match archive::restore(data_dir, account, id, crypto) {
 		Ok(target) => {
 			crate::api::audit::log_privilege_change_by_command(
@@ -225,7 +231,7 @@ fn purge(
 		super::style::error(format_args!("purging archive: invalid account name"));
 		return ExitCode::FAILURE;
 	};
-	let account_root = match parsed.root(data_dir) {
+	let account_root = match command_root(data_dir, &parsed) {
 		Ok(root) => root,
 		Err(error) => {
 			super::style::error(format_args!("purging archive: {error}"));

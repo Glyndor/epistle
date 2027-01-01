@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::CheckArea;
 use crate::cli::term::{self, Decor, table::Table};
+use crate::directory_store::account_layout::Folders;
 
 /// Outcome of one check. The ordering is the severity ordering, so the worst
 /// outcome of a set is its `max`.
@@ -39,6 +40,9 @@ pub(super) struct Item {
 	pub(super) status: Level,
 	/// One-line explanation.
 	pub(super) detail: String,
+	/// The two account folders the finding is about, when it is about two.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(super) folders: Option<Folders>,
 }
 
 impl Item {
@@ -47,6 +51,7 @@ impl Item {
 			name: name.into(),
 			status,
 			detail: detail.into(),
+			folders: None,
 		}
 	}
 }

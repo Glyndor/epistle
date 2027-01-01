@@ -109,6 +109,19 @@ pub(super) async fn check(ctx: &Ctx) -> AreaReport {
 		summary.push_str(&line);
 	}
 	let data_dir = config.data_dir.clone();
+	let checked = ctx
+		.blocking(move || {
+			let mut found = Vec::new();
+			let line = orphans::links(&data_dir, &mut found);
+			(found, line)
+		})
+		.await;
+	if let Ok((found, Some(line))) = checked {
+		items.extend(found);
+		summary.push_str("; ");
+		summary.push_str(&line);
+	}
+	let data_dir = config.data_dir.clone();
 	let certs = certs_outcome(ctx.blocking(move || certs_file::item(&data_dir)).await);
 	if let Some(item) = certs {
 		summary.push_str("; ");

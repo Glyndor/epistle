@@ -18,7 +18,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use super::AccountId;
-use crate::util::path_component::AccountName;
+use crate::util::path_component::{AccountName, linked_id};
 
 /// The file name inside the account directory.
 pub(in crate::directory_store) const FILE: &str = "account.id";
@@ -120,7 +120,12 @@ fn read_with(path: &Path, denied: Marker) -> Marker {
 /// earlier account of that name, a link, a special file) and never writes
 /// through it. A directory that is a link is refused.
 pub(super) fn install(data_dir: &Path, name: &str, id: AccountId) -> std::io::Result<bool> {
-	if !has_directory(data_dir, name) {
+	// A link to the folder of another identifier is not written through: the
+	// marker there is what tells whose folder it is.
+	let link = data_dir.join("accounts").join(name);
+	if !has_directory(data_dir, name)
+		|| linked_id(&link).is_some_and(|led| led.parse().ok() != Some(id))
+	{
 		return Ok(false);
 	}
 	let path = path(data_dir, name)?;

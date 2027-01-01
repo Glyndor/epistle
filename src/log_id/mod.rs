@@ -46,7 +46,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 
 use crate::directory_store::AccountId;
 use crate::util::account_rule::has_uuid_shape;
-use crate::util::path_component::BY_ID;
+use crate::util::path_component::{BY_ID, is_container};
 
 mod known;
 pub use known::id_of;
@@ -250,11 +250,15 @@ impl Pseudonymizer {
 	pub fn path(&self, path: &Path) -> String {
 		let mut shown = PathBuf::new();
 		let mut after_accounts = false;
-		for component in path.components() {
-			// `accounts/by-id/<child>`: the account is the child of `by-id`,
-			// which stays as it is.
-			let by_id =
-				after_accounts && matches!(component, Component::Normal(part) if part == BY_ID);
+		let mut components = path.components().peekable();
+		while let Some(component) = components.next() {
+			// `accounts/by-id/<identifier>`: the account is the component
+			// after the marked container, which stays as it is. Without the
+			// mark, `by-id` is an account called that way and is hidden.
+			let by_id = after_accounts
+				&& matches!(component, Component::Normal(part) if part == BY_ID)
+				&& components.peek().is_some()
+				&& is_container(&shown, BY_ID);
 			match component {
 				Component::Normal(part) if after_accounts && !by_id => {
 					shown.push(self.folder(&part.to_string_lossy()));

@@ -26,6 +26,13 @@ use uuid::Uuid;
 use super::mailbox_path;
 use super::path_containment::{contained, contained_child, contained_subdir};
 
+mod by_id;
+pub(crate) use by_id::{
+	ASIDE, BY_ID, CONTAINER_MARK, NAME_RECORD, account_directory, account_entry, account_folders,
+	hold_identifiers, is_account_link, is_container, linked_id, read_name_record, served_folders,
+	unlink_account,
+};
+
 /// Longest account or mailbox name accepted (bytes). Well under the 255 byte
 /// limit of common filesystems, leaving room for suffixes.
 const MAX_COMPONENT_LEN: usize = 128;
@@ -87,11 +94,12 @@ impl<'a> AccountName<'a> {
 		self.0
 	}
 
-	/// The account's root directory: `<data_dir>/accounts/<name>`, resolved
-	/// and checked to lie inside `<data_dir>/accounts`.
+	/// The account's root directory, resolved and checked to lie inside
+	/// `<data_dir>/accounts`: `accounts/<name>`, or the folder named by its
+	/// identifier that the name links to.
 	pub fn root(&self, data_dir: &Path) -> std::io::Result<AccountRoot> {
 		let accounts = contained(data_dir, &data_dir.join("accounts"))?;
-		contained_subdir(&accounts, self.0)
+		account_directory(&accounts, self.0)
 			.map(|dir| AccountRoot(dir, data_dir.to_path_buf(), self.0.to_string()))
 	}
 
@@ -103,7 +111,7 @@ impl<'a> AccountName<'a> {
 	}
 }
 
-/// `<data_dir>/accounts/<name>` for a validated account. Only
+/// The directory of a validated account. Only
 /// [`AccountName::root`] builds one, so code that receives it does not have
 /// to trust whoever joined the path.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -427,6 +435,3 @@ pub fn state_tmp_file(dir: &Path, file: StateFile) -> std::io::Result<PathBuf> {
 
 #[cfg(test)]
 mod tests;
-
-/// The directory of `accounts/` that holds the folders named by identifier.
-pub(crate) const BY_ID: &str = "by-id";

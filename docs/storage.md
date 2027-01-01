@@ -139,10 +139,61 @@ different account.
 
 A registry that cannot be parsed is not treated as empty, because that would
 hand out identifiers that were retired. The server logs the file and starts
-anyway, but accounts can be neither created nor removed until the file is
-repaired or removed; removing it issues every identifier again. A backup of the
-file is worth keeping with the rest of the data directory. The log never
-quotes the file, which holds account names.
+anyway, but no account folder is moved and accounts can be neither created nor
+removed until the file is restored from a backup or moved aside; the log gives
+the command that moves it aside. The log never quotes the file, which holds
+account names.
+
+**Keep `account-ids.toml` in every backup.** `epistle backup` takes it with the
+rest of the data directory. It is what says which identifier each account holds
+and which ones are retired. When it is deleted or replaced by an older copy,
+the next start takes an identifier back from the data directory where the link
+of the account (or its row in `accounts.toml`) leads to a folder that records
+the account's name and was not marked as retired. A retired folder that stays
+on disk is marked with a `.retired` file, so it is not given out again. What
+the file alone knew, such as retired identifiers with no folder, is lost.
+
+Where an account holds a new identifier and a folder that nothing marks as
+retired records its name, that folder may hold its mail. The server does not
+take the link away from it and serves nothing through it; the log and
+`epistle status` report it. See "Two folders with one name".
+
+#### Two folders with one name
+
+The folder may be of the same person, or of an earlier holder of a name that
+was given out again. Nothing in the data directory always tells which, so what
+the report offers depends on the folder of the identifier held now:
+
+- While it holds no message, or does not exist, the report gives a command.
+  Run it only if both are the same person's account, with `epistle serve`
+  stopped, and start the server again. An empty folder of the identifier held
+  now is not deleted: it is left beside it with `.new` added to its name.
+- Once it holds a message, or its messages cannot be counted, no command is
+  offered and a person has to decide. The report gives both paths, with the
+  number of messages in each and the time of the newest. `status --json` gives
+  the same under `folders`: `recorded` and `held`, each with `path`, `messages`
+  and `newest`, and `command_offered`.
+
+To look, stop `epistle serve` and list the `.eml` files under both folders;
+`new/` and `cur/` are the inbox. The addresses and dates in the headers of a
+few messages usually show whose they are. With encryption at rest the files do
+not show this, so go by their dates and by when the name was given out again.
+
+To join them when both are the same person's:
+
+1. Stop `epistle serve` and copy both folders somewhere else first.
+2. Copy each message from the recorded folder into the directory of the same
+   relative path in the held folder, creating it if it is missing. Copy the
+   files that sit beside a message under the same base name with it. Do not
+   overwrite any file (`cp -n`), and do not copy `account.id`,
+   `.account-name`, `.retired` or the other index and state files at the top of
+   the folder or of a mailbox.
+3. Move the recorded folder out of `accounts/by-id`, and keep it until the
+   account has been checked.
+4. Start the server.
+
+When they are different people, move the recorded folder out of
+`accounts/by-id`, keep it for whoever it belongs to, and start the server.
 
 JMAP shows the identifier as `accountId` and SCIM shows it as `id`, for an
 account that holds one, and both still take the account name as input. The API
@@ -186,6 +237,70 @@ written, atomically and at `0600`, only when a load changes it.
 - The directories do not report that a row was removed and created again
   between two loads, or while the server was stopped: such an account keeps its
   identifier.
+
+### Account folders under the identifier
+
+The folder of an account that holds an identifier is
+`accounts/by-id/<identifier>`, and `accounts/<name>` is a relative link to it,
+so the folder does not depend on the name. `serve` moves the folders when it
+starts, before it serves anything: one rename for each account, under the
+admission lock of the account. The file `.account-name` inside a moved folder
+holds the name it is linked from. It is written before the rename, so a start
+that was stopped half way is finished by the next one. A folder made during a
+running server, for an account that had none, keeps the name until the next
+start. No other link at an account name is followed. Removing an account removes
+its folder and its link. A symbolic link in place of `accounts/by-id` is
+refused.
+
+A missing link is made only when the account that holds the recorded name has
+the identifier the folder is called by, so a name that was removed and given
+again never reaches the former holder's mail. `serve` takes the identifiers of
+its accounts, the ones it moves folders by; `restore` and `stack rollback` take
+those the data directory records. Any other folder stays where it is, the log
+names it, and it counts as data of its name: `account add` refuses the name,
+`doctor` names it when no account holds the name, and `account purge-trace`
+removes it. Removing an account leaves a folder of another identifier where it
+is. A link found at the name of an account that leads to another identifier is
+removed at start, and its folder stays.
+A folder with no `.account-name` cannot be told to belong to any account and is
+only logged.
+
+A real directory found at `accounts/<name>` while the account already has its
+folder was made while the link was missing. It is renamed whole to
+`accounts/by-id/<identifier>.aside-<uuid>`, and its messages are then delivered
+again into the same mailboxes of the account, where they get new UIDs; its
+mailbox state is not carried over. A start that stops half way goes on at the
+next one, and no message arrives twice. The set aside folder is removed once
+only mailbox state is left in it. Otherwise it is kept and the log names it:
+`export`, `verify`, the usage counts and `rekey` do not read it, while removing
+the account or purging its name removes it.
+
+Folders are moved and linked only while the starting server has the data
+directory to itself. It takes it for that alone, and only when there is
+something to move or link: the rest of the time commands and other servers run
+beside it. When another process holds it, the start moves nothing, logs it and
+serves the folders as they are; the next start tries again.
+
+The mark `accounts/by-id/.by-id` tells that directory apart from the folder of
+an account. `by-id` cannot be given to a new account. Where an account already
+has that exact name, or `accounts/by-id` holds data of its own, nothing moves and
+every folder stays under its name.
+An account that already has the name in another case, such as `By-Id`, moves
+like any other where the file system tells case apart. Where it does not, both
+spellings are one directory: that account keeps its folder and nothing moves.
+
+A backup holds the folders and no links; `restore` makes the links again, and
+so does the next start. Restoring an archive made before the folders moved puts
+the folders back under the names first. Once folders have moved, `restore`
+needs the server stopped, also with `--force`. An archive that holds a folder
+under `accounts/by-id` without the mark or the folder's `.account-name` is
+refused, because nothing would link its mail to an account.
+
+`epistle stack rollback` renames the folders back to `accounts/<name>`, with
+`mail` stopped, before it puts the older binary in place. A manual downgrade
+without that step leaves a release that refuses the links, and so cannot read
+or deliver into the moved mailboxes; no mail is lost, and starting the newer
+release again or running the rollback restores access.
 
 ### Identifier in the records
 

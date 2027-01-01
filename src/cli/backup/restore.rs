@@ -1,20 +1,24 @@
 //! The `epistle restore` subcommand: read the archive, check that the target
 //! can take it, replay the database and lay the files down.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use super::db_dump::{self, DATABASE_SQL_NAME, load_dump_file_with};
 use super::gunzip::MAX_EXPANDED;
-use super::restore_files::{check_files, check_state_sizes, lay_stream, load_failure_state};
+use super::restore_files::{
+	check_files, check_state_sizes, lay_stream, load_failure_state, refuse_taken_names,
+};
+use super::restore_listing::{MAX_MEMBERS, MAX_NAME_BYTES, inspect, names_account_folder};
 use super::restore_lock;
-use super::restore_stage::{self, Staged};
+use super::restore_stage;
 use super::sealed::{Identity, open};
 use super::tar_format::Reader;
 use super::{keys_note, restore_signals};
 use crate::cli::term::live::{Steps, quiet};
 use crate::config::Config;
+use crate::util::path_component::{BY_ID, CONTAINER_MARK, NAME_RECORD, is_container};
 
 /// Run the `restore` subcommand. Reads a tar.gz from `archive`, lays the
 /// `data/` entries down under `data_dir`, and replays `database.sql` against
@@ -188,94 +192,6 @@ pub(in crate::cli) fn run_restore_reporting_from(
 	(exit, summary)
 }
 
-/// One member of the archive as the check of it saw it.
-struct Listed {
-	name: String,
-	size: u64,
-}
-
-/// The most members an archive may hold. The name of each one is kept until
-/// the restore ends, so a longer archive is refused while it is read.
-pub(super) const MAX_MEMBERS: usize = 1 << 22;
-
-/// Why an archive with more than `max_members` members is refused.
-pub(super) fn too_many_members(max_members: usize) -> std::io::Error {
-	std::io::Error::other(format!(
-		"the archive holds more than {max_members} members; nothing was restored"
-	))
-}
-
-/// The most bytes the member names of an archive may add up to: under the
-/// member cap alone, long names could still take hundreds of GiB.
-pub(super) const MAX_NAME_BYTES: usize = 256 << 20;
-
-/// Count `name` into the bytes of the names `held`, refused past `cap`.
-pub(super) fn hold_name(held: &mut usize, name: &str, cap: usize) -> std::io::Result<()> {
-	*held = held.saturating_add(name.len());
-	if *held > cap {
-		return Err(std::io::Error::other(format!(
-			"the names of the archive's members add up to more than {cap} bytes; nothing was restored"
-		)));
-	}
-	Ok(())
-}
-
-/// The members of the archive, in order, and the content of `database.sql`.
-pub(super) struct Listing {
-	members: Vec<Listed>,
-	/// The dump, as a file of its own, when it was kept.
-	database_sql: Option<Staged>,
-}
-
-/// Read every member of the staged archive, and then the rest of the stream, so
-/// the gzip trailer is read and its checksum and length are compared before
-/// anything is written. The database dump is copied to a file of its own when
-/// `keep_sql` is set, and is never held in memory; every other member is read
-/// and dropped.
-pub(super) fn inspect<R: BufRead>(
-	mut reader: Reader<flate2::bufread::GzDecoder<R>>,
-	data_dir: &Path,
-	keep_sql: bool,
-	max_members: usize,
-	max_name_bytes: usize,
-) -> std::io::Result<Listing> {
-	let mut members = Vec::new();
-	let mut name_bytes = 0;
-	let mut database_sql = None;
-	while let Some(member) = reader.next_member()? {
-		if members.len() >= max_members {
-			return Err(too_many_members(max_members));
-		}
-		hold_name(&mut name_bytes, &member.name, max_name_bytes)?;
-		if member.name == DATABASE_SQL_NAME && database_sql.is_none() && keep_sql {
-			let (mut sql, mut file) = restore_stage::scratch_in_staging(data_dir)?;
-			sql.len = std::io::copy(&mut reader, &mut file)?;
-			database_sql = Some(sql);
-		} else {
-			// The body is read and dropped: the whole archive has to be read
-			// for its checksum to be checked against what it records.
-			std::io::copy(&mut reader, &mut std::io::sink())?;
-		}
-		members.push(Listed {
-			name: member.name,
-			size: member.size,
-		});
-	}
-	reader.drain()?;
-	// Nothing may follow the gzip member: a second member, or any other data,
-	// is not part of this archive.
-	let mut source = reader.into_source();
-	if !source.get_mut().fill_buf()?.is_empty() {
-		return Err(std::io::Error::other(
-			"data follows the end of the archive, so it is not a backup made by epistle; nothing was restored",
-		));
-	}
-	Ok(Listing {
-		members,
-		database_sql,
-	})
-}
-
 #[allow(clippy::too_many_arguments)]
 fn restore_summarising(
 	config: &Config,
@@ -390,6 +306,19 @@ fn restore_summarising(
 		crate::cli::style::error(format_args!("laying down files: {error}"));
 		return ExitCode::FAILURE;
 	}
+	// An archive made before the account folders moved names `accounts/<name>`,
+	// where a moved account has a link.
+	let named_folders = names.iter().any(|name| names_account_folder(name));
+	let records: Vec<(&str, Option<&str>)> = listing
+		.members
+		.iter()
+		.filter(|m| Path::new(&m.name).file_name() == Some(NAME_RECORD.as_ref()))
+		.map(|m| (m.name.as_str(), m.record.as_deref()))
+		.collect();
+	if let Err(error) = refuse_taken_names(&records, &config.data_dir) {
+		crate::cli::style::error(format_args!("laying down files: {error}"));
+		return ExitCode::FAILURE;
+	}
 	if dry_run {
 		// The preview answers for the same checks the restore makes before it
 		// writes, so an archive it would refuse does not read as a green run.
@@ -480,8 +409,20 @@ fn restore_summarising(
 		steps.done();
 	}
 	steps.begin("files");
-	let laid = staged
-		.reader(identity, bound)
+	// For an archive that names `accounts/<name>` the moved folders go back
+	// under their names, now that nothing is left to refuse; the server moves
+	// them again when it starts.
+	let prepared = if named_folders {
+		crate::directory_store::account_layout::give_back(&config.data_dir)
+			.map(drop)
+			.map_err(|error| {
+				std::io::Error::other(format!("preparing the account folders: {error}"))
+			})
+	} else {
+		Ok(())
+	};
+	let laid = prepared
+		.and_then(|()| staged.reader(identity, bound))
 		.and_then(|mut reader| lay_stream(&mut reader, &config.data_dir));
 	let notes = match laid {
 		Ok(notes) => notes,
@@ -499,6 +440,13 @@ fn restore_summarising(
 	steps.done();
 	for note in &notes {
 		let _ = writeln!(status, "{note}");
+	}
+	// An archive holds no links: each account name gets its own back.
+	if let Err(error) = crate::directory_store::account_layout::relink_recorded(&config.data_dir) {
+		let _ = writeln!(
+			status,
+			"the account folders could not be linked to their names: {error}; the server does it when it starts"
+		);
 	}
 	writeln!(out, "restored {} entries", listing.members.len()).ok();
 	let listed: Vec<(String, u32, Vec<u8>)> = listing
@@ -582,13 +530,25 @@ fn data_dir_has_accounts(data_dir: &Path) -> Result<(), String> {
 	if accounts_dir.is_dir()
 		&& let Ok(read) = std::fs::read_dir(&accounts_dir)
 	{
-		for entry in read.flatten().take(1) {
-			if entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false) {
-				return Err(format!("accounts/{}", entry.file_name().to_string_lossy()));
-			}
+		// A moved account's name is a link, which can be listed first.
+		if let Some(entry) = read.flatten().find(|entry| {
+			entry.file_type().is_ok_and(|kind| kind.is_dir())
+				&& !is_empty_container(&accounts_dir, &entry.path())
+		}) {
+			return Err(format!("accounts/{}", entry.file_name().to_string_lossy()));
 		}
 	}
 	Ok(())
+}
+
+/// Whether `path`, in `accounts`, is the container of the moved folders with
+/// nothing in it but its mark, which holds no account.
+fn is_empty_container(accounts: &std::path::Path, path: &std::path::Path) -> bool {
+	path.file_name().is_some_and(|name| name == BY_ID)
+		&& is_container(accounts, BY_ID)
+		&& std::fs::read_dir(path).is_ok_and(|mut entries| {
+			entries.all(|entry| entry.is_ok_and(|entry| entry.file_name() == CONTAINER_MARK))
+		})
 }
 
 /// Detect whether the mail service is currently running by asking the

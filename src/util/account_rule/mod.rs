@@ -30,6 +30,8 @@ pub enum Fault {
 	/// Has the shape of a UUID, which is how an account is identified apart
 	/// from its name.
 	UuidShape,
+	/// Is the name of the directory that holds the account folders.
+	Reserved,
 	/// The local part starts with a dot.
 	DotAtStart,
 	/// The local part ends with a dot.
@@ -64,6 +66,9 @@ impl fmt::Display for Fault {
 			Fault::UuidShape => f.write_str(
 				"it has the shape of a UUID (8-4-4-4-12 hexadecimal digits), which is kept for identifiers",
 			),
+			Fault::Reserved => {
+				f.write_str("it is the name of the directory that holds the account folders")
+			}
 			Fault::DotAtStart => f.write_str("the part before @ starts with a dot"),
 			Fault::DotAtEnd => f.write_str("the part before @ ends with a dot"),
 			Fault::DoubleDot => f.write_str("the part before @ has two dots in a row"),
@@ -113,13 +118,17 @@ pub fn check(name: &str) -> Result<(), Fault> {
 }
 
 /// Whether `name` may be given to an account being created: the stored form
-/// of [`check`] that is also not shaped like a UUID. An account that already
+/// of [`check`] that is also not shaped like a UUID nor the name of the
+/// directory of the account folders. An account that already
 /// has such a name keeps working, so the stored form is not refused here;
 /// `epistle status` lists those accounts.
 pub fn check_new(name: &str) -> Result<(), Fault> {
 	check(name)?;
 	if has_uuid_shape(name) {
 		return Err(Fault::UuidShape);
+	}
+	if name == crate::util::path_component::BY_ID {
+		return Err(Fault::Reserved);
 	}
 	Ok(())
 }

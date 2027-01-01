@@ -181,8 +181,13 @@ impl Iterator for Entries {
 				}));
 			}
 			// A name that is not plain is left out as a link or special file is.
+			// The link of a moved account is how its name is kept and is no
+			// cause for a warning.
 			if kind.is_symlink() {
 				self.links.push(path.clone());
+				if plain && crate::util::path_component::is_account_link(&path) {
+					continue;
+				}
 			}
 			warn_skipped(&path);
 		}

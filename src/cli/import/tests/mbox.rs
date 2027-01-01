@@ -202,3 +202,44 @@ fn the_json_names_the_first_twenty_failed_entries_and_counts_the_rest() {
 	);
 	assert_eq!(json["failed_entries"][19]["name"], "entry 20");
 }
+
+#[test]
+fn an_import_does_not_write_through_the_link_to_another_identifier() {
+	let dir = account_dir();
+	let store = crate::directory_store::AccountStore::open(
+		dir.path(),
+		vec!["example.org".to_string()],
+		std::collections::HashMap::new(),
+		Vec::new(),
+	)
+	.expect("store");
+	let accounts = dir.path().join("accounts");
+	std::fs::remove_dir_all(accounts.join("alice")).expect("clear");
+	store
+		.add(crate::directory_store::DynamicAccount {
+			name: "alice".to_string(),
+			addresses: vec!["alice@example.org".to_string()],
+			password_hash: "$argon2id$placeholder".to_string(),
+			..crate::directory_store::DynamicAccount::default()
+		})
+		.expect("add");
+	let former = accounts
+		.join("by-id")
+		.join(crate::directory_store::AccountId::new().to_string());
+	std::fs::create_dir_all(&former).expect("former folder");
+	let target = std::path::Path::new("by-id").join(former.file_name().expect("id"));
+	std::os::unix::fs::symlink(target, accounts.join("alice")).expect("link");
+
+	let code = run(
+		dir.path(),
+		"alice",
+		&crate::storage::MessageCrypto::disabled(),
+		Cursor::new(mbox(&[b"Subject: x\n\nbody\n".to_vec()])),
+		false,
+		LIMIT,
+		&mut std::io::sink(),
+	);
+
+	assert_eq!(code, ExitCode::FAILURE);
+	assert_eq!(std::fs::read_dir(&former).expect("former").count(), 0);
+}

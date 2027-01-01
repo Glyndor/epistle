@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use super::store_index::Index;
 use super::store_names;
 use crate::storage::lock::FileLock;
-use crate::util::path_component::AccountName;
-use crate::util::path_containment::{contained, contained_child, contained_subdir};
+use crate::util::path_component::{AccountName, account_directory};
+use crate::util::path_containment::{contained, contained_child};
 
 /// The most octets one script may hold. It is the same number the ManageSieve
 /// listener allows for a literal, and the one JMAP advertises as
@@ -120,7 +120,7 @@ impl Dirs {
 	/// directory, or the accounts directory itself when that is all there is.
 	fn open(root: Option<&Path>, accounts_root: &Path, account: &str) -> std::io::Result<Self> {
 		let resolved = contained(accounts_root, accounts_root)?;
-		let account_dir = contained_subdir(&resolved, AccountName::new(account)?.as_str())?;
+		let account_dir = account_directory(&resolved, AccountName::new(account)?.as_str())?;
 		let sieve_dir = contained_child(&account_dir, "sieve")?;
 		Ok(Self {
 			root: root.map_or(resolved, Path::to_path_buf),

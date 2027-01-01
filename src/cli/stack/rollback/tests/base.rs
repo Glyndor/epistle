@@ -298,6 +298,32 @@ fn rollback_refuses_incompatible_evidence() {
 }
 
 #[test]
+fn rollback_refused_by_the_evidence_leaves_a_moved_folder_under_its_identifier() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let data = dir.path().canonicalize().expect("canonical");
+	let inbox = data.join("accounts/alice/new");
+	std::fs::create_dir_all(&inbox).expect("inbox");
+	std::fs::write(inbox.join("m.eml"), "alice").expect("message");
+	let id = crate::directory_store::AccountId::new();
+	crate::directory_store::account_layout::adopt(&data, &[("alice".to_string(), id)])
+		.expect("move");
+	let folder = data.join("accounts/by-id").join(id.to_string());
+	write_acceptance(&data, true);
+
+	// The refusal comes before any stop, preparation or replacement, so the
+	// folder is still under its identifier and the name still links to it.
+	let error = super::run::refuse_incompatible_evidence("0.17.0", &data)
+		.expect_err("a release that cannot read the record must not be put back");
+	assert!(error.contains("identifier of an account"), "{error}");
+	assert!(folder.join("new/m.eml").is_file());
+	assert!(data.join("accounts/by-id/.by-id").is_file());
+	assert_eq!(
+		std::fs::read_link(data.join("accounts/alice")).expect("link"),
+		std::path::Path::new("by-id").join(id.to_string())
+	);
+}
+
+#[test]
 fn rollback_allows_the_evidence_an_older_release_can_read() {
 	let dir = tempfile::tempdir().expect("tempdir");
 	write_acceptance(dir.path(), false);
@@ -311,4 +337,20 @@ fn rollback_allows_the_evidence_an_older_release_can_read() {
 		super::run::refuse_incompatible_evidence("0.17.0", empty.path()).is_ok(),
 		"a server that wrote no evidence can go back"
 	);
+}
+
+#[test]
+fn the_account_folders_are_given_back_only_with_the_store_to_itself() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let data = dir.path().canonicalize().expect("canonical");
+	std::fs::create_dir_all(data.join("accounts/by-id")).expect("folders");
+	std::fs::write(data.join("accounts/by-id/.by-id"), "").expect("mark");
+	let server = crate::storage::lock::FileLock::store_shared(&data).expect("server");
+
+	super::super::run::prepare_account_folders(&data).expect_err("a server holds the store");
+	assert!(data.join("accounts/by-id/.by-id").is_file());
+
+	drop(server);
+	super::super::run::prepare_account_folders(&data).expect("alone");
+	assert!(!data.join("accounts/by-id").exists());
 }

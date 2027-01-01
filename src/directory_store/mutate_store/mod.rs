@@ -113,8 +113,11 @@ impl AccountStore {
 	fn refresh_after_write(&self, new_state: DynamicFile) {
 		// Published only now that the write succeeded, so a creation or a
 		// removal that failed leaves the identifiers the log uses as they were.
+		// Under the mirror's lock too, so a load cannot publish the list this replaces.
+		let mut mirror = self.dynamic.write().expect("store lock");
 		self.publish_ids(&new_state.accounts);
-		*self.dynamic.write().expect("store lock") = new_state.accounts;
+		*mirror = new_state.accounts;
+		drop(mirror);
 		self.rebuild_directory();
 	}
 }

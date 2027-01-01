@@ -110,15 +110,14 @@ pub fn run(
 
 fn account_names(data_dir: &Path) -> std::io::Result<Vec<String>> {
 	let accounts = contained(data_dir, &data_dir.join("accounts"))?;
-	let entries = match crate::util::fs_walk::rooted::read_dir(data_dir, &accounts) {
-		Ok(entries) => entries,
+	let folders = match crate::util::path_component::served_folders(data_dir, &accounts) {
+		Ok(folders) => folders,
 		Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
 		Err(error) => return Err(error),
 	};
-	Ok(entries
-		.flatten()
-		.filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-		.filter_map(|entry| entry.file_name().to_str().map(str::to_string))
+	Ok(folders
+		.into_iter()
+		.map(|(name, _)| name)
 		.filter(|name| AccountName::new(name).is_ok())
 		.collect())
 }

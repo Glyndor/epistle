@@ -460,3 +460,33 @@ fn a_write_dropped_outside_a_runtime_removes_its_staging_file() {
 	);
 	assert!(!target.exists(), "a dropped write published its target");
 }
+
+#[test]
+fn the_sweep_reaches_a_moved_account_and_follows_no_other_link() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let outside = tempfile::tempdir().expect("outside");
+	let accounts = dir.path().join("accounts");
+	let id = "0190f0a4-7e2b-7c31-9d44-1f2a3b4c5d6e";
+	let tree = accounts.join("by-id").join(id).join("dav");
+	std::fs::create_dir_all(&tree).expect("tree");
+	std::fs::write(accounts.join("by-id/.by-id"), b"").expect("mark");
+	std::os::unix::fs::symlink(format!("by-id/{id}"), accounts.join("alice")).expect("name");
+	std::fs::create_dir_all(outside.path().join("dav")).expect("outside tree");
+	std::os::unix::fs::symlink(outside.path(), accounts.join("mallory")).expect("foreign link");
+	let old = SystemTime::now() - Duration::from_secs(25 * 3600);
+	let stale = tree.join(".a.dav-staging");
+	file_at(&stale, old);
+	let young = tree.join(".b.dav-staging");
+	file_at(&young, SystemTime::now());
+	let foreign = outside.path().join("dav/.c.dav-staging");
+	file_at(&foreign, old);
+
+	sweep_staging(dir.path());
+
+	assert!(!stale.exists(), "a moved account was not swept");
+	assert!(young.exists(), "a staging file of the last day was removed");
+	assert!(
+		foreign.exists(),
+		"a link that is not the server's was followed"
+	);
+}

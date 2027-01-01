@@ -6,7 +6,9 @@
 //! account that takes the same name would read it. The trace of a name is the
 //! places the server keys by it:
 //!
-//! - `accounts/<name>`: the mailbox, the Sieve scripts, the WebDAV tree;
+//! - `accounts/<name>`: the mailbox, the Sieve scripts, the WebDAV tree, and
+//!   the folders under `accounts/by-id` that were set aside from it or record
+//!   it and have no link;
 //! - `blobs/accounts/<name>`: the blobs uploaded into the account;
 //! - `correspondents/<sha256(name)>`: who the account has written to;
 //! - `suppression/accounts/<sha256(name)>`: the account's own suppression list;
@@ -26,9 +28,12 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use super::account_id::layout::{detached, link_of_another, unlinked};
 use super::{AppPasswordStore, MaskedAddressStore, StoreError};
 use crate::api::api_keys::ApiKeyStore;
-use crate::util::path_component::{AccountName, DigestName};
+use crate::util::path_component::{
+	AccountName, DigestName, NAME_RECORD, account_entry, account_folders, unlink_account,
+};
 use crate::util::path_containment::{contained, contained_child};
 
 /// Every place `name` is keyed under `data_dir`, as the label shown to the
@@ -49,10 +54,14 @@ fn locations(data_dir: &Path, name: &str) -> std::io::Result<Vec<(String, PathBu
 	let suppression = contained(data_dir, &data_dir.join("suppression").join("accounts"))?;
 	let marker = DigestName::of(name).to_string();
 	let listed = DigestName::of(&crate::util::address::normalize(name)).to_string();
-	Ok(vec![
+	let mut places = vec![
 		(
 			format!("accounts/{name}"),
-			contained_child(&accounts, name)?,
+			// A link to the folder of an account that exists goes alone.
+			match link_of_another(data_dir, name, None)? {
+				true => contained_child(&accounts, name)?,
+				false => account_entry(&accounts, name)?,
+			},
 		),
 		(
 			format!("blobs/accounts/{name}"),
@@ -66,7 +75,12 @@ fn locations(data_dir: &Path, name: &str) -> std::io::Result<Vec<(String, PathBu
 			format!("suppression/accounts/{listed}"),
 			contained_child(&suppression, &listed)?,
 		),
-	])
+	];
+	for aside in detached(data_dir, name)? {
+		let label = aside.strip_prefix(&accounts).unwrap_or(&aside);
+		places.push((format!("accounts/{}", label.display()), aside));
+	}
+	Ok(places)
 }
 
 /// Whether `path` holds data: a file or a link, or a directory with one of
@@ -88,7 +102,9 @@ pub(crate) fn holds_data(path: &Path) -> std::io::Result<bool> {
 		// says which account the folder belonged to, and a name that is
 		// created again gets a new identifier whether the marker is there or
 		// not.
-		if entry.file_name() == ID_MARKER && !entry.file_type()?.is_dir() {
+		// The same goes for the record of the name in a moved folder.
+		let own = entry.file_name();
+		if (own == ID_MARKER || own == NAME_RECORD) && !entry.file_type()?.is_dir() {
 			continue;
 		}
 		if holds_data(&entry.path())? {
@@ -213,6 +229,7 @@ pub fn purge(data_dir: &Path, name: &str) -> std::io::Result<Vec<String>> {
 			fs::remove_file(&path)?;
 		}
 	}
+	unlink_account(data_dir, name)?;
 	Ok(labels)
 }
 
@@ -240,21 +257,17 @@ pub(crate) fn refuse_leftover(accounts_file: &Path, name: &str) -> Result<(), St
 /// account name, is not a mailbox and is left out.
 pub fn orphans(data_dir: &Path, is_known: impl Fn(&str) -> bool) -> std::io::Result<Vec<String>> {
 	let accounts = contained(data_dir, &data_dir.join("accounts"))?;
-	let entries = match fs::read_dir(&accounts) {
+	let entries = match account_folders(data_dir, &accounts) {
 		Ok(entries) => entries,
 		Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
 		Err(error) => return Err(error),
 	};
 	let mut names = BTreeSet::new();
-	for entry in entries {
-		let entry = entry?;
-		let Ok(name) = entry.file_name().into_string() else {
-			continue;
-		};
-		if AccountName::new(&name).is_err() || !entry.file_type()?.is_dir() {
+	for (name, folder) in entries.into_iter().chain(unlinked(data_dir)?) {
+		if AccountName::new(&name).is_err() {
 			continue;
 		}
-		if !holds_data(&entry.path())? {
+		if !holds_data(&folder)? {
 			continue;
 		}
 		if !is_known(&name) {

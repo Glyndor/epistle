@@ -113,11 +113,18 @@ fn a_key_that_is_not_there_is_made_only_on_request() {
 #[test]
 fn path_hides_every_child_of_accounts_and_of_by_id() {
 	let pseudonymizer = Pseudonymizer::with_key([7u8; 32]);
+	let dir = tempfile::tempdir().expect("tempdir");
+	let by_id = dir.path().join("accounts/by-id");
+	std::fs::create_dir_all(&by_id).expect("folders");
+	std::fs::write(by_id.join(".by-id"), "").expect("mark");
 	let id = pseudonymizer.account("alice");
-	let shown = pseudonymizer.path(Path::new("accounts/by-id/alice/new"));
-	assert_eq!(shown, format!("accounts/by-id/{id}/new"));
-	let last = pseudonymizer.path(Path::new("accounts/by-id/alice"));
-	assert_eq!(last, format!("accounts/by-id/{id}"));
+	let shown = pseudonymizer.path(&by_id.join("alice/new"));
+	assert!(
+		shown.ends_with(&format!("accounts/by-id/{id}/new")),
+		"{shown}"
+	);
+	let last = pseudonymizer.path(&by_id.join("alice"));
+	assert!(last.ends_with(&format!("accounts/by-id/{id}")), "{last}");
 }
 
 /// The lock the key is read and created under.

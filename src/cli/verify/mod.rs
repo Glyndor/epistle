@@ -23,12 +23,8 @@ pub(super) fn run(
 	let accounts_dir = data_dir.join("accounts");
 	let mut problems: Vec<String> = Vec::new();
 	let mut account_names: Vec<String> =
-		match crate::util::fs_walk::rooted::read_dir(data_dir, &accounts_dir) {
-			Ok(entries) => entries
-				.flatten()
-				.filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-				.filter_map(|entry| entry.file_name().into_string().ok())
-				.collect(),
+		match crate::util::path_component::account_folders(data_dir, &accounts_dir) {
+			Ok(folders) => folders.into_iter().map(|(name, _)| name).collect(),
 			Err(error) if absent(&accounts_dir, &error) => {
 				if json {
 					let result =

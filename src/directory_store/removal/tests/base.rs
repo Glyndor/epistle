@@ -283,3 +283,108 @@ async fn a_removal_waiting_for_the_admission_lock_leaves_the_worker_to_other_tas
 	.expect("task");
 	assert!(holder.a_task_ran());
 }
+
+#[tokio::test]
+async fn removing_an_account_takes_its_set_aside_folders() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let (store, spool) = store_and_spool(dir.path());
+	seed(dir.path(), &store, &spool, "alice");
+	let aside = dir.path().join(format!(
+		"accounts/by-id/{}.aside-{}",
+		store.account_id("alice").expect("identifier"),
+		uuid::Uuid::now_v7()
+	));
+	std::fs::create_dir_all(aside.join("new")).expect("aside");
+	std::fs::write(dir.path().join("accounts/by-id/.by-id"), "").expect("mark");
+	std::fs::write(aside.join(".account-name"), "alice\n").expect("record");
+	std::fs::write(aside.join("new/kept.eml"), "kept").expect("message");
+
+	remove_account(
+		&store,
+		&spool,
+		dir.path(),
+		"alice",
+		QueuePolicy::Drain,
+		None,
+	)
+	.await
+	.expect("remove");
+
+	assert!(!aside.exists(), "mail of the removed account is left");
+}
+
+#[tokio::test]
+async fn removing_an_account_whose_link_leads_to_another_folder_keeps_that_folder() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let (store, spool) = store_and_spool(dir.path());
+	add_account(&store, "alice", &format!("alice@{DOMAIN}"));
+	add_account(&store, "bob", &format!("bob@{DOMAIN}"));
+	let own = store.account_id("alice").expect("identifier");
+	let other = store.account_id("bob").expect("identifier");
+	let by_id = dir.path().join("accounts/by-id");
+	std::fs::create_dir_all(&by_id).expect("by-id");
+	std::fs::write(by_id.join(".by-id"), "").expect("mark");
+	let own_folder = by_id.join(own.to_string());
+	std::fs::create_dir_all(own_folder.join("new")).expect("own folder");
+	std::fs::write(own_folder.join(".account-name"), "alice\n").expect("record");
+	std::fs::write(own_folder.join("new/own.eml"), "alice mail").expect("mail");
+	let other_folder = by_id.join(other.to_string());
+	std::fs::create_dir_all(other_folder.join("new")).expect("other folder");
+	std::fs::write(other_folder.join(".account-name"), "bob\n").expect("record");
+	std::fs::write(other_folder.join("new/bob.eml"), "bob mail").expect("mail");
+	std::os::unix::fs::symlink(format!("by-id/{other}"), dir.path().join("accounts/alice"))
+		.expect("link");
+
+	remove_account(
+		&store,
+		&spool,
+		dir.path(),
+		"alice",
+		QueuePolicy::Drain,
+		None,
+	)
+	.await
+	.expect("remove");
+
+	// The link of the removed name goes; the folder it led to is bob's and stays
+	// with its mail. The folder under alice's own identifier is alice's and goes.
+	assert!(std::fs::symlink_metadata(dir.path().join("accounts/alice")).is_err());
+	assert_eq!(
+		std::fs::read_to_string(other_folder.join("new/bob.eml")).expect("bob's mail"),
+		"bob mail"
+	);
+	assert!(other_folder.join(".account-name").is_file());
+	assert!(!own_folder.exists());
+}
+
+#[tokio::test]
+async fn removing_an_account_whose_folder_is_under_its_identifier_takes_folder_and_mail() {
+	let dir = tempfile::tempdir().expect("tempdir");
+	let (store, spool) = store_and_spool(dir.path());
+	add_account(&store, "alice", &format!("alice@{DOMAIN}"));
+	let own = store.account_id("alice").expect("identifier");
+	let by_id = dir.path().join("accounts/by-id");
+	let folder = by_id.join(own.to_string());
+	std::fs::create_dir_all(folder.join("new")).expect("folder");
+	std::fs::write(by_id.join(".by-id"), "").expect("mark");
+	std::fs::write(folder.join(".account-name"), "alice\n").expect("record");
+	std::fs::write(folder.join("new/m.eml"), "alice mail").expect("mail");
+
+	remove_account(
+		&store,
+		&spool,
+		dir.path(),
+		"alice",
+		QueuePolicy::Drain,
+		None,
+	)
+	.await
+	.expect("remove");
+
+	assert!(
+		!folder.exists(),
+		"the folder of the removed account is left"
+	);
+	assert!(!folder.join("new/m.eml").exists());
+	assert!(std::fs::symlink_metadata(dir.path().join("accounts/alice")).is_err());
+}
